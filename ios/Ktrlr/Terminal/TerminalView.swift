@@ -3,47 +3,120 @@ import KtrlrCore
 import UIKit
 
 /// Draws one terminal with Core Text and types into it. The Rust core owns the screen; this view keeps the rows of the
-/// last frames and redraws only the rows a frame marks dirty, once per display tick.
-final class TerminalView: UIView, UIKeyInput {
+/// last frames and redraws only the rows a frame marks dirty, once per display tick. Gestures, selection and text input
+/// live in the extensions beside this file.
+final class TerminalView: UIView {
     /// Opens the terminal for the grid this view computed. Called once, from the first layout with a real size.
     typealias Open = @MainActor (_ cols: UInt16, _ rows: UInt16, _ listener: TerminalListener) async throws -> Terminal
 
-    private let open: Open
-    private var terminal: Terminal?
-    private var opening = false
-    private var displayLink: CADisplayLink?
+    struct Fit: Equatable {
+        var cols: UInt16 = 0
+        var rows: UInt16 = 0
+        var cellWidth: UInt32 = 0
+        var cellHeight: UInt32 = 0
+    }
 
-    private let fonts = TerminalFonts()
-    private var rows: [Int: [TermRun]] = [:]
-    private var grid = (cols: 0, rows: 0)
-    private var cursor: TermCursor?
-    private var fitted = (cols: UInt16(0), rows: UInt16(0))
-    private var scrollRemainder: CGFloat = 0
-    private let message = UILabel()
-    private lazy var accessory = KeyAccessoryBar { [weak self] key in self?.send(key) }
+    let open: Open
+    var terminal: Terminal?
+    var opening = false
+    var displayLink: CADisplayLink?
+    var momentumLink: CADisplayLink?
+
+    var metrics = TerminalMetrics(fontSize: TerminalFontSize.load(), scale: UITraitCollection.current.displayScale)
+    let sprites = SpriteCache()
+    var rows: [Int: [TermRun]] = [:]
+    var grid = (cols: 0, rows: 0)
+    var cursor: TermCursor?
+    var selection: TermSelection?
+    var scrollbar = TermScrollbar(total: 0, offset: 0, len: 0)
+    var fitted = Fit()
+    var fetching = false
+    var wantsAnotherFrame = false
+
+    var lineAccumulator = LineAccumulator()
+    var momentum = ScrollMomentum(velocity: 0)
+    var momentumStamp: CFTimeInterval = 0
+
+    var composition = TerminalComposition()
+    weak var inputDelegate: UITextInputDelegate?
+    var markedTextStyle: [NSAttributedString.Key: Any]?
+    lazy var tokenizer: UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
+
+    var pressedCell = TermCell(col: 0, row: 0)
+    var menuHasSelection = false
+    var demoShown = false
+    var editMenu: UIEditMenuInteraction?
+    let startHandle = SelectionHandle(isStart: true)
+    let endHandle = SelectionHandle(isStart: false)
+    var handleGrab = CGSize.zero
+
+    var pinchBase = TerminalMetrics.defaultSize
+    var heldKeys: [UIKeyboardHIDUsage: Task<Void, Never>] = [:]
+
+    var visibleLines: [String] = []
+    var lineElements: [UIAccessibilityElement] = []
+    var announcer = OutputAnnouncer()
+    var announceTask: Task<Void, Never>?
+
+    let message = UILabel()
+    let jumpButton = UIButton(type: .system)
+    let sizeLabel = UILabel()
+    let compositionLabel = UILabel()
+    lazy var accessory = KeyAccessoryBar { [weak self] key in self?.send(key) }
 
     init(open: @escaping Open) {
         self.open = open
         super.init(frame: .zero)
         backgroundColor = UIColor(rgb: 0x111318)
         contentMode = .redraw
-        isAccessibilityElement = true
-        accessibilityIdentifier = "terminal"
-        accessibilityLabel = "Terminal"
-        accessibilityTraits = .updatesFrequently
         isOpaque = true
-        message.textColor = .secondaryLabel
-        message.font = .preferredFont(forTextStyle: .footnote)
-        message.numberOfLines = 0
-        message.textAlignment = .center
-        addSubview(message)
-        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
-        addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(panned)))
+        isMultipleTouchEnabled = true
+        configureAccessibility()
+        configureSubviews()
+        configureGestures()
         NotificationCenter.default.addObserver(self, selector: #selector(suspend), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(setNeedsLayout), name: UIApplication.willEnterForegroundNotification, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("TerminalView is made in code") }
+
+    private func configureSubviews() {
+        message.textColor = .secondaryLabel
+        message.font = .preferredFont(forTextStyle: .footnote)
+        message.numberOfLines = 0
+        message.textAlignment = .center
+        addSubview(message)
+
+        var jump = UIButton.Configuration.glass()
+        jump.image = UIImage(systemName: "arrow.down.to.line")
+        jump.title = nil
+        jumpButton.configuration = jump
+        jumpButton.accessibilityIdentifier = "jump-to-bottom"
+        jumpButton.accessibilityLabel = "Jump to bottom"
+        jumpButton.addAction(UIAction { [unowned self] _ in
+            stopMomentum()
+            terminal?.scrollToBottom()
+        }, for: .touchUpInside)
+
+        sizeLabel.font = .monospacedSystemFont(ofSize: 15, weight: .medium)
+        sizeLabel.textColor = .white
+        sizeLabel.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+        sizeLabel.textAlignment = .center
+        sizeLabel.layer.cornerRadius = 8
+        sizeLabel.clipsToBounds = true
+        sizeLabel.alpha = 0
+        sizeLabel.isUserInteractionEnabled = false
+        sizeLabel.isAccessibilityElement = false
+        addSubview(sizeLabel)
+
+        compositionLabel.isUserInteractionEnabled = false
+        compositionLabel.backgroundColor = UIColor(rgb: 0x2b3340)
+        compositionLabel.accessibilityIdentifier = "composition"
+
+        for handle in [startHandle, endHandle] {
+            handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleDragged)))
+        }
+    }
 
     // MARK: Lifecycle
 
@@ -51,6 +124,10 @@ final class TerminalView: UIView, UIKeyInput {
     func teardown() {
         displayLink?.invalidate()
         displayLink = nil
+        stopMomentum()
+        announceTask?.cancel()
+        heldKeys.values.forEach { $0.cancel() }
+        heldKeys = [:]
         terminal?.close()
         terminal = nil
     }
@@ -63,18 +140,24 @@ final class TerminalView: UIView, UIKeyInput {
         defer { UIApplication.shared.endBackgroundTask(task) }
         teardown()
         opening = false
-        fitted = (0, 0)
+        fitted = Fit()
         show("Paused in the background.")
     }
-
 
     override func layoutSubviews() {
         super.layoutSubviews()
         message.frame = bounds.insetBy(dx: 24, dy: 0)
-        let cols = UInt16(clamping: max(2, Int(bounds.width / fonts.cellWidth)))
-        let rows = UInt16(clamping: max(1, Int(bounds.height / fonts.cellHeight)))
-        guard bounds.width > 0, bounds.height > 0, (cols, rows) != (fitted.cols, fitted.rows) else { return }
-        fitted = (cols, rows)
+        jumpButton.frame = CGRect(x: bounds.maxX - 56, y: bounds.maxY - 56, width: 44, height: 44)
+        sizeLabel.frame = CGRect(x: bounds.midX - 40, y: bounds.minY + 16, width: 80, height: 32)
+        guard let scale = window?.screen.scale else { return }
+        if metrics.scale != scale {
+            metrics = TerminalMetrics(fontSize: metrics.fontSize, scale: scale)
+            setNeedsDisplay()
+        }
+        let (cols, rows) = metrics.grid(in: bounds.size)
+        let fit = Fit(cols: cols, rows: rows, cellWidth: UInt32((metrics.cellWidth * scale).rounded()), cellHeight: UInt32((metrics.cellHeight * scale).rounded()))
+        guard bounds.width > 0, bounds.height > 0, fit != fitted else { return }
+        fitted = fit
         if let terminal {
             sendSize(terminal)
         } else if !opening {
@@ -82,6 +165,11 @@ final class TerminalView: UIView, UIKeyInput {
             show("Connecting...")
             Task { @MainActor in await self.openTerminal() }
         }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        setNeedsLayout()
     }
 
     @MainActor
@@ -99,40 +187,76 @@ final class TerminalView: UIView, UIKeyInput {
     }
 
     private func sendSize(_ terminal: Terminal) {
-        let scale = window?.screen.scale ?? traitCollection.displayScale
-        terminal.resize(cols: fitted.cols, rows: fitted.rows, cellW: UInt32((fonts.cellWidth * scale).rounded()), cellH: UInt32((fonts.cellHeight * scale).rounded()))
+        terminal.resize(cols: fitted.cols, rows: fitted.rows, cellW: fitted.cellWidth, cellH: fitted.cellHeight)
     }
 
-    private func show(_ text: String?) {
+    func show(_ text: String?) {
         message.text = text
         message.isHidden = text == nil
+    }
+
+    // MARK: Font size
+
+    /// Sets the font size and lets the next layout fit the grid to it, which resizes the terminal.
+    func setFontSize(_ size: CGFloat) {
+        let clamped = TerminalMetrics.clamp(size)
+        guard clamped != metrics.fontSize else { return }
+        metrics = TerminalMetrics(fontSize: clamped, scale: metrics.scale)
+        TerminalFontSize.save(clamped)
+        setNeedsDisplay()
+        setNeedsLayout()
+        showSizeLabel("\(Int(clamped)) pt")
+    }
+
+    private func showSizeLabel(_ text: String) {
+        sizeLabel.text = text
+        sizeLabel.layer.removeAllAnimations()
+        sizeLabel.alpha = 1
+        UIView.animate(withDuration: 0.4, delay: 0.8, options: [.beginFromCurrentState]) { self.sizeLabel.alpha = 0 }
     }
 
     // MARK: Frames
 
     private func startDisplayLink() {
         guard displayLink == nil else { return }
-        let link = CADisplayLink(target: DisplayTick(self), selector: #selector(DisplayTick.tick))
+        let link = CADisplayLink(target: LinkTarget { [weak self] in self?.tick() }, selector: #selector(LinkTarget.fire))
         link.add(to: .main, forMode: .common)
         link.isPaused = false
         displayLink = link
     }
 
-    fileprivate func markDirty() {
+    func markDirty() {
         displayLink?.isPaused = false
     }
 
-    fileprivate func closed(_ reason: String) {
+    func closed(_ reason: String) {
         show("The terminal ended (\(reason)).")
     }
 
-    fileprivate func tick() {
+    /// One frame at a time is fetched, off the main thread: the core answers after the output it already holds, and a burst
+    /// of output must not stall the UI while it waits. Output that arrives meanwhile is picked up by the next tick.
+    private func tick() {
         displayLink?.isPaused = true
         guard let terminal else { return }
-        apply(terminal.frame())
+        guard !fetching else {
+            wantsAnotherFrame = true
+            return
+        }
+        fetching = true
+        Task { [weak self] in
+            let frame = await Task.detached(priority: .userInitiated) { terminal.frame() }.value
+            guard let self else { return }
+            fetching = false
+            if self.terminal === terminal { apply(frame) }
+            if wantsAnotherFrame {
+                wantsAnotherFrame = false
+                displayLink?.isPaused = false
+            }
+        }
     }
 
     private func apply(_ frame: TermFrame) {
+        guard frame.cols > 0 else { return }
         if (Int(frame.cols), Int(frame.rows)) != (grid.cols, grid.rows) {
             grid = (Int(frame.cols), Int(frame.rows))
             rows = rows.filter { $0.key < grid.rows }
@@ -143,19 +267,48 @@ final class TerminalView: UIView, UIKeyInput {
             rows[Int(row.index)] = row.runs
             invalidate(row: Int(row.index))
         }
-        if !frame.dirty.isEmpty { accessibilityValue = visibleText() }
+        if !frame.dirty.isEmpty { screenChanged() }
         if let old = cursor { invalidate(row: Int(old.row)) }
         cursor = frame.cursor.visible ? frame.cursor : nil
         if let new = cursor { invalidate(row: Int(new.row)) }
+        scrollbar = frame.scrollbar
+        selection = frame.selection
+        updateJumpButton()
+        updateHandles()
+        updateCompositionOverlay()
+        demoCompositionIfAsked()
     }
+
+    #if DEBUG
+    /// The simulator cannot drive an input method, so a UI test shows the composition overlay by launching with
+    /// KTRLR_POKE_IME_DEMO set to the text to compose.
+    private func demoCompositionIfAsked() {
+        guard !composition.isComposing, !demoShown, let text = ProcessInfo.processInfo.environment["KTRLR_POKE_IME_DEMO"] else { return }
+        demoShown = true
+        setMarkedText(text, selectedRange: NSRange(location: text.utf16.count, length: 0))
+    }
+    #else
+    private func demoCompositionIfAsked() {}
+    #endif
 
     private func invalidate(row: Int) {
-        setNeedsDisplay(CGRect(x: 0, y: CGFloat(row) * fonts.cellHeight, width: bounds.width, height: fonts.cellHeight))
+        setNeedsDisplay(CGRect(x: 0, y: CGFloat(row) * metrics.cellHeight, width: bounds.width, height: metrics.cellHeight))
     }
 
-    /// What is on screen, as text: the accessibility value, which the UI test waits on and VoiceOver can read.
-    private func visibleText() -> String {
-        (0..<grid.rows).map { row in (rows[row] ?? []).map(\.text).joined().trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
+    /// A view that is not needed leaves the hierarchy rather than hiding in it: the accessibility tree of a text-input view lists
+    /// hidden subviews too, so VoiceOver and the UI tests would still find them.
+    func setPresent(_ view: UIView, _ present: Bool) {
+        if present, view.superview == nil {
+            addSubview(view)
+        } else if !present, view.superview != nil {
+            view.removeFromSuperview()
+        }
+    }
+
+    var isScrolledUp: Bool { scrollbar.offset + scrollbar.len < scrollbar.total }
+
+    private func updateJumpButton() {
+        setPresent(jumpButton, isScrolledUp)
     }
 
     // MARK: Drawing
@@ -164,165 +317,65 @@ final class TerminalView: UIView, UIKeyInput {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         context.setFillColor((backgroundColor ?? .black).cgColor)
         context.fill(rect)
-        let first = max(0, Int(rect.minY / fonts.cellHeight))
-        let last = min(grid.rows - 1, Int(rect.maxY / fonts.cellHeight))
+        let first = max(0, Int(rect.minY / metrics.cellHeight))
+        let last = min(grid.rows - 1, Int(rect.maxY / metrics.cellHeight))
         guard first <= last else { return }
+        let glyphs = TerminalGlyphs(metrics: metrics, sprites: sprites)
         for row in first...last {
-            draw(row: row, in: context)
+            draw(row: row, glyphs: glyphs, in: context)
         }
         if let cursor, Int(cursor.row) >= first, Int(cursor.row) <= last {
             drawCursor(cursor, in: context)
         }
     }
 
-    private func draw(row: Int, in context: CGContext) {
-        let top = CGFloat(row) * fonts.cellHeight
+    private func draw(row: Int, glyphs: TerminalGlyphs, in context: CGContext) {
+        let top = CGFloat(row) * metrics.cellHeight
         var col = 0
         for run in rows[row] ?? [] {
-            let x = CGFloat(col) * fonts.cellWidth
-            let width = CGFloat(run.cols) * fonts.cellWidth
+            let x = CGFloat(col) * metrics.cellWidth
             if let bg = run.bg {
                 context.setFillColor(UIColor(rgb: bg).cgColor)
-                context.fill(CGRect(x: x, y: top, width: width, height: fonts.cellHeight))
+                context.fill(CGRect(x: x, y: top, width: CGFloat(run.cols) * metrics.cellWidth, height: metrics.cellHeight))
             }
-            drawText(run, x: x, top: top, in: context)
+            glyphs.draw(run, x: x, top: top, in: context)
             col += Int(run.cols)
         }
     }
 
-    private func drawText(_ run: TermRun, x: CGFloat, top: CGFloat, in context: CGContext) {
-        let color = UIColor(rgb: run.fg).cgColor
-        let attributes: [NSAttributedString.Key: Any] = [
-            NSAttributedString.Key(kCTFontAttributeName as String): fonts.font(bold: run.bold, italic: run.italic),
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
-        ]
-        context.saveGState()
-        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        let baseline = top + fonts.ascent
-        if run.text.allSatisfy(\.isASCII) {
-            context.textPosition = CGPoint(x: x, y: baseline)
-            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: run.text, attributes: attributes)), context)
-        } else {
-            // Glyphs outside the monospaced font come from other fonts with other advances, so each one sits on its own cell.
-            var cellX = x
-            for character in run.text {
-                let line = CTLineCreateWithAttributedString(NSAttributedString(string: String(character), attributes: attributes))
-                context.textPosition = CGPoint(x: cellX, y: baseline)
-                CTLineDraw(line, context)
-                let cells = max(1, (CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) / fonts.cellWidth).rounded())
-                cellX += cells * fonts.cellWidth
-            }
-        }
-        context.restoreGState()
-        if run.underline != 0 || run.strike {
-            context.setStrokeColor(color)
-            context.setLineWidth(1)
-            let width = CGFloat(run.cols) * fonts.cellWidth
-            if run.underline != 0 {
-                let y = top + fonts.cellHeight - 1.5
-                context.move(to: CGPoint(x: x, y: y))
-                context.addLine(to: CGPoint(x: x + width, y: y))
-            }
-            if run.strike {
-                let y = top + fonts.cellHeight / 2
-                context.move(to: CGPoint(x: x, y: y))
-                context.addLine(to: CGPoint(x: x + width, y: y))
-            }
-            context.strokePath()
-        }
-    }
-
     private func drawCursor(_ cursor: TermCursor, in context: CGContext) {
-        let cell = CGRect(x: CGFloat(cursor.col) * fonts.cellWidth, y: CGFloat(cursor.row) * fonts.cellHeight, width: fonts.cellWidth, height: fonts.cellHeight)
-        context.setFillColor(UIColor(rgb: cursor.color).withAlphaComponent(0.6).cgColor)
-        context.fill(cell)
-    }
-
-    // MARK: Input
-
-    override var canBecomeFirstResponder: Bool { true }
-    override var inputAccessoryView: UIView? { accessory }
-
-    var hasText: Bool { true }
-    var autocorrectionType: UITextAutocorrectionType = .no
-    var autocapitalizationType: UITextAutocapitalizationType = .none
-    var spellCheckingType: UITextSpellCheckingType = .no
-    var smartQuotesType: UITextSmartQuotesType = .no
-    var smartDashesType: UITextSmartDashesType = .no
-    var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
-    var keyboardType: UIKeyboardType = .asciiCapable
-
-    func insertText(_ text: String) {
-        if text == "\n" {
-            send(TermKey(key: .enter, ctrl: false, alt: false, shift: false))
-        } else if accessory.ctrlArmed, text.count == 1 {
-            send(TermKey(key: .character(text: text.lowercased()), ctrl: false, alt: false, shift: false))
-        } else {
-            terminal?.text(text: text)
+        let cell = cellRect(col: Int(cursor.col), row: Int(cursor.row))
+        let color = UIColor(rgb: cursor.color)
+        let stroke = max(2, 1 / metrics.scale)
+        switch cursor.shape {
+        case .block:
+            context.setFillColor(color.withAlphaComponent(0.6).cgColor)
+            context.fill(cell)
+        case .bar:
+            context.setFillColor(color.cgColor)
+            context.fill(CGRect(x: cell.minX, y: cell.minY, width: stroke, height: cell.height))
+        case .underline:
+            context.setFillColor(color.cgColor)
+            context.fill(CGRect(x: cell.minX, y: cell.maxY - stroke, width: cell.width, height: stroke))
+        case .hollow:
+            context.setStrokeColor(color.cgColor)
+            context.setLineWidth(1)
+            context.stroke(cell.insetBy(dx: 0.5, dy: 0.5))
         }
     }
 
-    func deleteBackward() {
-        send(TermKey(key: .backspace, ctrl: false, alt: false, shift: false))
+    func cellRect(col: Int, row: Int) -> CGRect {
+        CGRect(x: CGFloat(col) * metrics.cellWidth, y: CGFloat(row) * metrics.cellHeight, width: metrics.cellWidth, height: metrics.cellHeight)
     }
+
+    // MARK: Keys
 
     /// Sends a key, with the sticky ctrl of the key row applied once.
-    private func send(_ key: TermKey) {
+    func send(_ key: TermKey) {
         var key = key
         if accessory.takeCtrl() { key.ctrl = true }
+        stopMomentum()
         terminal?.key(key: key)
-    }
-
-    @objc private func tapped() {
-        becomeFirstResponder()
-    }
-
-    @objc private func panned(_ pan: UIPanGestureRecognizer) {
-        scrollRemainder += pan.translation(in: self).y
-        pan.setTranslation(.zero, in: self)
-        let lines = Int32((scrollRemainder / fonts.cellHeight).rounded(.towardZero))
-        guard lines != 0 else { return }
-        scrollRemainder -= CGFloat(lines) * fonts.cellHeight
-        // Dragging down pulls older output into view.
-        terminal?.scroll(rows: lines)
-    }
-
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        var unhandled = Set<UIPress>()
-        for press in presses {
-            if let key = press.key, let termKey = Self.termKey(for: key) {
-                send(termKey)
-            } else {
-                unhandled.insert(press)
-            }
-        }
-        if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
-    }
-
-    private static func termKey(for key: UIKey) -> TermKey? {
-        let shift = key.modifierFlags.contains(.shift)
-        let ctrl = key.modifierFlags.contains(.control)
-        let alt = key.modifierFlags.contains(.alternate)
-        let named: TermKeyCode? = switch key.keyCode {
-        case .keyboardUpArrow: .up
-        case .keyboardDownArrow: .down
-        case .keyboardLeftArrow: .left
-        case .keyboardRightArrow: .right
-        case .keyboardEscape: .escape
-        case .keyboardTab: .tab
-        case .keyboardReturnOrEnter: .enter
-        case .keyboardDeleteOrBackspace: .backspace
-        case .keyboardDeleteForward: .delete
-        case .keyboardHome: .home
-        case .keyboardEnd: .end
-        case .keyboardPageUp: .pageUp
-        case .keyboardPageDown: .pageDown
-        default: nil
-        }
-        if let named { return TermKey(key: named, ctrl: ctrl, alt: alt, shift: shift) }
-        // Plain characters reach insertText; only chords with ctrl or alt need the key encoder.
-        guard ctrl || alt, !key.charactersIgnoringModifiers.isEmpty else { return nil }
-        return TermKey(key: .character(text: key.charactersIgnoringModifiers), ctrl: ctrl, alt: alt, shift: shift)
     }
 }
 
@@ -342,41 +395,12 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
 }
 
 /// CADisplayLink retains its target; this keeps the view from being retained by it.
-@MainActor
-private final class DisplayTick: NSObject {
-    private weak var view: TerminalView?
+final class LinkTarget: NSObject {
+    private let action: @MainActor () -> Void
 
-    init(_ view: TerminalView) { self.view = view }
+    init(_ action: @escaping @MainActor () -> Void) { self.action = action }
 
-    @objc func tick() { view?.tick() }
-}
-
-/// The monospaced font and the cell it makes.
-private struct TerminalFonts {
-    let size: CGFloat = 13
-    let regular: UIFont
-    let cellWidth: CGFloat
-    let cellHeight: CGFloat
-    let ascent: CGFloat
-
-    init() {
-        regular = UIFont(name: "Menlo-Regular", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
-        let ct = regular as CTFont
-        var glyph = CTFontGetGlyphWithName(ct, "M" as CFString)
-        var advance = CGSize.zero
-        CTFontGetAdvancesForGlyphs(ct, .horizontal, &glyph, &advance, 1)
-        cellWidth = advance.width
-        ascent = CTFontGetAscent(ct)
-        cellHeight = (CTFontGetAscent(ct) + CTFontGetDescent(ct) + CTFontGetLeading(ct)).rounded(.up)
-    }
-
-    func font(bold: Bool, italic: Bool) -> CTFont {
-        var traits: UIFontDescriptor.SymbolicTraits = []
-        if bold { traits.insert(.traitBold) }
-        if italic { traits.insert(.traitItalic) }
-        guard !traits.isEmpty, let descriptor = regular.fontDescriptor.withSymbolicTraits(traits) else { return regular as CTFont }
-        return UIFont(descriptor: descriptor, size: size) as CTFont
-    }
+    @MainActor @objc func fire() { action() }
 }
 
 extension UIColor {

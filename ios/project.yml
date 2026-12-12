@@ -27,7 +27,9 @@ targets:
   KtrlrUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [KtrlrUITests]
+    sources:
+      - path: KtrlrUITests
+        excludes: [fixture]
     dependencies:
       - target: Ktrlr
     settings:

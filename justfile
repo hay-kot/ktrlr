@@ -275,15 +275,15 @@ ios-core:
 ios-project:
     cd ios && xcodegen generate
 
-# Builds the iOS app for the simulator into ios/build. Run `just ios-core` first.
+# Builds the iOS app for the simulator into ios/build. Run `just ios-core` first. KTRLR_SIM picks the simulator (UDID or name).
 [unix]
 ios-build:
-    {{nice}} xcodebuild build -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath ios/build
+    {{nice}} xcodebuild build -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination "$(sh scripts/ios-sim destination)" -derivedDataPath ios/build
 
-# Runs the iOS unit tests on the simulator. Run `just ios-core` first.
+# Runs the iOS unit tests on the simulator. Run `just ios-core` first. KTRLR_SIM picks the simulator (UDID or name).
 [unix]
 ios-test:
-    {{nice}} xcodebuild test -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath ios/build
+    {{nice}} xcodebuild test -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination "$(sh scripts/ios-sim destination)" -derivedDataPath ios/build
 
 # The poke build: builds the core and the app, then runs the app on the simulator against your local hub through a localhost
 # bridge. Typing goes into the real terminal. ctrl-c stops the bridge (scripts/ios-poke).
@@ -291,7 +291,7 @@ ios-test:
 ios-poke:
     sh scripts/ios-poke
 
-# Launches the built app on the iPhone 17 Pro simulator and saves a screenshot (default /var/tmp/ktrlr-ios-<screen>.png).
+# Launches the built app on the iPhone 17 Pro simulator (KTRLR_SIM overrides) and saves a screenshot (default /var/tmp/ktrlr-ios-<screen>.png).
 # The simulator stays booted; `xcrun simctl shutdown booted` stops it. Run `just ios-build` first.
 [unix]
 ios-shot screen="tabs" out="":

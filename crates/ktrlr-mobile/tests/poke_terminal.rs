@@ -3,7 +3,7 @@
 
 use core_client::types::RunSpec;
 use core_client::{ConnectOptions, Core};
-use ktrlr_mobile::terminal::{TermFrame, TermKey, TermKeyCode, TermRow, TermRun, Terminal, TerminalListener};
+use ktrlr_mobile::terminal::{TermCell, TermFrame, TermKey, TermKeyCode, TermRow, TermRun, Terminal, TerminalListener};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const SESSION: &str = "ktrlr-poke-test-rust";
+const POLISH_SESSION: &str = "ktrlr-poke-t-polish";
 const RESTORE_SESSION: &str = "ktrlr-poke-t-restore";
 const PATIENCE: Duration = Duration::from_secs(90);
 
@@ -148,6 +149,85 @@ fn a_fixture_terminal_shows_colours_and_scrollback_and_takes_a_key() {
 
     phone.terminal.close();
     core.kill(&address).expect("end the fixture terminal");
+}
+
+const POLISH_FIXTURE: &str = r#"
+for i in $(seq 1 200); do echo "history line $i"; done
+printf 'alpha bravo charlie\n'
+printf 'wide \xe6\x97\xa5\xe6\x9c\xac end\n'
+printf 'READY\n'
+until [ -e "$GO_FILE" ]; do sleep 0.1; done
+for i in $(seq 1 40); do echo "late line $i"; done
+printf 'LATE-DONE\n'
+sleep 120
+"#;
+
+impl Screen {
+    fn row_of(&self, needle: &str) -> Option<u16> {
+        self.rows.iter().find(|(_, runs)| runs.iter().map(|run| run.text.as_str()).collect::<String>().contains(needle)).map(|(index, _)| *index)
+    }
+}
+
+/// Selection, scrolling that new output does not disturb, and a resize to a new grid, on a real terminal.
+#[test]
+fn selection_copies_text_scrollback_stays_put_and_a_resize_changes_the_grid() {
+    let _stop = StopScratchCore(POLISH_SESSION);
+    let core = Core::connect(hc_command(POLISH_SESSION), ConnectOptions { hello_timeout: Some(Duration::from_secs(30)) }).expect("connect to the scratch core");
+    let go_file = std::env::temp_dir().join(format!("ktrlr-poke-polish-go-{}", std::process::id()));
+    let _ = std::fs::remove_file(&go_file);
+    let mut spec = RunSpec::new(vec!["bash".into(), "-c".into(), POLISH_FIXTURE.into()]);
+    spec.size = Some((60, 20));
+    spec.env.insert("GO_FILE".into(), go_file.display().to_string());
+    let address = core.run(&spec).expect("start the fixture terminal");
+    let (dirty_tx, dirty) = mpsc::channel();
+    let (closed_tx, closed) = mpsc::channel();
+    let listener = Arc::new(Listener { dirty: Mutex::new(dirty_tx), closed: Mutex::new(closed_tx) });
+    let terminal = Terminal::open(core.clone(), &address, 40, 15, listener).expect("attach");
+    let mut phone = Phone { terminal, dirty, closed, screen: Screen::default() };
+
+    phone.wait_for("the fixture", |screen| screen.contains_row("READY"));
+    let row = phone.screen.row_of("alpha bravo").expect("the words row");
+    assert_eq!(phone.terminal.selection_text(), None, "nothing is selected yet");
+    phone.terminal.select_word(TermCell { col: 8, row });
+    phone.wait_for("the word selection", |screen| screen.last.as_ref().is_some_and(|f| f.selection.is_some()));
+    assert_eq!(phone.terminal.selection_text().as_deref(), Some("bravo"));
+    let selection = phone.screen.last.as_ref().unwrap().selection.as_ref().unwrap();
+    assert_eq!((selection.start_col, selection.start_row, selection.end_col, selection.end_row), (6, row as i64, 10, row as i64));
+    assert!(phone.screen.rows[&row].iter().any(|run| run.bg == Some(0x614b26) && run.text == "bravo"), "the selected cells carry the selection colour");
+
+    phone.terminal.select(TermCell { col: 18, row }, TermCell { col: 0, row });
+    phone.wait_for("the dragged selection", |screen| screen.last.as_ref().is_some_and(|f| f.selection.as_ref().is_some_and(|s| s.end_col == 18)));
+    assert_eq!(phone.terminal.selection_text().as_deref(), Some("alpha bravo charlie"), "a backwards drag selects the same text");
+
+    let wide_row = phone.screen.row_of("wide").expect("the wide row");
+    phone.terminal.select(TermCell { col: 0, row: wide_row }, TermCell { col: 12, row: wide_row });
+    phone.wait_for("the wide selection", |screen| screen.last.as_ref().is_some_and(|f| f.selection.as_ref().is_some_and(|s| s.start_row == wide_row as i64 && s.end_col == 12)));
+    assert_eq!(phone.terminal.selection_text().as_deref(), Some("wide 日本 end"));
+    assert!(phone.screen.rows[&wide_row].iter().any(|run| run.text == "日" && run.cols == 2), "a wide character is a run of two cells");
+
+    phone.terminal.clear_selection();
+    phone.wait_for("the cleared selection", |screen| screen.last.as_ref().is_some_and(|f| f.selection.is_none()));
+    assert_eq!(phone.terminal.selection_text(), None);
+
+    phone.terminal.scroll(30);
+    phone.wait_for("scrolled history", |screen| screen.last.as_ref().is_some_and(|f| f.scrollbar.offset + f.scrollbar.len < f.scrollbar.total));
+    let before = phone.screen.last.as_ref().unwrap().scrollbar.offset;
+    let total = phone.screen.last.as_ref().unwrap().scrollbar.total;
+    std::fs::write(&go_file, b"").unwrap();
+    phone.wait_for("late output behind the scrolled view", |screen| screen.last.as_ref().is_some_and(|f| f.scrollbar.total > total));
+    let after = phone.screen.last.as_ref().unwrap().scrollbar.offset;
+    assert_eq!(after, before, "new output does not move a view that is scrolled up");
+    assert!(!phone.screen.contains_row("LATE-DONE"));
+    phone.terminal.scroll_to_bottom();
+    phone.wait_for("the bottom", |screen| screen.contains_row("LATE-DONE"));
+
+    phone.terminal.resize(30, 10, 11, 22);
+    phone.wait_for("the new grid", |screen| screen.last.as_ref().is_some_and(|f| (f.cols, f.rows) == (30, 10)));
+    wait_for_size(&core, &address, (30, 10), "the font change's grid");
+
+    phone.terminal.close();
+    core.kill(&address).expect("end the fixture terminal");
+    let _ = std::fs::remove_file(&go_file);
 }
 
 fn terminal_size(core: &Core, address: &str) -> (u64, u64) {

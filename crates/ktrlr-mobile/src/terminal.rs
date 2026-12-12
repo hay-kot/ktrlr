@@ -3,7 +3,7 @@
 
 use core_client::{Core, Stream};
 use ghostty_sys::*;
-use ktrlr_vt::{Cell, Cursor, CursorShape, Rgb, Theme, Underline, Vt};
+use ktrlr_vt::{Cell, CellPosition, Cursor, CursorShape, Rgb, SelectionPositions, Theme, Underline, Vt};
 use serde_json::{Value, json};
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
@@ -99,6 +99,59 @@ pub struct TermScrollbar {
     pub len: u64,
 }
 
+/// A cell of the visible grid.
+#[derive(Clone, Copy, uniffi::Record)]
+pub struct TermCell {
+    pub col: u16,
+    pub row: u16,
+}
+
+/// The selection in viewport cells, start before end. A row outside 0..rows is scrolled out of view.
+#[derive(uniffi::Record)]
+pub struct TermSelection {
+    pub start_col: u16,
+    pub start_row: i64,
+    pub end_col: u16,
+    pub end_row: i64,
+}
+
+/// How the app paints a character that fills its cell as a shape, as the desktop does (`ktrlr_vt::sprite`).
+#[derive(uniffi::Enum)]
+pub enum TermSprite {
+    /// Drawn from a font.
+    Font,
+    /// Box drawing: per direction 0 none, 1 light, 2 heavy, 3 double.
+    Lines { up: u8, right: u8, down: u8, left: u8 },
+    /// Block elements: rectangles in cell fractions, drawn with this opacity.
+    Blocks { rects: Vec<TermRect>, alpha: f32 },
+    /// Braille: bit n of `dots` is dot n+1 of U+2800.
+    Braille { dots: u8 },
+}
+
+#[derive(uniffi::Record)]
+pub struct TermRect {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+
+#[uniffi::export]
+pub fn term_sprite(text: String) -> TermSprite {
+    let mut chars = text.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return TermSprite::Font };
+    if let Some([up, right, down, left]) = ktrlr_vt::sprite::lines(c) {
+        return TermSprite::Lines { up, right, down, left };
+    }
+    if let Some((rects, alpha)) = ktrlr_vt::sprite::blocks(c) {
+        return TermSprite::Blocks { rects: rects.into_iter().map(|[x0, y0, x1, y1]| TermRect { x0, y0, x1, y1 }).collect(), alpha };
+    }
+    if ('\u{2800}'..='\u{28FF}').contains(&c) {
+        return TermSprite::Braille { dots: (c as u32 - 0x2800) as u8 };
+    }
+    TermSprite::Font
+}
+
 #[derive(uniffi::Record)]
 pub struct TermFrame {
     pub cols: u16,
@@ -108,6 +161,7 @@ pub struct TermFrame {
     pub cursor: TermCursor,
     pub scrollbar: TermScrollbar,
     pub theme_bg: u32,
+    pub selection: Option<TermSelection>,
     /// Set when the program changed it since the last frame.
     pub title: Option<String>,
 }
@@ -120,6 +174,10 @@ enum Event {
     Paste(String),
     Scroll(i32),
     ScrollToBottom,
+    Select { from: TermCell, to: TermCell },
+    SelectWord(TermCell),
+    ClearSelection,
+    SelectionText(mpsc::Sender<Option<String>>),
     Stream(Stream),
     Close(mpsc::Sender<()>),
 }
@@ -190,6 +248,27 @@ impl Terminal {
         let _ = self.events.send(Event::ScrollToBottom);
     }
 
+    /// Selects the cells from one visible cell to another, in either order. The selection stays on the text when the view scrolls.
+    pub fn select(&self, from: TermCell, to: TermCell) {
+        let _ = self.events.send(Event::Select { from, to });
+    }
+
+    /// Selects the word at a visible cell.
+    pub fn select_word(&self, at: TermCell) {
+        let _ = self.events.send(Event::SelectWord(at));
+    }
+
+    pub fn clear_selection(&self) {
+        let _ = self.events.send(Event::ClearSelection);
+    }
+
+    /// The selected text, with wrapped lines joined; None when nothing is selected.
+    pub fn selection_text(&self) -> Option<String> {
+        let (reply, text) = mpsc::channel();
+        let _ = self.events.send(Event::SelectionText(reply));
+        text.recv().ok().flatten()
+    }
+
     /// Detaches and returns once that is sent, so the core gives the desktop its size back. Safe to call twice.
     pub fn close(&self) {
         let (done, sent) = mpsc::channel();
@@ -215,6 +294,7 @@ impl TermFrame {
             cursor: TermCursor { visible: false, col: 0, row: 0, shape: TermCursorShape::Block, color: 0 },
             scrollbar: TermScrollbar { total: 0, offset: 0, len: 0 },
             theme_bg: 0,
+            selection: None,
             title: None,
         }
     }
@@ -307,6 +387,26 @@ impl Actor {
                     self.vt.scroll_to_bottom();
                     self.changed();
                 }
+                Event::Select { from, to } => {
+                    let offset = self.vt.scrollbar().offset;
+                    let screen = |cell: TermCell| CellPosition { row: (offset + u64::from(cell.row)) as u32, col: cell.col };
+                    if self.vt.select_at(Some(screen(from)), Some(screen(to)), "cell").is_ok() {
+                        self.changed();
+                    }
+                }
+                Event::SelectWord(at) => {
+                    let position = CellPosition { row: (self.vt.scrollbar().offset + u64::from(at.row)) as u32, col: at.col };
+                    if self.vt.select_at(Some(position), None, "word").is_ok() {
+                        self.changed();
+                    }
+                }
+                Event::ClearSelection => {
+                    self.vt.clear_selection();
+                    self.changed();
+                }
+                Event::SelectionText(reply) => {
+                    let _ = reply.send(self.vt.selection_text());
+                }
                 Event::Stream(item) => self.stream(item),
             }
         }
@@ -392,6 +492,7 @@ impl Actor {
             cursor: cursor(frame.cursor),
             scrollbar: TermScrollbar { total: scrollbar.total, offset: scrollbar.offset, len: scrollbar.len },
             theme_bg: pack(frame.bg),
+            selection: self.vt.selection_positions().map(|s| viewport_selection(s, scrollbar.offset)),
             title: self.vt.take_title(),
         }
     }
@@ -427,6 +528,12 @@ fn cursor(cursor: Option<Cursor>) -> TermCursor {
         },
         None => TermCursor { visible: false, col: 0, row: 0, shape: TermCursorShape::Block, color: 0 },
     }
+}
+
+fn viewport_selection(selection: SelectionPositions, offset: u64) -> TermSelection {
+    let (start, end) = (selection.start, selection.end);
+    let (start, end) = if (start.row, start.col) <= (end.row, end.col) { (start, end) } else { (end, start) };
+    TermSelection { start_col: start.col, start_row: i64::from(start.row) - offset as i64, end_col: end.col, end_row: i64::from(end.row) - offset as i64 }
 }
 
 fn pack(c: Rgb) -> u32 {
@@ -467,18 +574,21 @@ fn underline_code(underline: Option<Underline>) -> u8 {
 fn runs(cells: &[Cell], default_bg: Rgb) -> Vec<TermRun> {
     let mut runs: Vec<TermRun> = Vec::new();
     let mut skip_tail = false;
+    let mut after_wide = false;
     for cell in cells {
         if std::mem::take(&mut skip_tail) {
             continue;
         }
         skip_tail = cell.wide;
+        let was_wide = std::mem::replace(&mut after_wide, cell.wide);
         let fg = if cell.faint { blend(cell.fg, cell.painted_bg().unwrap_or(default_bg)) } else { cell.fg };
         let (fg, bg) = (pack(fg), cell.painted_bg().map(pack));
         let underline = underline_code(cell.underline);
         let text = if cell.text.is_empty() { " " } else { cell.text.as_str() };
         let cols = if cell.wide { 2 } else { 1 };
         match runs.last_mut() {
-            Some(run) if run.fg == fg && run.bg == bg && run.bold == cell.bold && run.italic == cell.italic && run.underline == underline && run.strike == cell.strike => {
+            // A wide cell stays a run of its own, so the app knows which glyph spans two cells.
+            Some(run) if !cell.wide && !was_wide && run.fg == fg && run.bg == bg && run.bold == cell.bold && run.italic == cell.italic && run.underline == underline && run.strike == cell.strike => {
                 run.text.push_str(text);
                 run.cols += cols;
             }
@@ -610,6 +720,24 @@ mod tests {
         assert_eq!(encode_key(&mut vt, &key(TermKeyCode::Up, false)), b"\x1b[A");
         vt.write(b"\x1b[?1h");
         assert_eq!(encode_key(&mut vt, &key(TermKeyCode::Up, false)), b"\x1bOA");
+    }
+
+    #[test]
+    fn a_wide_character_is_a_run_of_two_cells_on_its_own() {
+        let mut vt = vt();
+        vt.write("ab日本cd".as_bytes());
+        let frame = vt.frame();
+        let runs = runs(&frame.rows[0], rgb(0x111318));
+        assert_eq!(runs.iter().take(3).map(|r| (r.text.as_str(), r.cols)).collect::<Vec<_>>(), [("ab", 2), ("日", 2), ("本", 2)]);
+        assert!(runs[3].text.starts_with("cd"), "the narrow text after a wide character starts a new run");
+    }
+
+    #[test]
+    fn box_drawing_and_blocks_are_sprites_and_letters_are_not() {
+        assert!(matches!(term_sprite("┌".into()), TermSprite::Lines { up: 0, right: 1, down: 1, left: 0 }));
+        assert!(matches!(term_sprite("█".into()), TermSprite::Blocks { alpha, .. } if alpha == 1.0));
+        assert!(matches!(term_sprite("⠁".into()), TermSprite::Braille { dots: 1 }));
+        assert!(matches!(term_sprite("a".into()), TermSprite::Font));
     }
 
     #[test]

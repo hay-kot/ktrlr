@@ -3,10 +3,11 @@
 #
 #   scripts/ios-poke             (or: just ios-poke)
 #
-# Builds the core and the app, starts the localhost bridge (crates/ktrlr-mobile/examples/poke_bridge.rs), boots the iPhone 17 Pro
-# simulator, installs the app and launches it pointed at the bridge. The bridge stays in the foreground; ctrl-c stops it.
+# Builds the core and the app, starts the localhost bridge (crates/ktrlr-mobile/examples/poke_bridge.rs), boots the simulator
+# (iPhone 17 Pro, or KTRLR_SIM: a UDID or a device name), installs the app and launches it pointed at the bridge. The bridge stays in the foreground; ctrl-c stops it.
 # Typing in the app goes into the real terminal. Overrides: KTRLR_POKE_KTRL, KTRLR_POKE_HC, KTRLR_POKE_HC_SESSION,
-# KTRLR_POKE_DAEMON_PORT, KTRLR_POKE_CORE_PORT. KTRLR_POKE_NO_BUILD=1 skips the builds and reuses the last ones.
+# KTRLR_POKE_DAEMON_PORT, KTRLR_POKE_CORE_PORT (a second instance on another simulator needs both), KTRLR_SIM.
+# KTRLR_POKE_NO_BUILD=1 skips the builds and reuses the last ones.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -24,8 +25,7 @@ fi
 [ -d "$app" ] || { echo "ios-poke: no $app; run without KTRLR_POKE_NO_BUILD" >&2; exit 1; }
 [ -x "$bridge" ] || { echo "ios-poke: no $bridge; run without KTRLR_POKE_NO_BUILD" >&2; exit 1; }
 
-udid=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name == "iPhone 17 Pro")][0].udid')
-[ "$udid" != null ] || { echo "ios-poke: no iPhone 17 Pro simulator" >&2; exit 1; }
+udid=$(sh scripts/ios-sim udid)
 
 "$bridge" --daemon-port "$daemon_port" --core-port "$core_port" &
 bridge_pid=$!

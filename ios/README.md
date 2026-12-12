@@ -23,9 +23,11 @@ A debug build that connects the app on the simulator to your local ktrlr hub, so
 
 The simulator window is DeviceHub in Xcode 27 (there is no Simulator.app); `just ios-poke` opens it. `xcrun simctl io booted screenshot` works with or without a window.
 
-The bridge has no authentication and listens on loopback only. Overrides: `KTRLR_POKE_KTRL` (the ktrl to run), `KTRLR_POKE_HC`, `KTRLR_POKE_HC_SESSION`, `KTRLR_POKE_DAEMON_PORT`, `KTRLR_POKE_CORE_PORT`. `KTRLR_POKE_NO_BUILD=1` reuses the last builds. The app enters poke mode only when launched with `KTRLR_POKE_DAEMON` and `KTRLR_POKE_CORE` set (host:port), and only in debug builds.
+The bridge has no authentication and listens on loopback only. Overrides: `KTRLR_POKE_KTRL` (the ktrl to run), `KTRLR_POKE_HC`, `KTRLR_POKE_HC_SESSION`, `KTRLR_POKE_DAEMON_PORT`, `KTRLR_POKE_CORE_PORT`. `KTRLR_POKE_NO_BUILD=1` reuses the last builds. `KTRLR_SIM` (a UDID or a device name, default "iPhone 17 Pro") picks the simulator for `just ios-build`, `just ios-test`, `just ios-shot` and `just ios-poke`; a second poke instance also needs its own `KTRLR_POKE_DAEMON_PORT` and `KTRLR_POKE_CORE_PORT`. The app enters poke mode only when launched with `KTRLR_POKE_DAEMON` and `KTRLR_POKE_CORE` set (host:port), and only in debug builds.
 
-`ios/KtrlrUITests` holds the scripted walk-through (scheme `KtrlrPoke`) that takes the screenshots against a scratch hub. It skips itself without its environment.
+The terminal view (`ios/Ktrlr/Terminal`) scrolls with a drag and coasts after it, shows a jump-to-bottom button while scrolled up, selects on a long press (drag the handles to change it; the edit menu offers Copy and Paste), takes a pinch to change the font size (9 to 24 pt, kept across launches), draws wide characters, emoji, box drawing and blocks in their cells, and accepts input-method composition (the marked text shows at the cursor until it is committed). Hardware keys: ctrl and alt chords, arrows, home, end, page up and down and F1 to F12 go through the key encoder, cmd+c and cmd+v copy and paste, other cmd chords do nothing. The key row scrolls sideways; the symbols and paging keys follow the first ten.
+
+`ios/KtrlrUITests` holds the scripted walk-through (scheme `KtrlrPoke`) that takes the screenshots against a scratch hub. It skips itself without its environment. `TerminalPolishUITests` drives `ios/KtrlrUITests/fixture/fixture.sh`, which a scratch core session must run: `HC_SESSION=ktrlr-poke-test-ui hc run --bg bash ios/KtrlrUITests/fixture/fixture.sh`, with the bridge started on `KTRLR_POKE_HC_SESSION=ktrlr-poke-test-ui` and a scratch `KTRLR_APP_HOME`.
 
 ## Layout
 

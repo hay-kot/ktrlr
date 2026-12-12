@@ -7,15 +7,27 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		155EA2C6AE5141555142D430 /* TerminalHelperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1EB2F2B8DB6A59F21FA2CEF /* TerminalHelperTests.swift */; };
 		19A120197B504E5691774A43 /* KtrlrCore in Frameworks */ = {isa = PBXBuildFile; productRef = 47AF64EC518E059D083C8534 /* KtrlrCore */; };
+		219605CA35B473B378238D1B /* SpriteGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54FD02C377555035FFA54F3B /* SpriteGeometry.swift */; };
+		36E78EF20DF159159180EB4E /* TerminalView+Accessibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5326F4E25A8B720F27E56AE7 /* TerminalView+Accessibility.swift */; };
 		38E96CE1292E7FE297FA4888 /* PokeSessionsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76436B73EBCF2AB182D0BCBF /* PokeSessionsScreen.swift */; };
 		3D0E4C34E81B8C3CEBE3CFC2 /* KtrlrApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 480218415D3E42BC2774C85D /* KtrlrApp.swift */; };
 		3EB8D1FCFDCB972714647369 /* KeyAccessoryBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59D90961E9EB12CF0E42A37C /* KeyAccessoryBar.swift */; };
+		477FF9E6BBE0423CDAB5234E /* TerminalPolishUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91373D9450EBE369E28C409D /* TerminalPolishUITests.swift */; };
 		53B69070583CAD88C3C2E923 /* KtrlrCore in Frameworks */ = {isa = PBXBuildFile; productRef = FD3A26DF676770030AF31A27 /* KtrlrCore */; };
+		56F3DC0F962559827A42372E /* ScrollMomentum.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC968A763BA31ACAAEC44AA6 /* ScrollMomentum.swift */; };
+		8C02C6C1F457B0BC3A4F0DB9 /* TerminalMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = D989DF56661A59C53CE0509F /* TerminalMetrics.swift */; };
+		9A50A98C5F80DCCFE87F32B2 /* TerminalView+Input.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04895F5375BCA75880230EF3 /* TerminalView+Input.swift */; };
 		9CD41CC745AE59133CDA4EF1 /* TerminalScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 761F7E71BA003B8E1DA57F58 /* TerminalScreen.swift */; };
 		A3E4ACC2A33547C454B8614B /* PokeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE69F3E874515655ED691E74 /* PokeUITests.swift */; };
+		A551924573C81125211FF79B /* HardwareKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9560938959B71499C74D80F /* HardwareKeys.swift */; };
+		BE066769844EE058FA45E6D3 /* TerminalView+Gestures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FF93C48079C4742514EE75E /* TerminalView+Gestures.swift */; };
 		BFC5E0088B0632E665E5B8F8 /* TerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B1D050B308B590F26B82F61 /* TerminalView.swift */; };
 		C0ABD37A50E3A2EE0FDECF8F /* CoreVersionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADE7B6FC6A870324161A2A57 /* CoreVersionTests.swift */; };
+		D8A22FAC4D582D7D84BDF11B /* TerminalComposition.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2162F1DC2DF58FB99642212B /* TerminalComposition.swift */; };
+		E6E3ADEB47D3A88FE979217E /* OutputAnnouncer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 469A9AB4167A28D11E766421 /* OutputAnnouncer.swift */; };
+		FBA013B9A2C7BFD362001ABB /* TerminalGlyphs.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD174779BBACF7ED9F8FBCE1 /* TerminalGlyphs.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -36,17 +48,29 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		04895F5375BCA75880230EF3 /* TerminalView+Input.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TerminalView+Input.swift"; sourceTree = "<group>"; };
 		0B1D050B308B590F26B82F61 /* TerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalView.swift; sourceTree = "<group>"; };
+		2162F1DC2DF58FB99642212B /* TerminalComposition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalComposition.swift; sourceTree = "<group>"; };
+		469A9AB4167A28D11E766421 /* OutputAnnouncer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutputAnnouncer.swift; sourceTree = "<group>"; };
 		480218415D3E42BC2774C85D /* KtrlrApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KtrlrApp.swift; sourceTree = "<group>"; };
+		5326F4E25A8B720F27E56AE7 /* TerminalView+Accessibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TerminalView+Accessibility.swift"; sourceTree = "<group>"; };
+		54FD02C377555035FFA54F3B /* SpriteGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpriteGeometry.swift; sourceTree = "<group>"; };
 		59D90961E9EB12CF0E42A37C /* KeyAccessoryBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyAccessoryBar.swift; sourceTree = "<group>"; };
 		761F7E71BA003B8E1DA57F58 /* TerminalScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalScreen.swift; sourceTree = "<group>"; };
 		76436B73EBCF2AB182D0BCBF /* PokeSessionsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PokeSessionsScreen.swift; sourceTree = "<group>"; };
+		7FF93C48079C4742514EE75E /* TerminalView+Gestures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TerminalView+Gestures.swift"; sourceTree = "<group>"; };
+		91373D9450EBE369E28C409D /* TerminalPolishUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPolishUITests.swift; sourceTree = "<group>"; };
+		A1EB2F2B8DB6A59F21FA2CEF /* TerminalHelperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalHelperTests.swift; sourceTree = "<group>"; };
 		AD066E73FC7E8F3E1A81CB14 /* KtrlrTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = KtrlrTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		AD174779BBACF7ED9F8FBCE1 /* TerminalGlyphs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalGlyphs.swift; sourceTree = "<group>"; };
 		ADE7B6FC6A870324161A2A57 /* CoreVersionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreVersionTests.swift; sourceTree = "<group>"; };
 		BE69F3E874515655ED691E74 /* PokeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PokeUITests.swift; sourceTree = "<group>"; };
 		C9EC8EBEBB322C1CAD22C48A /* Ktrlr.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Ktrlr.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CC968A763BA31ACAAEC44AA6 /* ScrollMomentum.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollMomentum.swift; sourceTree = "<group>"; };
 		D5F17AB80105B6C9671FDA22 /* KtrlrCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = KtrlrCore; path = KtrlrCore; sourceTree = SOURCE_ROOT; };
+		D989DF56661A59C53CE0509F /* TerminalMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalMetrics.swift; sourceTree = "<group>"; };
 		E40CBF10A660363672AFBBF1 /* KtrlrUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = KtrlrUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		E9560938959B71499C74D80F /* HardwareKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HardwareKeys.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -72,9 +96,19 @@
 		15E4F6CC06458E05F7F710D9 /* Terminal */ = {
 			isa = PBXGroup;
 			children = (
+				E9560938959B71499C74D80F /* HardwareKeys.swift */,
 				59D90961E9EB12CF0E42A37C /* KeyAccessoryBar.swift */,
+				469A9AB4167A28D11E766421 /* OutputAnnouncer.swift */,
+				CC968A763BA31ACAAEC44AA6 /* ScrollMomentum.swift */,
+				54FD02C377555035FFA54F3B /* SpriteGeometry.swift */,
+				2162F1DC2DF58FB99642212B /* TerminalComposition.swift */,
+				AD174779BBACF7ED9F8FBCE1 /* TerminalGlyphs.swift */,
+				D989DF56661A59C53CE0509F /* TerminalMetrics.swift */,
 				761F7E71BA003B8E1DA57F58 /* TerminalScreen.swift */,
 				0B1D050B308B590F26B82F61 /* TerminalView.swift */,
+				5326F4E25A8B720F27E56AE7 /* TerminalView+Accessibility.swift */,
+				7FF93C48079C4742514EE75E /* TerminalView+Gestures.swift */,
+				04895F5375BCA75880230EF3 /* TerminalView+Input.swift */,
 			);
 			path = Terminal;
 			sourceTree = "<group>";
@@ -83,6 +117,7 @@
 			isa = PBXGroup;
 			children = (
 				BE69F3E874515655ED691E74 /* PokeUITests.swift */,
+				91373D9450EBE369E28C409D /* TerminalPolishUITests.swift */,
 			);
 			path = KtrlrUITests;
 			sourceTree = "<group>";
@@ -107,6 +142,7 @@
 			isa = PBXGroup;
 			children = (
 				ADE7B6FC6A870324161A2A57 /* CoreVersionTests.swift */,
+				A1EB2F2B8DB6A59F21FA2CEF /* TerminalHelperTests.swift */,
 			);
 			path = KtrlrTests;
 			sourceTree = "<group>";
@@ -254,6 +290,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A3E4ACC2A33547C454B8614B /* PokeUITests.swift in Sources */,
+				477FF9E6BBE0423CDAB5234E /* TerminalPolishUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -262,6 +299,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C0ABD37A50E3A2EE0FDECF8F /* CoreVersionTests.swift in Sources */,
+				155EA2C6AE5141555142D430 /* TerminalHelperTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -269,10 +307,20 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A551924573C81125211FF79B /* HardwareKeys.swift in Sources */,
 				3EB8D1FCFDCB972714647369 /* KeyAccessoryBar.swift in Sources */,
 				3D0E4C34E81B8C3CEBE3CFC2 /* KtrlrApp.swift in Sources */,
+				E6E3ADEB47D3A88FE979217E /* OutputAnnouncer.swift in Sources */,
 				38E96CE1292E7FE297FA4888 /* PokeSessionsScreen.swift in Sources */,
+				56F3DC0F962559827A42372E /* ScrollMomentum.swift in Sources */,
+				219605CA35B473B378238D1B /* SpriteGeometry.swift in Sources */,
+				D8A22FAC4D582D7D84BDF11B /* TerminalComposition.swift in Sources */,
+				FBA013B9A2C7BFD362001ABB /* TerminalGlyphs.swift in Sources */,
+				8C02C6C1F457B0BC3A4F0DB9 /* TerminalMetrics.swift in Sources */,
 				9CD41CC745AE59133CDA4EF1 /* TerminalScreen.swift in Sources */,
+				36E78EF20DF159159180EB4E /* TerminalView+Accessibility.swift in Sources */,
+				BE066769844EE058FA45E6D3 /* TerminalView+Gestures.swift in Sources */,
+				9A50A98C5F80DCCFE87F32B2 /* TerminalView+Input.swift in Sources */,
 				BFC5E0088B0632E665E5B8F8 /* TerminalView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
