@@ -264,7 +264,7 @@ async fn send_posts_the_message_and_takes_the_status_from_the_answer() {
 
     let sending = {
         let conversation = conversation.clone();
-        tokio::spawn(async move { conversation.send("run the tests".into()).await })
+        tokio::spawn(async move { conversation.send("run the tests".into(), vec![]).await })
     };
     let request = rig.calls.request().await;
     assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.send"), json!({"session": "local/s-1", "text": "run the tests"})));
@@ -278,10 +278,90 @@ async fn send_posts_the_message_and_takes_the_status_from_the_answer() {
 }
 
 #[tokio::test]
+async fn send_names_the_attached_paths_and_may_have_no_text() {
+    let mut rig = Rig::new().await;
+    let (conversation, mut views) = rig.open(show(vec![], "idle")).await;
+    views.until(|_| true).await;
+    let sending = tokio::spawn(async move { conversation.send(String::new(), vec!["/m/a/one.png".into(), "/m/a/two.txt".into()]).await });
+    let request = rig.calls.request().await;
+    assert_eq!(request["params"], json!({"session": "local/s-1", "text": "", "attachments": ["/m/a/one.png", "/m/a/two.txt"]}));
+    rig.calls.answer(&request, json!({"session": "s-1", "machine": "local", "view": "conversation", "status": "working", "agent": "claude"})).await;
+    sending.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_small_file_goes_in_one_attach_call_and_answers_its_path() {
+    let mut rig = Rig::new().await;
+    let (conversation, mut views) = rig.open(show(vec![], "idle")).await;
+    views.until(|_| true).await;
+    let attaching = tokio::spawn(async move { conversation.attach("notes.txt".into(), b"foobar".to_vec()).await });
+    let request = rig.calls.request().await;
+    assert_eq!(request["method"], "conversation.attach");
+    assert_eq!(request["params"], json!({"session": "local/s-1", "name": "notes.txt", "data": "Zm9vYmFy"}));
+    rig.calls.answer(&request, json!({"session": "s-1", "machine": "local", "path": "/m/a/notes.txt", "name": "notes.txt", "size": 6})).await;
+    assert_eq!(attaching.await.unwrap().unwrap(), "/m/a/notes.txt");
+}
+
+#[tokio::test]
+async fn an_empty_file_still_makes_its_one_call() {
+    let mut rig = Rig::new().await;
+    let (conversation, mut views) = rig.open(show(vec![], "idle")).await;
+    views.until(|_| true).await;
+    let attaching = tokio::spawn(async move { conversation.attach("empty".into(), vec![]).await });
+    let request = rig.calls.request().await;
+    assert_eq!(request["params"]["data"], "");
+    rig.calls.answer(&request, json!({"session": "s-1", "machine": "local", "path": "/m/a/empty", "name": "empty", "size": 0})).await;
+    assert_eq!(attaching.await.unwrap().unwrap(), "/m/a/empty");
+}
+
+#[tokio::test]
+async fn a_big_file_goes_in_parts_that_append_to_the_first_path() {
+    let mut rig = Rig::new().await;
+    let (conversation, mut views) = rig.open(show(vec![], "idle")).await;
+    views.until(|_| true).await;
+    let bytes = vec![7u8; 9 * 1024 * 1024];
+    let attaching = tokio::spawn(async move { conversation.attach("big.bin".into(), bytes).await });
+    let mut sizes = Vec::new();
+    for part in 0..3 {
+        let request = rig.calls.request().await;
+        let params = &request["params"];
+        assert_eq!(params.get("append").and_then(Value::as_str), (part > 0).then_some("/m/a/big.bin"), "part {part}");
+        sizes.push(params["data"].as_str().unwrap().len());
+        rig.calls.answer(&request, json!({"session": "s-1", "machine": "local", "path": "/m/a/big.bin", "name": "big.bin", "size": 1})).await;
+    }
+    assert_eq!(attaching.await.unwrap().unwrap(), "/m/a/big.bin");
+    assert_eq!(sizes, vec![4 * 1024 * 1024 / 3 * 4 + 4, 4 * 1024 * 1024 / 3 * 4 + 4, 1024 * 1024 / 3 * 4 + 4]);
+}
+
+#[tokio::test]
+async fn a_daemon_that_ignores_append_is_named_too_old() {
+    let mut rig = Rig::new().await;
+    let (conversation, mut views) = rig.open(show(vec![], "idle")).await;
+    views.until(|_| true).await;
+    let attaching = tokio::spawn(async move { conversation.attach("big.bin".into(), vec![1u8; 5 * 1024 * 1024]).await });
+    let first = rig.calls.request().await;
+    rig.calls.answer(&first, json!({"session": "s-1", "machine": "local", "path": "/m/a/big.bin", "name": "big.bin", "size": 1})).await;
+    let second = rig.calls.request().await;
+    rig.calls.answer(&second, json!({"session": "s-1", "machine": "local", "path": "/m/a/big-2.bin", "name": "big.bin", "size": 1})).await;
+    let HubError::Failed { message, .. } = attaching.await.unwrap().unwrap_err();
+    assert!(message.contains("too old"), "{message}");
+}
+
+#[tokio::test]
+async fn a_file_over_the_limit_is_refused_before_any_call() {
+    let mut rig = Rig::new().await;
+    let (conversation, _views) = rig.open(show(vec![], "idle")).await;
+    let bytes = vec![0u8; ktrlr_mobile::conversation::MAX_ATTACHMENT as usize + 1];
+    let HubError::Failed { kind, message } = conversation.attach("huge.bin".into(), bytes).await.unwrap_err();
+    assert_eq!(kind, "invalid");
+    assert!(message.starts_with("huge.bin is 129 MB"), "{message}");
+}
+
+#[tokio::test]
 async fn a_refused_send_keeps_the_daemons_kind() {
     let mut rig = Rig::new().await;
     let (conversation, _views) = rig.open(show(vec![], "idle")).await;
-    let sending = tokio::spawn(async move { conversation.send("hi".into()).await });
+    let sending = tokio::spawn(async move { conversation.send("hi".into(), vec![]).await });
     let request = rig.calls.request().await;
     rig.calls.send(reply(request["id"].clone(), Err(ktrlr_proto::RpcError::new(ErrorKind::Conflict, "the session is in the terminal view")))).await;
     let HubError::Failed { kind, message } = sending.await.unwrap().unwrap_err();
@@ -401,7 +481,7 @@ async fn a_closed_conversation_hears_nothing_more_and_an_offline_hub_sends_nothi
 
     let hub = rig.hub.clone();
     hub.stop().await;
-    let HubError::Failed { kind, .. } = conversation.send("hi".into()).await.unwrap_err();
+    let HubError::Failed { kind, .. } = conversation.send("hi".into(), vec![]).await.unwrap_err();
     assert_eq!(kind, "unavailable");
 }
 

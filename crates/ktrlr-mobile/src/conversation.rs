@@ -209,6 +209,57 @@ impl Registry {
     }
 }
 
+/// The bytes of one `conversation.attach` call: under the daemon's 8 MiB a call, as the desktop's chat sends them.
+const ATTACH_PART: usize = 4 * 1024 * 1024;
+
+/// The largest file the phone attaches. The daemon takes 1 GiB in parts (the desktop's limit), but the app holds the whole file in
+/// memory to hand it over, which a phone cannot do at that size.
+pub const MAX_ATTACHMENT: u64 = 128 * 1024 * 1024;
+
+/// `MAX_ATTACHMENT`, for the app to refuse a file before it reads it.
+#[uniffi::export]
+pub fn max_attachment_bytes() -> u64 {
+    MAX_ATTACHMENT
+}
+
+fn too_big(name: &str, len: u64) -> String {
+    format!("{name} is {} MB; attachments take files up to {} MB", len.div_ceil(1024 * 1024), MAX_ATTACHMENT / 1024 / 1024)
+}
+
+/// Standard alphabet with padding, as `conversation.attach` reads it. Written here because the core has no base64 crate and a
+/// file part is the only thing it encodes.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for group in bytes.chunks(3) {
+        let word = (u32::from(group[0]) << 16) | (u32::from(*group.get(1).unwrap_or(&0)) << 8) | u32::from(*group.get(2).unwrap_or(&0));
+        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            if i <= group.len() {
+                out.push(ALPHABET[(word >> shift & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn send_params(session: &str, text: &str, attachments: &[String]) -> Value {
+    let mut params = json!({"session": session, "text": text});
+    if !attachments.is_empty() {
+        params["attachments"] = json!(attachments);
+    }
+    params
+}
+
+fn attach_params(session: &str, name: &str, bytes: &[u8], append: Option<&str>) -> Value {
+    let mut params = json!({"session": session, "name": name, "data": base64(bytes)});
+    if let Some(path) = append {
+        params["append"] = json!(path);
+    }
+    params
+}
+
 #[derive(uniffi::Object)]
 pub struct Conversation {
     shared: Arc<Shared>,
@@ -233,8 +284,35 @@ impl Hub {
 #[uniffi::export(async_runtime = "tokio")]
 impl Conversation {
     /// Sends the person's message as the next turn (the agent queues one sent while it works). The item arrives as an event.
-    pub async fn send(&self, text: String) -> Result<(), HubError> {
-        self.shared.call("conversation.send", json!({"session": self.shared.session, "text": text})).await
+    pub async fn send(&self, text: String, attachments: Vec<String>) -> Result<(), HubError> {
+        self.shared.call("conversation.send", send_params(&self.shared.session, &text, &attachments)).await
+    }
+
+    /// Puts a file on the session's machine (`conversation.attach`) and answers its absolute path there, to give `send` as an
+    /// attachment. A file over [`ATTACH_PART`] goes in several calls, each after the first appending to the file the first made.
+    /// Fails with `invalid` over [`MAX_ATTACHMENT`] and with `unavailable` while the hub is not connected.
+    pub async fn attach(&self, name: String, bytes: Vec<u8>) -> Result<String, HubError> {
+        if bytes.len() as u64 > MAX_ATTACHMENT {
+            return Err(HubError::Failed { kind: "invalid".into(), message: too_big(&name, bytes.len() as u64) });
+        }
+        let client = self.shared.hub.client().ok_or_else(|| HubError::unavailable("the hub is not connected"))?;
+        let mut stored: Option<String> = None;
+        // `chunks` yields nothing for an empty file, which still needs its one (empty) call.
+        let mut parts: Vec<&[u8]> = bytes.chunks(ATTACH_PART).collect();
+        if parts.is_empty() {
+            parts.push(&[]);
+        }
+        for part in parts {
+            let params = attach_params(&self.shared.session, &name, part, stored.as_deref());
+            let reply = client.call("conversation.attach", params).await?;
+            let path = reply["path"].as_str().map(str::to_owned).ok_or_else(|| HubError::Failed { kind: "internal".into(), message: format!("{name}: the daemon gave no path") })?;
+            // An older daemon ignores `append` and answers a new file for each part.
+            if stored.as_ref().is_some_and(|first| *first != path) {
+                return Err(HubError::Failed { kind: "invalid".into(), message: format!("{name}: the session's machine runs a ktrl too old to take a file in parts; update it") });
+            }
+            stored = Some(path);
+        }
+        Ok(stored.unwrap_or_default())
     }
 
     /// Asks the agent to stop its turn.
@@ -287,5 +365,18 @@ impl Conversation {
     pub fn close(&self) {
         let mut open = self.shared.hub.conversations.open.lock().unwrap();
         open.retain(|w| w.upgrade().is_some_and(|s| !Arc::ptr_eq(&s, &self.shared)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_the_standard_vectors() {
+        for (plain, coded) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(base64(plain.as_bytes()), coded);
+        }
+        assert_eq!(base64(&[0xfb, 0xff, 0xfe]), "+//+");
     }
 }

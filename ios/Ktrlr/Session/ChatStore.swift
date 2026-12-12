@@ -22,6 +22,7 @@ final class ChatStore {
     /// Requests whose answer went out, until the daemon's next view no longer asks them.
     private(set) var answered: Set<String> = []
     private(set) var answering: String?
+    let tray = AttachmentTray()
     private var conversation: Conversation?
     private var session: String?
     private var hub: HubStore?
@@ -64,14 +65,24 @@ final class ChatStore {
         await open()
     }
 
-    /// Sends the message. True when the daemon took it; the turn itself arrives as an event.
+    /// Uploads the tray's files, then sends the message with their paths. True when the daemon took it; the turn itself arrives as an
+    /// event. A failure keeps the tray (and the paths of the files already up), so the person can send again.
     func send(_ text: String) async -> Bool {
         guard let conversation, !sending else { return false }
         sending = true
         problem = nil
-        defer { sending = false }
+        tray.dismissProblem()
+        defer {
+            sending = false
+            tray.stopUploading()
+        }
         do {
-            try await conversation.send(text: text)
+            for item in tray.pending {
+                tray.setUploading(item.id, true)
+                tray.setPath(item.id, try await conversation.attach(name: item.name, bytes: item.data))
+            }
+            try await conversation.send(text: text, attachments: tray.paths)
+            tray.clear()
             return true
         } catch {
             problem = Self.words(error)

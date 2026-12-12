@@ -59,7 +59,7 @@ struct ChatScreen: View {
                 if view.status == .working || view.status == .blocked || view.status == .starting {
                     ActivityLine(view: view)
                 }
-                if let problem = chat.problem {
+                if let problem = chat.problem ?? chat.tray.problem {
                     Text(problem)
                         .font(.footnote)
                         .foregroundStyle(theme.color("danger"))
@@ -73,7 +73,7 @@ struct ChatScreen: View {
                 text: $draft, enabled: store.canWrite, sending: chat.sending,
                 working: view.status == .working || view.status == .blocked || view.status == .starting,
                 stopping: chat.stopping, agent: view.agent,
-                pickers: ComposerPickers(view: view), changing: chat.changing,
+                pickers: ComposerPickers(view: view), changing: chat.changing, tray: chat.tray,
                 pickModel: { model, effort in Task { await chat.setModel(model, effort: effort) } },
                 pickMode: { mode in Task { await chat.setMode(mode) } }
             ) {
