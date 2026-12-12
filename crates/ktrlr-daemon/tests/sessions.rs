@@ -9564,7 +9564,7 @@ fn a_codex_conversation_agent_survives_a_daemon_restart_mid_turn_and_an_answered
     let after = conversation_until(&mut conn, &id, replied(3));
     assert_eq!(said(&after).len(), 9, "the taken-over codex takes new turns: {after}");
     conn.call("session.stop", json!({"session": id})).unwrap();
-    wait_until("the codex host to end", || conversation_hosts(&h, &id).is_empty());
+    wait_until("the codex host to end", || conversation_hosts(&h, bare(&id)).is_empty());
 }
 
 /// An ACP agent whose turn n says "first n" and asks permission for tool call `c<n>` (its request id 100 + n). Once
@@ -9641,7 +9641,69 @@ fn an_acp_conversation_agent_survives_a_daemon_restart_mid_turn_and_an_answered_
     let after = conversation_until(&mut conn, &id, replied(3));
     assert_eq!(said(&after).len(), 9, "the taken-over agent takes new prompts: {after}");
     conn.call("session.stop", json!({"session": id})).unwrap();
-    wait_until("the agent's host to end", || conversation_hosts(&h, &id).is_empty());
+    wait_until("the agent's host to end", || conversation_hosts(&h, bare(&id)).is_empty());
+}
+
+/// A `claude` that keeps every line it reads in `$0.lines` and answers its turn n with "reply n".
+#[cfg(unix)]
+const LINES_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+n=0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.lines"
+  case "$line" in
+    *'"type":"user"'*)
+      n=$((n + 1))
+      printf '{"type":"assistant","message":{"id":"m%s","content":[{"type":"text","text":"reply %s"}]}}\n' "$n" "$n"
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+/// t-tq63yi9m: a `!command` row comes back once, in its place, after a daemon restart; and a daemon that died while it
+/// wrote a record to a hosted agent leaves no half line for the next record to run into: the next daemon ends it first.
+#[cfg(unix)]
+#[test]
+fn a_restart_keeps_a_shell_row_in_place_and_ends_a_record_the_old_daemon_cut_off() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let claude = executable(&h.dir.path().join("bin/claude"), LINES_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "hardened", "path": h.folder("hardened"), "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let replied = |n: u32| move |v: &Value| v["status"] == "idle" && texts(v).contains(&format!("assistant: reply {n}"));
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, replied(1));
+    conn.call("conversation.shell", json!({"session": id, "command": "echo shell-out"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|i| i["tool"]["name"] == "!" && i["tool"]["status"] == "done"));
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    let before = conversation_until(&mut conn, &id, replied(2));
+    let rows = |v: &Value| -> Vec<String> {
+        v["items"].as_array().unwrap().iter().map(|i| format!("{}: {}", i["kind"].as_str().unwrap(), i["tool"]["name"].as_str().unwrap_or(i["text"].as_str().unwrap_or_default()))).collect()
+    };
+    assert_eq!(rows(&before), ["user: one", "assistant: reply 1", "tool: !", "user: two", "assistant: reply 2"], "{before}");
+
+    let hosts = conversation_hosts(&h, bare(&id));
+    assert_eq!(hosts.len(), 1, "{hosts:?}");
+    let dir = hosts[0].0.clone();
+    h.restart_after(|_| {
+        use std::io::Write;
+        let at = std::fs::metadata(dir.join("out")).unwrap().len();
+        let mut noted = std::fs::OpenOptions::new().append(true).open(dir.join("noted")).unwrap();
+        writeln!(noted, "{}", json!({"at": at, "sent": {"type": "control_request", "request_id": "cut"}})).unwrap();
+        // Read and write, as the daemon opens it: the open does not wait for a reader.
+        let mut fifo = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("in")).unwrap();
+        fifo.write_all(br#"{"type":"control_request","reque"#).unwrap();
+    });
+    let mut conn = h.conn();
+    let after = conversation_until(&mut conn, &id, replied(2));
+    assert_eq!(rows(&after), rows(&before), "the shell row once, in its place: {after}");
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    conversation_until(&mut conn, &id, replied(3));
+    let lines = std::fs::read_to_string(format!("{}.lines", claude.display())).unwrap();
+    assert!(lines.lines().any(|l| l == r#"{"type":"control_request","reque"#), "the cut record ended as a line of its own: {lines}");
+    let three = lines.lines().find(|l| l.contains("three")).expect("the third message reached claude");
+    assert!(serde_json::from_str::<Value>(three).is_ok(), "the next record is whole: {three}");
 }
 
 /// A claude that streams as 2.1.345 does: an `init` naming its conversation at start and on every turn, and on
@@ -9765,7 +9827,7 @@ fn stopping_a_conversation_view_chat_with_no_terminal_ends_its_agents_and_stops_
     let id = bare(created["id"].as_str().unwrap()).to_owned();
     conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
     assert!(chat_terminals(&h).is_empty(), "the chat runs in the view: {:?}", chat_terminals(&h));
-    let held = conversation_hosts(&h, &id);
+    let held = conversation_hosts(&h, bare(&id));
     assert_eq!(held.len(), 1, "one hosted agent: {held:?}");
     let (planted, mut stray) = plant_conversation_host(&h.paths.data_home, &id, "stray");
 
@@ -9774,12 +9836,12 @@ fn stopping_a_conversation_view_chat_with_no_terminal_ends_its_agents_and_stops_
     wait_until("the chat's hosted agent to end", || !process_runs(held[0].1));
     wait_until("the stray agent to end", || stray.try_wait().unwrap().is_some());
     assert!(!planted.exists(), "the stray host's folder goes");
-    wait_until("every host folder of the chat to go", || conversation_hosts(&h, &id).is_empty());
+    wait_until("every host folder of the chat to go", || conversation_hosts(&h, bare(&id)).is_empty());
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
     assert_eq!(shown["state"], "stopped", "{shown}");
     let view = conn.call("conversation.show", json!({"session": id})).unwrap();
     assert_ne!(view["status"], "starting", "a look at a stopped chat starts no agent: {view}");
-    assert!(conversation_hosts(&h, &id).is_empty(), "nor a host");
+    assert!(conversation_hosts(&h, bare(&id)).is_empty(), "nor a host");
 }
 
 /// t-f9lcdv8o: a stopped Conversation View chat stays stopped across a daemon restart (every ktrlr update). An agent of
@@ -9793,7 +9855,7 @@ fn a_stopped_conversation_view_chat_stays_stopped_across_a_daemon_restart() {
     let id = bare(created["id"].as_str().unwrap()).to_owned();
     conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
     conn.call("session.stop", json!({"session": id})).unwrap();
-    wait_until("the chat's agents to end", || conversation_hosts(&h, &id).is_empty());
+    wait_until("the chat's agents to end", || conversation_hosts(&h, bare(&id)).is_empty());
 
     let mut left = None;
     h.restart_after(|paths| left = Some(plant_conversation_host(&paths.data_home, &id, "left")));
@@ -9806,7 +9868,7 @@ fn a_stopped_conversation_view_chat_stays_stopped_across_a_daemon_restart() {
     assert!(shown["status"].is_null(), "no agent status for a stopped chat: {shown}");
     let view = conn.call("conversation.show", json!({"session": id})).unwrap();
     assert_ne!(view["status"], "starting", "{view}");
-    assert!(conversation_hosts(&h, &id).is_empty(), "no agent runs for it");
+    assert!(conversation_hosts(&h, bare(&id)).is_empty(), "no agent runs for it");
 }
 
 /// t-hc9oqqbd: after a reboot no host of a Conversation View agent is left, and the next daemon starts the agent of
@@ -9819,7 +9881,7 @@ fn a_conversation_view_agent_whose_host_is_gone_starts_again_with_the_daemon() {
     let created = conn.call("session.create", json!({"name": "Cv reboot", "workspace": "local/workspace/personal:cv", "prompt": "make a file"})).unwrap();
     let id = bare(created["id"].as_str().unwrap()).to_owned();
     conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
-    let before = conversation_hosts(&h, &id);
+    let before = conversation_hosts(&h, bare(&id));
     assert_eq!(before.len(), 1, "{before:?}");
 
     h.restart_after(|_| {
@@ -9829,8 +9891,8 @@ fn a_conversation_view_agent_whose_host_is_gone_starts_again_with_the_daemon() {
             std::fs::remove_dir_all(dir).unwrap();
         }
     });
-    wait_until("the daemon to start the agent again", || conversation_hosts(&h, &id).iter().any(|(_, pid)| process_runs(*pid)));
-    let after = conversation_hosts(&h, &id);
+    wait_until("the daemon to start the agent again", || conversation_hosts(&h, bare(&id)).iter().any(|(_, pid)| process_runs(*pid)));
+    let after = conversation_hosts(&h, bare(&id));
     assert_eq!(after.len(), 1, "one agent runs for it: {after:?}");
     assert_eq!(h.conn().call("session.show", json!({"session": id})).unwrap()["state"], "active");
 }
@@ -9847,7 +9909,7 @@ fn a_send_with_start_starts_a_stopped_conversation_view_chat_and_delivers_the_me
     let id = bare(created["id"].as_str().unwrap()).to_owned();
     conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
     conn.call("session.stop", json!({"session": id})).unwrap();
-    wait_until("the chat's agent to end", || conversation_hosts(&h, &id).is_empty());
+    wait_until("the chat's agent to end", || conversation_hosts(&h, bare(&id)).is_empty());
 
     let shown = conn.call("conversation.show", json!({"session": id})).unwrap();
     assert!(shown["items"].as_array().unwrap().iter().any(|i| i["text"] == "make a file"), "a look reads its history: {shown}");
@@ -9858,7 +9920,7 @@ fn a_send_with_start_starts_a_stopped_conversation_view_chat_and_delivers_the_me
     conn.call("conversation.send", json!({"session": id, "text": "again", "start": true})).unwrap();
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["state"], "active", "Send started the chat");
     conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|i| i["kind"] == "user" && i["text"] == "again"));
-    assert_eq!(conversation_hosts(&h, &id).len(), 1, "one agent runs for it");
+    assert_eq!(conversation_hosts(&h, bare(&id)).len(), 1, "one agent runs for it");
 }
 
 /// A `claude` that keeps every message it gets in `$0.stdin` and ends each turn at once.
@@ -10974,7 +11036,7 @@ fn a_pi_conversation_agent_survives_a_daemon_restart_mid_run_and_shows_each_item
     let after = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: second 3".to_owned()));
     assert_eq!(texts(&after).len(), want.len() + 3, "the taken-over pi takes new messages: {after}");
     conn.call("session.stop", json!({"session": id})).unwrap();
-    wait_until("the pi host to end", || conversation_hosts(&h, &id).is_empty());
+    wait_until("the pi host to end", || conversation_hosts(&h, bare(&id)).is_empty());
 }
 
 #[test]

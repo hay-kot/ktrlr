@@ -5,7 +5,7 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -23,8 +23,6 @@ pub(crate) const TO_AGENT: usize = 30_000;
 const IN_ROW: usize = 64 * 1024;
 /// How often a running command's row goes out while its output grows.
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
-
-static RUNS: AtomicU64 = AtomicU64::new(1);
 
 /// The command that runs now in a conversation.
 pub(crate) struct Running {
@@ -56,8 +54,10 @@ pub(super) fn shell(inner: &Arc<Inner>, input: ConversationShellIn) -> Result<Co
     let mut child = start(&command, &slot.session.path).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot start the shell: {e}")))?;
     let stopped = Arc::new(AtomicBool::new(false));
     conversation.shell = Some(Running { tree: Tree::attach(&child), stopped: Arc::clone(&stopped) });
-    let id = format!("shell-{}", RUNS.fetch_add(1, Ordering::Relaxed));
+    // Unique across daemons, as a message's id is: the next daemon puts the row back from the notes.
+    let id = format!("shell-{}", sessions::new_uuid());
     let item = conversation.transcript.entry(&id, || row(&id, &command)).clone();
+    let started_at = conversation.process.as_ref().and_then(|p| p.host.as_ref()).map(|link| link.applied());
     publish_item(&mut state, &slot.key, &item);
     let view = view_of(&state, &slot.key, &slot.session, agent.as_str(), false);
     drop(state);
@@ -98,7 +98,7 @@ pub(super) fn shell(inner: &Arc<Inner>, input: ConversationShellIn) -> Result<Co
             }
             let code = child.wait().ok().and_then(|status| status.code());
             let run = Run { command, stdout: String::from_utf8_lossy(&stdout).into_owned(), stderr: String::from_utf8_lossy(&stderr).into_owned(), code, stopped: stopped.load(Ordering::Relaxed) };
-            finish(&inner, &key, &id, &String::from_utf8_lossy(&shown), run);
+            finish(&inner, &key, &id, &String::from_utf8_lossy(&shown), run, started_at);
         })
         .map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot watch the command: {e}")))?;
     Ok(view)
@@ -137,7 +137,9 @@ fn grow(inner: &Arc<Inner>, key: &ConvKey, id: &str, output: &str) {
     publish_item(&mut state, key, &item);
 }
 
-fn finish(inner: &Arc<Inner>, key: &ConvKey, id: &str, output: &str, run: Run) {
+/// `noted_at` is the agent's log offset when the run started, for a hosted agent: the finished row is kept there for a
+/// later daemon's replay.
+fn finish(inner: &Arc<Inner>, key: &ConvKey, id: &str, output: &str, run: Run, noted_at: Option<u64>) {
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key) else { return };
     conversation.shell = None;
@@ -152,6 +154,9 @@ fn finish(inner: &Arc<Inner>, key: &ConvKey, id: &str, output: &str, run: Run) {
         tool.status = if failed { ToolStatus::Failed } else { ToolStatus::Done };
     }
     let item = item.clone();
+    if let (Some(at), Some(link)) = (noted_at, conversation.process.as_ref().and_then(|p| p.host.as_ref())) {
+        link.note_at(&item, at);
+    }
     publish_item(&mut state, key, &item);
     publish_changed(&mut state, key);
 }

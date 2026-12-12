@@ -54,10 +54,16 @@ impl std::io::Write for Input {
     /// The runtime writes each record whole with one `write_all` (`write_record`), so this is where a record is
     /// noted, before it goes: its replies can only come after.
     fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
-        if let Ok(record) = serde_json::from_slice(buf) {
+        let record = serde_json::from_slice(buf).ok();
+        let noted = record.is_some();
+        if let Some(record) = record {
             self.link.note_sent(record);
         }
-        self.fifo.write_all(buf)
+        self.fifo.write_all(buf)?;
+        if noted {
+            self.link.note_wrote();
+        }
+        Ok(())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -88,6 +94,9 @@ struct Noted {
     item: Option<Item>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sent: Option<serde_json::Value>,
+    /// The record noted just before went into the FIFO whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wrote: bool,
 }
 
 impl Link {
@@ -97,13 +106,28 @@ impl Link {
 
     /// Keeps `item` for a later daemon's replay. Best effort: a lost note costs that daemon one bubble, not the turn.
     pub(super) fn note(&self, item: &Item) {
-        self.keep(Noted { at: self.applied.load(Ordering::SeqCst), item: Some(item.clone()), sent: None });
+        self.note_at(item, self.applied());
+    }
+
+    /// Keeps `item` for a later daemon's replay at log offset `at`: a row that took a while to finish (a `!command`)
+    /// goes back where it started.
+    pub(super) fn note_at(&self, item: &Item, at: u64) {
+        self.keep(Noted { at, item: Some(item.clone()), sent: None, wrote: false });
+    }
+
+    /// How much of the agent's log the daemon has applied.
+    pub(super) fn applied(&self) -> u64 {
+        self.applied.load(Ordering::SeqCst)
     }
 
     /// Keeps a record sent to the agent for a later daemon's replay, at the offset the fold had applied when it was
     /// made: a codex reply names its request only by id, so the replay needs the request to make sense of it.
     fn note_sent(&self, record: serde_json::Value) {
-        self.keep(Noted { at: self.applied.load(Ordering::SeqCst), item: None, sent: Some(record) });
+        self.keep(Noted { at: self.applied(), item: None, sent: Some(record), wrote: false });
+    }
+
+    fn note_wrote(&self) {
+        self.keep(Noted { at: self.applied(), item: None, sent: None, wrote: true });
     }
 
     fn keep(&self, noted: Noted) {
@@ -115,6 +139,15 @@ impl Link {
             tracing::warn!(dir = %self.dir.display(), "cannot keep the message for a replay: {e}");
         }
     }
+}
+
+/// Whether the last record a daemon began to send has no mark that it went into the FIFO whole: that daemon died
+/// during the write, and the agent may hold the start of a line that the next record would run into. Also true when it
+/// died between a whole write and its mark, which costs one blank line.
+fn cut_mid_record(dir: &Path) -> bool {
+    let text = std::fs::read_to_string(dir.join("noted")).unwrap_or_default();
+    let notes = text.lines().filter_map(|line| serde_json::from_str::<Noted>(line).ok());
+    notes.filter(|n| n.sent.is_some() || n.wrote).last().is_some_and(|n| !n.wrote)
 }
 
 fn read_noted(dir: &Path) -> std::collections::VecDeque<Noted> {
@@ -443,7 +476,12 @@ pub(crate) fn reattach_all(inner: &Arc<Inner>) {
             continue;
         }
         let found = own(&dir).and_then(|()| {
-            let fifo = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("in"))?;
+            let mut fifo = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("in"))?;
+            if cut_mid_record(&dir) {
+                // A newline ends the cut record as one bad line the agent drops, instead of a bad start on the next one.
+                tracing::warn!(session = %meta.session, agent = %meta.agent, "the last daemon stopped while it sent the agent a record; ending that line");
+                std::io::Write::write_all(&mut fifo, b"\n")?;
+            }
             let replay_to = std::fs::metadata(dir.join("out"))?.len();
             let link = Link::new(dir.clone());
             Ok(Found { meta: meta.clone(), stdin: Input::new(fifo, link.clone()), link, replay_to })

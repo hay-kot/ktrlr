@@ -12,6 +12,8 @@
 #### Fixes
 
 - After a daemon restart, a tool call you already approved in Conversation View no longer shows as waiting for approval again.
+- A `!command` you ran in Conversation View still shows, in its place, after the daemon restarts.
+- A daemon that stops in the middle of sending a long message to a Conversation View agent no longer garbles the next message the agent gets.
 
 ## [0.1.291] - 2026-12-12
 
