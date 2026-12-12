@@ -780,6 +780,23 @@ impl AgentAdapter for Adapter {
         Ok(Transcript::default())
     }
 
+    /// pi's own echo of a prompt folds to nothing (`message_end` keeps no user message live), so a replay shows the
+    /// person's messages once, from the daemon's notes. A reply the old daemon sent (a cancelled editor dialog, a stats
+    /// request) is not sent again: a replay sends nothing. A fresh fold's request ids can repeat the old daemon's, which
+    /// is harmless: the fold matches pi's responses by command, not by id.
+    fn reattach_fold(&self) -> Option<Box<dyn FoldApi>> {
+        Some(Box::new(Fold::default()))
+    }
+
+    fn read_history_prefix(&self, inner: &Arc<Inner>, slot: &Slot, len: u64) -> Result<Transcript, String> {
+        let session = &slot.session;
+        let (Some(id), Some(store)) = (&session.agent_session_id, self.store(inner)) else { return Ok(Transcript::default()) };
+        let Some(file) = store.file(&session.path, id) else { return Ok(Transcript::default()) };
+        let (entries, dropped) = super::store::json_lines(&super::store::read_prefix(&file, len)?);
+        super::store::log_dropped(&session.id, self.name(), &file, dropped);
+        Ok(load_entries(entries))
+    }
+
     fn tool_kind(&self, name: &str) -> Option<ToolKind> {
         Some(match name.to_ascii_lowercase().as_str() {
             "bash" => ToolKind::Shell,

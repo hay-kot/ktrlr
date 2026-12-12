@@ -1364,13 +1364,8 @@ impl AgentAdapter for Adapter {
     }
 
     fn read_history_prefix(&self, inner: &Arc<Inner>, slot: &Slot, len: u64) -> Result<Transcript, String> {
-        use std::io::Read;
         let Some(file) = self.transcript_of(inner, slot) else { return Ok(Transcript::default()) };
-        let mut bytes = Vec::new();
-        std::fs::File::open(&file).and_then(|f| f.take(len).read_to_end(&mut bytes)).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-        // A line claude was still writing at the mark belongs to the replay.
-        bytes.truncate(bytes.iter().rposition(|b| *b == b'\n').map_or(0, |end| end + 1));
-        Ok(self.fold_history(&slot.session.id, &file, &String::from_utf8_lossy(&bytes)))
+        Ok(self.fold_history(&slot.session.id, &file, &super::store::read_prefix(&file, len)?))
     }
 
     fn tool_kind(&self, name: &str) -> Option<ToolKind> {

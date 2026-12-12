@@ -34,6 +34,16 @@ pub(crate) fn json_lines(text: &str) -> (Vec<serde_json::Value>, usize) {
     (records, dropped)
 }
 
+/// The first `len` bytes of transcript `file`, cut back to the last whole line: the transcript as it was when a hosted
+/// process started. A line the agent was still writing at that mark belongs to the process's replay.
+pub(crate) fn read_prefix(file: &Path, len: u64) -> Result<String, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(file).and_then(|f| f.take(len).read_to_end(&mut bytes)).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    bytes.truncate(bytes.iter().rposition(|b| *b == b'\n').map_or(0, |end| end + 1));
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Logs a history read that dropped lines, by count. A line still being written when the read ran also counts.
 pub(crate) fn log_dropped(session: &str, agent: &str, file: &std::path::Path, dropped: usize) {
     if dropped > 0 {

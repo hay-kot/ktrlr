@@ -10748,6 +10748,82 @@ while IFS= read -r line; do
 done
 "#;
 
+/// A `pi --mode rpc` whose run n streams "first n", waits for the file `$0.go<n>`, then streams "second n" and
+/// settles. It echoes each prompt as pi does, and records its arguments.
+#[cfg(unix)]
+const PAUSING_PI: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      n=$((n + 1))
+      printf '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}\n'
+      printf '{"type":"agent_start"}\n'
+      printf '{"type":"message_end","message":{"role":"user","content":"echoed","timestamp":%s0}}\n' "$n"
+      printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first %s"}],"stopReason":"stop","timestamp":%s1}}\n' "$n" "$n"
+      while [ ! -e "$0.go$n" ]; do sleep 0.05; done
+      printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"second %s"}],"stopReason":"stop","timestamp":%s2}}\n' "$n" "$n"
+      printf '{"type":"agent_settled","aborted":false}\n' ;;
+  esac
+done
+"#;
+
+/// t-1ciyy7ic: a pi Conversation View agent outlives a daemon restart as claude's does. The next daemon takes it over
+/// mid-run, reads pi's session file only up to where the process started (pi wrote the first run there since), and the
+/// run finishes in the view with every item once.
+#[cfg(unix)]
+#[test]
+fn a_pi_conversation_agent_survives_a_daemon_restart_mid_run_and_shows_each_item_once() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("pi-survive");
+    let pi = executable(&h.dir.path().join("bin/pi"), PAUSING_PI);
+    let go = |n: u32| std::fs::write(format!("{}.go{n}", pi.display()), "").unwrap();
+    let view = create(&mut conn, json!({"name": "pi-survive", "path": folder, "agent": pi.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+    let conv = held_conversation(&mut conn, &id);
+    let sessions = h.paths.data_home.join("pi/sessions").join(format!("--{}--", folder.trim_start_matches('/').replace('/', "-")));
+    std::fs::create_dir_all(&sessions).unwrap();
+    let file = sessions.join(format!("2026-12-12T07-00-00-000Z_{conv}.jsonl"));
+    let entry = |id: &str, parent: Option<&str>, message: Value| format!("{}\n", json!({"type":"message","id":id,"parentId":parent,"message":message}));
+    let mut history = format!("{}\n", json!({"type":"session","version":3,"id":conv,"cwd":folder}));
+    history += &entry("a", None, json!({"role":"user","content":"earlier","timestamp":1}));
+    history += &entry("b", Some("a"), json!({"role":"assistant","content":[{"type":"text","text":"earlier answer"}],"timestamp":2}));
+    std::fs::write(&file, &history).unwrap();
+
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    go(1);
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: second 1".to_owned()));
+    // pi saves each run in its session file, so the file now holds what the process said too.
+    let mut saved = history.clone();
+    saved += &entry("c", Some("b"), json!({"role":"user","content":"one","timestamp":10}));
+    saved += &entry("d", Some("c"), json!({"role":"assistant","content":[{"type":"text","text":"first 1"}],"timestamp":11}));
+    saved += &entry("e", Some("d"), json!({"role":"assistant","content":[{"type":"text","text":"second 1"}],"timestamp":12}));
+    std::fs::write(&file, &saved).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "working" && texts(v).contains(&"assistant: first 2".to_owned()));
+
+    h.restart();
+    let mut conn = h.conn();
+    let resumed = conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: first 2".to_owned()));
+    assert_eq!(resumed["status"], "working", "the run in flight still goes: {resumed}");
+    go(2);
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: second 2".to_owned()));
+    let want = ["user: earlier", "assistant: earlier answer", "user: one", "assistant: first 1", "assistant: second 1", "user: two", "assistant: first 2", "assistant: second 2"];
+    assert_eq!(texts(&done), want, "every item once: {done}");
+    let started = std::fs::read_to_string(format!("{}.args", pi.display())).unwrap();
+    assert_eq!(started.lines().count(), 1, "one pi process across the restart: {started}");
+
+    go(3);
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    let after = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: second 3".to_owned()));
+    assert_eq!(texts(&after).len(), want.len() + 3, "the taken-over pi takes new messages: {after}");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the pi host to end", || conversation_hosts(&h, &id).is_empty());
+}
+
 #[test]
 fn a_pi_session_takes_its_history_from_pis_session_file_runs_in_rpc_mode_and_moves_back_to_its_terminal() {
     let h = Harness::start();

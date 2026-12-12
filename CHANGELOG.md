@@ -8,6 +8,12 @@
 
 - The Ship settings dialog is wider, up to 820 px like the Settings page column and never wider than the window, so each description fits on a line or two beside its control.
 
+### Chats
+
+#### Improvements
+
+- A pi agent in Conversation View keeps running when the daemon restarts, as a claude agent does. A run in flight finishes, and the view shows each message and tool call once. On macOS and Linux only; codex and ACP agents still end with the daemon.
+
 ## [0.1.290] - 2026-12-12
 
 ### Sessions
