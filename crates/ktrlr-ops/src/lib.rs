@@ -405,14 +405,16 @@ impl Catalog {
     }
 
     /// Keeps the ops of the named toolsets or layers. An unknown name is an error so a typo in `--tools` fails at startup.
+    /// The ops of the named toolsets and layers, plus two names of sets: `default` (`mcp::DEFAULT_OPS`) and `all`.
     pub fn select(&self, names: &[String]) -> Result<Catalog, RpcError> {
         let is_layer = |name: &str| Layer::ALL.iter().any(|layer| layer.as_str() == name);
+        let is_set = |name: &str| name == "default" || name == "all";
         for name in names {
-            if !is_layer(name) && !self.ops.iter().any(|op| op.spec.toolset == name) {
-                return Err(RpcError::new(ErrorKind::Invalid, format!("unknown toolset {name:?}")));
+            if !is_set(name) && !is_layer(name) && !self.ops.iter().any(|op| op.spec.toolset == name) {
+                return Err(RpcError::new(ErrorKind::Invalid, format!("unknown toolset {name:?}: name a toolset, a layer (core, agent), default or all")));
             }
         }
-        let wanted = |op: &&OpInfo| names.iter().any(|n| n == op.spec.toolset || n == op.spec.layer.as_str());
+        let wanted = |op: &&OpInfo| names.iter().any(|n| n == "all" || (n == "default" && mcp::DEFAULT_OPS.contains(&op.spec.name)) || n == op.spec.toolset || n == op.spec.layer.as_str());
         Ok(Catalog { ops: self.ops.iter().filter(wanted).cloned().collect() })
     }
 

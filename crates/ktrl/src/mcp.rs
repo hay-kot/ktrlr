@@ -10,12 +10,13 @@ use serde_json::{Value, json};
 const SUPPORTED_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const LATEST_VERSION: &str = "2025-06-18";
 
-const INSTRUCTIONS: &str = "These tools are the ktrl daemon's op catalog, one tool per op. \
-Task ids start with t- and comment ids with tc-; session ids start with s-. \
-To drive coding sessions: session_list for their agents' status, session_read for what an agent shows, session_send to message it (wait to block until its turn ends), session_wait to sleep until sessions reach a status. \
-Props are free-form client data: the daemon stores them and does not read them. \
-To have the person choose before you go on, call ask_create with the question and 2 to 8 options: they answer from wherever they are, and ask_wait keeps waiting while it is pending. \
-ktrlr draws fenced blocks in your replies and Markdown files: ktrlr-chart for numbers, mermaid for diagrams, ktrlr-tree for files, ktrlr-calls for call paths, ktrlr-forge for PRs and issues; the ktrlr-render skill has the keys and an example of each.";
+// Every agent reads this on every turn: `the_instructions_fit` keeps it under 1 KB.
+const INSTRUCTIONS: &str = "ktrl drives ktrlr: tasks, coding sessions, Drive, memories, reviews and more. \
+The default tools cover tasks (task_*), sessions (session_list for status, session_read, session_send with wait, session_wait), memory_recall and drive_show. \
+For anything else, op_search with what you want to do, then op_call with the op and its input. \
+Ids: tasks t-, comments tc-, sessions s-; another machine's id starts with its name (box/t-1a2b). \
+To have the person choose before you go on, call ask_create with the question and 2 to 8 options; ask_wait keeps waiting while it is pending. \
+ktrlr draws ktrlr-chart, mermaid, ktrlr-tree, ktrlr-calls and ktrlr-forge fences in replies and Markdown; the ktrlr-render skill has the keys.";
 
 struct Server {
     catalog: Catalog,
@@ -280,6 +281,55 @@ mod tests {
         assert_eq!(reply["error"]["code"], json!(-32602), "{reply}");
         let message = reply["error"]["message"].as_str().unwrap();
         assert!(message.contains("memory.add") && message.contains("op_search"), "{message}");
+    }
+
+    fn listed(names: &[&str]) -> (Vec<Value>, usize) {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let replies = run(Catalog::all().select(&names).unwrap(), &[initialize(LATEST_VERSION), request(2, "tools/list", json!({}))]);
+        let bytes = replies[1]["result"].to_string().len();
+        (replies[1]["result"]["tools"].as_array().unwrap().clone(), bytes)
+    }
+
+    /// Every listed tool costs every agent context on every turn. A tool that would push the default list over
+    /// this belongs behind op_search, or its description needs cutting.
+    #[test]
+    fn the_default_tool_list_stays_small() {
+        const MAX_TOOLS: usize = 20;
+        const BUDGET: usize = 32 * 1024;
+        let (tools, bytes) = listed(&["default"]);
+        assert!(tools.len() <= MAX_TOOLS, "the default list has {} tools, over {MAX_TOOLS}", tools.len());
+        assert!(bytes <= BUDGET, "the default tools/list is {bytes} bytes, over the {BUDGET} budget");
+        let mut wanted: Vec<String> = mcp::DEFAULT_OPS.iter().map(|op| op.replace('.', "_")).collect();
+        wanted.extend([mcp::OP_SEARCH.to_owned(), mcp::OP_CALL.to_owned()]);
+        wanted.sort();
+        assert_eq!(names_of(&tools), wanted);
+        for person_side in ["ask_answer", "ask_cancel", "ask_list"] {
+            assert!(!wanted.contains(&person_side.to_owned()), "{person_side} is the person's, not a session agent's");
+        }
+    }
+
+    #[test]
+    fn ask_tools_load_always() {
+        let (tools, _) = listed(&["default"]);
+        let always: Vec<String> = names_of(&tools.iter().filter(|t| t["_meta"]["anthropic/alwaysLoad"] == json!(true)).cloned().collect::<Vec<_>>());
+        assert_eq!(always, ["ask_create", "ask_wait", "op_search"]);
+    }
+
+    #[test]
+    fn tools_all_lists_every_op() {
+        let (tools, _) = listed(&["all"]);
+        assert_eq!(tools.len(), Catalog::all().iter().count() + 2);
+        let (mixed, _) = listed(&["default", "memories"]);
+        let names = names_of(&mixed);
+        assert!(names.contains(&"ask_create".to_owned()) && names.contains(&"memory_add".to_owned()), "{names:?}");
+    }
+
+    #[test]
+    fn the_instructions_fit() {
+        assert!(INSTRUCTIONS.len() < 1024, "{} bytes", INSTRUCTIONS.len());
+        for tool in ["op_search", "op_call", "ask_create"] {
+            assert!(INSTRUCTIONS.contains(tool), "{tool}");
+        }
     }
 
     #[test]

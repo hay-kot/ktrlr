@@ -99,7 +99,7 @@ fn root() -> Command {
                         .long("tools")
                         .value_delimiter(',')
                         .value_name("TOOLSETS")
-                        .help("Serve only these toolsets or layers (default: every op)"),
+                        .help("Serve these toolsets or layers. Without it: default, the session set (tasks, sessions, asks, recall, drive_show). all serves every op; default,<toolset> adds one. op_search and op_call, always listed, reach every op"),
                 ),
         );
     // `--follow` is the client's loop over `run.logs`, not part of the op's input.
@@ -248,7 +248,8 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     }
     if let Some(("mcp", mcp)) = matches.subcommand() {
         let names: Vec<String> = mcp.get_many::<String>("tools").map(|names| names.cloned().collect()).unwrap_or_default();
-        let served = if names.is_empty() { catalog } else { catalog.select(&names)? };
+        let names = if names.is_empty() { vec!["default".to_owned()] } else { names };
+        let served = catalog.select(&names)?;
         let stdin = std::io::stdin().lock();
         let stdout = std::io::stdout().lock();
         return mcp::serve(served, paths, caller, stdin, stdout).map(|()| None).map_err(internal);

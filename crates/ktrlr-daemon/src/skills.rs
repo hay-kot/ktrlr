@@ -68,7 +68,7 @@ fn mcp_skill(catalog: &Catalog) -> RenderedSkill {
         "Drive ktrlr's daemon through the ktrl MCP server: tasks, sessions and chats, runs, terminals, machines and agent workspaces on this machine and the machines it links to.",
     );
     body.push_str("# The ktrl MCP server\n\n");
-    body.push_str("The `ktrl` MCP server (`ktrl mcp`) serves every op of the ktrl daemon as a tool, named for the op with `_` for `.` (`task.create` is `task_create`; Claude shows it as `mcp__ktrl__task_create`, and as `mcp__plugin_ktrlr_ktrl__task_create` in a session that ktrlr wired). Each tool's description and input schema are the reference; this is the map. The same ops are on the command line as `ktrl <noun> <verb>` (`ktrl task create --help`).\n\n");
+    body.push_str("The `ktrl` MCP server (`ktrl mcp`) lists a default set of the ktrl daemon's ops as tools (`--tools all` lists every op), and `op_search` and `op_call` reach every other op. A tool is named for the op with `_` for `.` (`task.create` is `task_create`; Claude shows it as `mcp__ktrl__task_create`, and as `mcp__plugin_ktrlr_ktrl__task_create` in a session that ktrlr wired). Each tool's description and input schema are the reference; this is the map. The same ops are on the command line as `ktrl <noun> <verb>` (`ktrl task create --help`).\n\n");
     body.push_str("- Ops take `machine` (default this one) or a machine-qualified id (`box/t-1a2b`); lists merge every machine.\n");
     body.push_str("- Read tools change nothing. Ask before a write tool that ends, deletes or changes something the person did not ask about.\n");
     body.push_str("- Errors carry a kind (bad input, not found, conflict, unavailable) and often a hint: read it before you retry.\n");

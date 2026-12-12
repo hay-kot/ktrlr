@@ -114,6 +114,23 @@ fn tools_round_trip_through_the_daemon() {
     assert_eq!(missing["result"]["isError"], json!(true), "a daemon error is a tool error, as for a listed tool: {missing}");
 }
 
+fn listed_names(args: &[&str]) -> Vec<String> {
+    let s = Scratch::new();
+    let mut mcp = McpSession::spawn(&s, args);
+    mcp.request(1, "initialize", json!({"protocolVersion": "2025-06-18"}));
+    let listed = mcp.request(2, "tools/list", json!({}));
+    listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn ktrl_mcp_serves_the_default_set_unless_told_otherwise() {
+    let default = listed_names(&["mcp"]);
+    assert!(default.contains(&"ask_create".to_owned()) && default.contains(&"op_search".to_owned()), "{default:?}");
+    assert!(!default.contains(&"memory_add".to_owned()), "{default:?}");
+    let all = listed_names(&["mcp", "--tools", "all"]);
+    assert_eq!(all.len(), ktrlr_ops::Catalog::all().iter().count() + 2, "{all:?}");
+}
+
 /// A git checkout with one commit, for a seeded session the review tools can read.
 fn one_commit_checkout(s: &Scratch) -> String {
     let dir = common::canonical(&s.dir.path()).join("checkout");

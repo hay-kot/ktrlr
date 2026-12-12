@@ -13,6 +13,7 @@
 #### Improvements
 
 - `ktrl mcp` lists two more tools beside the selected ops: `op_search` finds any ktrl op from a few words or its name and returns its input schema, and `op_call` calls any op by name with the same result and errors as a listed tool. An agent served a short tool list can reach every op.
+- `ktrl mcp` without `--tools` now lists a default set of 15 ops for session agents (tasks, sessions, asking the person, memory recall, `drive_show`) plus `op_search` and `op_call`: about 6.5k tokens of tool definitions, down from about 76k for every op. `--tools all` lists every op, and `--tools default,<toolset>` adds a toolset. Claude Code keeps `ask_create`, `ask_wait` and `op_search` loaded.
 
 ## [0.1.278] - 2026-12-12
 

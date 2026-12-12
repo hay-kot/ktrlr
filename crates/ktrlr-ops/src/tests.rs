@@ -326,3 +326,14 @@ fn op_search_keeps_to_a_toolset_and_its_limit() {
     assert!(mcp::search(&catalog, "list", Some("nope"), None).is_err());
     assert!(mcp::search(&catalog, "zzqx", None, None).unwrap().is_empty());
 }
+
+#[test]
+fn the_default_set_names_real_ops_and_selects_by_name() {
+    let catalog = Catalog::all();
+    for op in mcp::DEFAULT_OPS {
+        assert!(mcp::find_op(&catalog, op).is_some(), "{op} is not an op");
+    }
+    let default: Vec<&str> = catalog.select(&["default".to_owned()]).unwrap().iter().map(|o| o.spec.name).collect();
+    assert_eq!(default.len(), mcp::DEFAULT_OPS.len());
+    assert_eq!(catalog.select(&["all".to_owned()]).unwrap().iter().count(), catalog.iter().count());
+}

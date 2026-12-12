@@ -13,6 +13,37 @@ fn description(op: &OpInfo) -> String {
     }
 }
 
+/// The ops `ktrl mcp` lists when `--tools` names none (`default`): what a session agent uses on most turns,
+/// the task session protocol, driving other sessions, recall and Drive. Every other op stays one `op_search`
+/// away. `the_default_tool_list_stays_small` in `ktrl` holds its byte budget.
+pub const DEFAULT_OPS: &[&str] = &[
+    "ask.create",
+    "ask.wait",
+    "task.show",
+    "task.list",
+    "task.next",
+    "task.create",
+    "task.update",
+    "task.comment",
+    "session.list",
+    "session.show",
+    "session.read",
+    "session.send",
+    "session.wait",
+    "memory.recall",
+    "drive.show",
+];
+
+/// Tools Claude Code keeps loaded while it defers the rest behind its own tool search: an agent must not
+/// have to search to find out that it can ask the person, or how to reach an op that is not listed.
+const ALWAYS_LOAD: &[&str] = &["ask_create", "ask_wait", OP_SEARCH];
+
+fn always_load(tool: &mut Value) {
+    if tool["name"].as_str().is_some_and(|name| ALWAYS_LOAD.contains(&name)) {
+        tool["_meta"] = json!({ "anthropic/alwaysLoad": true });
+    }
+}
+
 /// The `tools/list` entries for the catalog.
 ///
 /// No tool carries an `outputSchema`: across the catalog they were about 213k
@@ -32,6 +63,7 @@ pub fn tools(catalog: &Catalog, protocol_version: &str) -> Vec<Value> {
             if structured {
                 tool["title"] = json!(op.spec.summary);
             }
+            always_load(&mut tool);
             tool
         })
         .collect()
@@ -78,6 +110,7 @@ pub fn meta_tools(protocol_version: &str) -> Vec<Value> {
         tools[0]["title"] = json!("Find a ktrl op");
         tools[1]["title"] = json!("Call a ktrl op");
     }
+    tools.iter_mut().for_each(always_load);
     tools
 }
 
