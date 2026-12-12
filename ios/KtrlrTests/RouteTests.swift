@@ -38,9 +38,12 @@ final class RouteTests: XCTestCase {
         let store = DeviceStore(url: url)
         let device = try XCTUnwrap(store.active)
         store.update(device.id) { $0.pinnedHostKey = "ssh-ed25519 BBBB" }
-        let text = try String(contentsOf: url, encoding: .utf8)
-        XCTAssertTrue(text.contains("routes"))
-        XCTAssertFalse(text.contains("\"host\":\"studio\",\"id\"") || text.contains("\"port\":22,\"user\""), "no stray top-level host or port")
+        // JSONEncoder writes keys in no fixed order, so the file is read as JSON instead of searched as text.
+        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]]
+        let entry = try XCTUnwrap(saved?.first)
+        XCTAssertNotNil(entry["routes"])
+        XCTAssertNil(entry["host"], "no stray top-level host")
+        XCTAssertNil(entry["port"], "no stray top-level port")
         XCTAssertEqual(DeviceStore(url: url).devices.first?.routes, device.routes)
     }
 
