@@ -574,3 +574,27 @@ async fn an_ask_event_reads_the_asks_again_and_a_conversation_answer_goes_to_con
     daemon.calls.send(reply(request["id"].clone(), Ok(json!({})))).await;
     sending.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn an_ask_that_exists_at_connect_shows_and_one_that_arrives_by_event_joins_it() {
+    let ask = |id: &str, question: &str| {
+        json!({"id": id, "machine": "local", "session": "local/s-1", "question": question, "header": "Test", "options": [{"label": "Yes", "description": "d"}], "other": true,
+            "status": "pending", "created_at": "2026-12-12T18:37:31.780418000Z"})
+    };
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    let mut first = replies(vec![session("local/s-1", "api", "idle")]);
+    first.asks = json!({"asks": [ask("local/ask-1", "Here at connect?")], "machines": [{"name": "local", "state": "connected"}]});
+    daemon.handshake(&first).await;
+    let snapshot = rig.heard.snapshot(|s| !s.needs_you.is_empty()).await;
+    assert_eq!(snapshot.needs_you.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["ask:local/ask-1"]);
+
+    daemon.events.event("ask.changed", ask("local/ask-2", "Arrived later?")).await;
+    let request = daemon.calls.request().await;
+    assert_eq!(request["method"], "ask.list");
+    let both = json!({"asks": [ask("local/ask-1", "Here at connect?"), ask("local/ask-2", "Arrived later?")]});
+    daemon.calls.send(reply(request["id"].clone(), Ok(both))).await;
+    let snapshot = rig.heard.snapshot(|s| s.needs_you.len() == 2).await;
+    assert!(snapshot.needs_you.iter().all(|i| i.session.as_deref() == Some("local/s-1")));
+}

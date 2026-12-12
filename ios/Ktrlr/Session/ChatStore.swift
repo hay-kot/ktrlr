@@ -25,6 +25,7 @@ final class ChatStore {
     let tray = AttachmentTray()
     private var conversation: Conversation?
     private var session: String?
+    var sessionID: String? { session }
     private var hub: HubStore?
     private let relay = ChatRelay()
 

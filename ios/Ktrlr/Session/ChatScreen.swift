@@ -51,6 +51,9 @@ struct ChatScreen: View {
     private func dock(_ view: ChatView) -> some View {
         VStack(spacing: 0) {
             VStack(spacing: 8) {
+                if let session = chat.sessionID {
+                    SessionNeedsDock(session: session)
+                }
                 if let ask = view.ask {
                     AskDock(ask: ask, enabled: store.canWrite, sent: chat.answered.contains(ask.request), answering: chat.answering == ask.request) { option in
                         Task { await chat.answer(ask, option: option) }

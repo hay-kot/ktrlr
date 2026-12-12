@@ -209,6 +209,13 @@ pub fn derive(snapshot: &Snapshot, evidence: &Evidence) -> Vec<NeedsYouItem> {
     items
 }
 
+/// The items that belong inside one session's own screen: its `ktrl ask` questions and its blocked terminal's menu. A
+/// conversation's question or permission request is left out, because the chat docks it from its own view.
+#[uniffi::export]
+pub fn session_needs(items: Vec<NeedsYouItem>, session: String) -> Vec<NeedsYouItem> {
+    items.into_iter().filter(|item| item.session.as_deref() == Some(session.as_str()) && matches!(item.source, NeedsYouSource::Ask | NeedsYouSource::TerminalQuestion)).collect()
+}
+
 /// The items by machine, the hub's own first and the others A-Z, each machine's newest first.
 #[uniffi::export]
 pub fn group_needs_you(items: Vec<NeedsYouItem>) -> Vec<NeedsYouGroup> {
@@ -612,6 +619,36 @@ mod tests {
         let ship = &items[1];
         assert_eq!((ship.machine.as_str(), ship.session.as_deref(), ship.title.as_str()), ("box", Some("box/s-9"), "deploy"));
         assert_eq!(ship.options[1].answer, Some(Answer::Ask { id: "box/ask-1".into(), options: vec!["No".into()] }));
+    }
+
+    #[test]
+    fn the_ask_list_reply_of_ktrl_0_1_290_becomes_one_item() {
+        let reply = json!({"asks": [{"id": "local/ask-pymnguol", "machine": "local", "session": "local/s-imafz9qr", "question": "Test from the orchestrator: did this question card reach your phone?",
+            "header": "Test", "options": [{"label": "Yes, it shows", "description": "The card arrived and answering works"}, {"label": "Shows, but looks off", "description": "It arrived"}],
+            "other": true, "status": "pending", "created_at": "2026-12-12T18:37:31.780418000Z"}],
+            "machines": [{"name": "local", "state": "connected"}]});
+        let asks = decode_asks(&reply);
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0].at_ms, 1_797_100_651_780);
+        let items = derive(&snapshot(vec![]), &Evidence { asks, ..Evidence::default() });
+        assert_eq!(items.len(), 1, "an ask whose session is not in the snapshot still shows");
+        let item = &items[0];
+        assert_eq!((item.id.as_str(), item.machine.as_str(), item.session.as_deref(), item.title.as_str()), ("ask:local/ask-pymnguol", "local", None, "Test"));
+        assert_eq!(item.options[0].answer, Some(Answer::Ask { id: "local/ask-pymnguol".into(), options: vec!["Yes, it shows".into()] }));
+    }
+
+    #[test]
+    fn a_session_screen_gets_its_asks_and_terminal_menus_but_not_its_conversation_request() {
+        let ask = json!({"asks": [{"id": "ask-1", "machine": "local", "session": "local/s-1", "question": "Q?", "options": [{"label": "A"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"},
+            {"id": "ask-2", "machine": "local", "session": "local/s-2", "question": "Other?", "options": [{"label": "B"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"}]});
+        let snap = snapshot(vec![session("local/s-1", "one", "blocked", vec![], 5), session("local/s-2", "two", "idle", vec![], 5)]);
+        let mut evidence = Evidence { asks: decode_asks(&ask), ..Evidence::default() };
+        let request = json!({"items": [{"tool": {"status": "asking", "request": "r1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Which?", "options": [{"label": "X"}]}]}}}]});
+        evidence.requests.insert("local/s-1".into(), Reading { key: "5".into(), value: decode_requests(&request) });
+        let items = derive(&snap, &evidence);
+        assert_eq!(items.len(), 3);
+        let mine = session_needs(items, "local/s-1".into());
+        assert_eq!(mine.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["ask:ask-1"]);
     }
 
     #[test]

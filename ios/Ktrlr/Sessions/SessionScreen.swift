@@ -81,6 +81,11 @@ struct SessionScreen: View {
                     try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, palette: palette, listener: listener)
                 }
                 .id(terminal.address)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    SessionNeedsDock(session: session.id)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
+                }
             case .terminal, nil:
                 if shown == nil {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
