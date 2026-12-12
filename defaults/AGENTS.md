@@ -4037,7 +4037,13 @@ unavailable (exit 5) with the reason and both paths.
   at the end): `ktrl drive read <id> big.md --offset 0`, then `--offset <next_offset>`.
   `ktrl drive file <id> <path>` prints a file's bytes as base64 in `data`, with
   its `mime`, `size` and `modified`: for images and other files a document uses,
-  up to 8 MiB, under the same path rules as `read`. A bare project
+  up to 8 MiB, under the same path rules as `read`.
+  `ktrl drive table <id> <path> [--from N] [--count N] [--column N] [--columns N]
+  [--cell-limit N] [--sort COL] [--descending] [--filter TEXT]` reads a window
+  of a CSV or TSV file of any size where it lies, on the machine that holds it:
+  the header, sampled column widths, the row count and the window's rows. The
+  rows index in the background; while `complete` (or `view.ready` for a sort or
+  filter) is false, ask again. A bare project
   name without its machine is invalid, a path cannot leave the project or go
   through a symlink, and dot folders and `node_modules` are skipped. A file over
   2 MiB read whole, or one that is not UTF-8, is refused. Projects list every machine; list
