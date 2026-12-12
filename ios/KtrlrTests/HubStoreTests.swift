@@ -184,7 +184,7 @@ final class HubStoreTests: XCTestCase {
 
     private func item(_ id: String, answer: Answer? = .terminalDigit(terminal: "t1", digit: 2)) -> NeedsYouItem {
         NeedsYouItem(id: id, source: .terminalQuestion, machine: "local", session: "local/s-1", title: "review", repo: "acme/api", terminal: "t1", question: "Which first?",
-            options: [NeedsYouOption(label: "One", detail: nil, answer: answer), NeedsYouOption(label: "Two", detail: nil, answer: answer)], atMs: 1)
+            options: [NeedsYouOption(label: "One", detail: nil, answer: answer), NeedsYouOption(label: "Two", detail: nil, answer: answer)], header: nil, multi: false, other: false, atMs: 1)
     }
 
     private func connected(_ hub: FakeHub, items: [NeedsYouItem]) async -> HubStore {

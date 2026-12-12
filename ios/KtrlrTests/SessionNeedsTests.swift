@@ -3,7 +3,7 @@ import XCTest
 
 final class SessionNeedsTests: XCTestCase {
     private func item(_ id: String, _ source: NeedsYouSource, session: String?) -> NeedsYouItem {
-        NeedsYouItem(id: id, source: source, machine: "local", session: session, title: "t", repo: "", terminal: nil, question: "Q?", options: [], atMs: 1)
+        NeedsYouItem(id: id, source: source, machine: "local", session: session, title: "t", repo: "", terminal: nil, question: "Q?", options: [], header: nil, multi: false, other: false, atMs: 1)
     }
 
     func testASessionGetsItsAsksAndTerminalMenusOnly() {

@@ -140,11 +140,7 @@ struct NeedsYouBanner: View {
             .accessibilityIdentifier("banner-open")
 
             if !options.isEmpty {
-                // Side by side when the words fit on one line, one under the other when they do not.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { optionButtons(options, fitsOneLine: true) }
-                    VStack(spacing: 8) { optionButtons(options, fitsOneLine: false) }
-                }
+                store.questionOptions(for: item.limited(to: options.map(\.offset)), idStem: "banner-option-\(item.id)", compact: true)
             }
             status
             if more > 0 {
@@ -170,25 +166,8 @@ struct NeedsYouBanner: View {
         .bannerBehavior(entry, seconds: settled ? 1.5 : 12, announcement: "Needs you. \(item.title) on \(item.machine) asks: \(item.question)", haptic: .alert)
     }
 
-    @ViewBuilder
-    private func optionButtons(_ options: [(offset: Int, element: NeedsYouOption)], fitsOneLine: Bool) -> some View {
-        ForEach(options, id: \.offset) { index, option in
-            AnswerOptionButton(item: item, index: index, option: option, style: fitsOneLine ? .bannerInline : .banner)
-        }
-    }
-
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            StatusMark(entry: StatusTable.agentEntry("blocked"), size: 14)
-            Text(item.title)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            Text(place)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
+        QuestionHeader(title: item.title, tag: item.source == .ask ? item.header : nil, place: place)
     }
 
     private var place: String {

@@ -189,7 +189,20 @@ final class HubStore {
     /// Sends the answer behind one option of an item. Nothing is queued: with the hub away nothing is sent. The item leaves the
     /// list when the daemon's next snapshot no longer has it, so a sent answer stays on screen as "Sent" until then.
     func answer(_ item: NeedsYouItem, option index: Int) async {
-        guard let client, canWrite, item.options.indices.contains(index), let answer = item.options[index].answer else { return }
+        guard item.options.indices.contains(index) else { return }
+        let answer = item.options[index].answer ?? (item.source == .ask ? askAnswer(item: item, picks: [UInt32(index)], text: nil) : nil)
+        guard let answer else { return }
+        await send(answer, for: item, option: index)
+    }
+
+    /// Sends the picks and typed text of an ask. The core builds the call and refuses what the daemon would.
+    func answer(_ item: NeedsYouItem, picks: [UInt32], text: String?) async {
+        guard let answer = askAnswer(item: item, picks: picks, text: text) else { return }
+        await send(answer, for: item, option: picks.first.map(Int.init) ?? -1)
+    }
+
+    private func send(_ answer: Answer, for item: NeedsYouItem, option index: Int) async {
+        guard let client, canWrite else { return }
         if case .sending = answerStates[item.id] { return }
         answerStates[item.id] = .sending(option: index)
         do {

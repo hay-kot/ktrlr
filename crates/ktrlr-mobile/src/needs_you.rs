@@ -69,6 +69,12 @@ pub struct NeedsYouItem {
     pub terminal: Option<String>,
     pub question: String,
     pub options: Vec<NeedsYouOption>,
+    /// A `ktrl ask` tag shown before the question.
+    pub header: Option<String>,
+    /// The ask takes several picks, answered together with `ask_answer`.
+    pub multi: bool,
+    /// The ask takes a typed answer of the person's own.
+    pub other: bool,
     pub at_ms: i64,
 }
 
@@ -94,6 +100,7 @@ pub struct Ask {
     pub question: String,
     pub options: Vec<AskOption>,
     pub multi: bool,
+    pub other: bool,
     pub at_ms: i64,
 }
 
@@ -209,6 +216,21 @@ pub fn derive(snapshot: &Snapshot, evidence: &Evidence) -> Vec<NeedsYouItem> {
     items
 }
 
+/// The `ask.answer` call for the picks (indexes into the item's options) and the typed text of a `ktrl ask` item. None when the item
+/// is no ask, nothing is given, a pick is out of range, typed text is not allowed, or a single-pick ask gets more than one answer:
+/// the daemon would refuse each of those, so the phone does not send them.
+#[uniffi::export]
+pub fn ask_answer(item: NeedsYouItem, picks: Vec<u32>, text: Option<String>) -> Option<Answer> {
+    let id = item.id.strip_prefix("ask:").filter(|_| item.source == NeedsYouSource::Ask)?;
+    let text = text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+    if (text.is_some() && !item.other) || picks.len() + usize::from(text.is_some()) == 0 || (!item.multi && picks.len() + usize::from(text.is_some()) > 1) {
+        return None;
+    }
+    let mut options: Vec<String> = picks.iter().map(|&i| item.options.get(i as usize).map(|o| o.label.clone())).collect::<Option<_>>()?;
+    options.extend(text);
+    Some(Answer::Ask { id: id.to_owned(), options })
+}
+
 /// The items that belong inside one session's own screen: its `ktrl ask` questions and its blocked terminal's menu. A
 /// conversation's question or permission request is left out, because the chat docks it from its own view.
 #[uniffi::export]
@@ -260,6 +282,9 @@ fn ask_item(ask: &Ask, snapshot: &Snapshot) -> NeedsYouItem {
         terminal: ask.terminal.clone(),
         question: ask.question.clone(),
         options,
+        header: ask.header.clone(),
+        multi: ask.multi,
+        other: ask.other,
         at_ms: ask.at_ms,
     }
 }
@@ -292,6 +317,9 @@ fn terminal_item(session: &Session, terminal: &SessionTerminal, screen: Option<&
         terminal: Some(terminal.address.clone()),
         question,
         options,
+        header: None,
+        multi: false,
+        other: false,
         at_ms: session.updated_ms,
     }
 }
@@ -309,6 +337,9 @@ fn loose_item(terminal: &LooseTerminal, evidence: &Evidence) -> NeedsYouItem {
         terminal: Some(terminal.address.clone()),
         question,
         options,
+        header: None,
+        multi: false,
+        other: false,
         at_ms: 0,
     }
 }
@@ -372,6 +403,9 @@ fn request_item(session: &Session, request: &ConversationRequest) -> NeedsYouIte
         terminal: None,
         question,
         options,
+        header: None,
+        multi: false,
+        other: false,
         at_ms,
     }
 }
@@ -389,6 +423,9 @@ fn fallback_item(session: &Session) -> NeedsYouItem {
         terminal: session.terminals.first().map(|t| t.address.clone()),
         question,
         options: Vec::new(),
+        header: None,
+        multi: false,
+        other: false,
         at_ms: session.updated_ms,
     }
 }
@@ -404,6 +441,9 @@ fn approval_item(approval: &Approval) -> NeedsYouItem {
         terminal: None,
         question: approval.body.clone().unwrap_or_else(|| approval.title.clone()),
         options: Vec::new(),
+        header: None,
+        multi: false,
+        other: false,
         at_ms: approval.at_ms,
     }
 }
@@ -432,6 +472,7 @@ pub fn decode_asks(reply: &Value) -> Vec<Ask> {
             question: text(&a["question"]),
             options: options_of(a),
             multi: a["multi"] == true,
+            other: a["other"] == true,
             at_ms: a["created_at"].as_str().and_then(parse_rfc3339_ms).unwrap_or(0),
         })
         .collect()
@@ -637,6 +678,36 @@ mod tests {
         assert_eq!(item.options[0].answer, Some(Answer::Ask { id: "local/ask-pymnguol".into(), options: vec!["Yes, it shows".into()] }));
     }
 
+    fn ask_item_of(extra: Value) -> NeedsYouItem {
+        let mut ask = json!({"id": "local/ask-1", "machine": "local", "question": "Pick?", "header": "Test", "options": [{"label": "A"}, {"label": "B"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"});
+        ask.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        derive(&snapshot(vec![]), &Evidence { asks: decode_asks(&json!({"asks": [ask]})), ..Evidence::default() }).remove(0)
+    }
+
+    #[test]
+    fn an_ask_item_carries_its_header_other_and_multi() {
+        let item = ask_item_of(json!({"other": true, "multi": true}));
+        assert_eq!((item.header.as_deref(), item.other, item.multi), (Some("Test"), true, true));
+        let plain = ask_item_of(json!({}));
+        assert_eq!((plain.other, plain.multi), (false, false));
+    }
+
+    #[test]
+    fn ask_answer_builds_picks_and_typed_text_and_refuses_what_the_daemon_would() {
+        let single = ask_item_of(json!({"other": true}));
+        let said = |item: &NeedsYouItem, picks: Vec<u32>, text: Option<&str>| ask_answer(item.clone(), picks, text.map(str::to_owned));
+        assert_eq!(said(&single, vec![1], None), Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["B".into()] }));
+        assert_eq!(said(&single, vec![], Some("  my own  ")), Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["my own".into()] }));
+        assert_eq!(said(&single, vec![0], Some("and more")), None, "a single pick takes one answer");
+        assert_eq!(said(&single, vec![], Some("   ")), None);
+        assert_eq!(said(&single, vec![5], None), None);
+        let closed = ask_item_of(json!({}));
+        assert_eq!(said(&closed, vec![], Some("text")), None, "an ask with other false refuses typed text");
+        let multi = ask_item_of(json!({"multi": true, "other": true}));
+        assert_eq!(said(&multi, vec![0, 1], Some("x")), Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["A".into(), "B".into(), "x".into()] }));
+        assert_eq!(ask_answer(NeedsYouItem { source: NeedsYouSource::TerminalQuestion, ..single }, vec![0], None), None);
+    }
+
     #[test]
     fn a_session_screen_gets_its_asks_and_terminal_menus_but_not_its_conversation_request() {
         let ask = json!({"asks": [{"id": "ask-1", "machine": "local", "session": "local/s-1", "question": "Q?", "options": [{"label": "A"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"},
@@ -756,6 +827,9 @@ mod tests {
             terminal: None,
             question: String::new(),
             options: vec![],
+            header: None,
+            multi: false,
+            other: false,
             at_ms,
         };
         let groups = group_by_machine(vec![item("a", "box", 9), item("b", "local", 1), item("c", "box", 5), item("d", "air", 7), item("e", "local", 3)]);

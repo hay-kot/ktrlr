@@ -26,30 +26,19 @@ private struct SessionNeedsCard: View {
     let item: NeedsYouItem
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Asks", systemImage: "questionmark.bubble")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(theme.color("blocked"))
+        VStack(alignment: .leading, spacing: 8) {
+            QuestionHeader(title: item.source == .ask ? "Asks" : "Waiting", tag: item.source == .ask ? item.header : nil)
             Text(item.question)
                 .font(.subheadline)
                 .foregroundStyle(theme.color("foreground"))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
-            ForEach(Array(item.options.enumerated()), id: \.offset) { index, option in
-                if option.answer != nil {
-                    AnswerOptionButton(item: item, index: index, option: option, style: .row)
-                }
-            }
-            switch store.answerStates[item.id] {
-            case .sent: Label("Sent", systemImage: "checkmark.circle").font(.subheadline).foregroundStyle(theme.color("muted"))
-            case .elsewhere: Label("Answered elsewhere", systemImage: "checkmark.circle").font(.subheadline).foregroundStyle(theme.color("muted"))
-            case .failed(_, let message): Text(message).font(.footnote).foregroundStyle(theme.color("danger"))
-            default: EmptyView()
-            }
+            store.questionOptions(for: item, idStem: "session-needs-option-\(item.id)")
+            QuestionStatus(state: store.answerStates[item.id])
         }
         .padding(12)
         .background(theme.color("surface"), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(theme.color("blocked").opacity(0.6), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(theme.color("border"), lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session-needs-\(item.id)")
     }

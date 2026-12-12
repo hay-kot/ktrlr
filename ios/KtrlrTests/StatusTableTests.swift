@@ -53,7 +53,7 @@ final class StatusTableTests: XCTestCase {
 
     func testTheRustNeedsYouGroupingReachesSwift() {
         let item = { (id: String, machine: String, at: Int64) in
-            NeedsYouItem(id: id, source: .ask, machine: machine, session: nil, title: id, repo: "", terminal: nil, question: "?", options: [], atMs: at)
+            NeedsYouItem(id: id, source: .ask, machine: machine, session: nil, title: id, repo: "", terminal: nil, question: "?", options: [], header: nil, multi: false, other: false, atMs: at)
         }
         let groups = groupNeedsYou(items: [item("a", "box", 1), item("b", "local", 1), item("c", "box", 2)])
         XCTAssertEqual(groups.map(\.machine), ["local", "box"], "the hub first")
