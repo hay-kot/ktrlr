@@ -72,7 +72,10 @@ struct ChatScreen: View {
             Composer(
                 text: $draft, enabled: store.canWrite, sending: chat.sending,
                 working: view.status == .working || view.status == .blocked || view.status == .starting,
-                stopping: chat.stopping, agent: view.agent
+                stopping: chat.stopping, agent: view.agent,
+                pickers: ComposerPickers(view: view), changing: chat.changing,
+                pickModel: { model, effort in Task { await chat.setModel(model, effort: effort) } },
+                pickMode: { mode in Task { await chat.setMode(mode) } }
             ) {
                 let text = draft
                 Task { if await chat.send(text) { draft = "" } }

@@ -404,3 +404,63 @@ async fn a_closed_conversation_hears_nothing_more_and_an_offline_hub_sends_nothi
     let HubError::Failed { kind, .. } = conversation.send("hi".into()).await.unwrap_err();
     assert_eq!(kind, "unavailable");
 }
+
+fn pickers() -> Value {
+    json!({"session": "s-1", "machine": "local", "view": "conversation", "status": "idle", "agent": "claude", "model": "opus", "effort": "low", "mode": "default",
+        "models": [{"value": "opus", "label": "Opus 5.5", "efforts": ["low", "high"]}, {"value": "haiku", "label": "Haiku 4"}], "modes": ["default", "plan"], "items": []})
+}
+
+#[tokio::test]
+async fn set_model_and_set_mode_call_the_daemon_and_show_what_it_answers() {
+    let mut rig = Rig::new().await;
+    let (conversation, mut views) = rig.open(pickers()).await;
+    let first = views.until(|_| true).await;
+    assert_eq!((first.model_label.as_str(), first.mode_label.as_str()), ("Opus 5.5 \u{b7} Low", "Default"));
+
+    let setting = {
+        let conversation = conversation.clone();
+        tokio::spawn(async move { conversation.set_model(Some("haiku".into()), None).await })
+    };
+    let request = rig.calls.request().await;
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.model"), json!({"session": "local/s-1", "model": "haiku"})));
+    let mut answer = pickers();
+    answer["model"] = json!("haiku");
+    answer.as_object_mut().unwrap().remove("items");
+    answer.as_object_mut().unwrap().remove("effort");
+    rig.calls.answer(&request, answer).await;
+    setting.await.unwrap().unwrap();
+    let view = views.until(|v| v.model_label == "Haiku 4").await;
+    assert!(view.efforts.is_empty());
+
+    let setting = {
+        let conversation = conversation.clone();
+        tokio::spawn(async move { conversation.set_model(None, Some("high".into())).await })
+    };
+    let request = rig.calls.request().await;
+    assert_eq!(request["params"], json!({"session": "local/s-1", "effort": "high"}));
+    rig.calls.answer(&request, json!({"session": "s-1", "machine": "local", "view": "conversation", "status": "idle", "agent": "claude", "effort": "high"})).await;
+    setting.await.unwrap().unwrap();
+
+    let setting = {
+        let conversation = conversation.clone();
+        tokio::spawn(async move { conversation.set_mode("plan".into()).await })
+    };
+    let request = rig.calls.request().await;
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.mode"), json!({"session": "local/s-1", "mode": "plan"})));
+    rig.calls.send(reply(request["id"].clone(), Err(ktrlr_proto::RpcError::new(ErrorKind::Conflict, "codex is working")))).await;
+    let HubError::Failed { kind, message } = setting.await.unwrap().unwrap_err();
+    assert_eq!((kind.as_str(), message.as_str()), ("conflict", "codex is working"));
+}
+
+#[tokio::test]
+async fn a_conversation_changed_event_moves_the_pickers() {
+    let mut rig = Rig::new().await;
+    let (_conversation, mut views) = rig.open(pickers()).await;
+    views.until(|_| true).await;
+    let mut changed = pickers();
+    changed.as_object_mut().unwrap().remove("items");
+    changed["mode"] = json!("plan");
+    rig.events.event("conversation.changed", changed).await;
+    let view = views.until(|v| v.mode.as_deref() == Some("plan")).await;
+    assert_eq!(view.mode_label, "Plan");
+}

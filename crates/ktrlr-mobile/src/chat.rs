@@ -123,6 +123,31 @@ pub struct ChatAsk {
     pub options: Vec<NeedsYouOption>,
 }
 
+/// A model the agent offers.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ChatModel {
+    /// What `conversation.model` takes.
+    pub value: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ChatEffort {
+    pub value: String,
+    pub label: String,
+}
+
+/// A permission mode as a client shows it.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ChatMode {
+    /// What `conversation.mode` takes.
+    pub value: String,
+    pub label: String,
+    /// One line on what the mode lets the agent do; empty when there is none.
+    pub hint: String,
+    pub risky: bool,
+}
+
 /// Everything the chat screen draws, pushed whole after each change.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ChatView {
@@ -135,6 +160,25 @@ pub struct ChatView {
     /// Empty when the session's agent has no structured mode.
     pub agent: String,
     pub model: Option<String>,
+    /// The model chip's words ("Opus 5.5 \u{b7} High"): the listed name of the current model and the effort when known. Empty when the
+    /// agent lists no models, which is when the chip is hidden.
+    pub model_label: String,
+    /// The `value` of the listed model that is current, so the menu can check it.
+    pub model_value: Option<String>,
+    /// The models `conversation.model` takes, as the running agent listed them; empty until it has.
+    pub models: Vec<ChatModel>,
+    /// The effort levels of the current model; empty when it has none.
+    pub efforts: Vec<ChatEffort>,
+    /// The current effort level's `value`.
+    pub effort: Option<String>,
+    /// The mode chip's words; empty when the agent has no modes, which is when the chip is hidden.
+    pub mode_label: String,
+    /// True when the current mode lets the agent act with little or no check, so the chip draws in the warning tone.
+    pub mode_risky: bool,
+    /// The current mode's `value`.
+    pub mode: Option<String>,
+    /// The modes `conversation.mode` takes, in the daemon's order.
+    pub modes: Vec<ChatMode>,
     pub status: ChatStatus,
     /// What the agent does right now, for the live line; None between turns.
     pub activity: Option<String>,
@@ -463,6 +507,86 @@ fn ask_of(session: &str, requests: &[ConversationRequest]) -> Option<ChatAsk> {
     Some(ChatAsk { request: request.request.clone(), source, question, options })
 }
 
+fn strings(list: &Value) -> impl Iterator<Item = &str> {
+    list.as_array().into_iter().flatten().filter_map(Value::as_str)
+}
+
+fn model_choices(meta: &Value) -> &[Value] {
+    meta["models"].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// The listed model that the view's `model` is: by its value, or by the id it runs as (claude's alias `opus` runs as `claude-opus-4-8`).
+fn current_choice(meta: &Value) -> Option<&Value> {
+    let name = meta["model"].as_str()?;
+    model_choices(meta).iter().find(|m| m["value"] == name || m["resolved"] == name)
+}
+
+/// "High", "Extra high": an effort level as the chip and menu say it, as the desktop does.
+fn effort_label(level: &str) -> String {
+    let words = if level == "xhigh" { "extra high" } else { level };
+    let mut chars = words.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// A listed model's name: its label, or for an alias whose label does not name its model ("Default (recommended)") the label's first
+/// words with the model the agent says it runs: "Default (Opus 5.5)".
+fn choice_label(choice: &Value) -> Option<String> {
+    let label = choice["label"].as_str()?;
+    Some(match choice["runs"].as_str() {
+        Some(runs) => format!("{} ({runs})", label.split_once(" (").map_or(label, |(head, _)| head)),
+        None => label.to_owned(),
+    })
+}
+
+/// The model chip's words. Empty with no listed models: the agent cannot change its model, so the phone shows no chip.
+fn model_label(meta: &Value) -> String {
+    if model_choices(meta).is_empty() {
+        return String::new();
+    }
+    let name = match (current_choice(meta).and_then(choice_label), meta["model"].as_str()) {
+        (Some(label), _) => label,
+        (None, Some(model)) => model.to_owned(),
+        (None, None) => "Model".to_owned(),
+    };
+    match meta["effort"].as_str() {
+        Some(effort) => format!("{name} \u{b7} {}", effort_label(effort)),
+        None => name,
+    }
+}
+
+fn mode_label(meta: &Value) -> String {
+    if meta["modes"].as_array().is_none_or(Vec::is_empty) {
+        return String::new();
+    }
+    meta["mode"].as_str().map_or_else(|| "Default mode".to_owned(), |m| mode_info(meta, m).label)
+}
+
+/// How the view's agent shows `mode`: the daemon's `mode_info` entry, else the table the desktop keeps for a daemon older than the field.
+fn mode_info(meta: &Value, mode: &str) -> ChatMode {
+    if let Some(i) = meta["mode_info"].as_array().into_iter().flatten().find(|i| i["value"] == mode) {
+        return ChatMode {
+            value: mode.to_owned(),
+            label: i["label"].as_str().unwrap_or(mode).to_owned(),
+            hint: i["hint"].as_str().unwrap_or_default().to_owned(),
+            risky: i["risky"].as_bool().unwrap_or_default(),
+        };
+    }
+    let agent = meta["agent"].as_str().unwrap_or_default();
+    let (label, hint, risky) = match (agent, mode) {
+        (_, "default") => ("Default", "asks before edits and commands", false),
+        (_, "acceptEdits") => ("Accept edits", "edits files without asking", false),
+        (_, "plan") => ("Plan", "reads and plans, changes nothing", false),
+        ("codex", "auto") => ("Auto", "edits the workspace, asks for more", false),
+        (_, "auto") => ("Auto", "decides when to ask", false),
+        (_, "dontAsk") => ("Don't ask", "denies what it would ask about", false),
+        (_, "bypassPermissions") => ("Bypass permissions", "never asks", true),
+        (_, "read-only") => ("Read only", "asks before any change", false),
+        (_, "full-access") => ("Full access", "no sandbox, never asks", true),
+        _ => (mode, "", false),
+    };
+    ChatMode { value: mode.to_owned(), label: label.to_owned(), hint: hint.to_owned(), risky }
+}
+
 /// The screen's state: the `conversation.show` answer without its items (`meta`), the turns of every item, and the window of them
 /// to show (the last `window`).
 pub fn view_of(session: &str, meta: &Value, turns: &[&ChatTurn], window: usize, requests: &[ConversationRequest]) -> ChatView {
@@ -474,6 +598,15 @@ pub fn view_of(session: &str, meta: &Value, turns: &[&ChatTurn], window: usize, 
         in_chat_view: meta["view"] == "conversation",
         agent: text("agent").unwrap_or_default(),
         model: text("model"),
+        model_label: model_label(meta),
+        model_value: current_choice(meta).and_then(|c| c["value"].as_str()).map(str::to_owned),
+        models: model_choices(meta).iter().filter_map(|m| Some(ChatModel { value: m["value"].as_str()?.to_owned(), label: choice_label(m)? })).collect(),
+        efforts: current_choice(meta).map(|c| strings(&c["efforts"]).map(|e| ChatEffort { value: e.to_owned(), label: effort_label(e) }).collect()).unwrap_or_default(),
+        effort: text("effort"),
+        mode_label: mode_label(meta),
+        mode_risky: meta["mode"].as_str().is_some_and(|m| mode_info(meta, m).risky),
+        mode: text("mode"),
+        modes: strings(&meta["modes"]).map(|m| mode_info(meta, m)).collect(),
         status: status_of(meta["status"].as_str().unwrap_or_default()),
         activity: text("activity"),
         turn_started_ms: meta["turn_started_at"].as_i64(),
@@ -673,6 +806,51 @@ mod tests {
         assert_eq!((v.status, v.activity.as_deref(), v.turn_started_ms, v.model.as_deref(), v.error), (ChatStatus::Working, Some("Running cargo test"), Some(5_000), Some("opus"), None));
         let terminal = view(vec![], json!({"view": "terminal", "agent": "", "status": "stopped"}), 60);
         assert!(!terminal.in_chat_view && terminal.status == ChatStatus::Stopped && terminal.agent.is_empty());
+    }
+
+    fn claude_meta() -> Value {
+        json!({"view": "conversation", "agent": "claude", "model": "claude-opus-4-8", "effort": "high", "mode": "plan",
+            "models": [
+                {"value": "opus", "label": "Opus 4.8", "resolved": "claude-opus-4-8", "efforts": ["low", "high", "xhigh"]},
+                {"value": "haiku", "label": "Haiku 4"},
+                {"value": "default", "label": "Default (recommended)", "runs": "Opus 5.5"}],
+            "modes": ["default", "plan", "bypassPermissions"]})
+    }
+
+    #[test]
+    fn the_model_chip_names_the_listed_model_and_the_effort() {
+        let v = view(vec![], claude_meta(), 60);
+        assert_eq!(
+            (v.model_label.as_str(), v.model_value.as_deref(), v.effort.as_deref()),
+            ("Opus 4.8 \u{b7} High", Some("opus"), Some("high")),
+            "a model the agent runs as its resolved id is found by it"
+        );
+        assert_eq!(v.models.iter().map(|m| (m.value.as_str(), m.label.as_str())).collect::<Vec<_>>(), [("opus", "Opus 4.8"), ("haiku", "Haiku 4"), ("default", "Default (Opus 5.5)")]);
+        assert_eq!(v.efforts.iter().map(|e| (e.value.as_str(), e.label.as_str())).collect::<Vec<_>>(), [("low", "Low"), ("high", "High"), ("xhigh", "Extra high")]);
+        let haiku = view(vec![], json!({"model": "haiku", "models": claude_meta()["models"].clone()}), 60);
+        assert_eq!((haiku.model_label.as_str(), haiku.efforts.is_empty()), ("Haiku 4", true), "a model with no effort levels offers none");
+        let unlisted = view(vec![], json!({"model": "gpt-9", "models": claude_meta()["models"].clone()}), 60);
+        assert_eq!((unlisted.model_label.as_str(), unlisted.model_value), ("gpt-9", None));
+        let none = view(vec![], json!({"view": "conversation", "agent": "pi", "model": "x/y"}), 60);
+        assert!(none.model_label.is_empty() && none.models.is_empty(), "no list, no chip");
+    }
+
+    #[test]
+    fn the_mode_chip_uses_the_daemons_words_then_the_known_table_and_flags_a_risky_mode() {
+        let v = view(vec![], claude_meta(), 60);
+        assert_eq!((v.mode_label.as_str(), v.mode_risky, v.mode.as_deref()), ("Plan", false, Some("plan")));
+        assert_eq!(v.modes.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(), ["Default", "Plan", "Bypass permissions"]);
+        assert!(v.modes[2].risky && !v.modes[2].hint.is_empty());
+        let mut sent = claude_meta();
+        sent["mode"] = json!("bypassPermissions");
+        sent["mode_info"] = json!([{"value": "bypassPermissions", "label": "YOLO", "hint": "no checks", "cycles": false, "risky": true}]);
+        let v = view(vec![], sent, 60);
+        assert_eq!((v.mode_label.as_str(), v.mode_risky, v.modes[2].hint.as_str()), ("YOLO", true, "no checks"));
+        let codex = view(vec![], json!({"agent": "codex", "mode": "auto", "modes": ["read-only", "auto"]}), 60);
+        assert_eq!((codex.mode_label.as_str(), codex.modes[1].hint.as_str()), ("Auto", "edits the workspace, asks for more"));
+        let unset = view(vec![], json!({"agent": "claude", "modes": ["default"]}), 60);
+        assert_eq!(unset.mode_label, "Default mode");
+        assert!(view(vec![], json!({"agent": "pi"}), 60).mode_label.is_empty(), "pi has no modes and no chip");
     }
 
     #[test]

@@ -20,6 +20,10 @@ struct Composer: View {
     let working: Bool
     let stopping: Bool
     let agent: String
+    let pickers: ComposerPickers
+    let changing: Bool
+    let pickModel: (_ model: String?, _ effort: String?) -> Void
+    let pickMode: (_ mode: String) -> Void
     let send: () -> Void
     let stop: () -> Void
     @FocusState private var focused: Bool
@@ -59,6 +63,7 @@ struct Composer: View {
             .padding(.top, 14)
             .padding(.bottom, expanded ? 14 + Self.controlsHeight - 8 : 14)
             .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .overlay(alignment: .bottomLeading) { if expanded { chips } }
             .overlay(alignment: .bottomTrailing) { primaryButton.padding(expanded ? 8 : 4) }
             .background(theme.color("raised"), in: RoundedRectangle(cornerRadius: corner, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous).stroke(theme.color("panel_border"), lineWidth: 0.5))
@@ -67,6 +72,79 @@ struct Composer: View {
             .opacity(enabled ? 1 : 0.55)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
+    }
+
+    /// The controls row's chips. They sit left of the round button and shrink their text before they reach it.
+    private var chips: some View {
+        HStack(spacing: 6) {
+            if pickers.showsModel { modelChip }
+            if pickers.showsMode { modeChip }
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 8 + Self.controlsHeight)
+        .frame(height: Self.controlsHeight)
+        .padding(.bottom, 8)
+        .disabled(!enabled || changing)
+        .opacity(changing ? 0.55 : 1)
+    }
+
+    private var modelChip: some View {
+        Menu {
+            Section {
+                ForEach(pickers.models, id: \.value) { model in
+                    checked(model.label, on: model.value == pickers.modelValue) {
+                        if let value = pickers.modelToSend(model.value) { pickModel(value, nil) }
+                    }
+                }
+            }
+            if !pickers.efforts.isEmpty {
+                Section("Effort") {
+                    ForEach(pickers.efforts, id: \.value) { effort in
+                        checked(effort.label, on: effort.value == pickers.effort) {
+                            if let value = pickers.effortToSend(effort.value) { pickModel(nil, value) }
+                        }
+                    }
+                }
+            }
+        } label: {
+            chipLabel(pickers.modelLabel, tone: "dim")
+        }
+        .accessibilityLabel("Model")
+        .accessibilityValue(pickers.modelLabel)
+        .accessibilityIdentifier("chat-model-chip")
+    }
+
+    private var modeChip: some View {
+        Menu {
+            ForEach(pickers.modes, id: \.value) { mode in
+                checked(mode.hint.isEmpty ? mode.label : "\(mode.label), \(mode.hint)", on: mode.value == pickers.mode) {
+                    if let value = pickers.modeToSend(mode.value) { pickMode(value) }
+                }
+            }
+        } label: {
+            chipLabel(pickers.modeLabel, tone: pickers.modeRisky ? "warning" : "dim")
+        }
+        .accessibilityLabel("Permission mode")
+        .accessibilityValue(pickers.modeLabel)
+        .accessibilityIdentifier("chat-mode-chip")
+    }
+
+    private func checked(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            if on { Label(title, systemImage: "checkmark") } else { Text(title) }
+        }
+    }
+
+    private func chipLabel(_ words: String, tone: String) -> some View {
+        HStack(spacing: 4) {
+            Text(words).lineLimit(1)
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+        }
+        .font(.footnote.weight(.medium))
+        .foregroundStyle(theme.color(tone))
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(theme.color("surface"), in: Capsule())
     }
 
     @ViewBuilder

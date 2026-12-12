@@ -16,6 +16,7 @@ final class ChatStore {
     private(set) var view: ChatView?
     private(set) var sending = false
     private(set) var stopping = false
+    private(set) var changing = false
     /// The last send, stop or answer that failed, until the next one.
     private(set) var problem: String?
     /// Requests whose answer went out, until the daemon's next view no longer asks them.
@@ -85,6 +86,28 @@ final class ChatStore {
         defer { stopping = false }
         do {
             try await conversation.stop()
+        } catch {
+            problem = Self.words(error)
+        }
+    }
+
+    /// Sets the model or the effort. The chips change when the daemon's answer or its `conversation.changed` arrives, not before.
+    func setModel(_ model: String?, effort: String?) async {
+        guard let conversation, !changing else { return }
+        await change { try await conversation.setModel(model: model, effort: effort) }
+    }
+
+    func setMode(_ mode: String) async {
+        guard let conversation, !changing else { return }
+        await change { try await conversation.setMode(mode: mode) }
+    }
+
+    private func change(_ call: () async throws -> Void) async {
+        changing = true
+        problem = nil
+        defer { changing = false }
+        do {
+            try await call()
         } catch {
             problem = Self.words(error)
         }

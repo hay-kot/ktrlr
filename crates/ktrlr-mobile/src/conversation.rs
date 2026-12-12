@@ -242,6 +242,24 @@ impl Conversation {
         self.shared.call("conversation.interrupt", json!({"session": self.shared.session})).await
     }
 
+    /// Sets the model, the effort level or both (`conversation.model`): `model` is a `ChatModel.value`, `effort` a level of the model.
+    /// The daemon's kind says why it refused (`conflict` while claude works and an effort is asked, `invalid` for a value it does not list).
+    pub async fn set_model(&self, model: Option<String>, effort: Option<String>) -> Result<(), HubError> {
+        let mut params = json!({"session": self.shared.session});
+        if let Some(model) = model {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = effort {
+            params["effort"] = json!(effort);
+        }
+        self.shared.call("conversation.model", params).await
+    }
+
+    /// Sets the permission mode (`conversation.mode`): `mode` is a `ChatMode.value`. A working codex answers `conflict`.
+    pub async fn set_mode(&self, mode: String) -> Result<(), HubError> {
+        self.shared.call("conversation.mode", json!({"session": self.shared.session, "mode": mode})).await
+    }
+
     /// Reads the conversation again.
     pub async fn reload(&self) -> Result<(), HubError> {
         self.shared.read().await
