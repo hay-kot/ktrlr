@@ -34,6 +34,11 @@ struct SessionScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(isChat ? nil : .dark, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            if isChat && chat.view?.inChatView == true {
+                ToolbarItem(placement: .topBarTrailing) { ChatTextSizeMenu() }
+            }
+        }
         .task(id: store.isLive) {
             chat.attach(session: id, hub: store)
             if store.isLive { await chat.open() }

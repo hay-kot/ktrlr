@@ -1,0 +1,89 @@
+import SwiftUI
+
+/// The chat's text size as a number of Dynamic Type steps away from the size the person's system setting gives. Every chat font is a
+/// text style (`.footnote`, `.system(.caption, design: .monospaced)`), so one `dynamicTypeSize` on the transcript scales markdown, tool
+/// rows, code and diffs together, and the system setting still counts.
+enum ChatTextSize {
+    static let key = "chat.textSizeStep"
+    static let range = -3...4
+
+    static func clamp(_ step: Int) -> Int {
+        min(max(step, range.lowerBound), range.upperBound)
+    }
+
+    /// The step a pinch reaches from the step it began at. A pinch of 1.12 moves one step.
+    static func step(from base: Int, magnification: CGFloat) -> Int {
+        guard magnification > 0 else { return clamp(base) }
+        return clamp(base + Int((log(Double(magnification)) / log(1.12)).rounded()))
+    }
+
+    /// `base` moved by `step` sizes, stopping at the smallest and the largest.
+    static func size(_ base: DynamicTypeSize, step: Int) -> DynamicTypeSize {
+        let all = DynamicTypeSize.allCases
+        guard let index = all.firstIndex(of: base) else { return base }
+        return all[min(max(index + clamp(step), 0), all.count - 1)]
+    }
+}
+
+/// Applies the person's chat text size to what it wraps.
+struct ChatTextScale: ViewModifier {
+    @AppStorage(ChatTextSize.key) private var step = 0
+    @Environment(\.dynamicTypeSize) private var system
+
+    func body(content: Content) -> some View {
+        content.dynamicTypeSize(ChatTextSize.size(system, step: step))
+    }
+}
+
+/// The size controls in the session screen's toolbar while Chat is shown.
+struct ChatTextSizeMenu: View {
+    @AppStorage(ChatTextSize.key) private var step = 0
+
+    var body: some View {
+        Menu {
+            Button("Larger", systemImage: "textformat.size.larger") { step = ChatTextSize.clamp(step + 1) }
+                .disabled(step >= ChatTextSize.range.upperBound)
+                .accessibilityIdentifier("chat-text-larger")
+            Button("Smaller", systemImage: "textformat.size.smaller") { step = ChatTextSize.clamp(step - 1) }
+                .disabled(step <= ChatTextSize.range.lowerBound)
+                .accessibilityIdentifier("chat-text-smaller")
+            Button("Default", systemImage: "arrow.counterclockwise") { step = 0 }
+                .disabled(step == 0)
+                .accessibilityIdentifier("chat-text-default")
+        } label: {
+            Image(systemName: "textformat.size")
+        }
+        .accessibilityLabel("Text size")
+        .accessibilityIdentifier("chat-text-size")
+    }
+}
+
+/// A button that copies `text` and shows a checkmark for a moment.
+struct CopyButton: View {
+    @Environment(\.theme) private var theme
+    let text: String
+    let id: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = text
+            copied = true
+        } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.footnote)
+                .foregroundStyle(copied ? theme.color("foreground") : theme.color("dim"))
+                .frame(width: 44, height: 32, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Copy")
+        .accessibilityIdentifier("chat-copy-\(id)")
+        .sensoryFeedback(.success, trigger: copied) { _, new in new }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            copied = false
+        }
+    }
+}

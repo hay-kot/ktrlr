@@ -131,7 +131,24 @@ struct MarkdownText: View {
     }
 }
 
-/// Monospaced text on the theme's code ground. Long lines wrap: a phone has no room to scroll sideways through a transcript.
+/// Content that scrolls sideways when it is wider than the pane and fills the pane when it is narrower, so a row's tint reaches both
+/// edges. Output and code keep their line breaks: wrapped columns and paths are hard to read.
+struct HorizontalCode<Content: View>: View {
+    @State private var width: CGFloat = 0
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            content
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: width, alignment: .leading)
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.width } action: { _, new in width = new }
+    }
+}
+
+/// Monospaced text on the theme's code ground, one line per line of the source, scrolled sideways when a line is long.
 struct CodeBlock: View {
     @Environment(\.theme) private var theme
     let text: String
@@ -139,10 +156,12 @@ struct CodeBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(text)
-                .font(.system(.footnote, design: .monospaced))
-                .foregroundStyle(theme.color("code_foreground"))
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HorizontalCode {
+                Text(text)
+                    .font(.system(.footnote, design: .monospaced))
+                    .foregroundStyle(theme.color("code_foreground"))
+            }
+            .accessibilityIdentifier("chat-code-scroll")
             if hidden > 0 {
                 Text("\(hidden) more lines").font(.caption).foregroundStyle(theme.color("dim"))
             }

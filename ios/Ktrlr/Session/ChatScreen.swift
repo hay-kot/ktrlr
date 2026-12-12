@@ -41,6 +41,7 @@ struct ChatScreen: View {
     private func conversation(_ view: ChatView) -> some View {
         VStack(spacing: 0) {
             Transcript(chat: chat, view: view)
+                .modifier(ChatTextScale())
                 .opacity(store.isLive ? 1 : 0.6)
             VStack(spacing: 8) {
                 if let ask = view.ask {
@@ -90,6 +91,8 @@ private struct Transcript: View {
     @State private var unseen = 0
     @State private var seenCount = 0
     @State private var anchorAfterEarlier: String?
+    @AppStorage(ChatTextSize.key) private var textStep = 0
+    @State private var pinchBase: Int?
 
     private var tail: Tail {
         let last = view.turns.last
@@ -124,6 +127,15 @@ private struct Transcript: View {
                 .padding(.vertical, 8)
             }
             .defaultScrollAnchor(.bottom)
+            .simultaneousGesture(
+                MagnifyGesture()
+                    .onChanged { value in
+                        let base = pinchBase ?? textStep
+                        pinchBase = base
+                        textStep = ChatTextSize.step(from: base, magnification: value.magnification)
+                    }
+                    .onEnded { _ in pinchBase = nil }
+            )
             .scrollDismissesKeyboard(.interactively)
             .onScrollGeometryChange(for: ScrollEnd.self) { geometry in
                 ScrollEnd(nearBottom: geometry.contentSize.height - (geometry.contentOffset.y + geometry.containerSize.height) < 80, height: geometry.containerSize.height)
@@ -188,13 +200,19 @@ private struct Transcript: View {
                     .padding(.vertical, 8)
                     .background(theme.color("raised"), in: RoundedRectangle(cornerRadius: 16))
                     .textSelection(.enabled)
+                    .contextMenu {
+                        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = turn.text }
+                    }
             }
         case .assistant:
             if turn.text.isEmpty {
                 ProgressView().controlSize(.small)
             } else {
-                MarkdownText(text: turn.text)
-                    .foregroundStyle(theme.color("foreground"))
+                VStack(alignment: .leading, spacing: 0) {
+                    MarkdownText(text: turn.text)
+                        .foregroundStyle(theme.color("foreground"))
+                    CopyButton(text: turn.text, id: turn.id)
+                }
             }
         case .thinking:
             Button {

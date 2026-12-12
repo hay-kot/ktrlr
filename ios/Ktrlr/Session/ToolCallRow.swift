@@ -134,18 +134,23 @@ struct DiffView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            ForEach(Array(diff.hunks.enumerated()), id: \.offset) { _, hunk in
-                if !hunk.header.isEmpty {
-                    Text(hunk.header)
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(theme.color("diff_hunk"))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                }
-                ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in
-                    row(line)
+            HorizontalCode {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(diff.hunks.enumerated()), id: \.offset) { _, hunk in
+                        if !hunk.header.isEmpty {
+                            Text(hunk.header)
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(theme.color("diff_hunk"))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                        }
+                        ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in
+                            row(line)
+                        }
+                    }
                 }
             }
+            .accessibilityIdentifier("chat-diff-scroll")
             if diff.hiddenLines > 0 {
                 Text("\(diff.hiddenLines) more lines")
                     .font(.caption)
@@ -173,8 +178,8 @@ struct DiffView: View {
         code.foregroundColor = theme.color("code_foreground")
         return Text(marker + code)
             .font(.system(.caption, design: .monospaced))
-            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(tint)
     }
 }
