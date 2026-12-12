@@ -4151,6 +4151,9 @@ unavailable (exit 5) with the reason and both paths.
   `workspace.changed` carries `machine`, the changed `ids` and the whole list;
   `schedule.changed` carries `machine`, `workspace` and `schedule`).
 - `ktrl mcp --tools tasks,sessions` serves ops as MCP tools on stdio.
+  Beside them it always lists `op_search` (find any op by words or name, with
+  its input schema) and `op_call` (call any op by name), so an op outside the
+  selected toolsets is still one search away.
   `ktrl ops` prints every op with its schemas.
 - `ktrl daemon status`, `ktrl daemon stop`. The daemon writes `daemon.log`
   in its data folder (`ktrl daemon paths` names it) as plain text: failed,

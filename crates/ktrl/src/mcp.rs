@@ -19,6 +19,8 @@ ktrlr draws fenced blocks in your replies and Markdown files: ktrlr-chart for nu
 
 struct Server {
     catalog: Catalog,
+    // op_search and op_call reach every op, not only the ones listed.
+    all: Catalog,
     paths: Paths,
     caller: Option<String>,
     // Opened on the first tool call so `initialize` and `tools/list` work without a daemon.
@@ -28,7 +30,7 @@ struct Server {
 
 /// Serves JSON-RPC lines from `input` until end of input. Only protocol lines go to `output`.
 pub fn serve(catalog: Catalog, paths: Paths, caller: Option<String>, mut input: impl BufRead, mut output: impl Write) -> anyhow::Result<()> {
-    let mut server = Server { catalog, paths, caller, client: None, version: LATEST_VERSION.to_string() };
+    let mut server = Server { catalog, all: Catalog::all(), paths, caller, client: None, version: LATEST_VERSION.to_string() };
     let mut line = Vec::new();
     while read_line(&mut input, &mut line)? {
         let parsed =
@@ -50,7 +52,11 @@ impl Server {
         match method {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": mcp::tools(&self.catalog, &self.version) })),
+            "tools/list" => {
+                let mut tools = mcp::tools(&self.catalog, &self.version);
+                tools.extend(mcp::meta_tools(&self.version));
+                Ok(json!({ "tools": tools }))
+            }
             "tools/call" => self.call_tool(&params),
             other => Err(RpcError::new(ErrorKind::UnknownMethod, format!("unknown method {other}"))),
         }
@@ -68,26 +74,57 @@ impl Server {
 
     fn call_tool(&mut self, params: &Value) -> Result<Value, RpcError> {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-        // An unknown tool is a protocol error per the MCP spec; daemon errors are not.
-        let op = mcp::tool_op(&self.catalog, name).ok_or_else(|| RpcError::new(ErrorKind::InvalidParams, format!("unknown tool {name}")))?;
         let arguments = match params.get("arguments") {
             None | Some(Value::Null) => json!({}),
             Some(arguments) => arguments.clone(),
         };
-        let method = op.spec.name;
-        let mut arguments = arguments;
-        crate::with_asking_terminal(method, &mut arguments, std::env::var("HC_TERMINAL_ID").ok());
-        Ok(match self.call_daemon(method, arguments) {
-            Ok(result) => {
-                let mut content = json!({
-                    "content": [{ "type": "text", "text": result.to_string() }],
-                    "isError": false,
-                });
-                if self.version == LATEST_VERSION {
-                    content["structuredContent"] = result;
-                }
-                content
+        match name {
+            mcp::OP_SEARCH => self.op_search(&arguments).map(|result| self.success(result)),
+            mcp::OP_CALL => {
+                let op = arguments.get("op").and_then(Value::as_str).unwrap_or("");
+                let found = mcp::find_op(&self.all, op).ok_or_else(|| {
+                    let nearest = mcp::nearest_ops(&self.all, op).join(", ");
+                    RpcError::new(ErrorKind::InvalidParams, format!("unknown op {op:?}; nearest: {nearest}. Find one with op_search."))
+                })?;
+                let input = match arguments.get("input") {
+                    None | Some(Value::Null) => json!({}),
+                    Some(input) => input.clone(),
+                };
+                Ok(self.call_op(found.spec.name, input))
             }
+            _ => {
+                // An unknown tool is a protocol error per the MCP spec; daemon errors are not.
+                let op = mcp::tool_op(&self.catalog, name).ok_or_else(|| RpcError::new(ErrorKind::InvalidParams, format!("unknown tool {name}")))?;
+                Ok(self.call_op(op.spec.name, arguments))
+            }
+        }
+    }
+
+    fn op_search(&self, arguments: &Value) -> Result<Value, RpcError> {
+        let bad = |e: RpcError| RpcError::new(ErrorKind::InvalidParams, e.message);
+        let query = arguments.get("query").and_then(Value::as_str).unwrap_or("");
+        let toolset = arguments.get("toolset").and_then(Value::as_str).filter(|t| !t.is_empty());
+        let limit = arguments.get("limit").and_then(Value::as_u64).map(|n| n as usize);
+        let hits = mcp::search(&self.all, query, toolset, limit).map_err(bad)?;
+        Ok(json!({ "ops": hits.into_iter().map(mcp::search_hit).collect::<Vec<_>>() }))
+    }
+
+    fn success(&self, result: Value) -> Value {
+        let mut content = json!({
+            "content": [{ "type": "text", "text": result.to_string() }],
+            "isError": false,
+        });
+        if self.version == LATEST_VERSION {
+            content["structuredContent"] = result;
+        }
+        content
+    }
+
+    /// A listed tool and `op_call` both land here, so they answer alike.
+    fn call_op(&mut self, method: &str, mut arguments: Value) -> Value {
+        crate::with_asking_terminal(method, &mut arguments, std::env::var("HC_TERMINAL_ID").ok());
+        match self.call_daemon(method, arguments) {
+            Ok(result) => self.success(result),
             Err(e) => {
                 let mut text = format!("{}: {}", e.kind().as_str(), e.message);
                 if let Some(detail) = &e.data.detail {
@@ -95,7 +132,7 @@ impl Server {
                 }
                 json!({ "content": [{ "type": "text", "text": text }], "isError": true })
             }
-        })
+        }
     }
 
     /// A broken connection (daemon replaced or stopped between calls) shows up
@@ -142,9 +179,10 @@ mod tests {
         Catalog::all().select(&["tasks".to_string()]).unwrap()
     }
 
-    /// The tool names of every op that declares the `tasks` toolset, so a new tasks op needs no count bumped here.
+    /// The tool names of every op that declares the `tasks` toolset, so a new tasks op needs no count bumped here, and the meta tools.
     fn tasks_tool_names() -> Vec<String> {
         let mut names: Vec<String> = Catalog::all().iter().filter(|op| op.spec.toolset == "tasks").map(|op| op.spec.name.replace('.', "_")).collect();
+        names.extend([mcp::OP_SEARCH.to_owned(), mcp::OP_CALL.to_owned()]);
         names.sort();
         names
     }
@@ -208,6 +246,40 @@ mod tests {
         const BUDGET: usize = 512 * 1024;
         let bytes = tools_list_bytes(Catalog::all());
         assert!(bytes <= BUDGET, "tools/list for every op is {bytes} bytes, over the {BUDGET} budget");
+    }
+
+    fn call(name: &str, arguments: Value) -> Value {
+        let replies = run(tasks(), &[initialize(LATEST_VERSION), request(2, "tools/call", json!({"name": name, "arguments": arguments}))]);
+        replies[1].clone()
+    }
+
+    #[test]
+    fn op_search_reaches_ops_outside_the_selected_toolsets() {
+        let reply = call("op_search", json!({"query": "remember a lesson"}));
+        let result = &reply["result"];
+        assert_eq!(result["isError"], json!(false), "{reply}");
+        let first = &result["structuredContent"]["ops"][0];
+        assert_eq!(first["op"], json!("memory.add"), "{reply}");
+        assert_eq!(first["toolset"], json!("memories"));
+        assert!(first["input_schema"]["properties"].is_object(), "{first}");
+        let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(text, result["structuredContent"]);
+    }
+
+    #[test]
+    fn op_search_rejects_an_empty_query_and_an_unknown_toolset() {
+        for arguments in [json!({}), json!({"query": "  "}), json!({"query": "add", "toolset": "nope"})] {
+            let reply = call("op_search", arguments.clone());
+            assert_eq!(reply["error"]["code"], json!(-32602), "{arguments}: {reply}");
+        }
+    }
+
+    #[test]
+    fn op_call_names_the_nearest_ops_for_an_unknown_one() {
+        let reply = call("op_call", json!({"op": "memory.ad", "input": {}}));
+        assert_eq!(reply["error"]["code"], json!(-32602), "{reply}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains("memory.add") && message.contains("op_search"), "{message}");
     }
 
     #[test]

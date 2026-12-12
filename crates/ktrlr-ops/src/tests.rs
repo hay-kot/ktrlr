@@ -276,3 +276,53 @@ fn field_paths_follow_nested_refs_and_stop_at_a_recursive_one() {
     });
     assert_eq!(super::field_paths(&schema), ["a", "a.again", "a.b", "a.b.c"]);
 }
+
+#[test]
+fn every_op_is_callable_through_op_call() {
+    let catalog = Catalog::all();
+    for op in catalog.iter() {
+        let tool = op.spec.name.replace('.', "_");
+        assert_eq!(mcp::find_op(&catalog, op.spec.name).map(|o| o.spec.name), Some(op.spec.name));
+        assert_eq!(mcp::find_op(&catalog, &tool).map(|o| o.spec.name), Some(op.spec.name));
+        assert_eq!(mcp::tool_op(&catalog, &tool).map(|o| o.spec.name), Some(op.spec.name), "op_call and tools/call resolve alike");
+        let first = mcp::search(&catalog, op.spec.name, None, Some(1)).unwrap();
+        assert_eq!(first[0].spec.name, op.spec.name, "an exact op name ranks first");
+    }
+    assert!(mcp::find_op(&catalog, "memory.nope").is_none());
+    assert_eq!(mcp::nearest_ops(&catalog, "memory_ad")[0], "memory.add");
+}
+
+#[test]
+fn op_search_finds_ask_create_for_asking_the_person() {
+    let catalog = Catalog::all();
+    let anchors = [
+        ("ask the person a question", "ask.create"),
+        ("need a decision from the user", "ask.create"),
+        ("ask the person for approval", "ask.create"),
+        ("approval", "memory.approve"),
+        ("remember a lesson", "memory.add"),
+        ("post the review to GitHub", "review.publish"),
+        ("comment on a task", "task.comment"),
+        ("open a document beside the session", "drive.show"),
+    ];
+    let mut misses = Vec::new();
+    for (query, op) in anchors {
+        let hits: Vec<&str> = mcp::search(&catalog, query, None, Some(5)).unwrap().iter().map(|o| o.spec.name).collect();
+        if hits.first() != Some(&op) {
+            misses.push(format!("{query:?}: wanted {op}, got {hits:?}"));
+        }
+    }
+    assert!(misses.is_empty(), "{misses:#?}");
+}
+
+#[test]
+fn op_search_keeps_to_a_toolset_and_its_limit() {
+    let catalog = Catalog::all();
+    let hits = mcp::search(&catalog, "list", Some("memories"), Some(3)).unwrap();
+    assert!(!hits.is_empty() && hits.len() <= 3, "{}", hits.len());
+    assert!(hits.iter().all(|o| o.spec.toolset == "memories"));
+    assert_eq!(mcp::search(&catalog, "list", None, Some(50)).unwrap().len(), 10, "the limit caps at 10");
+    assert!(mcp::search(&catalog, "", None, None).is_err());
+    assert!(mcp::search(&catalog, "list", Some("nope"), None).is_err());
+    assert!(mcp::search(&catalog, "zzqx", None, None).unwrap().is_empty());
+}

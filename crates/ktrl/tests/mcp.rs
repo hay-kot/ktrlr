@@ -73,6 +73,7 @@ fn tools_round_trip_through_the_daemon() {
     let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort();
     let mut tasks_ops: Vec<String> = ktrlr_ops::Catalog::all().iter().filter(|op| op.spec.toolset == "tasks").map(|op| op.spec.name.replace('.', "_")).collect();
+    tasks_ops.extend(["op_call".to_owned(), "op_search".to_owned()]);
     tasks_ops.sort();
     assert!(tasks_ops.contains(&"task_create".to_owned()), "{tasks_ops:?}");
     assert_eq!(names, tasks_ops, "--tools tasks lists every op of the tasks toolset");
@@ -102,6 +103,15 @@ fn tools_round_trip_through_the_daemon() {
 
     let listed = s.json(&["task", "list", "--status", "all"]).to_string();
     assert!(listed.contains(id), "{listed}");
+
+    let shown = mcp.request(5, "tools/call", json!({"name": "task_show", "arguments": {"id": id}}));
+    let called = mcp.request(6, "tools/call", json!({"name": "op_call", "arguments": {"op": "task.show", "input": {"id": id}}}));
+    assert_eq!(called["result"], shown["result"], "op_call answers as the listed tool does");
+
+    let outside = mcp.request(7, "tools/call", json!({"name": "op_call", "arguments": {"op": "memory_list", "input": {}}}));
+    assert_eq!(outside["result"]["isError"], json!(false), "op_call reaches ops --tools left out: {outside}");
+    let missing = mcp.request(8, "tools/call", json!({"name": "op_call", "arguments": {"op": "task.show", "input": {"id": "t-nope"}}}));
+    assert_eq!(missing["result"]["isError"], json!(true), "a daemon error is a tool error, as for a listed tool: {missing}");
 }
 
 /// A git checkout with one commit, for a seeded session the review tools can read.
