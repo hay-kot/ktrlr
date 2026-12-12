@@ -3,12 +3,22 @@
 #
 #   scripts/ios-poke             (or: just ios-poke)
 #
-# Builds the core and the app, starts the localhost bridge (crates/ktrlr-mobile/examples/poke_bridge.rs), boots the iPhone 17 Pro
-# simulator, installs the app and launches it pointed at the bridge. The bridge stays in the foreground; ctrl-c stops it.
+# Builds the core and the app, starts the localhost bridge (crates/ktrlr-mobile/examples/poke_bridge.rs), boots the simulator
+# (iPhone 17 Pro, or KTRLR_SIM: a UDID or a device name), installs the app and launches it pointed at the bridge. The bridge stays in the foreground; ctrl-c stops it.
 # Typing in the app goes into the real terminal. Overrides: KTRLR_POKE_KTRL, KTRLR_POKE_HC, KTRLR_POKE_HC_SESSION,
-# KTRLR_POKE_DAEMON_PORT, KTRLR_POKE_CORE_PORT. KTRLR_POKE_NO_BUILD=1 skips the builds and reuses the last ones.
+# KTRLR_POKE_DAEMON_PORT, KTRLR_POKE_CORE_PORT (a second instance on another simulator needs both), KTRLR_SIM.
+# KTRLR_POKE_NO_BUILD=1 skips the builds and reuses the last ones.
 set -eu
 cd "$(dirname "$0")/.."
+
+# A ktrl other than the installed one runs its own daemon. On the real app home it would replace the installed daemon that the
+# desktop app uses (it did once, from an agent terminal that inherited KTRLR_APP_HOME), so it needs a scratch home.
+real_home="$HOME/.config/ktrlr"
+if [ -n "${KTRLR_POKE_KTRL:-}" ]; then
+  case "${KTRLR_APP_HOME:-$real_home}" in
+    "$real_home"|"$real_home/") echo "ios-poke: KTRLR_POKE_KTRL needs KTRLR_APP_HOME set to a scratch home, not $real_home" >&2; exit 2 ;;
+  esac
+fi
 
 daemon_port=${KTRLR_POKE_DAEMON_PORT:-7781}
 core_port=${KTRLR_POKE_CORE_PORT:-7782}
@@ -24,8 +34,7 @@ fi
 [ -d "$app" ] || { echo "ios-poke: no $app; run without KTRLR_POKE_NO_BUILD" >&2; exit 1; }
 [ -x "$bridge" ] || { echo "ios-poke: no $bridge; run without KTRLR_POKE_NO_BUILD" >&2; exit 1; }
 
-udid=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name == "iPhone 17 Pro")][0].udid')
-[ "$udid" != null ] || { echo "ios-poke: no iPhone 17 Pro simulator" >&2; exit 1; }
+udid=$(sh scripts/ios-sim udid)
 
 "$bridge" --daemon-port "$daemon_port" --core-port "$core_port" &
 bridge_pid=$!
@@ -33,7 +42,8 @@ trap 'kill $bridge_pid 2>/dev/null || true' EXIT
 trap 'exit 130' INT TERM
 
 xcrun simctl boot "$udid" 2>/dev/null || true
-open -a Simulator 2>/dev/null || echo "ios-poke: Simulator.app not found; the simulator runs without a window" >&2
+# Xcode 27 has no Simulator.app; DeviceHub is its window. Without either the simulator runs windowless.
+open -b com.apple.dt.Devices 2>/dev/null || open -a Simulator 2>/dev/null || true
 xcrun simctl bootstatus "$udid" -b >/dev/null
 xcrun simctl install "$udid" "$app"
 SIMCTL_CHILD_KTRLR_POKE_DAEMON=127.0.0.1:$daemon_port SIMCTL_CHILD_KTRLR_POKE_CORE=127.0.0.1:$core_port \

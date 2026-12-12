@@ -1,0 +1,278 @@
+import KtrlrCore
+import SwiftUI
+
+/// The single observable source of the hub's state: the last snapshot, the link and when the data is from. Views read it; the
+/// Rust hub pushes into it.
+@MainActor @Observable
+final class HubStore {
+    /// Builds the hub around the listener the store gives it. Nil when there is no hub to connect to yet.
+    typealias Factory = (HubListener) -> HubClient?
+
+    private(set) var snapshot: Snapshot
+    private(set) var link: LinkState
+    /// What happened to the answer sent for a Needs you item, by item id. Gone once the item is.
+    private(set) var answerStates: [String: AnswerState] = [:]
+    /// How many snapshots the hub pushed to this store. Zero means the snapshot is still the cached copy from the last run.
+    private(set) var pushedSnapshots = 0
+    /// Why the ssh hub is not connected, when its connect did not end in `Connected`. Nil while the link is up or no connect has failed.
+    private(set) var connectIssue: ConnectOutcome?
+    /// The index of the device's route the live link uses, and the titles of all routes, so the app can say which one it is on.
+    private(set) var routeInUse: Int?
+    private(set) var routeTitles: [String] = []
+    private let networkContext: NetworkContext
+    private var client: HubClient?
+    private var viaSsh = false
+    private var connecting = false
+    private var generation = 0
+    private var relay: HubRelay
+    private let networkWatcher = NetworkWatcher()
+    private var watchingNetwork = false
+
+    init(factory: Factory, network: NetworkContext = NetworkContext.standard()) {
+        networkContext = network
+        let relay = HubRelay()
+        let client = factory(relay)
+        self.relay = relay
+        self.client = client
+        snapshot = client?.snapshot() ?? Self.emptySnapshotValue
+        link = client?.link() ?? .offline(reason: "no hub")
+        relay.store = self
+    }
+
+    var hasHub: Bool { client != nil }
+
+    /// Where the link goes through, such as "Home Wi-Fi", for a device with more than one route. Nil with one route or no link.
+    var routeLabel: String? {
+        guard routeTitles.count > 1, let routeInUse, routeTitles.indices.contains(routeInUse), isLive else { return nil }
+        return routeTitles[routeInUse]
+    }
+
+    /// Names the routes of the device this hub reaches.
+    func setRouteTitles(_ titles: [String]) {
+        routeTitles = titles
+    }
+
+    /// The debug network override, for the Settings toggle.
+    var debugNetwork: DebugNetwork? {
+        get { networkContext.override }
+        set {
+            networkContext.override = newValue
+            Task { await refreshNetwork() }
+        }
+    }
+
+    /// The pinned and offered host keys when the hub's key is not the one the person trusted. The link stays shut until the device is removed.
+    var changedHostKey: (pinned: String, offered: HostKey)? {
+        if case .hostKeyChanged(let pinned, let offered) = connectIssue { (pinned, offered) } else { nil }
+    }
+
+    /// Replaces the hub: the old one is stopped, and the snapshot and link go back to what the new hub holds. `ssh` hubs connect
+    /// with `connect()` and are told why they could not.
+    func attach(ssh: Bool, factory: Factory) {
+        if let old = client {
+            Task {
+                await old.stop()
+                await old.disconnect()
+            }
+        }
+        relay.store = nil
+        generation += 1
+        relay = HubRelay()
+        connectIssue = nil
+        routeInUse = nil
+        routeTitles = []
+        connecting = false
+        pushedSnapshots = 0
+        answerStates = [:]
+        viaSsh = ssh
+        let client = factory(relay)
+        self.client = client
+        snapshot = client?.snapshot() ?? Self.emptySnapshotValue
+        link = client?.link() ?? .offline(reason: "no hub")
+        relay.store = self
+    }
+
+    /// Drops the hub, as when the person removes the device.
+    func detach() {
+        attach(ssh: false) { _ in nil }
+    }
+
+    var hasData: Bool { snapshot.asOfMs > 0 }
+
+    var isLive: Bool {
+        if case .connected = link { true } else { false }
+    }
+
+    /// Writes are off while the hub is not connected, and nothing is queued for later.
+    var canWrite: Bool { isLive }
+
+    /// When the snapshot was read, for the "as of" text.
+    var asOf: Date? {
+        hasData ? Date(timeIntervalSince1970: Double(snapshot.asOfMs) / 1000) : nil
+    }
+
+    func start() {
+        guard client != nil else { return }
+        if !watchingNetwork {
+            watchingNetwork = true
+            networkWatcher.start { [weak self] in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.wake() } }
+            }
+        }
+        if viaSsh {
+            Task { await connect() }
+        } else if let client {
+            Task { await client.start() }
+        }
+    }
+
+    /// Opens the ssh link. Until it connects there is no hub link to retry, so a failed attempt shows as offline and `wake` tries again.
+    private func connect() async {
+        guard let client, viaSsh, !connecting else { return }
+        connecting = true
+        let mine = generation
+        link = .connecting
+        await refreshNetwork()
+        guard mine == generation else { return }
+        let outcome = await client.connect()
+        guard mine == generation else { return }
+        connecting = false
+        if case .connected = outcome {
+            connectIssue = nil
+            routeInUse = client.routeInUse().map(Int.init)
+        } else {
+            connectIssue = outcome
+            link = .offline(reason: outcome.userMessage)
+        }
+    }
+
+    /// The app came to the foreground or the network changed.
+    func wake() {
+        guard viaSsh, connectIssue != nil else {
+            client?.wake()
+            if viaSsh { Task { await refreshNetwork() } }
+            return
+        }
+        // A changed host key is a hard stop: nothing retries until the person removes the device.
+        if changedHostKey == nil { Task { await connect() } }
+    }
+
+    /// Tells the core which network this is, so it dials the routes that fit it. A live link over a route that no longer fits is closed
+    /// there and the hub reconnects on its own.
+    func refreshNetwork() async {
+        guard let client, viaSsh else { return }
+        let mine = generation
+        let network = await networkContext.network(for: networkWatcher.kind)
+        guard mine == generation else { return }
+        await client.setNetwork(network: network)
+        routeInUse = client.routeInUse().map(Int.init)
+    }
+
+    /// Pull to refresh: reads again when connected, tries the link again when not.
+    func refresh() async {
+        guard let client else { return }
+        if isLive {
+            try? await client.refresh()
+        } else {
+            client.wake()
+        }
+    }
+
+    /// Every item that needs the person, newest first: the one source of the Needs you tab, its badge and the Sessions chip.
+    var needsYou: [NeedsYouItem] { snapshot.needsYou }
+
+    var needsYouCount: Int { snapshot.needsYou.count }
+
+    /// The session ids that have an item, for the Sessions "Needs you" chip.
+    var needsYouSessions: Set<String> { Set(snapshot.needsYou.compactMap(\.session)) }
+
+    /// Sends the answer behind one option of an item. Nothing is queued: with the hub away nothing is sent. The item leaves the
+    /// list when the daemon's next snapshot no longer has it, so a sent answer stays on screen as "Sent" until then.
+    func answer(_ item: NeedsYouItem, option index: Int) async {
+        guard item.options.indices.contains(index) else { return }
+        let answer = item.options[index].answer ?? (item.source == .ask ? askAnswer(item: item, picks: [UInt32(index)], text: nil) : nil)
+        guard let answer else { return }
+        await send(answer, for: item, option: index)
+    }
+
+    /// Sends the picks and typed text of an ask. The core builds the call and refuses what the daemon would.
+    func answer(_ item: NeedsYouItem, picks: [UInt32], text: String?) async {
+        guard let answer = askAnswer(item: item, picks: picks, text: text) else { return }
+        await send(answer, for: item, option: picks.first.map(Int.init) ?? -1)
+    }
+
+    private func send(_ answer: Answer, for item: NeedsYouItem, option index: Int) async {
+        guard let client, canWrite else { return }
+        if case .sending = answerStates[item.id] { return }
+        answerStates[item.id] = .sending(option: index)
+        do {
+            try await client.answer(answer: answer)
+            answerStates[item.id] = .sent(option: index)
+        } catch HubError.Failed(let kind, let message) {
+            if kind == "not_found" || kind == "conflict" {
+                answerStates[item.id] = .elsewhere
+                await refresh()
+            } else {
+                answerStates[item.id] = .failed(option: index, message: message)
+            }
+        } catch {
+            answerStates[item.id] = .failed(option: index, message: error.plainText)
+        }
+    }
+
+    func openTerminal(address: String, cols: UInt16, rows: UInt16, palette: TermPalette, listener: TerminalListener) async throws -> Terminal {
+        guard let client else { throw HubError.Failed(kind: "unavailable", message: "no hub") }
+        return try await client.openTerminal(address: address, cols: cols, rows: rows, palette: palette, listener: listener)
+    }
+
+    func openConversation(session: String, listener: ConversationListener) async throws -> Conversation {
+        guard let client else { throw HubError.Failed(kind: "unavailable", message: "no hub") }
+        return try await client.openConversation(session: session, listener: listener)
+    }
+
+    /// Sends an answer that is not tied to a Needs you item, such as the chat's docked ask. Nothing is queued: with the hub away it fails.
+    func send(answer: Answer) async throws {
+        guard let client, canWrite else { throw HubError.Failed(kind: "unavailable", message: "the hub is not connected") }
+        try await client.answer(answer: answer)
+    }
+
+    fileprivate func apply(link: LinkState) {
+        self.link = link
+        if case .connected = link { routeInUse = client?.routeInUse().map(Int.init) }
+    }
+
+    private static let emptySnapshotValue = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], needsYou: [])
+
+    fileprivate func apply(snapshot: Snapshot) {
+        self.snapshot = snapshot
+        pushedSnapshots += 1
+        let ids = Set(snapshot.needsYou.map(\.id))
+        answerStates = answerStates.filter { ids.contains($0.key) }
+    }
+}
+
+/// What became of the answer sent for one item.
+enum AnswerState: Equatable {
+    case sending(option: Int)
+    case sent(option: Int)
+    case failed(option: Int, message: String)
+    /// The daemon said it was already answered or gone.
+    case elsewhere
+}
+
+/// Receives the Rust hub's callbacks on its own threads and hands them to the store on the main queue, in the order they came.
+final class HubRelay: HubListener, @unchecked Sendable {
+    weak var store: HubStore?
+
+    func onLink(link: LinkState) {
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.store?.apply(link: link) }
+        }
+    }
+
+    func onSnapshot(snapshot: Snapshot) {
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.store?.apply(snapshot: snapshot) }
+        }
+    }
+}

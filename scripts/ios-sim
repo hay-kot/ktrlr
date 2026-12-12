@@ -1,0 +1,26 @@
+#!/bin/sh
+# Names the simulator the iOS recipes use:
+#
+#   scripts/ios-sim udid          the simulator's UDID
+#   scripts/ios-sim destination   the xcodebuild -destination for it
+#
+# KTRLR_SIM is a UDID or a device name and defaults to "iPhone 17 Pro". Set it when another session or person already uses
+# that simulator, so a build or test run never touches theirs.
+set -eu
+
+sim=${KTRLR_SIM:-iPhone 17 Pro}
+case $sim in
+  ????????-????-????-????-????????????) udid=$sim ;;
+  *) udid=$(xcrun simctl list devices available -j | jq -r --arg name "$sim" '[.devices[][] | select(.name == $name)][0].udid') ;;
+esac
+[ -n "$udid" ] && [ "$udid" != null ] || { echo "ios-sim: no simulator named $sim" >&2; exit 1; }
+
+case ${1:-} in
+  udid) echo "$udid" ;;
+  destination)
+    case $sim in
+      ????????-????-????-????-????????????) echo "platform=iOS Simulator,id=$udid" ;;
+      *) echo "platform=iOS Simulator,name=$sim" ;;
+    esac ;;
+  *) echo "usage: ios-sim udid|destination" >&2; exit 2 ;;
+esac

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Launches the built iOS app on the iPhone 17 Pro simulator and saves a screenshot:
+# Launches the built iOS app on the iPhone 17 Pro simulator (or KTRLR_SIM: a UDID or a device name) and saves a screenshot:
 #
 #   scripts/ios-shot [screen] [out.png]     (or: just ios-shot)
 #
@@ -14,8 +14,7 @@ bundle=app.ktrlr.ios
 app=ios/build/Build/Products/Debug-iphonesimulator/Ktrlr.app
 [ -d "$app" ] || { echo "ios-shot: no $app; run just ios-build first" >&2; exit 1; }
 
-udid=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name == "iPhone 17 Pro")][0].udid')
-[ "$udid" != null ] || { echo "ios-shot: no iPhone 17 Pro simulator" >&2; exit 1; }
+udid=$(sh scripts/ios-sim udid)
 
 xcrun simctl boot "$udid" 2>/dev/null || true
 xcrun simctl bootstatus "$udid" -b >/dev/null

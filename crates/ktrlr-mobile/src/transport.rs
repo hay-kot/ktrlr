@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::io;
+use std::pin::Pin;
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
 use tokio::net::TcpStream;
 
@@ -35,6 +36,44 @@ impl Transport for DuplexTransport {
         let (read, write) = tokio::io::split(self.stream);
         Ok(Link { read: Box::new(read), write: Box::new(write) })
     }
+}
+
+/// Opens a fresh [`Link`] each time the hub (re)connects. The ssh transport and the poke TCP link are two of these.
+pub trait LinkFactory: Send + Sync + 'static {
+    fn open(&self) -> Pin<Box<dyn Future<Output = io::Result<Link>> + Send + '_>>;
+
+    /// The key exchange of the live connection and whether it is post-quantum, for the Connected link state. None: use the hub's options.
+    fn negotiated(&self) -> Option<(String, bool)> {
+        None
+    }
+}
+
+/// A factory over any closure that makes a [`Transport`] per connection.
+pub struct TransportLinks<F>(pub F);
+
+impl<F, T> LinkFactory for TransportLinks<F>
+where
+    F: Fn() -> T + Send + Sync + 'static,
+    T: Transport + 'static,
+{
+    fn open(&self) -> Pin<Box<dyn Future<Output = io::Result<Link>> + Send + '_>> {
+        Box::pin((self.0)().open())
+    }
+}
+
+/// The blocking byte stream of a herdr-core terminal channel, plus what closes it from outside.
+pub struct CoreStream {
+    pub reader: Box<dyn io::Read + Send>,
+    pub writer: Box<dyn io::Write + Send>,
+    /// Ends the stream so a reader blocked on it returns.
+    pub shutdown: Box<dyn FnOnce() + Send>,
+    /// Why the channel ended early (the hub's stderr and exit status), asked for when the handshake fails. Blocking.
+    pub explain: Option<Box<dyn FnOnce() -> String + Send>>,
+}
+
+/// Opens the terminal channel to the hub's core. Blocking: the hub calls it on a blocking thread.
+pub trait CoreStreams: Send + Sync + 'static {
+    fn open(&self) -> io::Result<CoreStream>;
 }
 
 /// A plain TCP connection to `host:port`: the daemon link of the poke build, until ssh replaces it.

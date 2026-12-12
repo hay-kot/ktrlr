@@ -1,48 +1,53 @@
 import KtrlrCore
 import SwiftUI
 
-/// What the screen's toolbar needs from the live view: whether the phone sets the terminal's size, and the fit action.
-@MainActor @Observable
-final class TerminalControl {
-    var leads = false
-    weak var view: TerminalView?
-
-    func fit() { view?.fit() }
-}
-
-/// One live terminal. The terminal is closed when the screen goes away.
+/// One live terminal, drawn in the colours of the theme on screen. A theme change recolours the open terminal; it does not
+/// attach again. The terminal is closed, and so detached, when the screen goes away.
 struct TerminalScreen: UIViewRepresentable {
-    let control: TerminalControl
+    @Environment(\.theme) private var theme
     let open: TerminalView.Open
+    var handle: TerminalHandle?
+    var onCompose: () -> Void = {}
 
     func makeUIView(context: Context) -> TerminalView {
-        TerminalView(control: control, open: open)
+        let view = TerminalView(open: open, palette: TermPalette(theme: theme))
+        handle?.view = view
+        view.apply(theme: theme)
+        return view
     }
 
-    func updateUIView(_ view: TerminalView, context: Context) {}
+    func updateUIView(_ view: TerminalView, context: Context) {
+        view.apply(palette: TermPalette(theme: theme))
+        view.apply(theme: theme)
+        view.onCompose = onCompose
+    }
 
     static func dismantleUIView(_ view: TerminalView, coordinator: ()) {
         view.teardown()
     }
 }
 
-/// The screen with its title, a dark ground, no tab bar and the fit button.
+/// The screen with its title, the theme's ground and no tab bar.
 struct TerminalPage: View {
+    @Environment(AppNavigation.self) private var nav
+    @Environment(\.theme) private var theme
     let title: String
+    /// The terminal's address, so the banner knows the person is looking at it.
+    var address: String?
     let open: TerminalView.Open
-    @State private var control = TerminalControl()
+    @State private var handle = TerminalHandle()
+    @State private var composing = false
 
     var body: some View {
-        TerminalScreen(control: control, open: open)
-            .background(Color(red: 0x11 / 255, green: 0x13 / 255, blue: 0x18 / 255))
+        TerminalScreen(open: open, handle: handle, onCompose: { composing = true })
+            .background(theme.color("background"))
+            .sheet(isPresented: $composing, onDismiss: { handle.view?.focusInput() }) {
+                ComposeSheet { text, enter in handle.view?.sendComposed(text, enter: enter) }
+            }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)
-            .toolbar {
-                // Until the phone fits, the grid is the desktop's; after it, the desktop follows the phone.
-                Button(control.leads ? "Phone leads" : "Fit to phone", systemImage: "iphone") { control.fit() }
-                    .disabled(control.leads)
-                    .accessibilityIdentifier("fit")
-            }
+            .onAppear { if let address { nav.terminalAppeared(address) } }
+            .onDisappear { if let address { nav.terminalDisappeared(address) } }
     }
 }

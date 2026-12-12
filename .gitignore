@@ -22,6 +22,9 @@
 /ios/KtrlrCore/Sources/KtrlrCore/ktrlr_mobile.swift
 /ios/KtrlrCore/.build
 /ios/build
+/ios/build-device
+/ios/.team
+/ios/.bundle-id
 xcuserdata/
 # The mod runtime writes these typings into each mod it loads, and scripts/dev-mods
 # points a dev home at this checkout's mods.
