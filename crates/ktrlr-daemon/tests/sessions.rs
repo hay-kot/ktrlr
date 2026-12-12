@@ -5536,6 +5536,16 @@ fn a_description_follows_the_checkouts_branch_says_where_its_commit_stands_and_c
         assert!(status.success(), "git {args:?}");
     };
     let described = |conn: &mut Conn| conn.call("review.state", json!({"session": id})).unwrap()["description"].clone();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();
+    // The state read never runs git: a pair of commits it has not seen reads unknown until the worker's review.changed.
+    let standing = |conn: &mut Conn, sub: &mut Conn| loop {
+        let standing = described(conn)["standing"].clone();
+        if standing != json!({"at": "unknown"}) {
+            return standing;
+        }
+        sub.event_matching(|kind, data| kind == "review.changed" && data["session"] == id);
+    };
 
     let put = conn.call("review.put", json!({"session": id, "description": "Changes keep.txt."})).unwrap();
     let shown = described(&mut conn);
@@ -5549,12 +5559,13 @@ fn a_description_follows_the_checkouts_branch_says_where_its_commit_stands_and_c
     .unwrap();
     git(&["add", "-A"]);
     git(&["commit", "-qm", "more"]);
-    assert_eq!(described(&mut conn)["standing"], json!({"at": "behind", "commits": 1}));
+    assert_eq!(standing(&mut conn, &mut sub), json!({"at": "behind", "commits": 1}));
+    assert_eq!(described(&mut conn)["standing"], json!({"at": "behind", "commits": 1}), "a warm pair reads at once");
 
     git(&["commit", "-q", "--amend", "-m", "more, amended"]);
     git(&["reset", "-q", "--hard", "HEAD~1"]);
     git(&["commit", "-q", "--amend", "-m", "change, amended"]);
-    assert_eq!(described(&mut conn)["standing"], json!({"at": "elsewhere"}), "a rewritten branch no longer has the commit");
+    assert_eq!(standing(&mut conn, &mut sub), json!({"at": "elsewhere"}), "a rewritten branch no longer has the commit");
 
     git(&["checkout", "-q", "-b", "other", "main"]);
     assert_eq!(described(&mut conn), Value::Null, "another branch of the same session has no description");

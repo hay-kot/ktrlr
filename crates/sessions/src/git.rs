@@ -453,17 +453,54 @@ fn parse_status(porcelain: &str) -> GitStatus {
 /// The checked-out branch, read from HEAD without running git (views ask often).
 /// None for a detached HEAD or a folder that is not a checkout.
 pub fn branch(path: &Path) -> Option<String> {
-    let dot_git = path.join(".git");
-    let git_dir = if dot_git.is_file() {
-        let text = std::fs::read_to_string(&dot_git).ok()?;
-        let dir = text.trim().strip_prefix("gitdir:")?.trim().to_owned();
-        let dir = Path::new(&dir);
-        if dir.is_absolute() { dir.to_path_buf() } else { path.join(dir) }
-    } else {
-        dot_git
-    };
-    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = std::fs::read_to_string(git_dir(path)?.join("HEAD")).ok()?;
     head.trim().strip_prefix("ref: refs/heads/").map(str::to_owned)
+}
+
+/// The checked-out commit, read from git's files without running git (views ask often, some under a lock): a detached
+/// HEAD's id, or the id of the branch HEAD names, from its loose ref or `packed-refs`. None for a folder that is not a
+/// checkout and for a branch with no commit yet.
+pub fn head_commit(path: &Path) -> Option<String> {
+    let git_dir = git_dir(path)?;
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    let Some(name) = head.strip_prefix("ref: ") else {
+        return is_commit_id(head).then(|| head.to_owned());
+    };
+    // A linked worktree keeps its HEAD in its own folder and the branches in the main repository's, which `commondir` names.
+    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(text) => {
+            let dir = PathBuf::from(text.trim());
+            if dir.is_absolute() { dir } else { git_dir.join(dir) }
+        }
+        Err(_) => git_dir.clone(),
+    };
+    for dir in [&git_dir, &common] {
+        if let Ok(id) = std::fs::read_to_string(dir.join(name))
+            && is_commit_id(id.trim())
+        {
+            return Some(id.trim().to_owned());
+        }
+    }
+    let packed = std::fs::read_to_string(common.join("packed-refs")).ok()?;
+    packed.lines().find_map(|line| line.split_once(' ').filter(|(id, reference)| *reference == name && is_commit_id(id)).map(|(id, _)| id.to_owned()))
+}
+
+/// A full SHA-1 or SHA-256 commit id.
+fn is_commit_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The checkout's git folder: `.git`, or the folder a worktree's `.git` file points at.
+fn git_dir(path: &Path) -> Option<PathBuf> {
+    let dot_git = path.join(".git");
+    if !dot_git.is_file() {
+        return Some(dot_git);
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let dir = text.trim().strip_prefix("gitdir:")?.trim().to_owned();
+    let dir = Path::new(&dir);
+    Some(if dir.is_absolute() { dir.to_path_buf() } else { path.join(dir) })
 }
 
 /// The branches of a checkout, for switching it.
@@ -1109,6 +1146,27 @@ mod tests {
         run(alone.path(), &["init", "-q", "-b", "main"]);
         commit(alone.path(), "one");
         assert_eq!(push(alone.path()), Err(PushError::NoRemote));
+    }
+
+    #[test]
+    fn head_commit_reads_loose_packed_detached_and_worktree_heads_without_git() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        run(&repo, &["init", "-q", "-b", "main"]);
+        assert_eq!(head_commit(&repo), None, "a branch with no commit yet");
+        commit_file(&repo, "a.txt", "a");
+        assert_eq!(head_commit(&repo).as_deref(), Some(head(&repo).as_str()), "a loose ref");
+        run(&repo, &["pack-refs", "--all"]);
+        assert_eq!(head_commit(&repo).as_deref(), Some(head(&repo).as_str()), "a packed ref");
+        let tree = root.path().join("tree");
+        run(&repo, &["worktree", "add", "-q", "-b", "side", &tree.to_string_lossy()]);
+        commit_file(&tree, "b.txt", "b");
+        assert_eq!(head_commit(&tree).as_deref(), Some(head(&tree).as_str()), "a worktree's branch lives in the main repository");
+        assert_ne!(head_commit(&tree), head_commit(&repo));
+        run(&repo, &["switch", "-q", "--detach"]);
+        assert_eq!(head_commit(&repo).as_deref(), Some(head(&repo).as_str()), "a detached HEAD");
+        assert_eq!(head_commit(root.path()), None, "not a checkout");
     }
 
     /// Commits `name` with `body` as a file in `dir`, as a person with an identity would.

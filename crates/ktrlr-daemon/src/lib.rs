@@ -72,6 +72,7 @@ mod repo_changes;
 mod repo_folders;
 mod repo_info;
 mod review_publish;
+mod review_standing;
 mod reviews;
 mod router;
 pub mod rules;
@@ -272,6 +273,8 @@ pub struct State {
     pub runs: RunStore,
     /// The reviews of this machine's sessions. In memory until the daemon opens `reviews.db`.
     pub(crate) reviews: ::reviews::Store,
+    /// Where each shown branch description's commit stands, filled off the lock (`review_standing`).
+    pub(crate) standings: review_standing::Standings,
     pub(crate) memories: ::memories::MemoryStore,
     /// `Config::user`, kept here for handlers that hold the state lock and not the config: the config watcher updates it.
     pub(crate) user: String,
@@ -304,6 +307,7 @@ impl State {
             sessions,
             runs,
             reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"),
+            standings: Default::default(),
             memories: ::memories::MemoryStore::open_in_memory().expect("an in-memory database opens"),
             user: config::login_name(),
             live: Default::default(),
@@ -492,6 +496,7 @@ impl Daemon {
         inner.forwards.open_ledger(&inner.options.paths.run_dir);
         forwards::watch_sessions(&inner);
         debug_stats::start(&inner);
+        review_standing::start(&inner);
         // Plugins first: the workspace loader reads the enabled plugins' folders.
         plugins::start(&inner);
         plugin_updates::start(&inner);

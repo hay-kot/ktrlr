@@ -3,7 +3,6 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gitdiff::{Base, FileState, Repo, Row, Side, Target, span_quote};
 use ktrlr_ops::agent::reviews::{
@@ -14,14 +13,13 @@ use ktrlr_ops::agent::reviews::{
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::terminals::SendText;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use reviews::{CommentKind, ListFilter, NewComment, NewDraftComment, NewReview, Review, ReviewState, Standing, feedback, outgoing};
+use reviews::{CommentKind, ListFilter, NewComment, NewDraftComment, NewReview, Review, ReviewState, feedback, outgoing};
 use serde_json::{Value, json};
 use sessions::{Kind, Session, git};
 
 use crate::agent_sessions::{agent_name, resolve, target};
 use crate::diff::git_error;
 use crate::errors::store_error;
-use crate::repo_info;
 use crate::terminals::{send_text, shown};
 use crate::{Caller, Ctx, Inner, Router, State};
 
@@ -82,34 +80,9 @@ pub(crate) fn review_state(state: &State, session: &str) -> Result<ReviewState, 
     let branch = checkout.as_deref().and_then(|path| git::branch(Path::new(path)));
     let mut review = state.reviews.state(session, branch.as_deref()).map_err(store_error)?;
     if let (Some(description), Some(path)) = (review.description.as_mut(), checkout.as_deref()) {
-        description.standing = standing(path, &description.head);
+        description.standing = state.standings.look_up(session, path, &description.head);
     }
     Ok(review)
-}
-
-/// How long the description's place in the branch may take to read. Views ask for the state often, under the state lock.
-const STANDING_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Where `head` stands in the history of the checkout's HEAD. One git call: `rev-list --left-right --count head...HEAD` counts
-/// the commits only `head` has and the ones only HEAD has. A commit git does not know (gone after a rebase, or another
-/// clone's) is not in the branch's history either.
-fn standing(path: &str, head: &str) -> Standing {
-    if head.is_empty() || !head.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Standing::Unknown;
-    }
-    let Some((ok, out, _)) = repo_info::git_within(path, &["rev-list", "--left-right", "--count", &format!("{head}...HEAD")], STANDING_TIMEOUT) else {
-        return Standing::Unknown;
-    };
-    if !ok {
-        return Standing::Elsewhere;
-    }
-    let counts: Vec<u32> = out.split_whitespace().filter_map(|n| n.parse().ok()).collect();
-    match counts[..] {
-        [0, 0] => Standing::Head,
-        [0, commits] => Standing::Behind { commits },
-        [_, _] => Standing::Elsewhere,
-        _ => Standing::Unknown,
-    }
 }
 
 fn list(state: &mut State, input: &ReviewListIn) -> Result<ReviewListOut, RpcError> {
