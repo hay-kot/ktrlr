@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 const source = readFileSync(new URL("../web/page-comments/comments.js", import.meta.url), "utf8");
 const root: Record<string, any> = {};
 new Function("window", source)(root);
-const { buildIndex, locate, context, CONTEXT } = root.ktrlrCommentsCore;
+const { buildIndex, locate, context, clipBox, CONTEXT } = root.ktrlrCommentsCore;
 
 test("the page's text collapses white space as a selection reads it, across text runs", () => {
   const ix = buildIndex([{ text: "\n  Pro plan\n   " }, { text: " " }, { text: "$20/mo  " }, { text: "per seat" }]);
@@ -48,6 +48,15 @@ test("context survives an edit around the quote: the best match wins", () => {
   expect(locate(after, "per seat", prefix, suffix)).toEqual({ start: moved, end: moved + 8 });
 });
 
+test("a mark is cut to every box that clips it, and goes when none of it shows", () => {
+  const cell = { left: 100, top: 300, right: 300, bottom: 340 };
+  const scroller = { left: 0, top: 200, right: 250, bottom: 600 };
+  expect(clipBox(cell, [])).toEqual(cell);
+  expect(clipBox(cell, [scroller]), "a wide table's box cuts its right side").toEqual({ left: 100, top: 300, right: 250, bottom: 340 });
+  expect(clipBox(cell, [scroller, { left: 0, top: 320, right: 800, bottom: 900 }]), "nested boxes cut in turn").toEqual({ left: 100, top: 320, right: 250, bottom: 340 });
+  expect(clipBox(cell, [{ left: 0, top: 0, right: 800, bottom: 300 }]), "scrolled out above the box").toBeNull();
+});
+
 test("keep limits the search to the commented element", () => {
   const text = "per seat here and per seat there";
   const second = text.lastIndexOf("per seat");
@@ -78,7 +87,21 @@ function page() {
       getAttribute(name: string) {
         return this.attrs[name] ?? null;
       },
-      getBoundingClientRect: () => rect,
+      getBoundingClientRect() {
+        return this.rect;
+      },
+      rect,
+      style: { overflowX: "visible", overflowY: "visible" },
+      clientLeft: 0,
+      clientTop: 0,
+      contains(other: any) {
+        for (let at = other; at; at = at.parentElement) if (at === this) return true;
+        return false;
+      },
+      scrolled: null as any,
+      scrollIntoView(options: any) {
+        this.scrolled = options;
+      },
       ...extra,
     };
     elements.set(id, el);
@@ -102,6 +125,8 @@ function page() {
     document: doc,
     webkit: { messageHandlers: { ktrlrComments: { postMessage: (text: string) => posted.push(JSON.parse(text)) } } },
     addEventListener() {},
+    getComputedStyle: (el: any) => el.style ?? { overflowX: "visible", overflowY: "visible" },
+    requestAnimationFrame: (fn: () => void) => fn(),
     getSelection: () => ({ isCollapsed: !win.selected, toString: () => win.selected, rangeCount: 0 }),
   });
   Object.assign(globalThis, { MutationObserver: class { observe() {} }, CSS: { escape: (s: string) => s }, NodeFilter: { SHOW_TEXT: 4 } });
@@ -218,4 +243,46 @@ test("a comment on an element with no quote is an outline placed by its selector
   expect(p.last()).toEqual({ type: "mark", id: "rc-1" });
   p.fire("click", p.win.document.body, { pageX: 200, pageY: 400 });
   expect(p.posted.filter((m) => m.type === "mark"), "the inside of the element is the page's").toHaveLength(1);
+});
+
+
+test("a mark inside a scrolling box follows the box's scroll and is cut to it", () => {
+  const p = page();
+  const box = p.element("box", "DIV", p.rect(0, 100, 300, 200), { style: { overflowX: "auto", overflowY: "auto" }, clientWidth: 300, clientHeight: 200 });
+  const cell = p.element("cell", "TD", p.rect(20, 150, 100, 40));
+  cell.parentElement = box;
+  p.win.scrollY = 50;
+  p.win.ktrlrComments.show({ comments: [{ id: "rc-1", quote: "", active: false, anchor: { selector: "#cell", prefix: "", suffix: "" } }], colors });
+  expect(p.shadow.innerHTML).toContain("left:20px;top:200px;width:100px;height:40px");
+  cell.rect = p.rect(20, 80, 100, 40);
+  p.fire("scroll", box);
+  expect(p.shadow.innerHTML, "scrolled up in the box: only the part still in it shows").toContain("left:20px;top:150px;width:100px;height:20px");
+  cell.rect = p.rect(20, 20, 100, 40);
+  p.fire("scroll", box);
+  expect(p.shadow.innerHTML, "scrolled out of the box: no mark left behind").toBe("");
+  p.fire("click", p.win.document.body, { pageX: 21, pageY: 71 });
+  expect(p.posted.some((m) => m.type === "mark"), "nothing to click where the mark was").toBe(false);
+});
+
+test("a mark under a sticky header that covers its text does not show", () => {
+  const p = page();
+  const header = p.element("head", "TH", p.rect(0, 0, 400, 40));
+  const cell = p.element("cell", "TD", p.rect(20, 10, 100, 20));
+  let top: any = cell;
+  p.win.document.elementFromPoint = () => top;
+  p.win.ktrlrComments.show({ comments: [{ id: "rc-1", quote: "", active: false, anchor: { selector: "#cell", prefix: "", suffix: "" } }], colors });
+  expect(p.shadow.innerHTML).toContain("left:20px;top:10px");
+  top = header;
+  p.fire("scroll", p.win.document);
+  expect(p.shadow.innerHTML).toBe("");
+  expect(p.posted.filter((m) => m.type === "placed").at(-1), "covered is still placed, not outdated").toEqual({ type: "placed", placed: [{ id: "rc-1", y: 10 }], outdated: [] });
+});
+
+test("scrolling to a comment scrolls its element into view, inner boxes too", () => {
+  const p = page();
+  const cell = p.element("cell", "TD", p.rect(20, 900, 100, 40));
+  p.win.ktrlrComments.show({ comments: [{ id: "rc-1", quote: "", active: false, anchor: { selector: "#cell", prefix: "", suffix: "" } }], colors });
+  p.win.ktrlrComments.scrollTo("rc-1");
+  expect(cell.scrolled).toEqual({ block: "start", inline: "nearest", behavior: "smooth" });
+  p.win.ktrlrComments.scrollTo("rc-gone");
 });

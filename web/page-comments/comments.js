@@ -110,7 +110,20 @@
     return { prefix: text.slice(Math.max(0, start - CONTEXT), start).trimStart(), suffix: text.slice(end, end + CONTEXT).trimEnd() };
   }
 
-  const core = { buildIndex, collapse, locate, context, CONTEXT };
+  // The part of client rect `box` that every clip in `clips` shows, or null when none of it shows. All are
+  // {left, top, right, bottom}.
+  function clipBox(box, clips) {
+    let { left, top, right, bottom } = box;
+    for (const c of clips) {
+      left = Math.max(left, c.left);
+      top = Math.max(top, c.top);
+      right = Math.min(right, c.right);
+      bottom = Math.min(bottom, c.bottom);
+    }
+    return right > left && bottom > top ? { left, top, right, bottom } : null;
+  }
+
+  const core = { buildIndex, collapse, locate, context, clipBox, CONTEXT };
   const handler = root.webkit && root.webkit.messageHandlers && root.webkit.messageHandlers.ktrlrComments;
   const transport = typeof root.ktrlrCommentsTransport === "function" ? root.ktrlrCommentsTransport : null;
   if (!root.document || (!handler && !transport)) {
@@ -128,6 +141,9 @@
   let index = null;
   let shown = { comments: [], colors: {} };
   let drawn = [];
+  // What show() found, as {comment, el} for an element comment or {comment, range} for a quote. Ranges stay live, so
+  // a scroll or a reflow only measures them again.
+  let targets = [];
   let picking = false;
   let hovered = null;
 
@@ -305,49 +321,91 @@
     return inside && !deep;
   }
 
-  function draw() {
+  function rectsOf(target) {
+    if (target.el) return [target.el.getBoundingClientRect()].filter((r) => r.width > 0 || r.height > 0);
+    return Array.from(target.range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+  }
+
+  function ownerOf(target) {
+    if (target.el) return target.el;
+    const node = target.range.commonAncestorContainer;
+    return node.nodeType === 1 ? node : node.parentElement;
+  }
+
+  // The client rects of the ancestors that cut off what overflows them, such as a wide table's `overflow:auto` box.
+  // The layer sits over the whole page, so a mark is cut to them by hand, or it shows where its text is scrolled away.
+  function clipsOf(el) {
+    const clips = [];
+    for (let at = el; at && at !== doc.body && at !== doc.documentElement; at = at.parentElement) {
+      const style = root.getComputedStyle ? root.getComputedStyle(at) : null;
+      if (!style || (style.overflowX === "visible" && style.overflowY === "visible")) continue;
+      const r = at.getBoundingClientRect();
+      const left = r.left + (at.clientLeft || 0);
+      const top = r.top + (at.clientTop || 0);
+      clips.push({ left, top, right: left + at.clientWidth, bottom: top + at.clientHeight });
+    }
+    return clips;
+  }
+
+  // A sticky header or column scrolled over the text hides it, so it hides the mark too.
+  function covered(box, owner) {
+    if (!doc.elementFromPoint) return false;
+    const x = (box.left + box.right) / 2;
+    const y = (box.top + box.bottom) / 2;
+    if (x < 0 || y < 0 || x >= root.innerWidth || y >= root.innerHeight) return false;
+    const hit = doc.elementFromPoint(x, y);
+    return Boolean(hit && hit !== owner && !owner.contains(hit) && !hit.contains(owner));
+  }
+
+  // Measures every target where it is now and paints. The page's scroll, an inner box's scroll and a reflow all move
+  // the text, so this runs after each of them.
+  function layout() {
     const sx = root.scrollX;
     const sy = root.scrollY;
-    const placed = [];
-    const outdated = [];
     drawn = [];
     let html = "";
-    for (const comment of shown.comments) {
-      if (!comment.quote) {
-        const el = elementOf(comment);
-        const r = el && el.getBoundingClientRect();
-        if (!r || (r.width <= 0 && r.height <= 0)) {
-          outdated.push(comment.id);
-          continue;
+    for (const target of targets) {
+      const { comment } = target;
+      const owner = ownerOf(target);
+      const clips = clipsOf(owner);
+      for (const r of rectsOf(target)) {
+        const seen = clipBox({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }, clips);
+        if (!seen || covered(seen, owner)) continue;
+        const box = { id: comment.id, x: seen.left + sx, y: seen.top + sy, w: seen.right - seen.left, h: seen.bottom - seen.top };
+        if (target.el) {
+          box.ring = true;
+          html += ring(box, comment.active ? shown.colors.active : shown.colors.mark, comment.active ? 1 : 0.8);
+        } else {
+          // Drawn over the page's text, so it is translucent: the theme's mark colours are opaque.
+          const color = comment.active ? shown.colors.active : shown.colors.mark;
+          const opacity = comment.active ? 0.55 : 0.4;
+          html += `<div style="position:absolute;left:${box.x}px;top:${box.y}px;width:${box.w}px;height:${box.h}px;background:${color};opacity:${opacity};border-radius:2px"></div>`;
         }
-        const box = { id: comment.id, x: r.left + sx, y: r.top + sy, w: r.width, h: r.height, ring: true };
-        placed.push({ id: comment.id, y: box.y });
         drawn.push(box);
-        html += ring(box, comment.active ? shown.colors.active : shown.colors.mark, comment.active ? 1 : 0.8);
-        continue;
-      }
-      const range = resolve(comment);
-      if (!range) {
-        outdated.push(comment.id);
-        continue;
-      }
-      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
-      if (rects.length === 0) {
-        outdated.push(comment.id);
-        continue;
-      }
-      placed.push({ id: comment.id, y: rects[0].top + sy });
-      // Drawn over the page's text, so it is translucent: the theme's mark colours are opaque.
-      const color = comment.active ? shown.colors.active : shown.colors.mark;
-      const opacity = comment.active ? 0.55 : 0.4;
-      for (const r of rects) {
-        const box = { id: comment.id, x: r.left + sx, y: r.top + sy, w: r.width, h: r.height };
-        drawn.push(box);
-        html += `<div style="position:absolute;left:${box.x}px;top:${box.y}px;width:${box.w}px;height:${box.h}px;background:${color};opacity:${opacity};border-radius:2px"></div>`;
       }
     }
     marksHtml = html;
     paint();
+  }
+
+  // Finds every comment in the page again, then lays the marks out. A comment whose text or element takes no room
+  // is outdated; one that is only scrolled out of sight is placed.
+  function draw() {
+    const sy = root.scrollY;
+    const placed = [];
+    const outdated = [];
+    targets = [];
+    for (const comment of shown.comments) {
+      const target = comment.quote ? { comment, range: resolve(comment) } : { comment, el: elementOf(comment) };
+      const rects = target.range || target.el ? rectsOf(target) : [];
+      if (rects.length === 0) {
+        outdated.push(comment.id);
+        continue;
+      }
+      targets.push(target);
+      placed.push({ id: comment.id, y: rects[0].top + sy });
+    }
+    layout();
     post({ type: "placed", placed, outdated });
   }
 
@@ -356,6 +414,16 @@
     index = null;
     clearTimeout(redraw);
     redraw = setTimeout(draw, 200);
+  }
+
+  let pending = false;
+  function relayout() {
+    if (pending) return;
+    pending = true;
+    (root.requestAnimationFrame || ((fn) => setTimeout(fn, 16)))(() => {
+      pending = false;
+      layout();
+    });
   }
 
   function pickable(el) {
@@ -397,9 +465,10 @@
       shown = { comments: next.comments || [], colors: next.colors || {} };
       draw();
     },
+    // scrollIntoView scrolls an inner box too, which the page's own scrollTo would not.
     scrollTo(id) {
-      const box = drawn.find((b) => b.id === id);
-      if (box) root.scrollTo({ top: Math.max(0, box.y - 80), behavior: "smooth" });
+      const target = targets.find((t) => t.comment.id === id);
+      if (target) ownerOf(target).scrollIntoView({ block: target.el ? "start" : "center", inline: "nearest", behavior: "smooth" });
     },
   };
 
@@ -462,10 +531,30 @@
     true,
   );
   root.addEventListener("resize", changed);
-  // The button floats by the selection: after a scroll it is reported again where it is now.
-  root.addEventListener("scroll", selectionChanged, { passive: true });
+  // Captured on the document, a scroll event arrives from the page and from every box inside it, which do not bubble.
+  // The button floats by the selection, so after a scroll it is reported again where it is now.
+  doc.addEventListener(
+    "scroll",
+    () => {
+      relayout();
+      selectionChanged();
+    },
+    { capture: true, passive: true },
+  );
+  // Text that moves without a change to the DOM's text: a web font or an image that loads, a class or an `open`
+  // that changes, a transition that ends.
+  for (const type of ["load", "transitionend", "toggle"]) doc.addEventListener(type, relayout, true);
+  if (doc.fonts && doc.fonts.ready) doc.fonts.ready.then(relayout);
+  if (root.ResizeObserver) {
+    const sizes = new root.ResizeObserver(relayout);
+    sizes.observe(doc.documentElement);
+    if (doc.body) sizes.observe(doc.body);
+  }
+  const ours = (r) => r.target === host || (host && host.contains(r.target));
   new MutationObserver((records) => {
-    if (records.some((r) => r.target !== host && !(host && host.contains(r.target)))) changed();
-  }).observe(doc.documentElement, { childList: true, subtree: true, characterData: true });
+    const theirs = records.filter((r) => !ours(r));
+    if (theirs.some((r) => r.type !== "attributes")) changed();
+    else if (theirs.length) relayout();
+  }).observe(doc.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
   post({ type: "ready" });
 })(window);

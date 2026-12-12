@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Fixes
+
+- Comment highlights on an HTML document stay on their text when a box inside the page scrolls, such as a wide table that scrolls on its own. Before, the highlight stayed where the text was when the page loaded and floated over other rows. A highlight is also cut to the box it scrolls in, and hides when a sticky table header or column covers its text.
+
 ## [0.1.275] - 2026-12-12
 
 ### Chats
