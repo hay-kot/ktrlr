@@ -13,7 +13,7 @@
 use crate::model::{self, HubError, LooseTerminal, Snapshot};
 use crate::needs_you::{self, Answer, Evidence, Reading};
 use crate::rpc::{Notice, Notices, RpcClient};
-use crate::terminal::{Terminal, TerminalListener};
+use crate::terminal::{TermPalette, Terminal, TerminalListener};
 use crate::transport::{CoreStream, CoreStreams, LinkFactory};
 use core_client::{ConnectOptions, Core};
 use ktrlr_proto::Topic;
@@ -185,14 +185,14 @@ impl Hub {
     }
 
     /// Attaches a terminal at the phone's size. Opens the core channel on first use and again after it dropped.
-    pub async fn open_terminal(&self, address: String, cols: u16, rows: u16, listener: Arc<dyn TerminalListener>) -> Result<Arc<Terminal>, HubError> {
+    pub async fn open_terminal(&self, address: String, cols: u16, rows: u16, palette: TermPalette, listener: Arc<dyn TerminalListener>) -> Result<Arc<Terminal>, HubError> {
         if self.inner.client().is_none() {
             return Err(HubError::unavailable("the hub is not connected"));
         }
         let inner = self.inner.clone();
         let terminal = tokio::task::spawn_blocking(move || {
             let lease = inner.core_link()?;
-            Terminal::open_leased(lease.core.clone(), lease, &address, cols, rows, listener).map_err(|message| HubError::Failed { kind: "unavailable".into(), message })
+            Terminal::open_leased(lease.core.clone(), lease, &address, cols, rows, &palette, listener).map_err(|message| HubError::Failed { kind: "unavailable".into(), message })
         })
         .await
         .map_err(|e| HubError::unavailable(e.to_string()))??;

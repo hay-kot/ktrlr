@@ -227,6 +227,9 @@ extension TerminalView: UIGestureRecognizerDelegate, @preconcurrency UIEditMenuI
 final class SelectionHandle: UIView {
     let isStart: Bool
     private(set) var edge = CGPoint.zero
+    var color = UIColor.label {
+        didSet { setNeedsDisplay() }
+    }
     private static let knob: CGFloat = 12
 
     init(isStart: Bool) {
@@ -251,7 +254,6 @@ final class SelectionHandle: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
-        let color = UIColor(rgb: 0xe5a33a)
         context.setFillColor(color.cgColor)
         let cellHeight = bounds.height - Self.knob * 2
         let stemTop = isStart ? Self.knob * 2 - Self.knob : 0

@@ -104,7 +104,7 @@ Settings > Appearance sets the Mode (System, Light, Dark) and one theme for each
 
 `AppearanceRoot` (`ios/Ktrlr/Theme/Appearance.swift`) applies the choice to a window root: `preferredColorScheme`, the `theme` environment value, and the accent as tint. The app's window and the lock cover's own window both use it, so sheets, banners and the cover follow it. Screens put lists and forms on the theme's ground with `themedList()`, and each list section on the `raised` token with `themedRows()` (SwiftUI has no list-wide row fill, so a new section asks for it).
 
-The terminal is still hive dark in every theme: the Rust core draws it with its own copy of the hive palette (`terminal.rs`, `hive_dark`), so a terminal screen keeps the hive dark ground. Theming it needs the core to take a palette when a terminal opens.
+The terminal follows the theme on screen. `TermPalette(theme:)` (`ios/Ktrlr/Terminal/TerminalPalette.swift`) reads the tokens the desktop's own terminal reads (`terminal_foreground`, `background`, `cursor`, `selection`, `ansi0` to `ansi15`, see `src/vt.rs`), so no second copy of a palette exists. `Hub.openTerminal` takes the palette, and `Terminal.setPalette` recolours a live terminal when the theme changes, with no new attach and no daemon or core protocol change; the core only sends the new default colours to herdr-core as display facts. `crates/ktrlr-mobile/tests/poke_terminal.rs` checks the switch against a real core. The session screen and the nav bar use the theme's ground like every other screen. The minimum-contrast setting of the desktop is not carried over (the phone draws with 1.0).
 
 ## Layout
 

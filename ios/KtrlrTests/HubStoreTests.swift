@@ -48,7 +48,7 @@ final class FakeHub: HubClient, @unchecked Sendable {
         answered.append(answer)
     }
 
-    func openTerminal(address: String, cols: UInt16, rows: UInt16, listener: TerminalListener) async throws -> Terminal {
+    func openTerminal(address: String, cols: UInt16, rows: UInt16, palette: TermPalette, listener: TerminalListener) async throws -> Terminal {
         throw HubError.Failed(kind: "unavailable", message: "a fake has no terminals")
     }
 

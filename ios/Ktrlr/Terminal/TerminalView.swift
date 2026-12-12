@@ -7,7 +7,7 @@ import UIKit
 /// live in the extensions beside this file.
 final class TerminalView: UIView {
     /// Opens the terminal for the grid this view computed. Called once, from the first layout with a real size.
-    typealias Open = @MainActor (_ cols: UInt16, _ rows: UInt16, _ listener: TerminalListener) async throws -> Terminal
+    typealias Open = @MainActor (_ cols: UInt16, _ rows: UInt16, _ palette: TermPalette, _ listener: TerminalListener) async throws -> Terminal
 
     struct Fit: Equatable {
         var cols: UInt16 = 0
@@ -17,6 +17,7 @@ final class TerminalView: UIView {
     }
 
     let open: Open
+    private(set) var palette: TermPalette
     var terminal: Terminal?
     var opening = false
     var displayLink: CADisplayLink?
@@ -64,10 +65,13 @@ final class TerminalView: UIView {
     let compositionLabel = UILabel()
     lazy var accessory = KeyAccessoryBar { [weak self] key in self?.send(key) }
 
-    init(open: @escaping Open) {
+    init(open: @escaping Open, palette: TermPalette) {
         self.open = open
+        self.palette = palette
         super.init(frame: .zero)
-        backgroundColor = UIColor(rgb: 0x111318)
+        backgroundColor = UIColor(rgb: palette.bg)
+        startHandle.color = UIColor(rgb: palette.cursor)
+        endHandle.color = UIColor(rgb: palette.cursor)
         contentMode = .redraw
         isOpaque = true
         isMultipleTouchEnabled = true
@@ -81,7 +85,7 @@ final class TerminalView: UIView {
     required init?(coder: NSCoder) { fatalError("TerminalView is made in code") }
 
     private func configureSubviews() {
-        message.textColor = .secondaryLabel
+        message.textColor = UIColor(rgb: palette.fg).withAlphaComponent(0.7)
         message.font = .preferredFont(forTextStyle: .footnote)
         message.numberOfLines = 0
         message.textAlignment = .center
@@ -110,7 +114,7 @@ final class TerminalView: UIView {
         addSubview(sizeLabel)
 
         compositionLabel.isUserInteractionEnabled = false
-        compositionLabel.backgroundColor = UIColor(rgb: 0x2b3340)
+        compositionLabel.backgroundColor = UIColor(rgb: palette.selection)
         compositionLabel.accessibilityIdentifier = "composition"
 
         for handle in [startHandle, endHandle] {
@@ -175,8 +179,10 @@ final class TerminalView: UIView {
     @MainActor
     private func openTerminal() async {
         do {
-            let terminal = try await open(fitted.cols, fitted.rows, TerminalEvents(view: self))
+            let opened = palette
+            let terminal = try await open(fitted.cols, fitted.rows, opened, TerminalEvents(view: self))
             self.terminal = terminal
+            if palette != opened { terminal.setPalette(palette: palette) }
             show(nil)
             sendSize(terminal)
             startDisplayLink()
@@ -193,6 +199,21 @@ final class TerminalView: UIView {
     func show(_ text: String?) {
         message.text = text
         message.isHidden = text == nil
+    }
+
+    // MARK: Theme
+
+    /// Recolours the open terminal in place; the next frame carries every row again.
+    func apply(palette new: TermPalette) {
+        guard new != palette else { return }
+        palette = new
+        terminal?.setPalette(palette: new)
+        backgroundColor = UIColor(rgb: new.bg)
+        message.textColor = UIColor(rgb: new.fg).withAlphaComponent(0.7)
+        compositionLabel.backgroundColor = UIColor(rgb: new.selection)
+        startHandle.color = UIColor(rgb: new.cursor)
+        endHandle.color = UIColor(rgb: new.cursor)
+        setNeedsDisplay()
     }
 
     // MARK: Font size

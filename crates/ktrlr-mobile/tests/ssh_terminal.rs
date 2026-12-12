@@ -116,7 +116,7 @@ fn screen_text(terminal: &Terminal, seen: &mut std::collections::BTreeMap<u16, S
 
 async fn open(hub: &Hub, address: &str) -> (Arc<Terminal>, mpsc::Receiver<()>) {
     let (tx, dirty) = mpsc::channel();
-    let terminal = hub.open_terminal(address.to_owned(), 50, 12, Arc::new(Dirty(Mutex::new(tx)))).await.expect("open the terminal over ssh");
+    let terminal = hub.open_terminal(address.to_owned(), 50, 12, support::hive_palette(), Arc::new(Dirty(Mutex::new(tx)))).await.expect("open the terminal over ssh");
     (terminal, dirty)
 }
 
@@ -202,7 +202,9 @@ async fn a_hub_whose_ktrl_has_no_core_stdio_fails_the_terminal_with_the_reason()
     let hub = connected_hub(server.addr.port(), signer).await;
 
     let (tx, _dirty) = mpsc::channel();
-    let Err(HubError::Failed { kind, message }) = hub.open_terminal("local/t1".into(), 50, 12, Arc::new(Dirty(Mutex::new(tx)))).await else { panic!("the terminal must not open") };
+    let Err(HubError::Failed { kind, message }) = hub.open_terminal("local/t1".into(), 50, 12, support::hive_palette(), Arc::new(Dirty(Mutex::new(tx)))).await else {
+        panic!("the terminal must not open")
+    };
     assert_eq!(kind, "unavailable");
     assert!(message.contains("exited with 2") && message.contains("unrecognized subcommand"), "{message}");
 }

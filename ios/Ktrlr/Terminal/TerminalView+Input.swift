@@ -145,7 +145,7 @@ extension TerminalView: UITextInput {
         guard composition.isComposing else { return }
         compositionLabel.attributedText = NSAttributedString(string: composition.marked, attributes: [
             .font: metrics.regular,
-            .foregroundColor: UIColor.white,
+            .foregroundColor: UIColor(rgb: palette.fg),
             .underlineStyle: NSUnderlineStyle.single.rawValue,
         ])
         compositionLabel.sizeToFit()

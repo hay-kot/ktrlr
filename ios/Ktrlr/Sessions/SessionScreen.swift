@@ -29,10 +29,9 @@ struct SessionScreen: View {
                 ContentUnavailableView("This session ended", systemImage: "terminal")
             }
         }
-        .background(showsTerminal ? Theme.hive.color("background") : theme.color("background"))
+        .background(theme.color("background"))
         .navigationTitle(session?.name ?? "Session")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarColorScheme(showsTerminal ? .dark : nil, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             if isChat && chat.view?.inChatView == true {
@@ -48,13 +47,6 @@ struct SessionScreen: View {
             nav.sessionDisappeared(id)
             chat.close()
         }
-    }
-
-    /// The core draws terminals in hive dark whatever the app theme is, so a terminal sits on that ground in light and dark alike.
-    private var showsTerminal: Bool {
-        guard let session else { return false }
-        if case .terminal(let index) = effective(session) { return session.terminals.indices.contains(index) }
-        return false
     }
 
     private var isChat: Bool {
@@ -85,8 +77,8 @@ struct SessionScreen: View {
                 ChatScreen(chat: chat)
             case .terminal(let index) where session.terminals.indices.contains(index):
                 let terminal = session.terminals[index]
-                TerminalScreen { cols, rows, listener in
-                    try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, listener: listener)
+                TerminalScreen { cols, rows, palette, listener in
+                    try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, palette: palette, listener: listener)
                 }
                 .id(terminal.address)
             case .terminal, nil:

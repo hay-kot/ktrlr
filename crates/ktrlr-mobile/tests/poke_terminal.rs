@@ -1,9 +1,11 @@
 //! The phone's Terminal over a real herdr-core: a fixture program prints colours and a menu, the test reads them back from
 //! frames and answers with a key. It uses a scratch core session, never the default one, and stops it afterwards.
 
+mod support;
+
 use core_client::types::RunSpec;
 use core_client::{ConnectOptions, Core};
-use ktrlr_mobile::terminal::{TermCell, TermFrame, TermKey, TermKeyCode, TermRow, TermRun, Terminal, TerminalListener};
+use ktrlr_mobile::terminal::{TermCell, TermFrame, TermKey, TermKeyCode, TermPalette, TermRow, TermRun, Terminal, TerminalListener};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -124,7 +126,7 @@ fn a_fixture_terminal_shows_colours_and_scrollback_and_takes_a_key() {
     let (dirty_tx, dirty) = mpsc::channel();
     let (closed_tx, closed) = mpsc::channel();
     let listener = Arc::new(Listener { dirty: Mutex::new(dirty_tx), closed: Mutex::new(closed_tx) });
-    let terminal = Terminal::open(core.clone(), &address, 40, 15, listener).expect("attach");
+    let terminal = Terminal::open(core.clone(), &address, 40, 15, &support::hive_palette(), listener).expect("attach");
     let mut phone = Phone { terminal, dirty, closed, screen: Screen::default() };
 
     phone.wait_for("the menu", |screen| screen.contains_row("2. Catalog first"));
@@ -146,6 +148,11 @@ fn a_fixture_terminal_shows_colours_and_scrollback_and_takes_a_key() {
 
     phone.terminal.key(TermKey { key: TermKeyCode::Character { text: "2".into() }, ctrl: false, alt: false, shift: false });
     phone.wait_for("the echoed choice", |screen| screen.contains_row("picked: 2"));
+
+    let light = TermPalette { fg: 0x111214, bg: 0xfdfdfd, ..support::hive_palette() };
+    phone.terminal.set_palette(light);
+    phone.wait_for("the light theme", |screen| screen.last.as_ref().is_some_and(|f| f.theme_bg == 0xfdfdfd));
+    phone.wait_for("the text redrawn in the new foreground", |screen| screen.run_with("picked: 2").is_some_and(|run| run.fg == 0x111214));
 
     phone.terminal.close();
     core.kill(&address).expect("end the fixture terminal");
@@ -182,7 +189,7 @@ fn selection_copies_text_scrollback_stays_put_and_a_resize_changes_the_grid() {
     let (dirty_tx, dirty) = mpsc::channel();
     let (closed_tx, closed) = mpsc::channel();
     let listener = Arc::new(Listener { dirty: Mutex::new(dirty_tx), closed: Mutex::new(closed_tx) });
-    let terminal = Terminal::open(core.clone(), &address, 40, 15, listener).expect("attach");
+    let terminal = Terminal::open(core.clone(), &address, 40, 15, &support::hive_palette(), listener).expect("attach");
     let mut phone = Phone { terminal, dirty, closed, screen: Screen::default() };
 
     phone.wait_for("the fixture", |screen| screen.contains_row("READY"));
@@ -298,7 +305,7 @@ impl Drop for Bridge {
 fn open_phone(core: Arc<Core>, address: &str) -> Terminal {
     let (dirty, _) = mpsc::channel();
     let (closed, _) = mpsc::channel();
-    Terminal::open(core, address, 50, 30, Arc::new(Listener { dirty: Mutex::new(dirty), closed: Mutex::new(closed) })).expect("attach through the bridge")
+    Terminal::open(core, address, 50, 30, &support::hive_palette(), Arc::new(Listener { dirty: Mutex::new(dirty), closed: Mutex::new(closed) })).expect("attach through the bridge")
 }
 
 /// A second viewer plays the desktop: it attaches at 120x40, and the terminal must be that size again after the phone leaves.

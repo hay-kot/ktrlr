@@ -207,9 +207,9 @@ final class HubStore {
         }
     }
 
-    func openTerminal(address: String, cols: UInt16, rows: UInt16, listener: TerminalListener) async throws -> Terminal {
+    func openTerminal(address: String, cols: UInt16, rows: UInt16, palette: TermPalette, listener: TerminalListener) async throws -> Terminal {
         guard let client else { throw HubError.Failed(kind: "unavailable", message: "no hub") }
-        return try await client.openTerminal(address: address, cols: cols, rows: rows, listener: listener)
+        return try await client.openTerminal(address: address, cols: cols, rows: rows, palette: palette, listener: listener)
     }
 
     func openConversation(session: String, listener: ConversationListener) async throws -> Conversation {

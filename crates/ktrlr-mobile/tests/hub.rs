@@ -1,6 +1,8 @@
 //! The hub over a scripted daemon on in-memory pipes. Each test waits on what the listener hears or the daemon is sent, never on
 //! a sleep; the two that need time to pass (a dead link) run on a paused clock.
 
+mod support;
+
 use ktrlr_mobile::hub::{Hub, HubListener, HubOptions, LinkState, read_cache};
 use ktrlr_mobile::model::{HubError, Snapshot};
 use ktrlr_mobile::transport::{DuplexTransport, LinkFactory};
@@ -482,14 +484,14 @@ async fn a_terminal_cannot_open_while_offline_or_without_a_core_channel() {
         fn on_closed(&self, _: String) {}
     }
     let mut rig = Rig::new(None);
-    let HubError::Failed { kind, .. } = rig.hub.open_terminal("t1".into(), 40, 20, Arc::new(Silent)).await.err().unwrap();
+    let HubError::Failed { kind, .. } = rig.hub.open_terminal("t1".into(), 40, 20, support::hive_palette(), Arc::new(Silent)).await.err().unwrap();
     assert_eq!(kind, "unavailable");
 
     let mut daemon = rig.pipe();
     rig.hub.start().await;
     daemon.handshake(&replies(vec![])).await;
     rig.heard.connected().await;
-    let HubError::Failed { kind, .. } = rig.hub.open_terminal("t1".into(), 40, 20, Arc::new(Silent)).await.err().unwrap();
+    let HubError::Failed { kind, .. } = rig.hub.open_terminal("t1".into(), 40, 20, support::hive_palette(), Arc::new(Silent)).await.err().unwrap();
     assert_eq!(kind, "unsupported");
 }
 

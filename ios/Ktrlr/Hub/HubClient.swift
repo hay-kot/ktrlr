@@ -13,7 +13,7 @@ protocol HubClient: AnyObject, Sendable {
     func connect() async -> ConnectOutcome
     func disconnect() async
     func answer(answer: Answer) async throws
-    func openTerminal(address: String, cols: UInt16, rows: UInt16, listener: TerminalListener) async throws -> Terminal
+    func openTerminal(address: String, cols: UInt16, rows: UInt16, palette: TermPalette, listener: TerminalListener) async throws -> Terminal
     func openConversation(session: String, listener: ConversationListener) async throws -> Conversation
 }
 

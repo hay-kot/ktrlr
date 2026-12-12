@@ -152,6 +152,26 @@ pub fn term_sprite(text: String) -> TermSprite {
     TermSprite::Font
 }
 
+/// The colours of one app theme, as the phone's UI resolved them: `0xrrggbb` each, and the 16 ANSI colours in order. The
+/// phone copies them from the desktop's theme tokens (`terminal_foreground`, `background`, `cursor`, `selection`, `ansi0` to
+/// `ansi15`), the tokens the desktop's own terminal reads in `src/vt.rs`.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct TermPalette {
+    pub fg: u32,
+    pub bg: u32,
+    pub cursor: u32,
+    pub selection: u32,
+    pub ansi: Vec<u32>,
+}
+
+impl TermPalette {
+    /// Nothing but a palette with all 16 ANSI colours draws; a short list from a caller is a bug there, not a reason to guess colours.
+    fn to_theme(&self) -> Option<Theme> {
+        let ansi: [u32; 16] = self.ansi.as_slice().try_into().ok()?;
+        Some(Theme { fg: rgb(self.fg), bg: rgb(self.bg), cursor: rgb(self.cursor), selection_bg: rgb(self.selection), palette16: ansi.map(rgb), minimum_contrast: 1.0 })
+    }
+}
+
 #[derive(uniffi::Record)]
 pub struct TermFrame {
     pub cols: u16,
@@ -169,6 +189,7 @@ pub struct TermFrame {
 enum Event {
     Frame(mpsc::Sender<TermFrame>),
     Resize { cols: u16, rows: u16, cell: (u32, u32) },
+    Palette(Theme),
     Key(TermKey),
     Text(String),
     Paste(String),
@@ -189,19 +210,28 @@ pub struct Terminal {
 
 impl Terminal {
     /// Attaches to `address` and starts the actor. Blocks until the core answers the attach.
-    pub fn open(core: Arc<Core>, address: &str, cols: u16, rows: u16, listener: Arc<dyn TerminalListener>) -> Result<Terminal, String> {
-        Terminal::open_leased(core, Arc::new(()), address, cols, rows, listener)
+    pub fn open(core: Arc<Core>, address: &str, cols: u16, rows: u16, palette: &TermPalette, listener: Arc<dyn TerminalListener>) -> Result<Terminal, String> {
+        Terminal::open_leased(core, Arc::new(()), address, cols, rows, palette, listener)
     }
 
     /// `open`, with something that must outlive the terminal: the hub's lease on the core channel, which closes the channel when it drops.
-    pub(crate) fn open_leased(core: Arc<Core>, lease: Arc<dyn std::any::Any + Send + Sync>, address: &str, cols: u16, rows: u16, listener: Arc<dyn TerminalListener>) -> Result<Terminal, String> {
+    pub(crate) fn open_leased(
+        core: Arc<Core>,
+        lease: Arc<dyn std::any::Any + Send + Sync>,
+        address: &str,
+        cols: u16,
+        rows: u16,
+        palette: &TermPalette,
+        listener: Arc<dyn TerminalListener>,
+    ) -> Result<Terminal, String> {
+        let theme = palette.to_theme().ok_or_else(|| format!("a palette has 16 ansi colours, not {}", palette.ansi.len()))?;
         let (events, inbox) = mpsc::channel();
         let (ready_tx, ready) = mpsc::channel();
         let address = address.to_owned();
         let sender = events.clone();
         std::thread::Builder::new()
             .name("terminal".into())
-            .spawn(move || match Actor::attach(core, &address, cols, rows, listener, &sender) {
+            .spawn(move || match Actor::attach(core, &address, cols, rows, theme, listener, &sender) {
                 Ok(mut actor) => {
                     let _ = ready_tx.send(Ok(()));
                     actor.run(inbox);
@@ -229,6 +259,14 @@ impl Terminal {
     /// keyboard); the terminal takes the phone's size while it is open.
     pub fn resize(&self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {
         let _ = self.events.send(Event::Resize { cols, rows, cell: (cell_w.max(1), cell_h.max(1)) });
+    }
+
+    /// Draws the terminal in another theme's colours, live: the screen keeps its text and the next frame carries every row again.
+    /// A palette without 16 ANSI colours changes nothing.
+    pub fn set_palette(&self, palette: TermPalette) {
+        if let Some(theme) = palette.to_theme() {
+            let _ = self.events.send(Event::Palette(theme));
+        }
     }
 
     /// Encodes with libghostty-vt's key encoder, so the program's keyboard modes (kitty flags) apply.
@@ -326,8 +364,7 @@ struct Actor {
 impl Actor {
     /// Attaches at the phone's size. With size control the core gives this viewer the lead; without it the attach resizes the
     /// terminal. Either way the core gives the desktop its size back when this attach ends.
-    fn attach(core: Arc<Core>, address: &str, cols: u16, rows: u16, listener: Arc<dyn TerminalListener>, events: &mpsc::Sender<Event>) -> Result<Actor, String> {
-        let theme = hive_dark();
+    fn attach(core: Arc<Core>, address: &str, cols: u16, rows: u16, theme: Theme, listener: Arc<dyn TerminalListener>, events: &mpsc::Sender<Event>) -> Result<Actor, String> {
         let attached = core.attach(address, cols, rows, display_facts(&theme, DEFAULT_CELL), false).map_err(|e| format!("{e:#}"))?;
         let (channel, size_control) = forward(attached, events).map_err(|e| e.to_string())?;
         let mut vt = Vt::new(cols, rows, theme.clone());
@@ -376,6 +413,7 @@ impl Actor {
                     let _ = reply.send(self.frame());
                 }
                 Event::Resize { cols, rows, cell } => self.resize(cols, rows, cell),
+                Event::Palette(theme) => self.set_theme(theme),
                 Event::Key(key) => {
                     let bytes = encode_key(&mut self.vt, &key);
                     self.type_bytes(&bytes);
@@ -446,6 +484,18 @@ impl Actor {
             self.core.facts(self.channel, &display_facts(&self.theme, cell));
         }
         self.fit(cols, rows);
+    }
+
+    fn set_theme(&mut self, theme: Theme) {
+        if theme == self.theme {
+            return;
+        }
+        self.vt.set_theme(theme.clone());
+        self.theme = theme;
+        // Programs that ask for the default colours (OSC 10/11) see the new ones, as the desktop's refresh does.
+        self.core.facts(self.channel, &display_facts(&self.theme, self.cell));
+        self.show_all = true;
+        self.changed();
     }
 
     /// Asks for the phone's grid.
@@ -548,12 +598,6 @@ fn pack(c: Rgb) -> u32 {
 
 fn rgb(hex: u32) -> Rgb {
     Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
-}
-
-/// The hive preset of `src/settings.rs`, copied until the generated theme tables exist.
-fn hive_dark() -> Theme {
-    let ansi = [0x1f2329, 0xef6b6b, 0x4ec27a, 0xe5a33a, 0x5b8def, 0xb48ef0, 0x5fc0d6, 0xc9ccd1, 0x4a4e55, 0xff8585, 0x6fd896, 0xf2bb5c, 0x7aa5f5, 0xc9a6ff, 0x7fd4e6, 0xf2f3f5];
-    Theme { fg: rgb(0xc9ccd1), bg: rgb(0x111318), cursor: rgb(0xe5a33a), selection_bg: rgb(0x614b26), palette16: ansi.map(rgb), minimum_contrast: 1.0 }
 }
 
 fn display_facts(theme: &Theme, cell: (u32, u32)) -> Value {
@@ -696,8 +740,37 @@ fn encode_key(vt: &mut Vt, key: &TermKey) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    fn palette(bg: u32, ansi0: u32) -> TermPalette {
+        TermPalette { fg: 0xc9ccd1, bg, cursor: 0xe5a33a, selection: 0x614b26, ansi: (0..16).map(|i| if i == 0 { ansi0 } else { HIVE_ANSI[i as usize] }).collect() }
+    }
+
+    const HIVE_ANSI: [u32; 16] = [0x1f2329, 0xef6b6b, 0x4ec27a, 0xe5a33a, 0x5b8def, 0xb48ef0, 0x5fc0d6, 0xc9ccd1, 0x4a4e55, 0xff8585, 0x6fd896, 0xf2bb5c, 0x7aa5f5, 0xc9a6ff, 0x7fd4e6, 0xf2f3f5];
+
     fn vt() -> Vt {
-        Vt::new(20, 5, hive_dark())
+        Vt::new(20, 5, palette(0x111318, 0x1f2329).to_theme().unwrap())
+    }
+
+    #[test]
+    fn a_palette_becomes_the_terminals_theme_and_needs_all_16_ansi_colours() {
+        let theme = palette(0x101112, 0x202122).to_theme().unwrap();
+        assert_eq!((theme.bg, theme.fg, theme.cursor, theme.selection_bg), (Rgb(0x10, 0x11, 0x12), Rgb(0xc9, 0xcc, 0xd1), Rgb(0xe5, 0xa3, 0x3a), Rgb(0x61, 0x4b, 0x26)));
+        assert_eq!(theme.palette16[0], Rgb(0x20, 0x21, 0x22));
+        assert_eq!(theme.palette16[15], Rgb(0xf2, 0xf3, 0xf5));
+        let short = TermPalette { ansi: vec![0; 15], ..palette(0, 0) };
+        assert!(short.to_theme().is_none());
+    }
+
+    #[test]
+    fn switching_the_theme_recolours_text_already_on_screen() {
+        let mut vt = Vt::new(20, 3, palette(0x111318, 0x1f2329).to_theme().unwrap());
+        vt.write(b"\x1b[31mred");
+        let before = vt.frame();
+        assert_eq!(before.bg, Rgb(0x11, 0x13, 0x18));
+        let light = TermPalette { ansi: (0..16).map(|i| if i == 1 { 0xc62a2a } else { 0x808080 }).collect(), ..palette(0xffffff, 0) };
+        vt.set_theme(light.to_theme().unwrap());
+        let after = vt.frame();
+        assert_eq!(after.bg, Rgb(0xff, 0xff, 0xff));
+        assert_eq!(after.rows[0][0].fg, Rgb(0xc6, 0x2a, 0x2a));
     }
 
     fn key(key: TermKeyCode, ctrl: bool) -> TermKey {
