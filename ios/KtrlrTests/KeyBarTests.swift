@@ -37,6 +37,21 @@ final class KeyBarTests: XCTestCase {
         XCTAssertEqual(ids.count, Set(ids).count)
     }
 
+    func testEveryKeyLabelFitsOneLineInTheWidthOfAKeyOnANarrowPhone() throws {
+        let narrowKey: CGFloat = 36
+        let titles = KeyBarLayout.pages.flatMap { $0 }.compactMap { item -> String? in
+            if case .key(_, let title, _, _) = item { return title }
+            return nil
+        } + ["ctrl", "alt"]
+        for title in titles {
+            let font = KeyBar.titleFont(title, fitting: narrowKey)
+            XCTAssertLessThanOrEqual((title as NSString).size(withAttributes: [.font: font]).width, narrowKey, title)
+            XCTAssertGreaterThanOrEqual(font.pointSize, KeyBar.smallestKeyFontSize, title)
+        }
+        XCTAssertEqual(KeyBar.titleFont("tab", fitting: 0).pointSize, KeyBar.keyFontSize, "before layout a key keeps its normal size")
+        XCTAssertLessThan(KeyBar.titleFont("\u{21E7}tab", fitting: narrowKey).pointSize, KeyBar.keyFontSize)
+    }
+
     func testKeysSendTheirKey() throws {
         var sent: [TermKey] = []
         let bar = bar { sent.append($0) }

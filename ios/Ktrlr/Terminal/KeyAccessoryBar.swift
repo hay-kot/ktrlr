@@ -52,6 +52,10 @@ enum KeyBarLayout {
     static let enter = plain(.enter)
 }
 
+private extension UIFont {
+    func width(of text: String) -> CGFloat { ceil((text as NSString).size(withAttributes: [.font: self]).width) }
+}
+
 /// One button of the bar. It restyles itself from the palette and its own state, so a theme change or an armed modifier is one
 /// property away.
 private final class BarButton: UIButton {
@@ -60,6 +64,17 @@ private final class BarButton: UIButton {
     var armed = false { didSet { setNeedsUpdateConfiguration() } }
     var emphasized = false { didSet { setNeedsUpdateConfiguration() } }
     var palette = KeyBar.Palette.fallback { didSet { setNeedsUpdateConfiguration() } }
+    private static let horizontalInsets: CGFloat = 4
+    private var laidOutWidth: CGFloat = 0
+
+    // The font depends on the width the stack gives the key, which is known only after layout.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.width != laidOutWidth {
+            laidOutWidth = bounds.width
+            setNeedsUpdateConfiguration()
+        }
+    }
 
     init() {
         super.init(frame: .zero)
@@ -72,10 +87,12 @@ private final class BarButton: UIButton {
             configuration.background.backgroundColor = armed ? palette.accent : .clear
             configuration.background.cornerRadius = 14
             configuration.background.visualEffect = nil
-            configuration.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2)
+            configuration.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: Self.horizontalInsets / 2, bottom: 4, trailing: Self.horizontalInsets / 2)
+            configuration.titleLineBreakMode = .byClipping
+            let font = KeyBar.titleFont(title ?? "", fitting: bounds.width - Self.horizontalInsets)
             configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
                 var attributes = attributes
-                attributes.font = .systemFont(ofSize: 15, weight: .medium)
+                attributes.font = font
                 return attributes
             }
             self.configuration = configuration
@@ -88,6 +105,17 @@ private final class BarButton: UIButton {
 }
 
 enum KeyBar {
+    static let keyFontSize: CGFloat = 15
+    static let smallestKeyFontSize: CGFloat = 10
+
+    /// The key font at its normal size, or smaller when the label would not fit one line in `width` (a key is about 40 pt wide on an
+    /// iPhone 15 Pro, and "\u{21E7}tab" is wider than that at 15 pt). Zero width, before layout, gives the normal size.
+    static func titleFont(_ title: String, fitting width: CGFloat) -> UIFont {
+        var size = keyFontSize
+        while width > 0, size > smallestKeyFontSize, UIFont.systemFont(ofSize: size, weight: .medium).width(of: title) > width { size -= 0.5 }
+        return .systemFont(ofSize: size, weight: .medium)
+    }
+
     struct Palette {
         var pill: UIColor
         var border: UIColor
