@@ -7,7 +7,7 @@ use crate::core::machines::{LOCAL, MachineStatus};
 use crate::{Effect, Layer, Op, Spec, Validate};
 use ktrlr_proto::{ErrorKind, RpcError};
 
-use super::sessions::TOOLSET;
+use super::sessions::{CloneStrategy, CopyOnWrite, TOOLSET};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct RepoListIn {
@@ -445,4 +445,127 @@ impl Op for RepoSetFolders {
     };
     type In = RepoSetFoldersIn;
     type Out = RepoSetFoldersOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct RepoCheckoutShowIn {
+    /// A git remote, or `owner/repo`.
+    #[arg(index = 1)]
+    pub remote: String,
+    /// The machine whose daemon.json to read. Default: local, the daemon's own machine.
+    #[serde(default = "crate::core::machines::local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for RepoCheckoutShowIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine_and_remote(&self.machine, &self.remote)
+    }
+}
+
+fn check_machine_and_remote(machine: &str, remote: &str) -> Result<(), RpcError> {
+    if machine.trim().is_empty() {
+        return Err(RpcError::new(ErrorKind::Invalid, "give the machine's name"));
+    }
+    if remote.trim().is_empty() {
+        return Err(RpcError::new(ErrorKind::Invalid, "give the repository's remote or owner/repo"));
+    }
+    Ok(())
+}
+
+/// Booleans of [`CopyOnWrite`] after the rules and the defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CopyOnWriteApplied {
+    pub full: bool,
+    pub worktree: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RepoCheckoutOut {
+    pub machine: String,
+    /// The canonical `owner/repo`.
+    pub repo: String,
+    /// The remote of the repository's `repos` entry; None when it has none.
+    #[serde(default)]
+    pub remote: Option<String>,
+    /// The `repos` entry's own `clone`, None when it sets none.
+    #[serde(default)]
+    pub clone: Option<CloneStrategy>,
+    /// The `repos` entry's own `copy_on_write`.
+    #[serde(default)]
+    pub copy_on_write: CopyOnWrite,
+    /// What a session.create with no `clone` gets: the entry, else the rules, else full.
+    pub applied_clone: CloneStrategy,
+    pub applied_copy_on_write: CopyOnWriteApplied,
+    /// Whether this machine can clone files (macOS). A volume that is not APFS still makes plain checkouts, and the create's run says so.
+    pub copy_on_write_supported: bool,
+}
+
+pub struct RepoCheckoutShow;
+
+impl Op for RepoCheckoutShow {
+    const SPEC: Spec = Spec {
+        name: "repo_checkout.show",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Show how new sessions of a repository check it out on a machine",
+        guidance: "Answers the repository's own clone and copy_on_write settings from that machine's daemon.json repos entry, \
+                   and what applies after the rules: the clone strategy and whether full clones and worktrees are copied on write (APFS clonefile, macOS only).",
+    };
+    type In = RepoCheckoutShowIn;
+    type Out = RepoCheckoutOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct RepoCheckoutSetIn {
+    /// A git remote, or `owner/repo` of a repository the machine already knows.
+    #[arg(index = 1)]
+    pub remote: String,
+    /// The machine whose daemon.json to change. Default: local, the daemon's own machine.
+    #[serde(default = "crate::core::machines::local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// How new sessions check it out. Unset keeps the entry's value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub clone: Option<CloneStrategy>,
+    /// Copy full clones on write from a cached clone. Unset keeps the entry's value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub copy_on_write_full: Option<bool>,
+    /// Copy worktrees' files on write from a cached worktree. Unset keeps the entry's value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub copy_on_write_worktree: Option<bool>,
+}
+
+impl Validate for RepoCheckoutSetIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine_and_remote(&self.machine, &self.remote)?;
+        if self.clone.is_none() && self.copy_on_write_full.is_none() && self.copy_on_write_worktree.is_none() {
+            return Err(RpcError::new(ErrorKind::Invalid, "nothing to set: give clone, copy_on_write_full or copy_on_write_worktree"));
+        }
+        Ok(())
+    }
+}
+
+pub struct RepoCheckoutSet;
+
+impl Op for RepoCheckoutSet {
+    const SPEC: Spec = Spec {
+        name: "repo_checkout.set",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Set how new sessions of a repository check it out on a machine",
+        guidance: "Writes the repository's repos entry in that machine's daemon.json (adding one when it has none), keeping the rest of the file as written. \
+                   clone picks full or worktree; copy_on_write_full and copy_on_write_worktree turn copy-on-write checkouts on or off for each, off by default. \
+                   A copy-on-write checkout copies a cache of the repository that is fetched first, with APFS clonefile, so a large repository is ready in seconds; \
+                   a machine that is not macOS or a volume that is not APFS makes a plain checkout and the create's run says why. \
+                   Sessions that exist keep their checkouts. Answers as repo_checkout.show.",
+    };
+    type In = RepoCheckoutSetIn;
+    type Out = RepoCheckoutOut;
 }

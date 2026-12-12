@@ -2580,7 +2580,10 @@ when the feature is on again; only closing a tab removes it.
   settings; its menu has Edit... (`schedule.edit {"id": "local/workspace/homelab#daily"}`:
   name and tags) and Open workspace. A chat passes `tag:` on its own tags or
   its workspace's, and a workspace row's menu in Chats has Edit...
-  (`workspace.edit {"id": ...}`: name and tags) beside Open settings. With
+  (`workspace.edit {"id": ...}`: name and tags) beside Open settings. A
+  repo group's menu in Sessions has Checkout settings...
+  (`repo.checkout_settings {"repo": "acme/app", "machine"?}`: full clone or
+  worktree, and copy-on-write for each, on that machine). With
   the Runs feature, a Runs section (`{"view": "runs-panel"}`, hidden until
   shown) lists the newest 50 runs the filter lets through (`kind:run`,
   `status:failed`, `tag:` on a run's own tags or its session's); a click
@@ -4263,7 +4266,17 @@ unavailable (exit 5) with the reason and both paths.
   `user` (who writes are recorded as; `ktrl user set` writes it),
   `workspaces` (folders whose direct children are repos, `~` expands) and
   `repos` (`[{ "remote": "git@github.com:acme/app.git", "path": "~/src/app", "clone": "worktree" }]`,
-  `path` optional; `clone` is `full` or `worktree`, how its sessions check it out),
+  `path` optional; `clone` is `full` or `worktree`, how its sessions check it out;
+  `copy_on_write` is `{ "full": true, "worktree": true }`, both off by default: on
+  macOS with APFS a full clone is then a copy of a cached clone of the repo, and a
+  worktree gets its files from a cached worktree, each fetched and cleaned first,
+  so a large repo is ready in seconds; copies share disk blocks until they
+  change, so `du` counts each in full; a recycled copy is deleted, not kept; elsewhere
+  the checkout is a plain one and its create run says why; the caches live under
+  `.cow` in the repos folder and are safe to delete;
+  `ktrl repo checkout show <remote>` reads these two keys and
+  `ktrl repo checkout set <remote> [--clone full|worktree] [--copy-on-write-full true|false] [--copy-on-write-worktree true|false]`
+  writes them, on `--machine`'s daemon.json),
   `machines` (`{ "box": { "argv": ["ssh", "-T", "box", "--", "ktrl", "daemon", "stdio"] } }`:
   the command that reaches that machine's `ktrl daemon stdio`, in place of the
   ssh command ktrl builds from core's target; it also skips the ktrl install),
@@ -4313,11 +4326,12 @@ unavailable (exit 5) with the reason and both paths.
   whether ktrlr opens a session's pull request and what it does when its checks fail, it gets
   review comments or it conflicts with its base; every key is off by default, a rule's `ship`
   overrides it per repo key by key, and `ktrl session ship` per session) and `rules`
-  (a list of `{ "pattern": "grafana/*", "agent": "claude", "branch_template": "me/{slug}", "clone_strategy": "worktree", "setup": ["mise trust"], "copy": [".env"], "terminals": [{ "name": "dev", "command": "make dev" }], "ship": { "open": "auto" } }`).
+  (a list of `{ "pattern": "grafana/*", "agent": "claude", "branch_template": "me/{slug}", "clone_strategy": "worktree", "copy_on_write": { "worktree": true }, "setup": ["mise trust"], "copy": [".env"], "terminals": [{ "name": "dev", "command": "make dev" }], "ship": { "open": "auto" } }`).
   A `pattern` is a glob on the remote's `owner/repo` (`*` stays inside one
   segment; `""` or `*/*` matches every repo). Every matching rule applies in
-  file order: `agent`, `branch_template` and `clone_strategy` come from the
-  last match that sets them, `setup` and `copy` append, and `terminals` come
+  file order: `agent`, `branch_template`, `clone_strategy` and each
+  `copy_on_write` field come from the last match that sets them (a `repos`
+  entry's `clone` and `copy_on_write` fields win over the rules), `setup` and `copy` append, and `terminals` come
   from the last match that sets them. `branch_template` takes `{slug}`,
   `{name}`, `{owner}` and `{repo}`. `copy` globs are relative to the repo's
   main folder (the `path` of its `repos` entry, else a checkout under

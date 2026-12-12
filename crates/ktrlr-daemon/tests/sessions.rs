@@ -948,6 +948,47 @@ fn worktree_sessions_share_one_clone_and_recycling_one_removes_only_its_worktree
     assert_ne!(four["path"], one["path"], "a recycled worktree is never reused");
 }
 
+#[test]
+fn copy_on_write_checkouts_copy_a_fetched_cache_and_recycling_a_copied_clone_removes_it() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let remote = origin(&h);
+    let file = h.paths.config_home.join("daemon.json");
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(&file, json!({"repos": [{"remote": remote, "copy_on_write": {"full": true, "worktree": true}}]}).to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed");
+
+    let full = create(&mut conn, json!({"name": "full", "remote": remote, "no_agent": true})).unwrap();
+    let full_path = PathBuf::from(full["path"].as_str().unwrap());
+    assert!(full_path.file_name().unwrap().to_str().unwrap().contains("-cow-"), "{}", full_path.display());
+    assert!(full_path.join(".git").is_dir(), "a full clone of its own");
+    assert_eq!(git_out(&full_path, &["remote", "get-url", "origin"]), remote);
+    assert_eq!(git_out(&full_path, &["status", "--porcelain"]), "");
+    let cache_root = h.paths.data_home.join("repos").join(".cow");
+    assert_eq!(cache_root.join("clone").is_dir(), cfg!(target_os = "macos"), "only a machine that can clone files keeps a cache");
+
+    git(&full_path, &["commit", "-q", "--allow-empty", "-m", "landed since"]);
+    git(&full_path, &["push", "-q", "origin", "HEAD:main"]);
+    let tree = create(&mut conn, json!({"name": "tree", "remote": remote, "no_agent": true, "clone": "worktree"})).unwrap();
+    let tree_path = PathBuf::from(tree["path"].as_str().unwrap());
+    assert!(tree_path.join(".git").is_file(), "a worktree");
+    assert!(tree["branch"].as_str().unwrap().starts_with("ktrlr/tree-"), "{tree}");
+    assert_eq!(git_out(&tree_path, &["log", "-1", "--format=%s"]), "landed since", "the cache is fetched before the copy");
+    assert_eq!(git_out(&tree_path, &["status", "--porcelain"]), "");
+    let again = create(&mut conn, json!({"name": "again", "remote": remote, "no_agent": true})).unwrap();
+    assert_eq!(git_out(Path::new(again["path"].as_str().unwrap()), &["log", "-1", "--format=%s"]), "landed since");
+
+    let recycled = conn.call("session.recycle", json!({"session": "full", "force": true})).unwrap();
+    assert_eq!(recycled["state"], "recycled");
+    assert!(!full_path.exists(), "a copied clone is removed, not kept for reuse");
+    let next = create(&mut conn, json!({"name": "next", "remote": remote, "no_agent": true})).unwrap();
+    assert_ne!(next["path"], full["path"]);
+    assert_eq!(conn.call("session.delete", json!({"session": "next"})).unwrap()["removed"], true);
+    assert!(!Path::new(next["path"].as_str().unwrap()).exists());
+}
+
 fn terminal_names(h: &Harness) -> Vec<String> {
     let mut names: Vec<String> = h.fake.terminals().iter().map(|t| t.labels["ktrlr.terminal"].clone()).collect();
     names.sort();

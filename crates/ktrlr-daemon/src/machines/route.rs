@@ -204,6 +204,8 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         | "piece.rename"
         | "repo_folder.suggest"
         | "repo_folder.set"
+        | "repo_checkout.show"
+        | "repo_checkout.set"
         | "user.show"
         | "user.set"
         | "repo.info"

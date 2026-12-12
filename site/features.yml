@@ -26,6 +26,7 @@ features:
 
   # Sessions and terminals
   - { id: sessions, area: Sessions, title: Coding sessions (checkouts, worktrees, recycle), page: guides/sessions.md, status: page, media: shot, since: 0.1.32 }
+  - { id: copy-on-write-checkouts, area: Sessions, title: Copy-on-write checkouts for large repos, page: guides/sessions.md#copy-large-repos-on-write, status: page, media: none, since: 0.1.286 }
   - { id: terminals, area: Sessions, title: Tabs, panes, splits, peek and reopen closed tab, page: guides/terminals.md, status: page, media: shot, since: 0.1.0 }
   - { id: nav-go, area: Sessions, title: Go to a session, chat or agent in the page tab that lists it (nav.go), page: guides/terminals.md#go-to, status: page, media: none, since: 0.1.243 }
   - { id: agents, area: Sessions, title: Agent presets, status and permission levels, page: guides/agents.md, status: page, media: shot, since: 0.1.54 }

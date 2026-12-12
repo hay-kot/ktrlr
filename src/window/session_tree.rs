@@ -1165,6 +1165,14 @@ impl AppWindow {
                 items.push((strings::delete_item(), "x", "workspace.delete", json!({ "id": id }), true));
                 Some(items_menu(&items))
             }
+            // A repository with no remote is grouped by its folder's path and has nothing to clone.
+            NodeId::Repo { repo: Some(repo), machine } if !std::path::Path::new(repo).is_absolute() => {
+                let mut input = json!({ "repo": repo });
+                if let Some(machine) = machine {
+                    input["machine"] = json!(machine);
+                }
+                Some(items_menu(&[("Checkout settings...".to_owned(), "settings", "repo.checkout_settings", input, false)]))
+            }
             _ => None,
         }
     }

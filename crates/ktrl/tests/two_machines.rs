@@ -1390,6 +1390,50 @@ fn two_machines_repo_folder_set() {
 }
 
 #[test]
+fn two_machines_repo_checkout_show() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+    machines.remote.json(&["repo", "checkout", "set", "git@github.com:acme/app.git", "--clone", "worktree", "--copy-on-write-worktree", "true"]);
+
+    let there = machines.local.json(&["repo", "checkout", "show", "acme/app", "--machine", REMOTE]);
+    assert!(there["machine"] == REMOTE && there["applied_clone"] == "worktree" && there["applied_copy_on_write"] == json!({"full": false, "worktree": true}), "{there}");
+    let here = machines.local.json(&["repo", "checkout", "show", "acme/app"]);
+    assert!(here["remote"].is_null() && here["applied_clone"] == "full", "this machine's daemon.json has no entry: {here}");
+
+    let nowhere = machines.local.run(&["repo", "checkout", "show", "acme/app", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let refused = machines.local.run(&["repo", "checkout", "show", " "]);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+#[test]
+fn two_machines_repo_checkout_set() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let remote = "git@github.com:acme/app.git";
+    let set = machines.local.json(&["repo", "checkout", "set", remote, "--copy-on-write-full", "true", "--machine", REMOTE]);
+    assert!(set["machine"] == REMOTE && set["applied_copy_on_write"]["full"] == true && set["copy_on_write"] == json!({"full": true}), "{set}");
+    let again = machines.local.json(&["repo", "checkout", "set", "acme/app", "--clone", "worktree", "--machine", REMOTE]);
+    assert!(again["applied_clone"] == "worktree" && again["copy_on_write"] == json!({"full": true}), "an unset field keeps its value: {again}");
+    let there = machines.remote.json(&["repo", "checkout", "show", remote]);
+    assert_eq!(there["remote"], remote, "the remote's own daemon.json has the entry: {there}");
+    let here = machines.local.json(&["repo", "checkout", "show", remote]);
+    assert!(here["remote"].is_null(), "this machine's daemon.json is untouched: {here}");
+
+    let nowhere = machines.local.run(&["repo", "checkout", "set", remote, "--clone", "full", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let nothing = machines.local.run(&["repo", "checkout", "set", remote]);
+    assert_eq!(nothing.status.code(), Some(2), "nothing to set: {}", String::from_utf8_lossy(&nothing.stderr));
+    let unknown = machines.local.run(&["repo", "checkout", "set", "acme/unknown", "--clone", "full"]);
+    assert_eq!(unknown.status.code(), Some(2), "owner/repo with no known remote: {}", String::from_utf8_lossy(&unknown.stderr));
+}
+
+#[test]
 fn two_machines_setup_check() {
     let machines = Machines::new();
     machines.local.list_machine_in_core(REMOTE);

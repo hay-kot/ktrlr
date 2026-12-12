@@ -759,6 +759,8 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
             | "setup.check"
             | "repo_folder.suggest"
             | "repo_folder.set"
+            | "repo_checkout.show"
+            | "repo_checkout.set"
             | "user.show"
             | "user.set"
             | "repo.info"

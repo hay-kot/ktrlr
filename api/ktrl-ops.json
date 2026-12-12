@@ -37893,6 +37893,324 @@
     },
     {
       "effect": "write",
+      "guidance": "Writes the repository's repos entry in that machine's daemon.json (adding one when it has none), keeping the rest of the file as written. clone picks full or worktree; copy_on_write_full and copy_on_write_worktree turn copy-on-write checkouts on or off for each, off by default. A copy-on-write checkout copies a cache of the repository that is fetched first, with APFS clonefile, so a large repository is ready in seconds; a machine that is not macOS or a volume that is not APFS makes a plain checkout and the create's run says why. Sessions that exist keep their checkouts. Answers as repo_checkout.show.",
+      "input_schema": {
+        "$defs": {
+          "CloneStrategy": {
+            "description": "How a session checks out its remote.",
+            "oneOf": [
+              {
+                "const": "full",
+                "description": "A clone of its own. Recycling resets it for the next session of the repository.",
+                "type": "string"
+              },
+              {
+                "const": "worktree",
+                "description": "A worktree on a new branch off one shared clone per repository. Recycling removes the\nworktree and its branch.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "clone": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CloneStrategy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How new sessions check it out. Unset keeps the entry's value."
+          },
+          "copy_on_write_full": {
+            "description": "Copy full clones on write from a cached clone. Unset keeps the entry's value.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "copy_on_write_worktree": {
+            "description": "Copy worktrees' files on write from a cached worktree. Unset keeps the entry's value.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose daemon.json to change. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "remote": {
+            "description": "A git remote, or `owner/repo` of a repository the machine already knows.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "remote"
+        ],
+        "title": "RepoCheckoutSetIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "repo_checkout.set",
+      "output_schema": {
+        "$defs": {
+          "CloneStrategy": {
+            "description": "How a session checks out its remote.",
+            "oneOf": [
+              {
+                "const": "full",
+                "description": "A clone of its own. Recycling resets it for the next session of the repository.",
+                "type": "string"
+              },
+              {
+                "const": "worktree",
+                "description": "A worktree on a new branch off one shared clone per repository. Recycling removes the\nworktree and its branch.",
+                "type": "string"
+              }
+            ]
+          },
+          "CopyOnWrite": {
+            "additionalProperties": false,
+            "description": "Copy-on-write checkouts per clone strategy (APFS clonefile on macOS; a plain checkout elsewhere). Unset is off.",
+            "properties": {
+              "full": {
+                "description": "A full clone is a copy of a cached clone of the remote, fetched first, instead of a clone of its own.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "worktree": {
+                "description": "A worktree gets its files and index from a cached worktree of the shared clone instead of a checkout.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "CopyOnWriteApplied": {
+            "description": "Booleans of [`CopyOnWrite`] after the rules and the defaults.",
+            "properties": {
+              "full": {
+                "type": "boolean"
+              },
+              "worktree": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "full",
+              "worktree"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "applied_clone": {
+            "$ref": "#/$defs/CloneStrategy",
+            "description": "What a session.create with no `clone` gets: the entry, else the rules, else full."
+          },
+          "applied_copy_on_write": {
+            "$ref": "#/$defs/CopyOnWriteApplied"
+          },
+          "clone": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CloneStrategy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The `repos` entry's own `clone`, None when it sets none."
+          },
+          "copy_on_write": {
+            "$ref": "#/$defs/CopyOnWrite",
+            "default": {},
+            "description": "The `repos` entry's own `copy_on_write`."
+          },
+          "copy_on_write_supported": {
+            "description": "Whether this machine can clone files (macOS). A volume that is not APFS still makes plain checkouts, and the create's run says so.",
+            "type": "boolean"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "remote": {
+            "default": null,
+            "description": "The remote of the repository's `repos` entry; None when it has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "description": "The canonical `owner/repo`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "repo",
+          "applied_clone",
+          "applied_copy_on_write",
+          "copy_on_write_supported"
+        ],
+        "title": "RepoCheckoutOut",
+        "type": "object"
+      },
+      "summary": "Set how new sessions of a repository check it out on a machine",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answers the repository's own clone and copy_on_write settings from that machine's daemon.json repos entry, and what applies after the rules: the clone strategy and whether full clones and worktrees are copied on write (APFS clonefile, macOS only).",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose daemon.json to read. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "remote": {
+            "description": "A git remote, or `owner/repo`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "remote"
+        ],
+        "title": "RepoCheckoutShowIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "repo_checkout.show",
+      "output_schema": {
+        "$defs": {
+          "CloneStrategy": {
+            "description": "How a session checks out its remote.",
+            "oneOf": [
+              {
+                "const": "full",
+                "description": "A clone of its own. Recycling resets it for the next session of the repository.",
+                "type": "string"
+              },
+              {
+                "const": "worktree",
+                "description": "A worktree on a new branch off one shared clone per repository. Recycling removes the\nworktree and its branch.",
+                "type": "string"
+              }
+            ]
+          },
+          "CopyOnWrite": {
+            "additionalProperties": false,
+            "description": "Copy-on-write checkouts per clone strategy (APFS clonefile on macOS; a plain checkout elsewhere). Unset is off.",
+            "properties": {
+              "full": {
+                "description": "A full clone is a copy of a cached clone of the remote, fetched first, instead of a clone of its own.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "worktree": {
+                "description": "A worktree gets its files and index from a cached worktree of the shared clone instead of a checkout.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "CopyOnWriteApplied": {
+            "description": "Booleans of [`CopyOnWrite`] after the rules and the defaults.",
+            "properties": {
+              "full": {
+                "type": "boolean"
+              },
+              "worktree": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "full",
+              "worktree"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "applied_clone": {
+            "$ref": "#/$defs/CloneStrategy",
+            "description": "What a session.create with no `clone` gets: the entry, else the rules, else full."
+          },
+          "applied_copy_on_write": {
+            "$ref": "#/$defs/CopyOnWriteApplied"
+          },
+          "clone": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CloneStrategy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The `repos` entry's own `clone`, None when it sets none."
+          },
+          "copy_on_write": {
+            "$ref": "#/$defs/CopyOnWrite",
+            "default": {},
+            "description": "The `repos` entry's own `copy_on_write`."
+          },
+          "copy_on_write_supported": {
+            "description": "Whether this machine can clone files (macOS). A volume that is not APFS still makes plain checkouts, and the create's run says so.",
+            "type": "boolean"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "remote": {
+            "default": null,
+            "description": "The remote of the repository's `repos` entry; None when it has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "description": "The canonical `owner/repo`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "repo",
+          "applied_clone",
+          "applied_copy_on_write",
+          "copy_on_write_supported"
+        ],
+        "title": "RepoCheckoutOut",
+        "type": "object"
+      },
+      "summary": "Show how new sessions of a repository check it out on a machine",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
       "guidance": "Replaces workspaces in that machine's daemon.json, keeping the rest of the file as written. Each folder must exist there. repo.list and new sessions list the repositories inside at once.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -48646,7 +48964,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with the merged result of the machine's `rules` and `agents` (daemon.json) for a remote or a folder, and the rules that matched, as session.create would apply them. Scalar fields (agent, branch_template, clone_strategy) come from the last matching rule, setup and copy are appended in file order, and terminals come from the last rule that sets them. Setup commands are shown, not run.",
+      "guidance": "Answer with the merged result of the machine's `rules` and `agents` (daemon.json) for a remote or a folder, and the rules that matched, as session.create would apply them. Scalar fields (agent, branch_template, clone_strategy, each copy_on_write field) come from the last matching rule, setup and copy are appended in file order, and terminals come from the last rule that sets them. Setup commands are shown, not run.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -48730,6 +49048,27 @@
                 "type": "string"
               }
             ]
+          },
+          "CopyOnWrite": {
+            "additionalProperties": false,
+            "description": "Copy-on-write checkouts per clone strategy (APFS clonefile on macOS; a plain checkout elsewhere). Unset is off.",
+            "properties": {
+              "full": {
+                "description": "A full clone is a copy of a cached clone of the remote, fetched first, instead of a clone of its own.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "worktree": {
+                "description": "A worktree gets its files and index from a cached worktree of the shared clone instead of a checkout.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           },
           "MatchedRule": {
             "properties": {
@@ -48940,6 +49279,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "copy_on_write": {
+            "$ref": "#/$defs/CopyOnWrite"
           },
           "machine": {
             "type": "string"

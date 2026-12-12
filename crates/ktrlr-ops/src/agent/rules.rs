@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::conversation::AgentView;
-use super::sessions::{CloneStrategy, TOOLSET};
+use super::sessions::{CloneStrategy, CopyOnWrite, TOOLSET};
 use crate::core::machines::LOCAL;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
@@ -29,6 +29,9 @@ pub struct Rule {
     /// How to check out the remote when neither session.create nor the repository's `repos` entry says. The last matching rule that sets it wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone_strategy: Option<CloneStrategy>,
+    /// Copy-on-write checkouts, per strategy, when the repository's `repos` entry does not say. Each of `full` and `worktree` comes from the last matching rule that sets it.
+    #[serde(default, skip_serializing_if = "CopyOnWrite::is_unset")]
+    pub copy_on_write: CopyOnWrite,
     /// Shell commands for the new checkout, in order. The commands of every matching rule are appended in file order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setup: Vec<String>,
@@ -148,6 +151,8 @@ pub struct RulesResolveOut {
     pub branch_template: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone_strategy: Option<CloneStrategy>,
+    #[serde(default, skip_serializing_if = "CopyOnWrite::is_unset")]
+    pub copy_on_write: CopyOnWrite,
     pub setup: Vec<String>,
     pub copy: Vec<String>,
     /// None: no matching rule sets terminals, so session.create's own or the default shell apply.
@@ -168,7 +173,7 @@ impl Op for RulesResolve {
         toolset: TOOLSET,
         summary: "Show which setup rules apply to a repository on a machine",
         guidance: "Answer with the merged result of the machine's `rules` and `agents` (daemon.json) for a remote or a folder, and the rules that matched, as session.create would apply them. \
-                   Scalar fields (agent, branch_template, clone_strategy) come from the last matching rule, setup and copy are appended in file order, and terminals come from the last rule that sets them. \
+                   Scalar fields (agent, branch_template, clone_strategy, each copy_on_write field) come from the last matching rule, setup and copy are appended in file order, and terminals come from the last rule that sets them. \
                    Setup commands are shown, not run.",
     };
     type In = RulesResolveIn;

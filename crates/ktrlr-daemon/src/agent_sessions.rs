@@ -983,8 +983,10 @@ fn change_failed_remote(inner: &Arc<Inner>, id: &str, remote: &str) -> Result<()
     let old = PathBuf::from(&session.path);
     let worktree = added_worktree(inner, &session);
     let name = old.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let new_name = match name.rsplit_once("-wt-") {
-        Some((_, wt)) if worktree.is_some() => format!("{}-wt-{wt}", remote::repo_name(remote)),
+    let copied = copied_clone(inner, &session);
+    let new_name = match (name.rsplit_once("-wt-"), name.rsplit_once(COPY_INFIX)) {
+        (Some((_, wt)), _) if worktree.is_some() => format!("{}-wt-{wt}", remote::repo_name(remote)),
+        (_, Some((_, id))) if copied => format!("{}{COPY_INFIX}{id}", remote::repo_name(remote)),
         _ => format!("{}-{}", remote::repo_name(remote), sessions::random_chars(6)),
     };
     let path = inner.repos_dir.join(new_name).to_string_lossy().into_owned();
@@ -1332,6 +1334,18 @@ fn risk(inner: &Arc<Inner>, reference: &str) -> Result<SessionRiskOut, RpcError>
 }
 
 /// Whether the folder is one the daemon may delete: a clone it made under its own repos folder.
+/// What a full clone copied on write is named: `<repo>-cow-<id>`.
+pub(crate) const COPY_INFIX: &str = "-cow-";
+
+/// A full clone copied on write from the cache (`copy_on_write.full`), told by its name under the repos folder. Recycle
+/// deletes one instead of keeping it for the next session: a new copy takes seconds, and an idle copy that has
+/// moved away from the cache only holds disk.
+pub(crate) fn copied_clone(inner: &Inner, session: &Session) -> bool {
+    let path = Path::new(&session.path);
+    let named_like_one = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.rsplit_once(COPY_INFIX)).is_some_and(|(_, id)| id.len() == 6);
+    session.owned && !session.remote.is_empty() && named_like_one && path.parent() == Some(inner.repos_dir.as_path())
+}
+
 pub(crate) fn owned_clone_folder(inner: &Inner, session: &Session) -> bool {
     let path = Path::new(&session.path);
     session.owned && path != inner.repos_dir && path.starts_with(&inner.repos_dir)

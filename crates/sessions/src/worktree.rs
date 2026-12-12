@@ -16,10 +16,15 @@ use crate::remote;
 
 /// The shared clone of `remote` under `repos`: `.base/<host>/<path>`.
 pub fn base_dir(repos: &Path, remote: &str) -> PathBuf {
+    remote_dir(&repos.join(".base"), remote)
+}
+
+/// `root/<host>/<path>` of `remote`, with nothing that could leave `root`.
+pub(crate) fn remote_dir(root: &Path, remote: &str) -> PathBuf {
     let identity = remote::identity(remote);
     let safe: String = identity.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.') { c } else { '_' }).collect();
     let parts = safe.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..");
-    parts.fold(repos.join(".base"), |dir, part| dir.join(part))
+    parts.fold(root.to_path_buf(), |dir, part| dir.join(part))
 }
 
 /// One lock per shared clone. Fetches and worktree changes on one clone run

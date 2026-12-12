@@ -236,6 +236,11 @@ pub const COMMANDS: &[Command] = &[
         "Open Edit for a chat workspace (`local/workspace/homelab`): its name and its tags in one dialog. Its tags count for its chats and schedules on a Code page. The Edit... entry of a workspace row's menu in the Chats section does the same.",
     ),
     cmd(
+        "repo.checkout_settings",
+        &[req("repo"), opt("machine")],
+        "Open the checkout settings of a repository on a machine (default: local): whether its new sessions are a full clone or a worktree, and whether full clones and worktrees are copied on write (macOS only). Saved in that machine's daemon.json; sessions that exist keep their checkouts. The Checkout settings... entry of a repository group's menu in the Sessions section does the same.",
+    ),
+    cmd(
         "drive.edit",
         &[req("id")],
         "Open Edit for a Drive document or folder (`local/drive/hay-kot/ktrlr/plans/a.md`; the project id alone is the project folder): its tags. A tagged item shows on a Code page whose filter it passes, in the Drive section. Edit tags... in a Drive row's menu or the Drive section does the same.",

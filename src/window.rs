@@ -905,6 +905,8 @@ pub struct AppWindow {
     risk_waiting: Option<gpui::EntityId>,
     /// The tag editor of a session (`session.tags` with no tags) with the subscription that answers it.
     item_edit: Option<(Entity<crate::item_edit::ItemEdit>, Subscription)>,
+    /// The checkout settings of a repository group (`repo.checkout_settings`) with the subscription that closes them.
+    repo_checkout: Option<(Entity<crate::repo_checkout::RepoCheckout>, Subscription)>,
     /// The inputs of an `actions.yml` action that asks before it runs.
     action_dialog: Option<(Entity<crate::action_dialog::ActionDialog>, Subscription)>,
     /// Send to session for an inbox item: Drive's session picker, with what the pick sends.
@@ -1168,6 +1170,7 @@ impl AppWindow {
             session_risk: None,
             risk_waiting: None,
             item_edit: None,
+            repo_checkout: None,
             action_dialog: None,
             inbox_send: None,
             create_dialog: None,
@@ -7645,6 +7648,27 @@ impl AppWindow {
         }
     }
 
+    /// The checkout settings of `repo` on `machine` (None: this computer). Asking again closes them.
+    fn open_repo_checkout(&mut self, repo: String, machine: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.repo_checkout.is_some() {
+            self.close_repo_checkout(window, cx);
+            return;
+        }
+        let backend: std::sync::Arc<dyn crate::repo_checkout::Backend> =
+            if cfg!(test) { std::sync::Arc::new(crate::repo_checkout::NoDaemon) } else { std::sync::Arc::new(crate::repo_checkout::DaemonBackend) };
+        let dialog = cx.new(|cx| crate::repo_checkout::RepoCheckout::new(backend, repo, machine, window, cx));
+        let subscription = cx.subscribe_in(&dialog, window, |this, _, _: &crate::repo_checkout::RepoCheckoutEvent, window, cx| this.close_repo_checkout(window, cx));
+        self.repo_checkout = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    fn close_repo_checkout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.repo_checkout.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
     /// Edit for a chat workspace: its name (`workspace.update`) and its tags.
     fn open_workspace_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         if self.item_edit.is_some() {
@@ -8702,6 +8726,11 @@ impl AppWindow {
                 let Some(id) = Self::owned(a, "id") else { return self.fail("workspace.edit needs id") };
                 let r = self.open_workspace_edit(&id, window, cx).map(|()| json!({}));
                 self.answer(r);
+            }
+            "repo.checkout_settings" => {
+                let Some(repo) = Self::owned(a, "repo") else { return self.fail("repo.checkout_settings needs repo") };
+                self.open_repo_checkout(repo, Self::owned(a, "machine"), window, cx);
+                self.answer(Ok(json!({})));
             }
             "drive.edit" => {
                 let Some(id) = Self::owned(a, "id") else { return self.fail("drive.edit needs id") };
@@ -10835,6 +10864,7 @@ impl AppWindow {
                 "new_session" => self.close_new_session(window, cx),
                 "session_risk" => self.close_session_risk(window, cx),
                 "session_edit" => self.close_item_edit(window, cx),
+                "repo_checkout" => self.close_repo_checkout(window, cx),
                 "action" => self.close_action_dialog(window, cx),
                 "send" => self.close_inbox_send(window, cx),
                 "name" => self.close_create_dialog(window, cx),
@@ -10871,6 +10901,9 @@ impl AppWindow {
         }
         if self.item_edit.is_some() {
             open.push("session_edit");
+        }
+        if self.repo_checkout.is_some() {
+            open.push("repo_checkout");
         }
         if self.action_dialog.is_some() {
             open.push("action");
@@ -13718,6 +13751,7 @@ impl Render for AppWindow {
             .children(self.new_session.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.session_risk.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.item_edit.as_ref().map(|(dialog, _)| dialog.clone()))
+            .children(self.repo_checkout.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.action_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.inbox_send.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.create_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
@@ -18684,6 +18718,37 @@ mod tests {
     #[test]
     fn edit_opens_one_dialog_for_a_daemon_sessions_name_and_tags() {
         in_own_process("session_edit_dialog");
+    }
+
+    #[gpui::test]
+    fn a_repository_groups_menu_opens_its_checkout_settings(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::NodeId;
+        use serde_json::json;
+        if !running_alone("a_repository_groups_menu_opens_its_checkout_settings") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update_in(cx, |this, window, cx| {
+            let items = |node: &NodeId| this.row_menu(node).map(|m| m["props"]["items"].clone());
+            let local = items(&NodeId::Repo { repo: Some("acme/app".into()), machine: None }).expect("a repository group has a menu");
+            assert_eq!(local[0]["label"], "Checkout settings...");
+            assert_eq!((&local[0]["command"], &local[0]["args"]), (&json!("repo.checkout_settings"), &json!({ "repo": "acme/app" })));
+            assert_eq!(local.as_array().map(Vec::len), Some(1));
+            let remote = items(&NodeId::Repo { repo: Some("acme/app".into()), machine: Some("box".into()) }).unwrap();
+            assert_eq!(remote[0]["args"], json!({ "repo": "acme/app", "machine": "box" }));
+            assert!(items(&NodeId::Repo { repo: None, machine: None }).is_none(), "Other folders is no repository");
+            assert!(items(&NodeId::Repo { repo: Some("/src/app/.git".into()), machine: None }).is_none(), "a repository with no remote has nothing to clone");
+            assert!(items(&NodeId::Machine(None)).is_none());
+
+            assert!(this.repo_checkout.is_none());
+            let reply = this.run_as("repo.checkout_settings", local[0]["args"].clone(), false, window, cx);
+            assert!(reply.get("error").is_none(), "{reply}");
+            assert!(this.repo_checkout.is_some() && this.open_dialogs(cx).contains(&"repo_checkout"));
+            assert!(this.run_as("repo.checkout_settings", json!({}), false, window, cx)["error"].is_string(), "a repository is required");
+            this.run_as("repo.checkout_settings", json!({ "repo": "acme/app" }), false, window, cx);
+            assert!(this.repo_checkout.is_none(), "asking again closes it");
+        });
     }
 
     /// hc-nkvw2nl6: Edit, Shift-F2's rename and `session.tags` with no tags all open

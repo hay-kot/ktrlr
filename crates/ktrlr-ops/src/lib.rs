@@ -326,6 +326,8 @@ impl Catalog {
                 info::<agent::repos::RepoCommit>(),
                 info::<agent::repos::RepoSuggestFolders>(),
                 info::<agent::repos::RepoSetFolders>(),
+                info::<agent::repos::RepoCheckoutShow>(),
+                info::<agent::repos::RepoCheckoutSet>(),
                 info::<agent::rules::RulesResolve>(),
                 info::<core::tags::TagEdit>(),
                 info::<core::tags::TagSet>(),

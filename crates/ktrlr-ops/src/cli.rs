@@ -51,6 +51,7 @@ pub(crate) const GROUP_ABOUT: &[(&str, &str)] = &[
     ("plugin source", "Trust or distrust plugin sources"),
     ("port", "Forward ports from other machines"),
     ("repo", "Read, list and commit git repositories"),
+    ("repo checkout", "Show and set how new sessions check out a repository"),
     ("repo folder", "Find and set the folders of repositories"),
     ("review", "Review a session's branch diff"),
     ("rules", "Show which setup rules apply to a repository"),

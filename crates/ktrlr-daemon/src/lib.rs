@@ -69,6 +69,7 @@ mod private_data;
 mod proc_stats;
 mod repeats;
 mod repo_changes;
+mod repo_checkout;
 mod repo_folders;
 mod repo_info;
 mod review_publish;
@@ -172,6 +173,7 @@ pub fn all_handlers(router: &mut Router) {
     file_watch::handlers(router);
     agents::agent_handlers(router);
     repo_folders::repo_folder_handlers(router);
+    repo_checkout::repo_checkout_handlers(router);
     setup_check::setup_handlers(router);
 }
 

@@ -72,6 +72,7 @@ mod question_card;
 mod record;
 mod remote_shell;
 mod renames;
+mod repo_checkout;
 mod run_view;
 mod runs_view;
 mod session_risk;

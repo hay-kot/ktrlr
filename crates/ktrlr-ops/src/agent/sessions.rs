@@ -424,6 +424,38 @@ pub enum CloneStrategy {
     Worktree,
 }
 
+/// Copy-on-write checkouts per clone strategy (APFS clonefile on macOS; a plain checkout elsewhere). Unset is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CopyOnWrite {
+    /// A full clone is a copy of a cached clone of the remote, fetched first, instead of a clone of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
+    /// A worktree gets its files and index from a cached worktree of the shared clone instead of a checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<bool>,
+}
+
+impl CopyOnWrite {
+    /// `self`'s settings over `under`'s, field by field.
+    pub fn over(self, under: CopyOnWrite) -> CopyOnWrite {
+        CopyOnWrite { full: self.full.or(under.full), worktree: self.worktree.or(under.worktree) }
+    }
+
+    /// Whether a checkout of `strategy` is a copy.
+    pub fn applies(self, strategy: CloneStrategy) -> bool {
+        match strategy {
+            CloneStrategy::Full => self.full,
+            CloneStrategy::Worktree => self.worktree,
+        }
+        .unwrap_or(false)
+    }
+
+    pub fn is_unset(&self) -> bool {
+        self.full.is_none() && self.worktree.is_none()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum StateFilter {

@@ -53,6 +53,36 @@ To make a repo always use worktrees, set `clone` in its `daemon.json` entry:
 { "repos": [ { "remote": "git@github.com:acme/api.git", "clone": "worktree" } ] }
 ```
 
+Or right-click the repo's group in the **Sessions** section and pick **Checkout settings...**.
+
+## Copy large repos on write
+
+On a Mac, a big repo can start in seconds instead of minutes. Turn on copy-on-write for full clones, worktrees or both. ktrlr then keeps a cache of the repo, fetches it before each new session, and copies it with APFS `clonefile`. The copy shares the cache's disk blocks until a file changes.
+
+Both are off by default. Turn them on in **Checkout settings...** of the repo's group, or in its `daemon.json` entry:
+
+```json
+{ "repos": [ { "remote": "git@github.com:acme/api.git", "copy_on_write": { "full": true, "worktree": true } } ] }
+```
+
+Or from a terminal: `ktrl repo checkout set acme/api --copy-on-write-full true`.
+
+On kubernetes (32,119 files), with the cache in place:
+
+| | Plain | Copy on write |
+| --- | --- | --- |
+| Full clone | 52.1 s | 3.0 s |
+| Worktree | 4.3 s | 3.0 s |
+
+Both times include the fetch. The first copy of a repo makes its cache first, which takes as long as a full clone.
+
+Some things to know:
+
+- It needs macOS and an APFS disk. Anywhere else the session gets a plain checkout, and its create run says why.
+- A recycled full-clone copy is deleted, not kept, because a new copy is quick.
+- `du` and Finder count each copy at full size. The real space used grows only as files change.
+- The caches live in `.cow` in ktrlr's repos folder. You can delete them at any time; the next session makes them again.
+
 ## Work in a session
 
 In the **Sessions** section, sessions group under their repo, with their terminals below. An agent row shows its status: working, needs you, done or idle. The bar under a session shows the branch, the commits ahead and the lines changed, such as `+22 -7`. Click the line count to open the **Diff** tab.
@@ -158,6 +188,7 @@ See the [protocol reference](../docs/ktrl-protocol.md#sessions).
 | --- | --- |
 | **Settings > Features > Coding sessions** (`features.json` `sessions`) | Shows the Code page, the Sessions section and the Diff view. On by default. |
 | `daemon.json` `repos[].clone` | `full` or `worktree`. |
+| `daemon.json` `repos[].copy_on_write` | `{ "full": true, "worktree": true }`: copy new checkouts on write. Off by default. A rule's `copy_on_write` applies when the entry sets none. |
 | `daemon.json` `workspaces` | The folders where ktrlr finds your repos. |
 | `daemon.json` `max_idle_clones` | Recycled clones kept per repo. Default 5. |
 | `daemon.json` `agents` | The agent profiles a session can run (see [Agents](agents.md)). |

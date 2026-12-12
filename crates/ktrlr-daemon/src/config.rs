@@ -308,14 +308,19 @@ impl LinkConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepoEntry {
     pub remote: String,
     /// A local checkout of `remote`. `~` expands where it is used.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// How sessions of this repository check it out when session.create names no `clone`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub clone: Option<ktrlr_ops::agent::sessions::CloneStrategy>,
+    /// Copy-on-write checkouts of this repository, per strategy; over the rules' `copy_on_write`.
+    #[serde(default, skip_serializing_if = "ktrlr_ops::agent::sessions::CopyOnWrite::is_unset")]
+    pub copy_on_write: ktrlr_ops::agent::sessions::CopyOnWrite,
 }
 
 impl Default for Config {
@@ -927,8 +932,8 @@ mod tests {
         assert_eq!(
             config.repos,
             [
-                RepoEntry { remote: "git@github.com:acme/app.git".into(), path: Some("~/src/app".into()), clone: None },
-                RepoEntry { remote: "https://example.com/x.git".into(), path: None, clone: None }
+                RepoEntry { remote: "git@github.com:acme/app.git".into(), path: Some("~/src/app".into()), clone: None, copy_on_write: Default::default() },
+                RepoEntry { remote: "https://example.com/x.git".into(), path: None, clone: None, copy_on_write: Default::default() }
             ]
         );
         assert_eq!(error_file(dir.path()), None);

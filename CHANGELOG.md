@@ -13,6 +13,7 @@
 #### Features
 
 - [CLI only] `ktrl pr open` opens the GitHub pull request of a session's pushed branch through gh on its machine, as a draft unless the ship settings say otherwise. `ktrl pr draft` lets the session's agent hand over the title and body for you to read first. Try it: `ktrl pr draft <session> --title "..." --body "..."`, then `ktrl pr open <session>`
+- On a Mac, new sessions of a large repo can start in seconds: turn on copy-on-write for full clones, worktrees or both in the repo's Checkout settings... (right-click its group in the Sessions section), `daemon.json` or `ktrl repo checkout set`. ktrlr fetches a cache of the repo and copies it with APFS, so a kubernetes full clone took 3 seconds instead of 52. Both are off by default.
 
 #### Improvements
 

@@ -2,13 +2,13 @@
 //! the agent command line, branch name and terminals that follow.
 //!
 //! Merge order is file order. Scalar fields (`agent`, `branch_template`,
-//! `clone_strategy`) come from the last matching rule that sets them; `setup`
+//! `clone_strategy`, each `copy_on_write` field) come from the last matching rule that sets them; `setup`
 //! and `copy` append; `terminals` come from the last rule that sets them.
 
 use std::collections::{BTreeMap, HashSet};
 
 use ktrlr_ops::agent::rules::{AgentProfile, AgentSource, AgentsConfig, MatchedRule, ResolvedAgent, Rule, RuleTerminal, RulesResolveOut};
-use ktrlr_ops::agent::sessions::valid_terminal_name;
+use ktrlr_ops::agent::sessions::{CopyOnWrite, valid_terminal_name};
 use sessions::remote;
 
 use ktrlr_proto::glob::glob_match;
@@ -45,11 +45,13 @@ pub fn resolve(rules: &[Rule], agents: &AgentsConfig, machine: &str, remote: &st
     let (mut branch_template, mut clone_strategy, mut terminals) = (None, None, None);
     let (mut setup, mut copy) = (Vec::new(), Vec::new());
     let mut ship = sessions::ship::ShipLayer::default();
+    let mut copy_on_write = CopyOnWrite::default();
     for (index, rule) in rules.iter().enumerate().filter(|(_, rule)| rule_matches(rule, &repo)) {
         matched.push(MatchedRule { index, pattern: rule.pattern.clone() });
         agent = rule.agent.as_deref().or(agent);
         branch_template = rule.branch_template.clone().or(branch_template);
         clone_strategy = rule.clone_strategy.or(clone_strategy);
+        copy_on_write = rule.copy_on_write.over(copy_on_write);
         terminals = rule.terminals.clone().or(terminals);
         setup.extend(rule.setup.iter().cloned());
         copy.extend(rule.copy.iter().cloned());
@@ -63,7 +65,7 @@ pub fn resolve(rules: &[Rule], agents: &AgentsConfig, machine: &str, remote: &st
         (None, None) => (DEFAULT_AGENT, AgentSource::Builtin),
     };
     let agent = ResolvedAgent { name: name.to_owned(), source, command: agent_command(agents, name), profile: agents.profiles.contains_key(name) };
-    RulesResolveOut { machine: machine.to_owned(), repo, matched, agent, branch_template, clone_strategy, setup, copy, terminals, ship }
+    RulesResolveOut { machine: machine.to_owned(), repo, matched, agent, branch_template, clone_strategy, copy_on_write, setup, copy, terminals, ship }
 }
 
 /// The command line for an agent named `name`: a profile's command with its env and flags, else `name` itself as a command line.
@@ -340,6 +342,15 @@ mod tests {
         assert_eq!(got.branch_template.as_deref(), Some("hay/{slug}"), "a later rule that sets nothing keeps the earlier value");
         assert_eq!((got.agent.name.as_str(), got.agent.source), ("pi", AgentSource::Rule));
         assert_eq!(got.matched.iter().map(|m| m.index).collect::<Vec<_>>(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn each_copy_on_write_field_takes_the_last_rule_that_sets_it() {
+        let cow = |full, worktree| CopyOnWrite { full, worktree };
+        let rules = [Rule { copy_on_write: cow(Some(true), Some(true)), ..rule("") }, Rule { copy_on_write: cow(None, Some(false)), ..rule("grafana/*") }, rule("grafana/loki")];
+        assert_eq!(resolve_for(&rules, "grafana/loki").copy_on_write, cow(Some(true), Some(false)));
+        assert_eq!(resolve_for(&rules, "acme/app").copy_on_write, cow(Some(true), Some(true)));
+        assert_eq!(resolve_for(&[rule("")], "acme/app").copy_on_write, CopyOnWrite::default(), "off unless a rule says");
     }
 
     #[test]

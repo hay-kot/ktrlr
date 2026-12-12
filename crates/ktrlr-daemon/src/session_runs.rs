@@ -16,16 +16,16 @@ use std::sync::mpsc::channel;
 use core_client::types::Terminal;
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::rules::{AgentSource, RulesResolveOut};
-use ktrlr_ops::agent::sessions::{BatchStatus, CloneStrategy, SessionBatchOut, SessionBatchResult, SessionCreateIn, SessionCreateOut, SessionSpec};
+use ktrlr_ops::agent::sessions::{BatchStatus, CloneStrategy, CopyOnWrite, SessionBatchOut, SessionBatchResult, SessionCreateIn, SessionCreateOut, SessionSpec};
 use ktrlr_proto::{ErrorKind, RpcError};
 use runs::{Links, Run, StepStatus};
 use sessions::git::{self, GitRunner, SYSTEM};
 use sessions::view::SessionView;
-use sessions::{Launch, Session, SessionError, State as SessionState, remote, worktree};
+use sessions::{Launch, Session, SessionError, State as SessionState, cow, remote, worktree};
 
 use crate::agent_sessions::{
-    self, DEFAULT_SHELL, added_worktree, agent_name as agent_name_of, kill_terminals, live_terminals, main_folder, owned_clone_folder, publish, refuse_at_risk, refuse_for_kind, remove_worktree,
-    resolve, spawn_terminals, update_record, worktree_branch, wrong_state,
+    self, COPY_INFIX, DEFAULT_SHELL, added_worktree, agent_name as agent_name_of, copied_clone, kill_terminals, live_terminals, main_folder, owned_clone_folder, publish, refuse_at_risk,
+    refuse_for_kind, remove_worktree, resolve, spawn_terminals, update_record, worktree_branch, wrong_state,
 };
 use crate::chats;
 use crate::errors::store_error;
@@ -85,7 +85,9 @@ impl Checkout {
         match self {
             Checkout::Adopt => "adopt",
             Checkout::Clone { .. } => "clone",
-            Checkout::Worktree { .. } => "worktree",
+            Checkout::Copy { .. } => "copy",
+            Checkout::Worktree { cache: None, .. } => "worktree",
+            Checkout::Worktree { cache: Some(_), .. } => "worktree copy",
         }
     }
 }
@@ -95,22 +97,41 @@ enum Checkout {
     Adopt,
     /// A full clone at the record's path. `reuse` is the recycled session whose clone this record took over, to refresh first.
     Clone { reuse: Option<Session> },
+    /// A full clone at the record's path, copied on write from the cached clone at `cache` (`copy_on_write.full`).
+    Copy { cache: PathBuf },
     /// A worktree at the record's path on `branch`, off the shared clone at `base`. `existing`: `branch` is the
     /// remote's own branch (`session.create`'s `branch`), so it starts from `origin/<branch>`, not the default branch.
-    Worktree { base: PathBuf, branch: String, existing: bool },
+    /// `cache`: its files are copied on write from that cached worktree (`copy_on_write.worktree`).
+    Worktree { base: PathBuf, branch: String, existing: bool, cache: Option<PathBuf> },
 }
 
 fn checkout_of(inner: &Inner, session: &Session) -> Checkout {
     if !session.owned {
         return Checkout::Adopt;
     }
+    let cow = copy_on_write(inner, &session.remote, None);
     match added_worktree(inner, session) {
-        Some((base, branch)) => match &session.launch.branch {
-            Some(existing) => Checkout::Worktree { base, branch: existing.clone(), existing: true },
-            None => Checkout::Worktree { base, branch, existing: false },
-        },
+        Some((base, branch)) => {
+            let cache = cow.applies(CloneStrategy::Worktree).then(|| cow::worktree_cache_dir(&inner.repos_dir, &session.remote));
+            match &session.launch.branch {
+                Some(existing) => Checkout::Worktree { base, branch: existing.clone(), existing: true, cache },
+                None => Checkout::Worktree { base, branch, existing: false, cache },
+            }
+        }
+        None if copied_clone(inner, session) => Checkout::Copy { cache: cow::clone_cache_dir(&inner.repos_dir, &session.remote) },
         None => Checkout::Clone { reuse: None },
     }
+}
+
+/// The repository's `copy_on_write`: its `repos` entry's fields over the rules' (`resolved`, else resolved here).
+fn copy_on_write(inner: &Inner, remote: &str, resolved: Option<&RulesResolveOut>) -> CopyOnWrite {
+    let config = lock(&inner.config);
+    let entry = config.repos.iter().find(|e| remote::equivalent(&e.remote, remote)).map(|e| e.copy_on_write).unwrap_or_default();
+    let rules = match resolved {
+        Some(resolved) => resolved.copy_on_write,
+        None => rules::resolve(&config.rules, &config.agents, sessions::LOCAL_MACHINE, remote).copy_on_write,
+    };
+    entry.over(rules)
 }
 
 struct Create {
@@ -222,7 +243,12 @@ fn plan(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<Plan, RpcError> {
                 Some(branch) => (branch.clone(), true),
                 None => (rules.branch.clone().unwrap_or_else(|| worktree_branch(&slug, &id)), false),
             };
-            (Checkout::Worktree { base: worktree::base_dir(&inner.repos_dir, remote), branch, existing }, remote.clone(), dest)
+            let cache = copy_on_write(inner, remote, Some(&resolved)).applies(strategy).then(|| cow::worktree_cache_dir(&inner.repos_dir, remote));
+            (Checkout::Worktree { base: worktree::base_dir(&inner.repos_dir, remote), branch, existing, cache }, remote.clone(), dest)
+        }
+        (None, Some(remote)) if copy_on_write(inner, remote, Some(&resolved)).applies(strategy) => {
+            let dest = inner.repos_dir.join(format!("{}{COPY_INFIX}{}", remote::repo_name(remote), sessions::random_chars(6)));
+            (Checkout::Copy { cache: cow::clone_cache_dir(&inner.repos_dir, remote) }, remote.clone(), dest)
         }
         (None, Some(remote)) => (Checkout::Clone { reuse: None }, remote.clone(), inner.repos_dir.join(format!("{}-{}", remote::repo_name(remote), sessions::random_chars(6)))),
         (None, None) => unreachable!("validate requires remote or path"),
@@ -251,7 +277,7 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
         let recyclable = match (&checkout, &remote_wanted) {
             (Checkout::Clone { .. }, Some(r)) => state.sessions.list().map_err(store_error)?.into_iter().find(|s| {
                 let candidate = Path::new(&s.path);
-                s.state == SessionState::Recycled && s.owned && remote::equivalent(&s.remote, r) && candidate.is_dir() && !worktree::is_worktree(candidate)
+                s.state == SessionState::Recycled && s.owned && remote::equivalent(&s.remote, r) && candidate.is_dir() && !worktree::is_worktree(candidate) && !copied_clone(inner, s)
             }),
             _ => None,
         };
@@ -555,7 +581,8 @@ impl Create {
         match &self.checkout {
             Checkout::Adopt => {}
             Checkout::Clone { reuse } => self.check_out_clone(run, &session, reuse.as_ref())?,
-            Checkout::Worktree { base, branch, existing } => self.check_out_worktree(run, &session, base, branch, *existing)?,
+            Checkout::Copy { cache } => self.check_out_copy(run, &session, cache)?,
+            Checkout::Worktree { base, branch, existing, cache } => self.check_out_worktree(run, &session, base, branch, *existing, cache.as_deref())?,
         }
         check_cancel(run)?;
         let session = self.load()?;
@@ -615,7 +642,7 @@ impl Create {
 
     /// A full clone moves to the branch the create named, else to the rules' branch. A worktree already started on its own.
     fn create_branch(&self, run: &RunHandle, session: &Session) -> Result<(), RpcError> {
-        if !matches!(self.checkout, Checkout::Clone { .. }) {
+        if !matches!(self.checkout, Checkout::Clone { .. } | Checkout::Copy { .. }) {
             return Ok(());
         }
         if let Some(branch) = &session.launch.branch {
@@ -623,7 +650,7 @@ impl Create {
             return in_step(run, &format!("Check out branch {branch}"), |step| {
                 let git = StepGit(step);
                 let dir = Some(Path::new(&session.path));
-                // A recycled clone was refreshed with a pull, and a fresh one fetched every branch, but a branch made since needs its own fetch.
+                // A recycled clone was refreshed with a pull, and a fresh one or a copy fetched every branch, but a branch made since needs its own fetch.
                 git.run(dir, &["fetch", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")]).map_err(store_error)?;
                 git.run(dir, &["checkout", "-B", branch, "--track", &format!("origin/{branch}")]).map(drop).map_err(store_error)
             });
@@ -736,7 +763,51 @@ impl Create {
         std::fs::remove_dir_all(dest).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot remove {}: {e}", dest.display())))
     }
 
-    fn check_out_worktree(&self, run: &RunHandle, session: &Session, base: &Path, branch: &str, existing: bool) -> Result<(), RpcError> {
+    /// A full clone copied on write from the cached clone, which is fetched and cleaned first under its lock. Where files
+    /// cannot be cloned (not macOS, not APFS) the step says why and the session gets a plain clone of the remote.
+    fn check_out_copy(&self, run: &RunHandle, session: &Session, cache: &Path) -> Result<(), RpcError> {
+        let dest = PathBuf::from(&session.path);
+        if self.retrying && git::has_commits(&dest) {
+            return in_step(run, "Reuse checkout", |step| {
+                step.log(&format!("{} is a complete checkout, so the retry keeps it", dest.display()));
+                Ok(())
+            });
+        }
+        if self.retrying {
+            in_step(run, "Clean up", |step| self.remove_partial_clone(step, &dest))?;
+        }
+        if !cow::supported() {
+            return in_step(run, "Clone", |step| {
+                step.log(&format!("{}, so this is a plain clone", cow::UNSUPPORTED_OS));
+                git::clone(&StepGit(step), &session.remote, &dest).map_err(store_error)
+            });
+        }
+        let cache_lock = worktree::lock(cache);
+        let _held = crate::lock(&cache_lock);
+        in_step(run, "Fetch cache", |step| {
+            step.log(&format!("the cached clone is {}", cache.display()));
+            cow::ensure_clone_cache(&StepGit(step), cache, &session.remote).map(drop).map_err(store_error)
+        })?;
+        check_cancel(run)?;
+        let copied = in_step(run, "Copy clone", |step| match cow::copy_clone(&StepGit(step), cache, &dest) {
+            Ok(adopted) => {
+                step.log(&format!("copied {} on write to {}; {adopted} index entries kept their stat data", cache.display(), dest.display()));
+                Ok(true)
+            }
+            Err(cow::CopyError::Unsupported(why)) => {
+                step.log(&format!("{why}; a plain clone follows"));
+                Ok(false)
+            }
+            Err(cow::CopyError::Failed(e)) => Err(store_error(e)),
+        })?;
+        if copied {
+            return Ok(());
+        }
+        check_cancel(run)?;
+        in_step(run, "Clone", |step| git::clone(&StepGit(step), &session.remote, &dest).map_err(store_error))
+    }
+
+    fn check_out_worktree(&self, run: &RunHandle, session: &Session, base: &Path, branch: &str, existing: bool, cache: Option<&Path>) -> Result<(), RpcError> {
         let dest = Path::new(&session.path);
         if self.retrying && worktree::is_worktree(dest) && git::has_commits(dest) {
             return in_step(run, "Reuse checkout", |step| {
@@ -748,13 +819,41 @@ impl Create {
         let _held = crate::lock(&base_lock);
         let default = in_step(run, "Fetch", |step| worktree::ensure_base(&StepGit(step), base, &session.remote).map_err(store_error))?;
         check_cancel(run)?;
-        in_step(run, "Add worktree", |step| {
-            let git = StepGit(step);
-            if self.retrying {
-                // Removes the folder and the branch of the failed attempt, whichever of them exist.
-                worktree::remove(&git, base, dest, Some(branch)).map_err(store_error)?;
+        if self.retrying {
+            // Removes the folder and the branch of the failed attempt, whichever of them exist.
+            in_step(run, "Clean up", |step| worktree::remove(&StepGit(step), base, dest, Some(branch)).map_err(store_error))?;
+        }
+        let start = format!("origin/{}", if existing { branch } else { default.as_str() });
+        let cache = match cache {
+            Some(_) if !cow::supported() => {
+                let step = run.step("Copy worktree");
+                step.log(&format!("{}, so the worktree is checked out the plain way", cow::UNSUPPORTED_OS));
+                step.finish(StepStatus::Skipped);
+                None
             }
-            if existing { worktree::add_existing(&git, base, dest, branch) } else { worktree::add(&git, base, dest, branch, &default) }.map_err(store_error)
+            other => other,
+        };
+        let Some(cache) = cache else {
+            return in_step(run, "Add worktree", |step| {
+                let git = StepGit(step);
+                if existing { worktree::add_existing(&git, base, dest, branch) } else { worktree::add(&git, base, dest, branch, &default) }.map_err(store_error)
+            });
+        };
+        in_step(run, "Update cache", |step| {
+            step.log(&format!("the cached worktree is {}, on {start}", cache.display()));
+            cow::ensure_worktree_cache(&StepGit(step), base, cache, &start).map_err(store_error)
+        })?;
+        check_cancel(run)?;
+        in_step(run, "Copy worktree", |step| match cow::add_worktree_copy(&StepGit(step), base, cache, dest, branch, &start, existing) {
+            Ok(adopted) => {
+                step.log(&format!("copied the files of {} on write to {}; {adopted} index entries kept their stat data", cache.display(), dest.display()));
+                Ok(())
+            }
+            Err(cow::CopyError::Unsupported(why)) => {
+                step.log(&format!("{why}; the worktree was checked out the plain way"));
+                Ok(())
+            }
+            Err(cow::CopyError::Failed(e)) => Err(store_error(e)),
         })
     }
 
@@ -862,6 +961,15 @@ fn recycle_steps(inner: &Arc<Inner>, run: &RunHandle, session: &Session) -> Resu
     })?;
     if let Some((base, branch)) = added_worktree(inner, session) {
         in_step(run, "Remove worktree", |step| remove_worktree(&StepGit(step), session, &base, &branch).map(drop))?;
+    } else if copied_clone(inner, session) {
+        in_step(run, "Remove copy", |step| {
+            let path = Path::new(&session.path);
+            if path.exists() {
+                std::fs::remove_dir_all(path).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot remove {}: {e}", session.path)))?;
+            }
+            step.log(&format!("removed {}: a copy-on-write clone is copied again for the next session, not kept", session.path));
+            Ok::<_, RpcError>(())
+        })?;
     } else if session.owned {
         in_step(run, "Reset clone", |step| {
             let path = Path::new(&session.path);
@@ -873,7 +981,7 @@ fn recycle_steps(inner: &Arc<Inner>, run: &RunHandle, session: &Session) -> Resu
         })?;
     }
     let view = agent_sessions::mark(inner, session, SessionState::Recycled);
-    if session.owned && added_worktree(inner, session).is_none() {
+    if session.owned && added_worktree(inner, session).is_none() && !copied_clone(inner, session) {
         // Too many idle clones only cost disk, so a failure here shows on its step and the recycle still succeeds.
         let _ = in_step(run, "Cap idle clones", |step| cap_idle_clones(inner, step, &session.remote));
     }
@@ -892,7 +1000,7 @@ fn cap_idle_clones(inner: &Arc<Inner>, step: &StepHandle, remote: &str) -> Resul
         .into_iter()
         .filter(|s| {
             let path = Path::new(&s.path);
-            s.state == SessionState::Recycled && s.owned && remote::equivalent(&s.remote, remote) && path.is_dir() && !worktree::is_worktree(path)
+            s.state == SessionState::Recycled && s.owned && remote::equivalent(&s.remote, remote) && path.is_dir() && !worktree::is_worktree(path) && !copied_clone(inner, s)
         })
         .collect();
     step.log(&format!("{} idle clones of {remote}, max_idle_clones {cap}", idle.len()));
