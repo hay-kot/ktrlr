@@ -1,0 +1,44 @@
+#!/bin/sh
+# A made-up hub for trying Add a device in the simulator, with no real machine involved.
+#
+#   scripts/ios-demo-hub             (or: just ios-demo-hub)
+#
+# Builds examples/demo_hub and ktrl, makes three scratch sessions and one question (a `ktrl ask`) in a scratch home, and serves
+# them over ssh on 127.0.0.1 with a made-up host key. In the app: Add a device, host 127.0.0.1, the port printed below, user demo.
+# Trust the host key (the printed fingerprint is the one to expect), copy the app's key and append it to the printed authorized_keys
+# file, then connect. Ctrl-c stops the hub and its scratch daemon.
+#
+# Overrides: KTRLR_DEMO_HUB_PORT (default 7790), KTRLR_DEMO_HUB_HOME (default /var/tmp/ktrlr-ios-demo-hub), KTRLR_DEMO_HUB_HC_SESSION
+# (the scratch core session, default ktrlr-demo-hub), KTRLR_DEMO_KTRL (the ktrl to serve). KTRLR_DEMO_NO_BUILD=1 reuses the last builds.
+set -eu
+cd "$(dirname "$0")/.."
+
+port=${KTRLR_DEMO_HUB_PORT:-7790}
+home=${KTRLR_DEMO_HUB_HOME:-/var/tmp/ktrlr-ios-demo-hub}
+hc_session=${KTRLR_DEMO_HUB_HC_SESSION:-ktrlr-demo-hub}
+hub=crates/ktrlr-mobile/target/debug/examples/demo_hub
+
+if [ "${KTRLR_DEMO_NO_BUILD:-}" != 1 ]; then
+  just cargo build --manifest-path crates/ktrlr-mobile/Cargo.toml --example demo_hub
+  [ -n "${KTRLR_DEMO_KTRL:-}" ] || just cargo build -p ktrl
+fi
+ktrl=${KTRLR_DEMO_KTRL:-$PWD/target/debug/ktrl}
+[ -x "$hub" ] || { echo "ios-demo-hub: no $hub; run without KTRLR_DEMO_NO_BUILD" >&2; exit 1; }
+[ -x "$ktrl" ] || { echo "ios-demo-hub: no $ktrl; run without KTRLR_DEMO_NO_BUILD" >&2; exit 1; }
+
+# The scratch daemon belongs to this script: it exits with it. It never uses your own app home or core session.
+export KTRLR_APP_HOME="$home/app"
+export KTRLR_HC_SESSION="$hc_session"
+export KTRLR_DAEMON_EXIT_WITH=$$
+
+mkdir -p "$home/work"
+for name in pantry-search recipe-web meal-sync; do
+  mkdir -p "$home/work/$name"
+  if "$ktrl" session create "$name" --path "$home/work/$name" --no-agent --wait >/dev/null 2>&1 && [ "$name" = pantry-search ]; then
+    "$ktrl" ask create "Which lands first: PR #88 or the catalog?" --session "$("$ktrl" session list | jq -r '.sessions[] | select(.name == "pantry-search") | .id')" \
+      --header Order --option "PR #88 first" --option "Catalog first" --wait 0 >/dev/null 2>&1 || true
+  fi
+done
+
+echo "ios-demo-hub: in the app, Add a device with host 127.0.0.1, port $port, user demo"
+exec "$hub" --port "$port" --home "$home" --hc-session "$hc_session" --ktrl "$ktrl"

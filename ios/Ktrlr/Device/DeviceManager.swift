@@ -1,0 +1,66 @@
+import KtrlrCore
+import SwiftUI
+
+/// The person's devices and the one key they share, and what turns them into the hub the app shows. The poke bridge, when set,
+/// wins over a saved device so `just ios-poke` keeps working.
+@MainActor @Observable
+final class DeviceManager {
+    let store: DeviceStore
+    /// The Add a device sheet is open.
+    var isAdding = false
+    /// The person closed the changed-key sheet without removing the device; the Settings row still says why the link is shut.
+    var changedKeyDismissed = false
+    private let makeKeys: () throws -> KeyStore
+    private var cachedKeys: KeyStore?
+
+    init(store: DeviceStore, makeKeys: @escaping () throws -> KeyStore = { try KeyStore() }) {
+        self.store = store
+        self.makeKeys = makeKeys
+    }
+
+    var devices: [Device] { store.devices }
+
+    /// The device key, made on first use. It throws when the Keychain or the Secure Enclave refuses.
+    func keys() throws -> KeyStore {
+        if let cachedKeys { return cachedKeys }
+        let made = try makeKeys()
+        cachedKeys = made
+        return made
+    }
+
+    /// Points `hub` at the active device. Nothing happens without one, or while the hub is the poke bridge.
+    func attachActive(to hub: HubStore) {
+        guard !hub.hasHub, let device = store.active, let keys = try? keys() else { return }
+        attach(device, keys: keys, to: hub)
+    }
+
+    func add(_ device: Device, to hub: HubStore) throws {
+        let keys = try keys()
+        store.add(device)
+        attach(device, keys: keys, to: hub)
+        hub.start()
+    }
+
+    func remove(_ device: Device, from hub: HubStore) {
+        hub.detach()
+        store.remove(device.id)
+        HubCache.remove(for: device.id.uuidString)
+        changedKeyDismissed = false
+    }
+
+    /// Keeps what the last connection negotiated, so Settings shows the chip before the link is up again.
+    func record(link: LinkState) {
+        guard case .connected(let kex, let postQuantum) = link, let device = store.active else { return }
+        store.update(device.id) {
+            $0.kex = kex
+            $0.postQuantum = postQuantum
+        }
+    }
+
+    private func attach(_ device: Device, keys: KeyStore, to hub: HubStore) {
+        let config = DeviceConfig(host: device.host, port: device.port, user: device.user, name: device.name, pinnedHostKey: device.pinnedHostKey)
+        hub.attach(ssh: true) { listener in
+            Hub.overSsh(config: config, signer: keys, cachePath: HubCache.path(for: device.id.uuidString), listener: listener)
+        }
+    }
+}

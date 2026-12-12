@@ -17,7 +17,7 @@ struct MachinesTab: View {
     @ViewBuilder
     private var content: some View {
         if !store.hasHub {
-            ContentUnavailableView("No hub yet", systemImage: "server.rack", description: Text("Add a device to see its machines."))
+            NoDevice(reason: "Add a device to see its machines.")
         } else if store.snapshot.machines.isEmpty {
             if store.hasData {
                 ContentUnavailableView("No machines", systemImage: "server.rack")

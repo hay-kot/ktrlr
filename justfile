@@ -297,6 +297,11 @@ ios-test:
 ios-poke:
     sh scripts/ios-poke
 
+# A made-up ssh hub on 127.0.0.1 with scratch sessions, for trying Add a device in the simulator (scripts/ios-demo-hub). ctrl-c stops it.
+[unix]
+ios-demo-hub:
+    sh scripts/ios-demo-hub
+
 # Launches the built app on the iPhone 17 Pro simulator (KTRLR_SIM overrides) and saves a screenshot (default /var/tmp/ktrlr-ios-<screen>.png).
 # The simulator stays booted; `xcrun simctl shutdown booted` stops it. Run `just ios-build` first.
 [unix]

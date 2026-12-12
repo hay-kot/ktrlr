@@ -23,6 +23,17 @@ final class FakeHub: HubClient, @unchecked Sendable {
     func refresh() async throws { refreshes += 1 }
     func wake() { wakes += 1 }
 
+    var outcome = ConnectOutcome.unreachable(step: .tcp, message: "a fake does not connect")
+    private(set) var connects = 0
+    private(set) var disconnects = 0
+
+    func connect() async -> ConnectOutcome {
+        connects += 1
+        return outcome
+    }
+
+    func disconnect() async { disconnects += 1 }
+
     private(set) var answered: [Answer] = []
     var answerError: HubError?
 
@@ -60,6 +71,47 @@ final class HubStoreTests: XCTestCase {
             hub.listener = listener
             return hub
         }
+    }
+
+    func testAnSshHubThatCannotConnectShowsOfflineWithWhyAndTriesAgainOnWake() async {
+        let hub = FakeHub()
+        hub.outcome = .keyRefused(publicKeyLine: "x")
+        let store = HubStore(factory: { _ in nil })
+        store.attach(ssh: true) { listener in
+            hub.listener = listener
+            return hub
+        }
+        XCTAssertFalse(store.terminalsSupported)
+        store.start()
+        await flush()
+        while hub.connects == 0 { await Task.yield() }
+        await flush()
+        XCTAssertEqual(store.connectIssue, .keyRefused(publicKeyLine: "x"))
+        guard case .offline(let reason) = store.link else { return XCTFail("\(store.link)") }
+        XCTAssertTrue(reason.contains("authorized_keys"), reason)
+
+        hub.outcome = .connected(kex: "k", postQuantum: false, hostKey: demoHostKey)
+        store.wake()
+        while hub.connects < 2 { await Task.yield() }
+        await flush()
+        XCTAssertNil(store.connectIssue)
+    }
+
+    func testAChangedHostKeyStopsEveryRetry() async {
+        let hub = FakeHub()
+        hub.outcome = .hostKeyChanged(pinned: "ssh-ed25519 AAAA", offered: demoHostKey)
+        let store = HubStore(factory: { _ in nil })
+        store.attach(ssh: true) { _ in hub }
+        store.start()
+        while hub.connects == 0 { await Task.yield() }
+        await flush()
+        XCTAssertNotNil(store.changedHostKey)
+        store.wake()
+        await flush()
+        XCTAssertEqual(hub.connects, 1, "nothing connects again until the device is removed")
+        store.detach()
+        XCTAssertNil(store.changedHostKey)
+        XCTAssertFalse(store.hasHub)
     }
 
     func testAColdStartShowsTheCachedSnapshotAsStaleUntilTheHubConnects() {

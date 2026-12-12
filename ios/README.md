@@ -1,6 +1,6 @@
 # ktrlr for iOS
 
-A SwiftUI app on a shared Rust core. The core (`crates/ktrlr-mobile`) is a client of the ktrl daemon's JSON-RPC protocol, exposed to Swift through UniFFI. The app is a view over that core and holds no domain logic. The Needs you, Sessions and Machines tabs read the hub live, and a session opens as Chat or Terminal; Settings is still empty.
+A SwiftUI app on a shared Rust core. The core (`crates/ktrlr-mobile`) is a client of the ktrl daemon's JSON-RPC protocol, exposed to Swift through UniFFI. The app is a view over that core and holds no domain logic. The Needs you, Sessions and Machines tabs read the hub live, a session opens as Chat or Terminal, and Add a device connects the app to a real hub over ssh; Settings lists the device and its key.
 
 ## Prerequisites
 
@@ -23,7 +23,7 @@ A debug build that connects the app on the simulator to your local ktrlr hub, so
 
 The simulator window is DeviceHub in Xcode 27 (there is no Simulator.app); `just ios-poke` opens it. `xcrun simctl io booted screenshot` works with or without a window.
 
-The bridge has no authentication and listens on loopback only. Overrides: `KTRLR_POKE_KTRL` (the ktrl to run), `KTRLR_POKE_HC`, `KTRLR_POKE_HC_SESSION`, `KTRLR_POKE_DAEMON_PORT`, `KTRLR_POKE_CORE_PORT`. `KTRLR_POKE_NO_BUILD=1` reuses the last builds. `KTRLR_SIM` (a UDID or a device name, default "iPhone 17 Pro") picks the simulator for `just ios-build`, `just ios-test`, `just ios-shot` and `just ios-poke`; a second poke instance also needs its own `KTRLR_POKE_DAEMON_PORT` and `KTRLR_POKE_CORE_PORT`. The app builds its hub over the bridge only when launched with `KTRLR_POKE_DAEMON` and `KTRLR_POKE_CORE` set (host:port), and only in debug builds (`ios/Ktrlr/Poke`, under `#if DEBUG`). The hub is the same `Hub` the ssh link will use: it takes a link factory, and the bridge is one.
+The bridge has no authentication and listens on loopback only. Overrides: `KTRLR_POKE_KTRL` (the ktrl to run), `KTRLR_POKE_HC`, `KTRLR_POKE_HC_SESSION`, `KTRLR_POKE_DAEMON_PORT`, `KTRLR_POKE_CORE_PORT`. `KTRLR_POKE_NO_BUILD=1` reuses the last builds. `KTRLR_SIM` (a UDID or a device name, default "iPhone 17 Pro") picks the simulator for `just ios-build`, `just ios-test`, `just ios-shot` and `just ios-poke`; a second poke instance also needs its own `KTRLR_POKE_DAEMON_PORT` and `KTRLR_POKE_CORE_PORT`. The app builds its hub over the bridge only when launched with `KTRLR_POKE_DAEMON` and `KTRLR_POKE_CORE` set (host:port), and only in debug builds (`ios/Ktrlr/Poke`, under `#if DEBUG`). The hub is the same `Hub` the ssh link uses: it takes a link factory, and the bridge is one. When the poke variables are set they win over a saved device, so `just ios-poke` works as before.
 
 The terminal view (`ios/Ktrlr/Terminal`) scrolls with a drag and coasts after it, shows a jump-to-bottom button while scrolled up, selects on a long press (drag the handles to change it; the edit menu offers Copy and Paste), takes a pinch to change the font size (9 to 24 pt, kept across launches), draws wide characters, emoji, box drawing and blocks in their cells, and accepts input-method composition (the marked text shows at the cursor until it is committed). Hardware keys: ctrl and alt chords, arrows, home, end, page up and down and F1 to F12 go through the key encoder, cmd+c and cmd+v copy and paste, other cmd chords do nothing. The key row scrolls sideways; the symbols and paging keys follow the first ten.
 
@@ -61,7 +61,7 @@ The app side is `ios/Ktrlr/Session`: `ChatStore` (what the screen holds between 
 
 ## The ssh link
 
-`crates/ktrlr-mobile/src/ssh.rs` is the link the app uses against a real hub; nothing in Swift calls it yet (Add a device is a later slice), and terminals stay on the poke path until `ktrl core stdio` exists. `Hub.overSsh(config:signer:cachePath:listener:)` builds a hub, `connect()` returns a `ConnectOutcome`, and `pinHostKey(openssh:)` pins the key a `hostKeyUnknown` offered.
+`crates/ktrlr-mobile/src/ssh.rs` is the link the app uses against a real hub (see Add a device below), and terminals stay on the poke path until `ktrl core stdio` exists. `Hub.overSsh(config:signer:cachePath:listener:)` builds a hub, `connect()` returns a `ConnectOutcome`, and `pinHostKey(openssh:)` pins the key a `hostKeyUnknown` offered.
 
 - Key exchange order: `mlkem768x25519-sha256`, then `sntrup761x25519-sha512` (both names), then `curve25519-sha256`. The outcome and the `Connected` link state carry the negotiated name and `postQuantum`.
 - Host key: pinned as `type base64`. With no pin the handshake finishes, no credentials are sent, and the outcome is `hostKeyUnknown` with the SHA-256 fingerprint. A different key than the pin is `hostKeyChanged`, with no way to trust it from there.
@@ -69,6 +69,24 @@ The app side is `ios/Ktrlr/Session`: `ChatStore` (what the screen holds between 
 - Each daemon connection is an exec channel on one ssh session (`REMOTE_DAEMON_COMMAND`: `~/.local/share/ktrlr/bin/ktrl`, else the newest `ktrl-<version>` there, else `~/.local/bin/ktrl`, else PATH, then `daemon stdio`). `incompatible` means no `ktrl` (exit 127) or a daemon that refuses hello. Keepalive is 15 s, 3 misses, like the desktop's machine links.
 - `cargo run --example probe -- <host[:port]> --user NAME --key FILE [--trust]` (from `crates/ktrlr-mobile`, through `just cargo`) prints the outcome and kex against a real sshd. It never reads `~/.ssh`. `examples/demo_hub.rs` is a made-up hub on 127.0.0.1 with a fixed host key that serves a scratch daemon (`--home`, `--hc-session`, `--ktrl`); its test key and `authorized_keys` are under `<home>/ssh`.
 - `tests/ssh_daemon.rs` runs the link against an in-process russh server (`tests/support/ssh_server.rs`) that serves a scripted daemon.
+
+## Add a device
+
+`ios/Ktrlr/Device` holds it. With no device and no poke bridge the tabs show "No hub yet" with an Add a device button, and Settings has the same button. The form takes a name, host, port (22) and user, and shows this iPhone's key with Copy key, Share key and the command that adds it on the hub (`mkdir -p ~/.ssh && echo '<line>' >> ~/.ssh/authorized_keys`). Connect runs `Hub.connect` on a throwaway hub and acts on the `ConnectOutcome`:
+
+- `hostKeyUnknown`: the trust sheet shows the host key's SHA-256 fingerprint and the key exchange with a "Post-quantum" chip. Trust pins the key with `pinHostKey` and connects again. Cancel leaves nothing pinned or saved.
+- `keyRefused`: the form says the key is not on the hub yet and keeps the key and command in reach. Try again connects again.
+- `unreachable` and `incompatible`: the form shows the step that failed or what `ktrl` on the hub said.
+- `hostKeyChanged`: a blocking sheet with the trusted and the offered fingerprint and no way to trust the new key. From Settings it offers Remove device or Cancel, and nothing reconnects until the device is removed.
+- `connected`: the device is saved (`DeviceStore`, a JSON file in Application Support with the pinned key and the kex seen), the app's hub connects to it and the app lands on Sessions.
+
+`KeyStore` is the one ssh key of the install, ECDSA P-256 (`ecdsa-sha2-nistp256`), and implements the core's `KeySigner` (raw r||s). On a device it is a Secure Enclave key and the Keychain holds its handle. The simulator takes a software key and the Keychain: the simulator build is not code signed, so the Keychain answers errSecMissingEntitlement (-34018) and the key goes to a protected file in Application Support instead. A signed build uses the Keychain with no change. The authorized_keys comment is `ktrlr-<device name>`. The app holds one device for now.
+
+Settings shows the device (name, `user@host`, link state, a "Post-quantum" chip when the negotiated exchange was ML-KEM or sntrup, kept from the last connection while the link is down), "Copy key again" and Remove device (which forgets the hub and its pin; the key stays in the hub's authorized_keys). Terminals are not available over ssh yet: loose terminal rows and the Terminal chip show faded, with "Terminals over ssh come next", until slice 4.
+
+To try it in the simulator without a real machine, run `just ios-demo-hub` (`scripts/ios-demo-hub`). It builds `examples/demo_hub` and `ktrl`, makes three made-up sessions and one question in a scratch home (`/var/tmp/ktrlr-ios-demo-hub`, core session `ktrlr-demo-hub`, never your own) and serves them over ssh on 127.0.0.1:7790 with a made-up host key, which stays up until ctrl-c. Build and install the app (`just ios-build`, then `xcrun simctl install booted ios/build/Build/Products/Debug-iphonesimulator/Ktrlr.app` and `xcrun simctl launch booted app.ktrlr.ios`, without the poke variables) and add a device with host `127.0.0.1`, port 7790 and user `demo`. Check the fingerprint the recipe prints, trust it, copy the key, append the line to `/var/tmp/ktrlr-ios-demo-hub/ssh/authorized_keys` in a terminal on the Mac and connect again. `KTRLR_DEMO_HUB_PORT`, `KTRLR_DEMO_HUB_HOME`, `KTRLR_DEMO_HUB_HC_SESSION`, `KTRLR_DEMO_KTRL` and `KTRLR_DEMO_NO_BUILD=1` override the defaults.
+
+`ios/KtrlrUITests/AddDeviceUITests.swift` runs the flow against `demo_hub` (it appends the app's key to the hub's authorized_keys file itself, and needs the `TEST_RUNNER_ADD_DEVICE_*` variables listed in its comment) and checks that a pinned key that differs from the hub's shows the blocking sheet. In debug builds `KTRLR_RESET_DEVICES=1` starts with no devices and `KTRLR_SEED_DEVICES` (a JSON array) starts with those, in a separate devices file (`ios/Ktrlr/Poke/DebugDevices.swift`).
 
 ## Layout
 

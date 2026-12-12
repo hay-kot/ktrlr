@@ -80,7 +80,13 @@ struct NeedsYouRow: View {
 
     @ViewBuilder
     private var openLink: some View {
-        if let terminal = item.terminal {
+        if item.terminal != nil, !store.terminalsSupported {
+            Label("Terminals over ssh come next", systemImage: "terminal")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(minHeight: 44, alignment: .leading)
+                .accessibilityIdentifier("needs-open-terminal-\(item.id)")
+        } else if let terminal = item.terminal {
             NavigationLink(value: LooseTerminalRef(address: terminal, name: item.title)) {
                 Label("Open terminal", systemImage: "terminal")
                     .font(.subheadline.weight(.medium))

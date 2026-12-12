@@ -8,6 +8,8 @@ protocol HubClient: AnyObject, Sendable {
     func stop() async
     func refresh() async throws
     func wake()
+    func connect() async -> ConnectOutcome
+    func disconnect() async
     func answer(answer: Answer) async throws
     func openTerminal(address: String, cols: UInt16, rows: UInt16, listener: TerminalListener) async throws -> Terminal
     func openConversation(session: String, listener: ConversationListener) async throws -> Conversation

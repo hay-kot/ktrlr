@@ -1,0 +1,126 @@
+import KtrlrCore
+import SwiftUI
+
+/// The part of a hub that Add a device drives: connect, trust a key, disconnect. The UniFFI `Hub` is one; tests use a fake.
+protocol DeviceProbe: AnyObject, Sendable {
+    func connect() async -> ConnectOutcome
+    func pinHostKey(openssh: String)
+    func disconnect() async
+}
+
+extension Hub: DeviceProbe {}
+
+/// The Add a device flow: the form, one connect attempt at a time, and what became of it. Nothing is saved until the hub lets the
+/// phone in, so a cancelled or failed flow leaves no device and no pin behind.
+@MainActor @Observable
+final class AddDeviceModel {
+    struct TrustOffer: Equatable, Identifiable {
+        let hostKey: HostKey
+        let kex: String
+        let postQuantum: Bool
+        var id: String { hostKey.sha256 }
+    }
+
+    enum Phase: Equatable {
+        case editing
+        case connecting
+        /// First use: the person decides whether this host key is the hub's.
+        case trust(TrustOffer)
+        /// Blocking: the hub offers another key than the one trusted.
+        case changed(pinned: String, offered: HostKey)
+        case failed(Failure)
+        case added
+    }
+
+    enum Failure: Equatable {
+        case keyRefused
+        case message(String)
+    }
+
+    var name = ""
+    var host = ""
+    var portText = "22"
+    var user = ""
+    private(set) var phase = Phase.editing
+    private(set) var lastAdded: Device?
+
+    let keys: KeyStore
+    private let makeProbe: (DeviceConfig) -> DeviceProbe
+    private let commit: (Device) throws -> Void
+    private var probe: DeviceProbe?
+    private var pinned: String?
+    private var target = ""
+
+    init(keys: KeyStore, makeProbe: @escaping (DeviceConfig) -> DeviceProbe, commit: @escaping (Device) throws -> Void) {
+        self.keys = keys
+        self.makeProbe = makeProbe
+        self.commit = commit
+    }
+
+    var port: UInt16? {
+        UInt16(portText.trimmingCharacters(in: .whitespaces)).flatMap { $0 > 0 ? $0 : nil }
+    }
+
+    var canConnect: Bool {
+        !host.trimmed.isEmpty && !user.trimmed.isEmpty && port != nil && phase != .connecting
+    }
+
+    /// Opens the ssh link once and acts on how it ended. A host or port or user the person changed since the last attempt starts over,
+    /// because a trust given to one host says nothing about another.
+    func connect() async {
+        guard canConnect, let port else { return }
+        phase = .connecting
+        let now = "\(host.trimmed)|\(port)|\(user.trimmed)"
+        if now != target {
+            target = now
+            probe = nil
+            pinned = nil
+        }
+        let probe = self.probe ?? makeProbe(DeviceConfig(host: host.trimmed, port: port, user: user.trimmed, name: displayName, pinnedHostKey: pinned))
+        self.probe = probe
+        let outcome = await probe.connect()
+        switch outcome {
+        case .connected(let kex, let postQuantum, let hostKey):
+            await probe.disconnect()
+            self.probe = nil
+            let device = Device(name: displayName, host: host.trimmed, port: port, user: user.trimmed, pinnedHostKey: pinned ?? hostKey.openssh, kex: kex, postQuantum: postQuantum)
+            do {
+                try commit(device)
+                lastAdded = device
+                phase = .added
+            } catch {
+                phase = .failed(.message(error.localizedDescription))
+            }
+        case .hostKeyUnknown(let hostKey, let kex, let postQuantum):
+            phase = .trust(TrustOffer(hostKey: hostKey, kex: kex, postQuantum: postQuantum))
+        case .hostKeyChanged(let pinned, let offered):
+            phase = .changed(pinned: pinned, offered: offered)
+        case .keyRefused:
+            phase = .failed(.keyRefused)
+        case .incompatible, .unreachable:
+            phase = .failed(.message(outcome.userMessage))
+        }
+    }
+
+    /// The person trusts the offered key: pin it on the hub link and connect again.
+    func trust(_ offer: TrustOffer) async {
+        probe?.pinHostKey(openssh: offer.hostKey.openssh)
+        pinned = offer.hostKey.openssh
+        await connect()
+    }
+
+    /// The person declined the key, or closed the changed-key sheet: back to the form, nothing pinned.
+    func backToForm() {
+        if case .trust = phase { pinned = nil; probe = nil }
+        phase = .editing
+    }
+
+    private var displayName: String {
+        let typed = name.trimmed
+        return typed.isEmpty ? host.trimmed : typed
+    }
+}
+
+private extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}

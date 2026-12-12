@@ -14,18 +14,63 @@ final class HubStore {
     private(set) var answerStates: [String: AnswerState] = [:]
     /// How many snapshots the hub pushed to this store. Zero means the snapshot is still the cached copy from the last run.
     private(set) var pushedSnapshots = 0
-    let hasHub: Bool
-    private let client: HubClient?
-    private let relay = HubRelay()
+    /// Why the ssh hub is not connected, when its connect did not end in `Connected`. Nil while the link is up or no connect has failed.
+    private(set) var connectIssue: ConnectOutcome?
+    private var client: HubClient?
+    private var viaSsh = false
+    private var connecting = false
+    private var generation = 0
+    private var relay: HubRelay
     private let network = NetworkWatcher()
+    private var watchingNetwork = false
 
     init(factory: Factory) {
+        let relay = HubRelay()
         let client = factory(relay)
+        self.relay = relay
         self.client = client
-        hasHub = client != nil
-        snapshot = client?.snapshot() ?? Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], needsYou: [])
+        snapshot = client?.snapshot() ?? Self.emptySnapshotValue
         link = client?.link() ?? .offline(reason: "no hub")
         relay.store = self
+    }
+
+    var hasHub: Bool { client != nil }
+
+    /// Terminals need `ktrl core stdio` on the hub, which the ssh link does not use yet.
+    var terminalsSupported: Bool { !viaSsh }
+
+    /// The pinned and offered host keys when the hub's key is not the one the person trusted. The link stays shut until the device is removed.
+    var changedHostKey: (pinned: String, offered: HostKey)? {
+        if case .hostKeyChanged(let pinned, let offered) = connectIssue { (pinned, offered) } else { nil }
+    }
+
+    /// Replaces the hub: the old one is stopped, and the snapshot and link go back to what the new hub holds. `ssh` hubs connect
+    /// with `connect()` and are told why they could not.
+    func attach(ssh: Bool, factory: Factory) {
+        if let old = client {
+            Task {
+                await old.stop()
+                await old.disconnect()
+            }
+        }
+        relay.store = nil
+        generation += 1
+        relay = HubRelay()
+        connectIssue = nil
+        connecting = false
+        pushedSnapshots = 0
+        answerStates = [:]
+        viaSsh = ssh
+        let client = factory(relay)
+        self.client = client
+        snapshot = client?.snapshot() ?? Self.emptySnapshotValue
+        link = client?.link() ?? .offline(reason: "no hub")
+        relay.store = self
+    }
+
+    /// Drops the hub, as when the person removes the device.
+    func detach() {
+        attach(ssh: false) { _ in nil }
     }
 
     var hasData: Bool { snapshot.asOfMs > 0 }
@@ -43,16 +88,45 @@ final class HubStore {
     }
 
     func start() {
-        guard let client else { return }
-        network.start { [weak self] in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.wake() } }
+        guard client != nil else { return }
+        if !watchingNetwork {
+            watchingNetwork = true
+            network.start { [weak self] in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.wake() } }
+            }
         }
-        Task { await client.start() }
+        if viaSsh {
+            Task { await connect() }
+        } else if let client {
+            Task { await client.start() }
+        }
+    }
+
+    /// Opens the ssh link. Until it connects there is no hub link to retry, so a failed attempt shows as offline and `wake` tries again.
+    private func connect() async {
+        guard let client, viaSsh, !connecting else { return }
+        connecting = true
+        let mine = generation
+        link = .connecting
+        let outcome = await client.connect()
+        guard mine == generation else { return }
+        connecting = false
+        if case .connected = outcome {
+            connectIssue = nil
+        } else {
+            connectIssue = outcome
+            link = .offline(reason: outcome.userMessage)
+        }
     }
 
     /// The app came to the foreground or the network changed.
     func wake() {
-        client?.wake()
+        guard viaSsh, connectIssue != nil else {
+            client?.wake()
+            return
+        }
+        // A changed host key is a hard stop: nothing retries until the person removes the device.
+        if changedHostKey == nil { Task { await connect() } }
     }
 
     /// Pull to refresh: reads again when connected, tries the link again when not.
@@ -113,6 +187,8 @@ final class HubStore {
     fileprivate func apply(link: LinkState) {
         self.link = link
     }
+
+    private static let emptySnapshotValue = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], needsYou: [])
 
     fileprivate func apply(snapshot: Snapshot) {
         self.snapshot = snapshot

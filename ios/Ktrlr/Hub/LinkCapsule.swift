@@ -7,15 +7,18 @@ struct LinkCapsule: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        HStack(spacing: 5) {
-            StatusMark(entry: entry, size: 10)
-            Text(text)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+        // With no hub there is no link to describe.
+        if store.hasHub {
+            HStack(spacing: 5) {
+                StatusMark(entry: entry, size: 10)
+                Text(text)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(theme.color(entry.token).opacity(0.14), in: Capsule())
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(theme.color(entry.token).opacity(0.14), in: Capsule())
     }
 
     private var entry: StatusEntry {

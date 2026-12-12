@@ -24,7 +24,7 @@ struct NeedsYouTab: View {
     @ViewBuilder
     private var content: some View {
         if !store.hasHub {
-            ContentUnavailableView("No hub yet", systemImage: "server.rack", description: Text("Add a device to see what needs you."))
+            NoDevice(reason: "Add a device to see what needs you.")
         } else if !store.hasData {
             HubNoData()
         } else if store.needsYou.isEmpty {

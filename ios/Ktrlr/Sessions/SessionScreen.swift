@@ -59,7 +59,7 @@ struct SessionScreen: View {
         case .ready where chat.view?.inChatView == true:
             return .chat
         default:
-            return session.terminals.isEmpty ? .chat : .terminal(0)
+            return session.terminals.isEmpty || !store.terminalsSupported ? .chat : .terminal(0)
         }
     }
 
@@ -67,7 +67,7 @@ struct SessionScreen: View {
     private func screen(_ session: Session) -> some View {
         let shown = effective(session)
         VStack(spacing: 0) {
-            ViewChips(terminals: session.terminals, chatEnabled: chat.view?.inChatView == true, shown: shown) { choice = $0 }
+            ViewChips(terminals: session.terminals, chatEnabled: chat.view?.inChatView == true, terminalsEnabled: store.terminalsSupported, shown: shown) { choice = $0 }
             switch shown {
             case .chat:
                 ChatScreen(chat: chat)
@@ -103,6 +103,8 @@ struct ViewChips: View {
     @Environment(\.theme) private var theme
     let terminals: [SessionTerminal]
     let chatEnabled: Bool
+    /// False on an ssh hub until its terminals exist: the chips stay, faded, so nothing moves when they arrive.
+    let terminalsEnabled: Bool
     let shown: SessionView?
     let choose: (SessionView) -> Void
 
@@ -111,7 +113,7 @@ struct ViewChips: View {
             HStack(spacing: 8) {
                 chip("Chat", symbol: "bubble.left", selected: shown == .chat, enabled: chatEnabled, id: "view-chat") { choose(.chat) }
                 ForEach(Array(terminals.enumerated()), id: \.offset) { index, terminal in
-                    chip(terminals.count > 1 ? terminal.name : "Terminal", symbol: "terminal", selected: shown == .terminal(index), enabled: true, id: "view-terminal-\(terminal.name)") {
+                    chip(terminals.count > 1 ? terminal.name : "Terminal", symbol: "terminal", selected: shown == .terminal(index), enabled: terminalsEnabled, id: "view-terminal-\(terminal.name)") {
                         choose(.terminal(index))
                     }
                 }
