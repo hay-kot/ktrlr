@@ -1,0 +1,209 @@
+import KtrlrCore
+import SwiftUI
+
+/// The blocks of a parsed reply, one view each. The transcript never scrolls sideways as a whole: code and wide tables scroll inside
+/// their own box.
+struct MarkdownBlocksView: View {
+    let blocks: [MdBlock]
+    let path: String
+    let spacing: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                MarkdownBlockView(block: block, path: "\(path)-\(index)")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct MarkdownBlockView: View {
+    @Environment(\.theme) private var theme
+    let block: MdBlock
+    let path: String
+
+    private func inline(_ runs: [MdRun]) -> Text {
+        Text(Markdown.inline(runs, link: theme.color("accent"), code: theme.color("inline_code_foreground"), codeBackground: theme.color("inline_code")))
+    }
+
+    var body: some View {
+        switch block {
+        case .paragraph(let runs):
+            inline(runs).textSelection(.enabled)
+        case .heading(let level, let runs):
+            inline(runs).font(Self.headingFont(level)).textSelection(.enabled)
+        case .code(let language, let text):
+            MarkdownCode(language: language, text: text, id: path)
+        case .quote(let blocks):
+            HStack(alignment: .top, spacing: 10) {
+                Rectangle().fill(theme.color("border")).frame(width: 3)
+                MarkdownBlocksView(blocks: blocks, path: path, spacing: 8)
+                    .foregroundStyle(theme.color("muted"))
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        case .list(let ordered, let start, let items):
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    MarkdownListItem(item: item, marker: ordered ? "\(Int(start) + index)." : nil, path: "\(path)-\(index)")
+                }
+            }
+        case .table(let aligns, let header, let rows):
+            MarkdownTable(aligns: aligns, header: header, rows: rows)
+        case .rule:
+            Rectangle().fill(theme.color("border")).frame(height: 1).padding(.vertical, 4)
+        }
+    }
+
+    static func headingFont(_ level: UInt8) -> Font {
+        switch level {
+        case 1: .title3.weight(.bold)
+        case 2: .headline
+        default: .subheadline.weight(.semibold)
+        }
+    }
+}
+
+/// A list item: a bullet, its own number, or a read-only checkbox for a task, then its blocks (which may hold a nested list).
+private struct MarkdownListItem: View {
+    @Environment(\.theme) private var theme
+    let item: MdItem
+    let marker: String?
+    let path: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            leading
+            MarkdownBlocksView(blocks: item.blocks, path: path, spacing: 6)
+        }
+    }
+
+    @ViewBuilder
+    private var leading: some View {
+        if let checked = item.checked {
+            Image(systemName: checked ? "checkmark.square.fill" : "square")
+                .foregroundStyle(checked ? theme.color("accent") : theme.color("dim"))
+                .accessibilityLabel(checked ? "Done" : "Not done")
+        } else if let marker {
+            Text(marker).monospacedDigit().foregroundStyle(theme.color("muted")).frame(minWidth: 20, alignment: .trailing)
+        } else {
+            Text("\u{2022}").foregroundStyle(theme.color("muted")).frame(minWidth: 20, alignment: .trailing)
+        }
+    }
+}
+
+/// A fenced code block: the language and a copy button above monospaced text that scrolls sideways. A long block shows its first lines
+/// and a "more lines" line that opens the rest; copy always takes the whole text.
+private struct MarkdownCode: View {
+    @Environment(\.theme) private var theme
+    let language: String?
+    let text: String
+    let id: String
+    @State private var showAll = false
+
+    var body: some View {
+        let cut = showAll ? (shown: text, hidden: 0) : Markdown.cut(text)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(language ?? "").font(.system(.caption, design: .monospaced)).foregroundStyle(theme.color("dim"))
+                Spacer(minLength: 0)
+                CopyButton(text: text, id: id, alignment: .trailing)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 4)
+            HorizontalCode {
+                Text(cut.shown)
+                    .font(.system(.footnote, design: .monospaced))
+                    .lineSpacing(1)
+                    .foregroundStyle(theme.color("code_foreground"))
+                    .padding(.horizontal, 8)
+            }
+            .accessibilityIdentifier("chat-code-scroll")
+            if cut.hidden > 0 {
+                Button("\(cut.hidden) more lines") { showAll = true }
+                    .font(.caption)
+                    .foregroundStyle(theme.color("dim"))
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 32, alignment: .leading)
+                    .accessibilityIdentifier("chat-code-more")
+            }
+        }
+        .padding(.bottom, 8)
+        .background(theme.color("code"), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// A table that keeps its columns: it scrolls sideways when wider than the screen, and a cell wraps only past `cap` points so one long
+/// cell does not push the rest off screen.
+struct MarkdownTable: View {
+    @Environment(\.theme) private var theme
+    let aligns: [MdAlign?]
+    let header: MdRow
+    let rows: [MdRow]
+
+    static let cellCap: CGFloat = 240
+
+    var body: some View {
+        HorizontalCode {
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow { ForEach(Array(header.cells.enumerated()), id: \.offset) { cell($1, row: 0, column: $0) } }
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                    GridRow { ForEach(Array(row.cells.enumerated()), id: \.offset) { cell($1, row: index + 1, column: $0) } }
+                }
+            }
+            // Cells stretch to their row, which makes the grid vertically flexible; a horizontal ScrollView would then fill the height it is offered.
+            .fixedSize(horizontal: false, vertical: true)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(theme.color("border"), lineWidth: 1))
+        }
+        .accessibilityIdentifier("chat-table-scroll")
+    }
+
+    private func cell(_ cell: MdCell, row: Int, column: Int) -> some View {
+        let align = column < aligns.count ? aligns[column] : nil
+        let text = Text(Markdown.inline(cell.runs, link: theme.color("accent"), code: theme.color("inline_code_foreground"), codeBackground: theme.color("inline_code")))
+        return CappedWidth(cap: Self.cellCap) {
+            text
+                .font(.footnote)
+                .fontWeight(row == 0 ? .semibold : .regular)
+                .multilineTextAlignment(Self.textAlignment(align))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: Self.frameAlignment(align))
+        .background(row == 0 ? theme.color("raised") : Color.clear)
+        .overlay(alignment: .top) { if row > 0 { Rectangle().fill(theme.color("border")).frame(height: 1) } }
+        .overlay(alignment: .leading) { if column > 0 { Rectangle().fill(theme.color("border")).frame(width: 1) } }
+    }
+
+    static func textAlignment(_ align: MdAlign?) -> TextAlignment {
+        switch align {
+        case .center: .center
+        case .right: .trailing
+        default: .leading
+        }
+    }
+
+    static func frameAlignment(_ align: MdAlign?) -> Alignment {
+        switch align {
+        case .center: .top
+        case .right: .topTrailing
+        default: .topLeading
+        }
+    }
+}
+
+/// Sizes its one child at its natural width up to `cap`, then wraps it at `cap`.
+struct CappedWidth: Layout {
+    let cap: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let ideal = child.sizeThatFits(.unspecified)
+        return ideal.width <= cap ? ideal : child.sizeThatFits(ProposedViewSize(width: cap, height: nil))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}

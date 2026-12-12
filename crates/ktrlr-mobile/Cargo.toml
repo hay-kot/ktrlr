@@ -21,6 +21,8 @@ ghostty-sys = { path = "../ghostty-sys" }
 ktrlr-core-client = { path = "../core-client" }
 ktrlr-proto = { path = "../ktrlr-proto" }
 ktrlr-vt = { path = "../vt" }
+# The desktop's Markdown parser at the same version, so a reply parses the same on both.
+markdown = "1.0.0"
 # ring is already in the tree as russh's crypto provider; the software signer uses it directly.
 ring = "0.17"
 russh = { version = "=0.66.1", default-features = false, features = ["ring", "kex-mlkem", "kex-sntrup", "kex-ecdh", "key-ecdsa", "cipher-aes-gcm", "cipher-aes-ctr"] }

@@ -78,6 +78,7 @@ struct CopyButton: View {
     @Environment(\.theme) private var theme
     let text: String
     let id: String
+    var alignment: Alignment = .leading
     @State private var copied = false
 
     var body: some View {
@@ -88,7 +89,7 @@ struct CopyButton: View {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .font(.footnote)
                 .foregroundStyle(copied ? theme.color("foreground") : theme.color("dim"))
-                .frame(width: 44, height: 32, alignment: .leading)
+                .frame(width: 44, height: 32, alignment: alignment)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

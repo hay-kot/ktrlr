@@ -4,6 +4,7 @@ pub mod bands;
 pub mod chat;
 pub mod conversation;
 pub mod hub;
+pub mod markdown;
 pub mod model;
 pub mod needs_you;
 pub mod poke;
