@@ -45,13 +45,33 @@ ktrl agent detect claude codex pi
 {"mcpServers": {"ktrl": {"command": "ktrl", "args": ["mcp"]}}}
 ```
 
-A tool is named for its op with `_` for `.`: `task.create` is `task_create`. Claude Code shows it as `mcp__ktrl__task_create`, or `mcp__plugin_ktrlr_ktrl__task_create` in a wired session. To serve fewer tools, name toolsets:
+A tool is named for its op with `_` for `.`: `task.create` is `task_create`. Claude Code shows it as `mcp__ktrl__task_create`, or `mcp__plugin_ktrlr_ktrl__task_create` in a wired session.
+
+### Pick the tools it lists
+
+Without `--tools`, `ktrl mcp` lists the default set. It holds the tools a session agent uses on most turns:
+
+| Job | Tools |
+| --- | --- |
+| Tasks | `task_show`, `task_list`, `task_next`, `task_create`, `task_update`, `task_comment` |
+| Sessions | `session_list`, `session_show`, `session_read`, `session_send`, `session_wait` |
+| Ask the person | `ask_create`, `ask_wait` |
+| Memories and Drive | `memory_recall`, `drive_show` |
+| Every other op | `op_search`, `op_call` |
+
+The default set is about 6.5k tokens of tool definitions. All ops are about 76k. Claude Code keeps `ask_create`, `ask_wait` and `op_search` loaded when it defers other tools.
+
+`op_search` finds an op from a few words or its name, such as `memory.add`, and gives its input schema. `op_call` calls that op with its input. The result and the errors are the same as for a listed tool. So an agent can use every op from any list.
+
+To list other tools, name toolsets, layers, `default` or `all`:
 
 ```sh
+ktrl mcp --tools all
+ktrl mcp --tools default,memories
 ktrl mcp --tools tasks,sessions
 ```
 
-The toolsets are `actions`, `cloud`, `drive`, `glossary`, `inbox`, `kv`, `machines`, `memories`, `pieces`, `plugins`, `reviews`, `runs`, `sessions`, `tasks`, `terminals`, `workflow` and `workspaces`. `--tools` also takes a layer, `core` or `agent`, as `ktrl ops` gives it. `core` ops work for any client. `agent` ops are about coding agents.
+Every list also has `op_search` and `op_call`. The toolsets are `actions`, `cloud`, `drive`, `glossary`, `inbox`, `kv`, `machines`, `memories`, `pieces`, `plugins`, `reviews`, `runs`, `sessions`, `tasks`, `terminals`, `workflow` and `workspaces`. `--tools` also takes a layer, `core` or `agent`, as `ktrl ops` gives it. `core` ops work for any client. `agent` ops are about coding agents.
 
 ## Skills
 
@@ -206,7 +226,7 @@ ktrl events --topic sessions
 | --- | --- |
 | `ktrl agent wire <agent>` | Give an agent's sessions the MCP server (`--mcp`) and skills (`--skills`). |
 | `ktrl agent detect <agents...>` | Agents on a machine, and their wiring. |
-| `ktrl mcp [--tools <toolsets>]` | Serve ops as MCP tools on stdio. |
+| `ktrl mcp [--tools <toolsets>]` | Serve ops as MCP tools on stdio: the default set, or `all`, or the toolsets you name. |
 | `ktrl session list\|read\|send\|wait` | Watch and steer sessions. |
 | `ktrl task create\|next\|comment\|update` | Plan and hand out work. |
 | `ktrl kv set\|get\|list\|delete` | Shared JSON records with versions. |

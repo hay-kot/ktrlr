@@ -90,7 +90,7 @@ local
   ok    ktrl daemon              0.1.216 on m-oipu5y35yiyylg55
   ok    daemon.json              loaded
   ok    herdr-core               hc 0.1.23, 1 terminals
-  ok    ktrl in claude sessions  tools and skills; ktrl mcp serves 239 tools
+  ok    ktrl in claude sessions  tools and skills; ktrl mcp serves 17 tools
   warn  Repo folders             none set: new sessions only offer repos you add by path (ktrl repo folder set)
   skip  Drive folder             default folder in the data home
 ```
