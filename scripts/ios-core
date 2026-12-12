@@ -1,0 +1,40 @@
+#!/bin/sh
+# Builds the ktrlr-mobile Rust core for iOS and packages it for the Swift package in ios/KtrlrCore:
+#
+#   scripts/ios-core             (or: just ios-core)
+#
+# Writes the UniFFI Swift bindings into ios/KtrlrCore/Sources/KtrlrCore/ and an xcframework
+# (device and simulator, arm64 only) into ios/KtrlrCore/KtrlrMobileCore.xcframework. Both are
+# gitignored. Needs the rust targets aarch64-apple-ios and aarch64-apple-ios-sim, and Xcode.
+set -eu
+cd "$(dirname "$0")/.."
+
+manifest=crates/ktrlr-mobile/Cargo.toml
+package=ios/KtrlrCore
+sources=$package/Sources/KtrlrCore
+xcframework=$package/KtrlrMobileCore.xcframework
+work=crates/ktrlr-mobile/target/ios-headers
+device=aarch64-apple-ios
+simulator=aarch64-apple-ios-sim
+
+for target in $device $simulator; do
+  just cargo build --manifest-path $manifest --profile mobile --target $target
+done
+
+rm -rf "$work" "$xcframework"
+mkdir -p "$work" "$sources"
+
+# The library carries the UniFFI metadata, so either slice gives the same bindings.
+library=crates/ktrlr-mobile/target/$simulator/mobile/libktrlr_mobile.a
+just cargo run --manifest-path $manifest --bin uniffi-bindgen -- generate --library $library --language swift --out-dir "$work"
+
+cp "$work"/ktrlr_mobile.swift "$sources"/
+mkdir "$work/headers"
+cp "$work"/ktrlr_mobileFFI.h "$work/headers"/
+# The generated Swift imports the module ktrlr_mobileFFI; Xcode finds a modulemap only under this name.
+cp "$work"/ktrlr_mobileFFI.modulemap "$work/headers/module.modulemap"
+
+xcodebuild -create-xcframework \
+  -library crates/ktrlr-mobile/target/$device/mobile/libktrlr_mobile.a -headers "$work/headers" \
+  -library crates/ktrlr-mobile/target/$simulator/mobile/libktrlr_mobile.a -headers "$work/headers" \
+  -output "$xcframework"

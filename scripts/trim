@@ -17,6 +17,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# The iOS core is its own workspace with its own target/; only its incremental data is stale weight.
+rm -rf crates/ktrlr-mobile/target/*/*/incremental
+
 [[ -d target ]] || { echo "trim: no target/ yet"; exit 0; }
 before=$(du -sh target | cut -f1)
 

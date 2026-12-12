@@ -256,3 +256,34 @@ site-serve: site-sync
 [unix]
 cloud-image tag="ktrlr-cloud:dev":
     {{nice}} docker build -f deploy/cloud/Dockerfile --build-arg CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS --build-arg VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1) -t {{tag}} .
+
+# The iOS core's Rust tests. The crate has its own workspace, so `just test` does not run them.
+[unix]
+mobile-test: git-setup
+    {{cargo}} test --manifest-path crates/ktrlr-mobile/Cargo.toml
+
+# Builds the Rust core for iOS and packages the xcframework and Swift bindings in ios/KtrlrCore (scripts/ios-core).
+[unix]
+ios-core:
+    sh scripts/ios-core
+
+# Regenerates ios/Ktrlr.xcodeproj from ios/project.yml. The generated project is checked in.
+[unix]
+ios-project:
+    cd ios && xcodegen generate
+
+# Builds the iOS app for the simulator into ios/build. Run `just ios-core` first.
+[unix]
+ios-build:
+    {{nice}} xcodebuild build -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath ios/build
+
+# Runs the iOS unit tests on the simulator. Run `just ios-core` first.
+[unix]
+ios-test:
+    {{nice}} xcodebuild test -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath ios/build
+
+# Launches the built app on the iPhone 17 Pro simulator and saves a screenshot (default /var/tmp/ktrlr-ios-<screen>.png).
+# The simulator stays booted; `xcrun simctl shutdown booted` stops it. Run `just ios-build` first.
+[unix]
+ios-shot screen="tabs" out="":
+    scripts/ios-shot "{{screen}}" "{{out}}"

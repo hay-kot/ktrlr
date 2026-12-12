@@ -234,11 +234,29 @@ fn workspace() -> Vec<Manifest> {
     let mut out = vec![manifest(&root().join("Cargo.toml"))];
     for entry in fs::read_dir(root().join("crates")).unwrap().flatten() {
         let path = entry.path().join("Cargo.toml");
-        if path.is_file() && !path.to_string_lossy().contains("rquickjs-compat") {
+        if path.is_file() && !path.to_string_lossy().contains("rquickjs-compat") && !path.to_string_lossy().contains("ktrlr-mobile") {
             out.push(manifest(&path));
         }
     }
     out
+}
+
+/// The workspace crates the iOS core may path-depend on. It is built for iOS with its own lockfile, outside the
+/// workspace, so `ALLOWED_DEPS` and `workspace()` cannot see it and this check reads its manifest directly.
+const MOBILE_ALLOWED_PATH_DEPS: &[&str] = &["ktrlr-proto", "ktrlr-vt", "ghostty-sys", "ktrlr-core-client"];
+
+#[test]
+fn the_ios_core_path_depends_only_on_allowed_crates() {
+    let text = read(&root().join("crates/ktrlr-mobile/Cargo.toml"));
+    let path_deps: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("path =") && !line.starts_with('#') && !line.starts_with("path ="))
+        .filter_map(|line| line.split_once('=').map(|(name, _)| name.trim()))
+        .collect();
+    assert!(path_deps.contains(&"ktrlr-proto"), "the manifest check found no path dependencies: {path_deps:?}");
+    let denied: Vec<&&str> = path_deps.iter().filter(|name| !MOBILE_ALLOWED_PATH_DEPS.contains(name)).collect();
+    assert!(denied.is_empty(), "crates/ktrlr-mobile may path-depend only on {MOBILE_ALLOWED_PATH_DEPS:?}: {denied:?}");
 }
 
 /// Workspace crates that `just test` leaves out of its package lists, and why.

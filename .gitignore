@@ -15,3 +15,11 @@
 /plugins/ktrlr-gtm/workspaces/*/.agents/
 /plugins/ktrlr-gtm/workspaces/*/.codex/
 /plugins/ktrlr-gtm/workspaces/*/.pi/
+
+# The iOS app: the Rust core builds into its own target/, and scripts/ios-core writes the xcframework and bindings.
+/crates/ktrlr-mobile/target
+/ios/KtrlrCore/KtrlrMobileCore.xcframework
+/ios/KtrlrCore/Sources/KtrlrCore/ktrlr_mobile.swift
+/ios/KtrlrCore/.build
+/ios/build
+xcuserdata/

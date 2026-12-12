@@ -1,0 +1,31 @@
+[package]
+name = "ktrlr-mobile"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Outside the root workspace: it builds for iOS with its own lockfile and target/, and the root `exclude` lists it.
+[workspace]
+
+[lib]
+crate-type = ["lib", "staticlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+ktrlr-proto = { path = "../ktrlr-proto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-util", "time"] }
+uniffi = { version = "0.33", features = ["cli"] }
+
+[profile.mobile]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+debug = 0
+strip = true

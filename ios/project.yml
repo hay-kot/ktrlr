@@ -1,0 +1,37 @@
+name: Ktrlr
+options:
+  bundleIdPrefix: app.ktrlr
+  deploymentTarget:
+    iOS: "26.0"
+packages:
+  KtrlrCore:
+    path: KtrlrCore
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGNING_ALLOWED: NO
+targets:
+  Ktrlr:
+    type: application
+    platform: iOS
+    sources: [Ktrlr]
+    dependencies:
+      - package: KtrlrCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.ktrlr.ios
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Ktrlr
+  KtrlrTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [KtrlrTests]
+    dependencies:
+      - target: Ktrlr
+      - package: KtrlrCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.ktrlr.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
