@@ -163,6 +163,20 @@ impl AgentAdapter for Program {
         Ok(Transcript::default())
     }
 
+    fn runs_hosted(&self) -> bool {
+        true
+    }
+
+    /// A fold whose own request ids no earlier daemon of this process used. Whether that daemon opened a new session
+    /// or loaded one comes from the requests it sent (`replay_sent`), not from the id the session holds now: a fresh
+    /// session takes the agent's id once `session/new` answers. The mode, model and effort it asked for are in those
+    /// requests too, so this one asks for none.
+    fn reattach_fold(&self, _inner: &Arc<Inner>, slot: &Slot, _settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
+        let mut fold = Fold::new(self.name, slot.session.agent_session_id.clone(), &slot.session.path);
+        fold.next = adapter::reattach_ids();
+        Ok(Box::new(fold))
+    }
+
     fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn FoldApi>), RpcError> {
         let (session, command) = (&slot.session, slot.command.as_str());
         let command = self.with_settings(&super::protocol_command(inner, session, command)?, settings, true);
@@ -835,6 +849,41 @@ impl FoldApi for Fold {
             return json!({ "id": serde_json::from_str::<Value>(request).unwrap_or(Value::Null), "elicitation": schema });
         }
         json!({ "id": serde_json::from_str::<Value>(request).unwrap_or(Value::Null), "options": tool_input["acpOptions"] })
+    }
+
+    /// The earlier daemon's request is pending again, as it was there. `session/new` or `session/load` replays before
+    /// the `initialize` answer that made it, so that answer takes the same path again. A record with an id and no
+    /// method is that daemon's answer to the agent's request of that id.
+    fn replay_sent(&mut self, record: &Value) -> Option<String> {
+        let Some(method) = record["method"].as_str() else { return record.get("id").map(Value::to_string) };
+        let params = &record["params"];
+        let pending = match method {
+            "initialize" => Pending::Initialize,
+            "session/new" => {
+                self.resume = None;
+                Pending::New
+            }
+            "session/load" => {
+                self.resume = params["sessionId"].as_str().map(str::to_owned);
+                Pending::Load
+            }
+            "session/prompt" => {
+                self.turn += 1;
+                self.open = None;
+                Pending::Prompt
+            }
+            "session/set_mode" => Pending::Mode(params["modeId"].as_str().unwrap_or_default().to_owned()),
+            "session/set_config_option" => Pending::Option(Refused::Model),
+            "session/cancel" => {
+                self.asking.clear();
+                return None;
+            }
+            _ => return None,
+        };
+        let id = record["id"].as_u64()?;
+        self.pending.insert(id, pending);
+        self.next = self.next.max(id + 1);
+        None
     }
 
     /// Ready once the session exists, not on the first record: `initialize` comes first.

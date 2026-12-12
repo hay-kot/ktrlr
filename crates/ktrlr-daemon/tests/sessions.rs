@@ -9567,6 +9567,83 @@ fn a_codex_conversation_agent_survives_a_daemon_restart_mid_turn_and_an_answered
     wait_until("the codex host to end", || conversation_hosts(&h, &id).is_empty());
 }
 
+/// An ACP agent whose turn n says "first n" and asks permission for tool call `c<n>` (its request id 100 + n). Once
+/// allowed, it waits for the file `$0.go<n>`, then finishes the call, says "second n" and answers the prompt. It answers
+/// each request of ours with that request's id, and records its arguments.
+#[cfg(unix)]
+const PAUSING_ACP: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+send() { printf '%s\n' "$1"; }
+update() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"acp-p\",\"update\":$1}}"; }
+n=0
+prompt=""
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9][0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}}" ;;
+    *'"method":"session/new"'*) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"acp-p\"}}" ;;
+    *'"method":"session/prompt"'*)
+      n=$((n + 1))
+      prompt=$id
+      update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"first $n\"}}"
+      update "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"c$n\",\"title\":\"touch $n\",\"kind\":\"execute\",\"status\":\"pending\",\"rawInput\":{\"command\":\"touch $n\"}}"
+      send "{\"jsonrpc\":\"2.0\",\"id\":$((100 + n)),\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"acp-p\",\"toolCall\":{\"toolCallId\":\"c$n\"},\"options\":[{\"optionId\":\"ok\",\"name\":\"Allow\",\"kind\":\"allow_once\"}]}}" ;;
+    *'"optionId":"ok"'*)
+      while [ ! -e "$0.go$n" ]; do sleep 0.05; done
+      update "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"c$n\",\"status\":\"completed\"}"
+      update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"second $n\"}}"
+      send "{\"jsonrpc\":\"2.0\",\"id\":$prompt,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+  esac
+done
+"#;
+
+/// t-y4n2seir: an ACP Conversation View agent outlives a daemon restart. The next daemon replays the agent's log with
+/// the requests the earlier one sent, so the session it opened stays open (no `session/load` of its own), the turn goes
+/// on, the answered permission is not open again, and a new prompt gets an id the agent can answer.
+#[cfg(unix)]
+#[test]
+fn an_acp_conversation_agent_survives_a_daemon_restart_mid_turn_and_an_answered_permission_stays_answered() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let gemini = executable(&h.dir.path().join("bin/gemini"), PAUSING_ACP);
+    let go = |n: u32| std::fs::write(format!("{}.go{n}", gemini.display()), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "acp-survive", "path": h.folder("acp-survive"), "agent": gemini.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let said = |v: &Value| texts(v).into_iter().filter(|t| t.starts_with("user: ") || t.starts_with("assistant: ")).collect::<Vec<_>>();
+    let replied = |n: u32| move |v: &Value| v["status"] == "idle" && texts(v).contains(&format!("assistant: second {n}"));
+    go(1);
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "101", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, replied(1));
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "102", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "working");
+
+    h.restart();
+    let mut conn = h.conn();
+    let resumed = conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: first 2".to_owned()));
+    assert_eq!(resumed["status"], "working", "the turn still runs and the answered permission is not open again: {resumed}");
+    assert_eq!(resumed["agent_session_id"], "acp-p", "{resumed}");
+    go(2);
+    let done = conversation_until(&mut conn, &id, replied(2));
+    assert_eq!(said(&done), ["user: one", "assistant: first 1", "assistant: second 1", "user: two", "assistant: first 2", "assistant: second 2"], "every message once: {done}");
+    let tools: Vec<_> = done["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "tool").map(|i| i["tool"]["status"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(tools, ["done", "done"], "each call once, finished: {done}");
+    let started = std::fs::read_to_string(format!("{}.args", gemini.display())).unwrap();
+    assert_eq!(started.lines().count(), 1, "one agent process across the restart: {started}");
+
+    go(3);
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "103", "allow": true})).unwrap();
+    let after = conversation_until(&mut conn, &id, replied(3));
+    assert_eq!(said(&after).len(), 9, "the taken-over agent takes new prompts: {after}");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the agent's host to end", || conversation_hosts(&h, &id).is_empty());
+}
+
 /// A claude that streams as 2.1.345 does: an `init` naming its conversation at start and on every turn, and on
 /// `/clear` a reset record whose `new_conversation_id` claude never writes a transcript for; the next turn's `init`
 /// names the real one. On "two" it streams a message the person typed in its terminal before it answers.

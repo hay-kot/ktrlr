@@ -226,6 +226,14 @@ pub(crate) trait Fold: Send {
     }
 }
 
+/// Where a reattached fold's JSON-RPC request ids start (codex, ACP): past any id an earlier fold of the same process
+/// can have used, as each fold counts from 1, or from this point of an earlier reattach. Milliseconds since the epoch,
+/// times 1000, stay below 2^53, so any JSON reader keeps them exact.
+pub(super) fn reattach_ids() -> u64 {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
+    ms.saturating_mul(1000).max(1)
+}
+
 /// How much of a tool's output an item keeps.
 pub(super) const MAX_OUTPUT: usize = 16 * 1024;
 

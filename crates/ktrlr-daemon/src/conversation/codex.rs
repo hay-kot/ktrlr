@@ -557,15 +557,6 @@ impl FoldApi for Fold {
         None
     }
 }
-
-/// Where a reattached fold's request ids start: past any id an earlier fold of the same process can have used, as each
-/// fold counts from 1, or from this point of an earlier reattach. Milliseconds since the epoch, times 1000, stay below
-/// 2^53, so any JSON reader keeps them exact.
-fn reattach_ids() -> u64 {
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
-    ms.saturating_mul(1000).max(1)
-}
-
 /// codex's side of `AgentAdapter`.
 pub(crate) struct Adapter;
 
@@ -606,7 +597,7 @@ impl AgentAdapter for Adapter {
         let (session, command) = (&slot.session, slot.command.as_str());
         let command = self.with_settings(&super::protocol_command(inner, session, command)?, settings, true);
         let mut fold = Fold::new(session.agent_session_id.clone(), &session.path, &command);
-        fold.next = reattach_ids();
+        fold.next = adapter::reattach_ids();
         Ok(Box::new(fold))
     }
 
