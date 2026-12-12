@@ -10,7 +10,7 @@ struct NeedsYouTab: View {
         NavigationStack {
             content
                 .navigationTitle("Needs you")
-                .navigationBarTitleDisplayMode(.large)
+                .navigationBarTitleDisplayMode(.inline)
                 .linkCapsule()
                 .navigationDestination(for: SessionRef.self) { SessionScreen(id: $0.id).id($0.id) }
                 .navigationDestination(for: LooseTerminalRef.self) { terminal in

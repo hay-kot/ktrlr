@@ -67,7 +67,7 @@ struct SettingsScreen: View {
                 }
             }
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog("Remove \(removing?.name ?? "this device")?", isPresented: removingShown, titleVisibility: .visible, presenting: removing) { device in
                 Button("Remove", role: .destructive) { devices.remove(device, from: store) }
                     .accessibilityIdentifier("settings-remove-confirm")

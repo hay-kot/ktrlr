@@ -2,7 +2,7 @@ import KtrlrCore
 import SwiftUI
 
 /// Which view of a session is on screen.
-enum SessionView: Equatable {
+enum SessionView: Hashable {
     case chat
     case terminal(Int)
 }
@@ -98,7 +98,14 @@ struct SessionScreen: View {
     }
 }
 
-/// The views a session has: Chat when its agent runs the conversation, and one chip per terminal.
+/// The views of a session that work now: Chat only while its agent runs the conversation, and one per terminal.
+func availableViews(terminals: [SessionTerminal], chatEnabled: Bool) -> [SessionView] {
+    (chatEnabled ? [SessionView.chat] : []) + terminals.indices.map { SessionView.terminal($0) }
+}
+
+/// The chip row, shown only when there is a choice. A single view gets no row, and neither does a session whose default view is
+/// still being read (`shown` is nil): the spinner fills the screen then, so the row appears once with the content and never
+/// flashes in and out.
 struct ViewChips: View {
     @Environment(\.theme) private var theme
     let terminals: [SessionTerminal]
@@ -106,17 +113,28 @@ struct ViewChips: View {
     let shown: SessionView?
     let choose: (SessionView) -> Void
 
+    static func isVisible(terminals: [SessionTerminal], chatEnabled: Bool, shown: SessionView?) -> Bool {
+        shown != nil && availableViews(terminals: terminals, chatEnabled: chatEnabled).count > 1
+    }
+
+    @ViewBuilder
     var body: some View {
+        if Self.isVisible(terminals: terminals, chatEnabled: chatEnabled, shown: shown) {
+            row
+        }
+    }
+
+    private var row: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                chip("Chat", symbol: "bubble.left", selected: shown == .chat, enabled: chatEnabled, id: "view-chat") { choose(.chat) }
-                ForEach(Array(terminals.enumerated()), id: \.offset) { index, terminal in
-                    chip(terminals.count > 1 ? terminal.name : "Terminal", symbol: "terminal", selected: shown == .terminal(index), enabled: true, id: "view-terminal-\(terminal.name)") {
-                        choose(.terminal(index))
+                ForEach(availableViews(terminals: terminals, chatEnabled: chatEnabled), id: \.self) { view in
+                    switch view {
+                    case .chat:
+                        chip("Chat", symbol: "bubble.left", selected: shown == .chat, id: "view-chat") { choose(.chat) }
+                    case .terminal(let index):
+                        let terminal = terminals[index]
+                        chip(terminals.count > 1 ? terminal.name : "Terminal", symbol: "terminal", selected: shown == view, id: "view-terminal-\(terminal.name)") { choose(view) }
                     }
-                }
-                if terminals.isEmpty {
-                    chip("Terminal", symbol: "terminal", selected: false, enabled: false, id: "view-terminal") {}
                 }
             }
             .padding(.horizontal, 16)
@@ -125,7 +143,7 @@ struct ViewChips: View {
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 
-    private func chip(_ title: String, symbol: String, selected: Bool, enabled: Bool, id: String, action: @escaping () -> Void) -> some View {
+    private func chip(_ title: String, symbol: String, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: symbol)
                 .font(.subheadline.weight(.medium))
@@ -137,9 +155,6 @@ struct ViewChips: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.4)
-        .accessibilityHint(enabled ? "" : "Not available for this session")
         .accessibilityIdentifier(id)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

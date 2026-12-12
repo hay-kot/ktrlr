@@ -9,7 +9,7 @@ struct MachinesTab: View {
         NavigationStack {
             content
                 .navigationTitle("Machines")
-                .navigationBarTitleDisplayMode(.large)
+                .navigationBarTitleDisplayMode(.inline)
                 .linkCapsule()
         }
     }

@@ -112,7 +112,7 @@ final class ChatUITests: XCTestCase {
         XCTAssertTrue(terminalRow.waitForExistence(timeout: 30))
         terminalRow.tap()
         XCTAssertTrue(any(app, "terminal").waitForExistence(timeout: 60), "the terminal view opens on the terminal")
-        XCTAssertFalse(app.buttons["view-chat"].isEnabled, "there is no chat to switch to")
+        XCTAssertFalse(app.buttons["view-chat"].exists, "there is no chat to switch to, so no chip row")
     }
 
     private func any(_ app: XCUIApplication, _ id: String) -> XCUIElement {
