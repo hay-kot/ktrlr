@@ -6,6 +6,8 @@ The site deploys to GitHub Pages from `.github/workflows/site.yml` when a releas
 
 The workflow builds with the Zensical version in `site/uv.lock` (`uv sync --locked`), so a new Zensical never reaches the site until someone updates the lock. Every action is pinned to a commit, like the other workflows.
 
+The site counts page views with Plausible, self-hosted by Hayden: a cookieless script in `site/overrides/partials/plausible.html`. `docs/security.md` (Usage data) says so, and the app's daily count goes to the same Plausible site. Never call the site free of analytics.
+
 ## One-time setup (Hayden)
 
 1. Repository Settings > Pages > Source: GitHub Actions.

@@ -47,15 +47,19 @@ From its HTML and CSS on 2026-12-05 (Tailwind v4, Laravel with Vue):
 
 Follows the pitch pillars in `messaging.md`.
 
+Hayden's decisions of 2026-12-11: the loop diagram replaces the task board in section 5, plugins show in more places, a "herdr or ktrlr?" section joins the page, and the feature grid groups short feature names with hover cards, with an "experimental" badge in light blue.
+
 Hayden's notes (2026-12-05, second round in plannotator): background effects instead of bare rules (a faint dot grid outside the column, a dot field, amber glow and grain in the hero, crosses where the lines meet), no pinstripes, cells of even height, the Tasks panel mirrors the app's Tasks list, agent workspaces get a section of example cards (GTM, trips, fitness, release), and the limits list becomes a feature grid with "in development" badges for planned work. First round: a centered hero, bands and rules that run to the screen edges instead of striped side gutters, no invented UI (mirror the app or leave it out), and a nav of Docs, Blog, GitHub and Install.
 
 1. Header: icon, name, Docs, Blog, GitHub and an amber Install key.
-2. Hero, centered: the control plane one-liner, the install command, then a mirror of the app's Code page built in HTML from a real capture (made-up names, only parts the app ships).
+2. Hero, centered: the control plane one-liner, the install command, a line on platforms (Apple Silicon Macs, Linux, Windows x64), then a demo slider of real clips from `scripts/demo` on a made-up world: Agents (`home-agents`), Drive reviews (`home-drive`), Tasks (`home-tasks`) and Conversation (`home-conversation`). Tabs, arrows and swipe move between them, each slide paints its poster first, only the shown slide's video loads, and with reduced motion no video loads. A note under it says the agents are scripted and the repos are made up. The Conversation clip shows an experimental feature, so keep its caption to what the view does.
 3. Any agent, any stack: a strip of agent tiles from the app's own presets.
 4. Three cells: sessions, agents, machines.
-5. Agents work together: an orchestrator hands out tasks; a live task board fragment and the CLI or MCP switch.
+5. Agents do the work, you stay in the loop: a live data-flow diagram that replaces the task board. Work comes in (workflows and the inbox), agents pick it up (sessions, chats, tasks), they write plans to Drive and reviews on the diff, you comment inline and Send returns the comments, and memory keeps what they learned. Items move along the links as the diagram runs. The CLI or MCP switch stays, under the diagram, on one op such as `task next --assign`.
 6. Many machines: the isometric diagram of the app, the local daemon and two remote daemons.
-7. Bespoke agents: a chat in the Ktrlr agent workspace builds an "Acme GTM" agent workspace, step by step, as an animation.
-8. Built on herdr: credit for herdr-core and herdr-app, with herdr's mark linking to herdr.dev.
-9. Honest limits.
-10. End call to action and footer.
+7. Bespoke agents: a chat in the Ktrlr agent workspace builds an "Acme GTM" agent workspace, step by step, as an animation. The animation ends with "share it as a plugin": the workspace, its workflows and skills packed into one plugin that installs from git. The example cards (GTM, trips, fitness, release) each name the plugin they could ship as.
+8. For tool builders: plugins as the strong point. One `plugin.yaml` with workspaces, workflows, skills, MCP servers, mods and commands; install from git, update, roll back; JSON Schemas for every file. Links to the protocol page and the plugin docs.
+9. herdr or ktrlr?: an honest, warm comparison. ktrlr is opinionated (sessions as checkouts, tasks, the review loop, memory, workflows, plugins); herdr is a funded company and ktrlr is a smaller project, built by one developer in the open. Say where herdr is ahead and who should pick it. The feature table from `messaging.md` goes here once its herdr facts are checked. No attack, no "better".
+10. Built on herdr: credit for herdr-core and herdr-app, with herdr's mark linking to herdr.dev. It sits next to section 9 so the comparison and the thanks read together.
+11. Feature grid, under a "start small" intro that says ktrlr starts with sessions, chats and runs and the rest turns on in Settings > Features: four groups (sessions, automation, the window, daemon and setup) of six short names. Each name opens a card with one sentence, and a docs link where the docs say more. The conversation view carries a light-blue "experimental" badge. Plugins, Drive, diff review, memory, workflows and Ktrlr Cloud (on a server you run) are plain shipped cells. The honest limits fold in here.
+12. End call to action and footer.

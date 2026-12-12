@@ -1,6 +1,6 @@
 # Demo capture: real screenshots and GIFs, on demand
 
-Status: spike done 2026-12-05. `scripts/demo/` (run, seed, fake-agent) makes a clean screenshot of the real app on a made-up world. Hayden chose `scripts/` for the folder.
+Status: in use. `scripts/demo/` (run, seed, fake-agent, render, plus the real-input tools `drive.swift`, `record.swift`, `zoom` and `pointer.py`) makes the README GIF and the four homepage clips from the real app on a made-up world. Hayden chose `scripts/` for the folder. `scripts/demo/README.md` is the how-to; this file keeps the history and the plan.
 
 ## Spike findings
 
@@ -12,8 +12,10 @@ Status: spike done 2026-12-05. `scripts/demo/` (run, seed, fake-agent) makes a c
 - The first clip works (2026-12-05): `run clip` records 11 s of the Code page, and `render` makes a 140 KB MP4 for the site and a 375 KB GIF for the README. Zoom 1.35 keeps the text readable. Status toasts are part of the story, so the clip keeps them, and the transcript keeps Codex's question above them.
 - Hayden's notes on the first take, all done: a smaller font (zoom 1.1), a sharper encode (full 2560 px, CRF 18), macOS traffic lights and rounded corners, and only Sessions in the sidebar.
 - Decided 2026-12-05: no media in git. The MP4, the WebP poster and the GIF live on the `demo-media` prerelease. The site workflow downloads them at build time, and the README shows the GIF from there. Both release workflows run only for `v*` tags, so the prerelease starts neither.
-- The landing hero now shows the clip in place of the HTML stand-in. The poster paints first (61 KB); the video (183 KB) loads after the page, never with reduced motion, and pauses out of view.
-- Next: more scenes (the Tasks view, agents handing work on, a chat in the Ktrlr workspace).
+- The landing hero first showed the one clip in place of the HTML stand-in. It is now a slider of four clips: `home-agents` (three agents, Codex stops to ask), `home-drive` (comments on plan lines and an image region, Send, the revised plan), `home-tasks` (the epic's tasks move across the board) and `home-conversation` (a switch to the Conversation View, a question, a plan approval, subagents, and back to the terminal). Each slide paints its WebP poster first, only the shown slide's video loads, and with reduced motion no video loads. The site workflow downloads `home-*.mp4` and `home-*.webp` from the `demo-media` prerelease.
+- `ktrlr record` captures the app's own frame, which has no pointer, so `render` takes a steps file and `pointer.py` draws a cursor, click rings and key captions. For real input, `drive.swift` plays a steps file with macOS CGEvents, `record.swift` records the window with ScreenCaptureKit, and `zoom` eases in on each action.
+- The Conversation clip uses `scripts/capture` and the demo home with a stub claude that streams a made-up turn, so it costs no tokens.
+- Next: more scenes (agents handing work on, a chat in the Ktrlr workspace, a workflow).
 
 ## Goal
 
@@ -31,7 +33,7 @@ So the capture side exists. What is missing is a repeatable demo world and scrip
 
 ## Plan
 
-A GTM workspace skill, `demo-capture`, plus scripts under `plugins/ktrlr-gtm/workspaces/gtm/demo/`:
+The original plan, kept for the record. The scripts landed in `scripts/demo/` instead of this workspace, and no `demo-capture` skill or `just demo` exists yet. The plan: a GTM workspace skill, `demo-capture`, plus scripts under `plugins/ktrlr-gtm/workspaces/gtm/demo/`:
 
 1. **World.** `demo/seed.sh` fills a scratch home: two or three made-up repos (`acme/api`, `acme/web`, `acme/infra`) as small local git repos, an epic with tasks and comments, and sessions on those repos. Names match the landing page's stand-in, so the copy stays true.
 2. **Fake agents.** `demo/fake-agent` is a small script that the demo sessions run instead of a real agent. It prints a scripted transcript at a human pace and sends real OSC 7501 status (working, then blocked or done), so the sidebar, badges and Tasks view show real states. No model calls, no cost, the same result every run. Real agents stay an option for a one-off take.
@@ -50,6 +52,7 @@ Default is always the scratch app. Capturing your real window needs an explicit 
 
 ## Open questions for Hayden
 
-- Fake agents (repeatable, free) or real agents (truer, costs tokens, differs each run)? Recommendation: fake by default.
-- A fixed window size for all captures, e.g. 1440x900 at 2x?
-- Should the demo world live in the GTM workspace (`plugins/ktrlr-gtm/workspaces/gtm/demo/`) or in `scripts/` beside `capture`, so the product's own UI tests can reuse it?
+- Settled: fake agents. Every clip uses scripted agents or a stub claude.
+- Settled in practice: the homepage clips are 2560x1640, the same size for all four.
+- Settled 2026-12-05: `scripts/demo/`, beside `capture`.
+- Open: a `demo-capture` skill and one command (`just demo`) that makes every clip. Today each clip is its own run (`scripts/demo/README.md`, Publish).
