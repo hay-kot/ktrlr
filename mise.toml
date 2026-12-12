@@ -1,4 +1,7 @@
 # Dev tools and tasks. `mise install` sets up the tools; `mise tasks` lists the tasks, `mise run <task>` runs one.
+# mise.lock must already hold what `mise install` writes, or every install leaves the tree dirty. `mise install`
+# locks more platforms (the *-baseline ones) and more fields (zig's provenance) than `mise lock` alone, so after a
+# tool change regenerate it with `rm mise.lock && mise lock && mise install` and commit the result.
 [tools]
 # ghostty-sys builds only with this Zig.
 zig = "0.16.0"
