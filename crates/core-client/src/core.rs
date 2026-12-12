@@ -174,26 +174,10 @@ impl Core {
             }
             let _ = error_tx.send(String::from_utf8_lossy(&captured).into_owned());
         })?;
-        let mut stdin = child.stdin.take().unwrap();
-        let mut reader = BufReader::new(child.stdout.take().unwrap());
-        let hello = if let Some(timeout) = options.hello_timeout {
-            let (send, receive) = mpsc::channel();
-            match std::thread::Builder::new().name("hc-hello".into()).spawn(move || {
-                let result = read_hello(&mut stdin, &mut reader).map(|hello| (stdin, reader, hello));
-                let _ = send.send(result);
-            }) {
-                Ok(_) => match receive.recv_timeout(timeout) {
-                    Ok(result) => result,
-                    Err(mpsc::RecvTimeoutError::Timeout) => Err(HelloTimeout(timeout).into()),
-                    Err(error) => Err(error.into()),
-                },
-                Err(error) => Err(error.into()),
-            }
-        } else {
-            read_hello(&mut stdin, &mut reader).map(|hello| (stdin, reader, hello))
-        };
-        let (mut stdin, mut reader, hello) = match hello {
-            Ok(connected) => connected,
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        match Self::handshake(stdout, stdin, &options) {
+            Ok((reader, writer, hello)) => Self::start(reader, writer, hello, Some(child)),
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -203,13 +187,42 @@ impl Core {
                 if let Some(error) = connect_error(&errors.recv_timeout(Duration::from_secs(1)).unwrap_or_default()) {
                     return Err(error.into());
                 }
-                return Err(error);
+                Err(error)
             }
+        }
+    }
+
+    /// Speaks the framed protocol over a connection that is already open,
+    /// such as a socket the caller bridged to `hc connect` on another machine.
+    pub fn connect_stream(reader: impl Read + Send + 'static, writer: impl Write + Send + 'static, options: ConnectOptions) -> Result<Arc<Core>> {
+        let (reader, writer, hello) = Self::handshake(reader, writer, &options)?;
+        Self::start(reader, writer, hello, None)
+    }
+
+    fn handshake<R: Read + Send + 'static, W: Write + Send + 'static>(reader: R, mut writer: W, options: &ConnectOptions) -> Result<(BufReader<R>, W, Value)> {
+        let mut reader = BufReader::new(reader);
+        let (reader, writer, hello) = if let Some(timeout) = options.hello_timeout {
+            let (send, receive) = mpsc::channel();
+            std::thread::Builder::new().name("hc-hello".into()).spawn(move || {
+                let result = read_hello(&mut writer, &mut reader).map(|hello| (reader, writer, hello));
+                let _ = send.send(result);
+            })?;
+            match receive.recv_timeout(timeout) {
+                Ok(result) => result?,
+                Err(mpsc::RecvTimeoutError::Timeout) => return Err(HelloTimeout(timeout).into()),
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            let hello = read_hello(&mut writer, &mut reader)?;
+            (reader, writer, hello)
         };
         if let Some(err) = hello.get("error") {
             bail!("core refused hello: {err}");
         }
+        Ok((reader, writer, hello))
+    }
 
+    fn start<R: Read + Send + 'static, W: Write + Send + 'static>(mut reader: BufReader<R>, mut stdin: W, hello: Value, child: Option<Child>) -> Result<Arc<Core>> {
         let (writer, frames) = mpsc::channel::<Vec<u8>>();
         std::thread::Builder::new().name("hc-writer".into()).spawn(move || {
             while let Ok(frame) = frames.recv() {
@@ -221,7 +234,7 @@ impl Core {
 
         let routes = Arc::new(Mutex::new(Routes::default()));
         let (lost_tx, lost) = async_channel::bounded::<()>(1);
-        let core = Arc::new(Core { hello: hello.get("result").cloned().unwrap_or(Value::Null), writer, routes: routes.clone(), next_id: AtomicU64::new(1), child: Mutex::new(Some(child)), lost });
+        let core = Arc::new(Core { hello: hello.get("result").cloned().unwrap_or(Value::Null), writer, routes: routes.clone(), next_id: AtomicU64::new(1), child: Mutex::new(child), lost });
         std::thread::Builder::new().name("hc-reader".into()).spawn(move || {
             let _lost_tx = lost_tx;
             while let Some((channel, kind, payload)) = read_frame(&mut reader) {
@@ -715,6 +728,31 @@ mod tests {
         let (channel, _stream, snapshot) = core.subscribe_with(json!({"labels": {"a": "b"}})).unwrap();
         assert_eq!(channel, 3);
         assert_eq!(snapshot["seq"], 0);
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn connect_stream_says_hello_and_routes_framed_calls_over_any_stream() {
+        let (core_reads, mut peer_writes) = std::io::pipe().unwrap();
+        let (peer_reads, core_writes) = std::io::pipe().unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut input = BufReader::new(peer_reads);
+            let mut hello = String::new();
+            input.read_line(&mut hello).unwrap();
+            let hello: Value = serde_json::from_str(&hello).unwrap();
+            assert_eq!(hello["method"], "hello");
+            assert_eq!(hello["params"]["framed"], true);
+            peer_writes.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"features\":[\"size_control\"]}}\n").unwrap();
+            let (channel, kind, payload) = read_frame(&mut input).unwrap();
+            assert_eq!((channel, kind), (0, DATA));
+            let request: Value = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(request["method"], "terminal.list");
+            let reply = json!({"jsonrpc": "2.0", "id": request["id"], "result": {"terminals": []}});
+            peer_writes.write_all(&encode(0, DATA, reply.to_string().as_bytes())).unwrap();
+        });
+        let core = Core::connect_stream(core_reads, core_writes, ConnectOptions { hello_timeout: Some(Duration::from_secs(30)) }).unwrap();
+        assert!(core.supports_size_control());
+        assert!(core.list(&Labels::default(), false).unwrap().is_empty());
         peer.join().unwrap();
     }
 }

@@ -24,6 +24,16 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_CFBundleDisplayName: Ktrlr
+  KtrlrUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [KtrlrUITests]
+    dependencies:
+      - target: Ktrlr
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.ktrlr.ios.uitests
+        GENERATE_INFOPLIST_FILE: YES
   KtrlrTests:
     type: bundle.unit-test
     platform: iOS
@@ -35,3 +45,16 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.ktrlr.ios.tests
         GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Ktrlr:
+    build:
+      targets:
+        Ktrlr: all
+    test:
+      targets: [KtrlrTests]
+  KtrlrPoke:
+    build:
+      targets:
+        Ktrlr: all
+    test:
+      targets: [KtrlrUITests]

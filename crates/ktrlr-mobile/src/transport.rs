@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::io;
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
+use tokio::net::TcpStream;
 
 pub type BoxRead = Box<dyn AsyncRead + Send + Unpin>;
 pub type BoxWrite = Box<dyn AsyncWrite + Send + Unpin>;
@@ -32,6 +33,24 @@ impl DuplexTransport {
 impl Transport for DuplexTransport {
     async fn open(self) -> io::Result<Link> {
         let (read, write) = tokio::io::split(self.stream);
+        Ok(Link { read: Box::new(read), write: Box::new(write) })
+    }
+}
+
+/// A plain TCP connection to `host:port`: the daemon link of the poke build, until ssh replaces it.
+pub struct TcpTransport {
+    addr: String,
+}
+
+impl TcpTransport {
+    pub fn new(addr: impl Into<String>) -> TcpTransport {
+        TcpTransport { addr: addr.into() }
+    }
+}
+
+impl Transport for TcpTransport {
+    async fn open(self) -> io::Result<Link> {
+        let (read, write) = TcpStream::connect(&self.addr).await?.into_split();
         Ok(Link { read: Box::new(read), write: Box::new(write) })
     }
 }

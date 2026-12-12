@@ -10,22 +10,51 @@ struct KtrlrApp: App {
     }
 }
 
+enum AppTab {
+    case needsYou, sessions, machines, settings
+}
+
 struct RootTabs: View {
+    @State private var selection = Self.firstTab
+
+    /// The poke build goes straight to the terminals.
+    private static var firstTab: AppTab {
+        #if DEBUG
+        PokeEndpoints.fromEnvironment == nil ? .needsYou : .sessions
+        #else
+        .needsYou
+        #endif
+    }
+
     var body: some View {
-        TabView {
-            Tab("Needs you", systemImage: "exclamationmark.bubble") {
+        TabView(selection: $selection) {
+            Tab("Needs you", systemImage: "exclamationmark.bubble", value: AppTab.needsYou) {
                 EmptyScreen(title: "Needs you")
             }
-            Tab("Sessions", systemImage: "terminal") {
-                EmptyScreen(title: "Sessions")
+            Tab("Sessions", systemImage: "terminal", value: AppTab.sessions) {
+                SessionsTab()
             }
-            Tab("Machines", systemImage: "server.rack") {
+            Tab("Machines", systemImage: "server.rack", value: AppTab.machines) {
                 EmptyScreen(title: "Machines")
             }
-            Tab("Settings", systemImage: "gearshape") {
+            Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
                 SettingsScreen()
             }
         }
+    }
+}
+
+struct SessionsTab: View {
+    var body: some View {
+        #if DEBUG
+        if let endpoints = PokeEndpoints.fromEnvironment {
+            PokeSessionsScreen(endpoints: endpoints)
+        } else {
+            EmptyScreen(title: "Sessions")
+        }
+        #else
+        EmptyScreen(title: "Sessions")
+        #endif
     }
 }
 

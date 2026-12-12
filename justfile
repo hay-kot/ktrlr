@@ -282,6 +282,12 @@ ios-build:
 ios-test:
     {{nice}} xcodebuild test -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath ios/build
 
+# The poke build: builds the core and the app, then runs the app on the simulator against your local hub through a localhost
+# bridge. Typing goes into the real terminal. ctrl-c stops the bridge (scripts/ios-poke).
+[unix]
+ios-poke:
+    sh scripts/ios-poke
+
 # Launches the built app on the iPhone 17 Pro simulator and saves a screenshot (default /var/tmp/ktrlr-ios-<screen>.png).
 # The simulator stays booted; `xcrun simctl shutdown booted` stops it. Run `just ios-build` first.
 [unix]

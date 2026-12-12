@@ -17,6 +17,14 @@ Run them in this order from the repo root.
 
 `just mobile-test` runs the Rust tests of the core. None of these recipes is part of `just build` or `just test`.
 
+## Poke build
+
+A debug build that connects the app on the simulator to your local ktrlr hub, so you can feel the phone terminal before the ssh link exists. Run `just ios-poke`. It builds the core and the app, starts a bridge on 127.0.0.1 (ports 7781 for `ktrl daemon stdio`, 7782 for `hc connect` in the `ktrlr` core session), boots the iPhone 17 Pro simulator and launches the app. The Sessions tab lists your sessions and loose terminals; tap one to open it live. Typing and the key row go into the real terminal, and attaching resizes the terminal to the phone's grid for every viewer: the pinned core (0.1.23) has no `size_control`, so a desktop that shows the same terminal repaints at the phone's size until it fits again. Test with a scratch terminal if that matters. Ctrl-c in the recipe stops the bridge.
+
+The bridge has no authentication and listens on loopback only. Overrides: `KTRLR_POKE_KTRL` (the ktrl to run), `KTRLR_POKE_HC`, `KTRLR_POKE_HC_SESSION`, `KTRLR_POKE_DAEMON_PORT`, `KTRLR_POKE_CORE_PORT`. `KTRLR_POKE_NO_BUILD=1` reuses the last builds. The app enters poke mode only when launched with `KTRLR_POKE_DAEMON` and `KTRLR_POKE_CORE` set (host:port), and only in debug builds.
+
+`ios/KtrlrUITests` holds the scripted walk-through (scheme `KtrlrPoke`) that takes the screenshots against a scratch hub. It skips itself without its environment.
+
 ## Layout
 
 `crates/ktrlr-mobile` is its own cargo workspace with its own `Cargo.lock` and `target/`, listed in the root `exclude`. It builds with the `mobile` profile (size-optimized, stripped).

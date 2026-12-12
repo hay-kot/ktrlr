@@ -8,8 +8,13 @@
 
 /* Begin PBXBuildFile section */
 		19A120197B504E5691774A43 /* KtrlrCore in Frameworks */ = {isa = PBXBuildFile; productRef = 47AF64EC518E059D083C8534 /* KtrlrCore */; };
+		38E96CE1292E7FE297FA4888 /* PokeSessionsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76436B73EBCF2AB182D0BCBF /* PokeSessionsScreen.swift */; };
 		3D0E4C34E81B8C3CEBE3CFC2 /* KtrlrApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 480218415D3E42BC2774C85D /* KtrlrApp.swift */; };
+		3EB8D1FCFDCB972714647369 /* KeyAccessoryBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59D90961E9EB12CF0E42A37C /* KeyAccessoryBar.swift */; };
 		53B69070583CAD88C3C2E923 /* KtrlrCore in Frameworks */ = {isa = PBXBuildFile; productRef = FD3A26DF676770030AF31A27 /* KtrlrCore */; };
+		9CD41CC745AE59133CDA4EF1 /* TerminalScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 761F7E71BA003B8E1DA57F58 /* TerminalScreen.swift */; };
+		A3E4ACC2A33547C454B8614B /* PokeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE69F3E874515655ED691E74 /* PokeUITests.swift */; };
+		BFC5E0088B0632E665E5B8F8 /* TerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B1D050B308B590F26B82F61 /* TerminalView.swift */; };
 		C0ABD37A50E3A2EE0FDECF8F /* CoreVersionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADE7B6FC6A870324161A2A57 /* CoreVersionTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -21,14 +26,27 @@
 			remoteGlobalIDString = 60564D4F3FD15975BEB4067D;
 			remoteInfo = Ktrlr;
 		};
+		D8E91E2800FF660113032706 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 577A1D3FD3A3583363BF2DFA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 60564D4F3FD15975BEB4067D;
+			remoteInfo = Ktrlr;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		0B1D050B308B590F26B82F61 /* TerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalView.swift; sourceTree = "<group>"; };
 		480218415D3E42BC2774C85D /* KtrlrApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KtrlrApp.swift; sourceTree = "<group>"; };
+		59D90961E9EB12CF0E42A37C /* KeyAccessoryBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyAccessoryBar.swift; sourceTree = "<group>"; };
+		761F7E71BA003B8E1DA57F58 /* TerminalScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalScreen.swift; sourceTree = "<group>"; };
+		76436B73EBCF2AB182D0BCBF /* PokeSessionsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PokeSessionsScreen.swift; sourceTree = "<group>"; };
 		AD066E73FC7E8F3E1A81CB14 /* KtrlrTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = KtrlrTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		ADE7B6FC6A870324161A2A57 /* CoreVersionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreVersionTests.swift; sourceTree = "<group>"; };
+		BE69F3E874515655ED691E74 /* PokeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PokeUITests.swift; sourceTree = "<group>"; };
 		C9EC8EBEBB322C1CAD22C48A /* Ktrlr.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Ktrlr.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D5F17AB80105B6C9671FDA22 /* KtrlrCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = KtrlrCore; path = KtrlrCore; sourceTree = SOURCE_ROOT; };
+		E40CBF10A660363672AFBBF1 /* KtrlrUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = KtrlrUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -51,6 +69,24 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		15E4F6CC06458E05F7F710D9 /* Terminal */ = {
+			isa = PBXGroup;
+			children = (
+				59D90961E9EB12CF0E42A37C /* KeyAccessoryBar.swift */,
+				761F7E71BA003B8E1DA57F58 /* TerminalScreen.swift */,
+				0B1D050B308B590F26B82F61 /* TerminalView.swift */,
+			);
+			path = Terminal;
+			sourceTree = "<group>";
+		};
+		30724E5756B46FF79F96EB25 /* KtrlrUITests */ = {
+			isa = PBXGroup;
+			children = (
+				BE69F3E874515655ED691E74 /* PokeUITests.swift */,
+			);
+			path = KtrlrUITests;
+			sourceTree = "<group>";
+		};
 		A9E98D763737BAD10337EAAB /* App */ = {
 			isa = PBXGroup;
 			children = (
@@ -75,11 +111,20 @@
 			path = KtrlrTests;
 			sourceTree = "<group>";
 		};
+		D9A3C71768E0CD87A0757558 /* Poke */ = {
+			isa = PBXGroup;
+			children = (
+				76436B73EBCF2AB182D0BCBF /* PokeSessionsScreen.swift */,
+			);
+			path = Poke;
+			sourceTree = "<group>";
+		};
 		DF3EE50552719BD741BF772B /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				C9EC8EBEBB322C1CAD22C48A /* Ktrlr.app */,
 				AD066E73FC7E8F3E1A81CB14 /* KtrlrTests.xctest */,
+				E40CBF10A660363672AFBBF1 /* KtrlrUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -89,6 +134,7 @@
 			children = (
 				EA336294E30A28ECA1E34F6A /* Ktrlr */,
 				CE67BD08906B2D2023720A9B /* KtrlrTests */,
+				30724E5756B46FF79F96EB25 /* KtrlrUITests */,
 				AB2AAB2A7F9827311AEFCF4C /* Packages */,
 				DF3EE50552719BD741BF772B /* Products */,
 			);
@@ -98,6 +144,8 @@
 			isa = PBXGroup;
 			children = (
 				A9E98D763737BAD10337EAAB /* App */,
+				D9A3C71768E0CD87A0757558 /* Poke */,
+				15E4F6CC06458E05F7F710D9 /* Terminal */,
 			);
 			path = Ktrlr;
 			sourceTree = "<group>";
@@ -144,6 +192,24 @@
 			productReference = C9EC8EBEBB322C1CAD22C48A /* Ktrlr.app */;
 			productType = "com.apple.product-type.application";
 		};
+		870F7BE8CC39288B6274FFEE /* KtrlrUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D7620C9AB2849FF966160D27 /* Build configuration list for PBXNativeTarget "KtrlrUITests" */;
+			buildPhases = (
+				382A0F89C59F28103687F428 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				DD10CDE32996ED487A6CCEB7 /* PBXTargetDependency */,
+			);
+			name = KtrlrUITests;
+			packageProductDependencies = (
+			);
+			productName = KtrlrUITests;
+			productReference = E40CBF10A660363672AFBBF1 /* KtrlrUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -153,6 +219,9 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
+					870F7BE8CC39288B6274FFEE = {
+						TestTargetID = 60564D4F3FD15975BEB4067D;
+					};
 				};
 			};
 			buildConfigurationList = E48F3C1C02D2F15C4E943DD6 /* Build configuration list for PBXProject "Ktrlr" */;
@@ -173,12 +242,21 @@
 			projectRoot = "";
 			targets = (
 				60564D4F3FD15975BEB4067D /* Ktrlr */,
+				870F7BE8CC39288B6274FFEE /* KtrlrUITests */,
 				15F28A01F5886FF20C2AF757 /* KtrlrTests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXSourcesBuildPhase section */
+		382A0F89C59F28103687F428 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A3E4ACC2A33547C454B8614B /* PokeUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		9CB63A202D1A805C7B7DBF2F /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -191,7 +269,11 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				3EB8D1FCFDCB972714647369 /* KeyAccessoryBar.swift in Sources */,
 				3D0E4C34E81B8C3CEBE3CFC2 /* KtrlrApp.swift in Sources */,
+				38E96CE1292E7FE297FA4888 /* PokeSessionsScreen.swift in Sources */,
+				9CD41CC745AE59133CDA4EF1 /* TerminalScreen.swift in Sources */,
+				BFC5E0088B0632E665E5B8F8 /* TerminalView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -203,9 +285,48 @@
 			target = 60564D4F3FD15975BEB4067D /* Ktrlr */;
 			targetProxy = 032B00ABE781686FB2A7A0EF /* PBXContainerItemProxy */;
 		};
+		DD10CDE32996ED487A6CCEB7 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 60564D4F3FD15975BEB4067D /* Ktrlr */;
+			targetProxy = D8E91E2800FF660113032706 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		1A477114ACA0536360D40247 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.ktrlr.ios.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Ktrlr;
+			};
+			name = Debug;
+		};
+		299F83875A2688A665A1A7B0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.ktrlr.ios.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Ktrlr;
+			};
+			name = Release;
+		};
 		C6B12C3A396DD24507AFC846 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -416,6 +537,15 @@
 			buildConfigurations = (
 				EF1DFE37E4A677E18FFA20A3 /* Debug */,
 				DACF5DA281360D63B771C95F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		D7620C9AB2849FF966160D27 /* Build configuration list for PBXNativeTarget "KtrlrUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1A477114ACA0536360D40247 /* Debug */,
+				299F83875A2688A665A1A7B0 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
