@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.290] - 2026-12-12
+
 ### Sessions
 
 #### Improvements
