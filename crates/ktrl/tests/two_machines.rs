@@ -43,6 +43,8 @@ const PENDING: &[(&str, &str)] = &[
     ("pin.remove", "the hub keeps pins for targets on every machine and never forwards them; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("cloud.login", "home-only: signs the hub itself in, and no machine is asked; used by two_machines_cloud_push, covered in crates/ktrlr-daemon/tests/cloud.rs"),
     ("cloud.logout", "home-only: removes the hub's own token, and no machine is asked; covered in crates/ktrlr-daemon/tests/cloud.rs"),
+    ("conversation.task_output", "needs a stub claude with a background shell on the remote; routed like conversation.image (t-lmtg431b)"),
+    ("conversation.task_stop", "needs a stub claude with a background shell on the remote; routed like conversation.interrupt (t-lmtg431b)"),
     ("conversation.adopt", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("session.end", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("session.revive", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),

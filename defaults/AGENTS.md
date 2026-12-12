@@ -3782,7 +3782,12 @@ unavailable (exit 5) with the reason and both paths.
   The view's `commands` are the agent's slash commands and skills as its CLI
   lists them (`name`, `description`, `hint`, `kind` command or skill, and
   `insert`, the text that runs it: `/compact`, or `$review` for a codex
-  skill). A `box/` session id runs the
+  skill). A background shell or Monitor call ends when the agent answers it, and
+  its item's `tool.background` holds the task's id, status, exit code and output
+  file. `ktrl conversation task_output <session> <call> [--terminal <name>]` reads
+  that task's last lines and the web addresses it printed, also after the task or
+  the agent ended; `ktrl conversation task_stop <session> <call>` stops it while
+  the agent runs. A `box/` session id runs the
   op on that machine's daemon, where the agent's process runs. Events:
   `conversation.item` (one changed item) and `conversation.changed` (the view).
 - Asks: a question an agent puts to the person, with options, from any agent
