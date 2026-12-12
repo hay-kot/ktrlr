@@ -17,8 +17,16 @@ pub struct KtrlProcess {
 
 impl KtrlProcess {
     pub fn run(&self, args: &[&str]) -> ExecResult {
-        let mut command = Command::new(&self.ktrl);
-        command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
+        self.spawn(Command::new(&self.ktrl).args(args))
+    }
+
+    /// Runs `command` as sshd does: through `sh -c`, so the channel's own script is what the test runs.
+    pub fn run_shell(&self, command: &str) -> ExecResult {
+        self.spawn(Command::new("sh").arg("-c").arg(command))
+    }
+
+    fn spawn(&self, command: &mut Command) -> ExecResult {
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
         for (name, value) in &self.env {
             command.env(name, value);
         }

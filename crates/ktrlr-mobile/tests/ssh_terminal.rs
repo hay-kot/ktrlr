@@ -24,6 +24,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const SESSION: &str = "ktrlr-poke-test-ios4";
+/// The fallback test runs beside the others, so it needs a core of its own to stop.
+const FALLBACK_SESSION: &str = "ktrlr-poke-ios4-fb";
 const PATIENCE: Duration = Duration::from_secs(90);
 const HOST_SEED: u8 = 9;
 
@@ -46,11 +48,11 @@ fn ktrl() -> PathBuf {
     ktrl
 }
 
-struct StopScratchCore;
+struct StopScratchCore(&'static str);
 
 impl Drop for StopScratchCore {
     fn drop(&mut self) {
-        let _ = Command::new(pinned_hc()).args(["server", "stop"]).env("HC_SESSION", SESSION).output();
+        let _ = Command::new(pinned_hc()).args(["server", "stop"]).env("HC_SESSION", self.0).output();
     }
 }
 
@@ -124,7 +126,7 @@ async fn open(hub: &Hub, address: &str) -> (Arc<Terminal>, mpsc::Receiver<()>) {
 async fn a_terminal_opens_over_ssh_takes_a_key_and_the_channel_closes_with_the_last_terminal() {
     let hc = pinned_hc();
     let ktrl = ktrl();
-    let _stop = StopScratchCore;
+    let _stop = StopScratchCore(SESSION);
     let app_home = PathBuf::from("/var/tmp/ktrlr-ios4-ssh-terminal");
     std::fs::create_dir_all(&app_home).unwrap();
     let ended = Arc::new(AtomicUsize::new(0));
@@ -179,6 +181,116 @@ async fn a_terminal_opens_over_ssh_takes_a_key_and_the_channel_closes_with_the_l
 
     desk.kill(&address).expect("end the fixture terminal");
     hub.disconnect().await;
+}
+
+/// A hub home whose ktrl rejects `core` as release 0.1.290 does, and whose pinned `hc` is the scratch run's (it restores the real
+/// HOME, because herdr-core finds its sockets under it and the test's own client uses the real one).
+fn old_ktrl_home(name: &str, hc: &std::path::Path) -> PathBuf {
+    let home = PathBuf::from("/var/tmp").join(name);
+    let bin = home.join(".local/share/ktrlr/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let write_script = |file: &str, body: String| {
+        let path = bin.join(file);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    write_script("ktrl", "#!/bin/sh\necho \"error: unrecognized subcommand 'core'\" >&2\nexit 2\n".into());
+    write_script("hc", format!("#!/bin/sh\nHOME='{}' exec '{}' \"$@\"\n", std::env::var("HOME").unwrap(), hc.display()));
+    home
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_terminal_opens_over_ssh_on_a_hub_whose_ktrl_has_no_core_stdio_through_hc_connect() {
+    let hc = pinned_hc();
+    let _stop = StopScratchCore(FALLBACK_SESSION);
+    let home = old_ktrl_home("ktrlr-ios4-ssh-fallback-home", &hc);
+    let ended = Arc::new(AtomicUsize::new(0));
+    let process = KtrlProcess { ktrl: "sh".into(), env: vec![("HOME", home.into_os_string()), ("KTRLR_HC_SESSION", FALLBACK_SESSION.into())], ended: ended.clone() };
+
+    let mut hc_command = Command::new(&hc);
+    hc_command.env("HC_SESSION", FALLBACK_SESSION);
+    let desk = Core::connect(hc_command, ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("connect to the scratch core");
+    let address = desk.run(&RunSpec::new(vec!["bash".into(), "-c".into(), FIXTURE.into()])).expect("start the fixture terminal");
+
+    struct ShellBackend(KtrlProcess);
+    impl Exec for ShellBackend {
+        fn exec(&self, command: &str) -> ExecResult {
+            match command {
+                REMOTE_DAEMON_COMMAND => ScriptedDaemon.exec(command),
+                REMOTE_CORE_COMMAND => self.0.run_shell(command),
+                other => ExecResult::Exit { code: 127, stderr: format!("not served: {other}\n") },
+            }
+        }
+    }
+
+    let (signer, _) = SoftwareSigner::generate();
+    let signer = Arc::new(signer);
+    let device_key = ktrlr_mobile::signer::public_key(signer.as_ref(), "").unwrap();
+    let spec = Spec { host_key: ssh_server::host_key(HOST_SEED), authorized: vec![device_key], authorized_file: None, kex: None, exec: Arc::new(ShellBackend(process)) };
+    let server = ssh_server::start(spec, "127.0.0.1:0").await;
+    let hub = connected_hub(server.addr.port(), signer).await;
+
+    let (terminal, dirty) = open(&hub, &address).await;
+    let mut seen = Default::default();
+    wait_until("the fixture's prompt through hc connect", || {
+        let _ = dirty.try_recv();
+        screen_text(&terminal, &mut seen).contains("ready for a key")
+    });
+    terminal.key(TermKey { key: TermKeyCode::Character { text: "q".into() }, ctrl: false, alt: false, shift: false });
+    wait_until("the typed key echoed back", || {
+        let _ = dirty.try_recv();
+        screen_text(&terminal, &mut seen).contains("picked: q")
+    });
+    terminal.close();
+    drop(terminal);
+    wait_until("hc connect to end with the last terminal", || ended.load(Ordering::SeqCst) == 1);
+
+    desk.kill(&address).expect("end the fixture terminal");
+    hub.disconnect().await;
+}
+
+#[test]
+fn the_core_command_runs_ktrl_core_stdio_when_the_hub_has_it() {
+    let home = PathBuf::from("/var/tmp/ktrlr-ios4-ssh-probe-home");
+    let bin = home.join(".local/share/ktrlr/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let write_script = |file: &str, body: &str| {
+        let path = bin.join(file);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    write_script("ktrl", "#!/bin/sh\n[ \"$1 $2\" = 'core stdio' ] || exit 2\n[ \"$3\" = --help ] && exit 0\necho ktrl core stdio\n");
+    write_script("hc", "#!/bin/sh\necho \"hc $1 in $HC_SESSION\"\n");
+    let run = |home: &std::path::Path| {
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(REMOTE_CORE_COMMAND)
+            .env("HOME", home)
+            .env_remove("KTRLR_HC")
+            .env_remove("KTRLR_HC_SESSION")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_owned(), String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    };
+    assert_eq!(run(&home), (Some(0), "ktrl core stdio".into(), String::new()));
+
+    write_script("ktrl", "#!/bin/sh\nexit 2\n");
+    assert_eq!(run(&home), (Some(0), "hc connect in ktrlr".into(), String::new()), "an old ktrl falls back to hc connect in the ktrlr session");
+
+    let _ = std::fs::remove_file(bin.join("ktrl"));
+    assert_eq!(run(&home).1, "hc connect in ktrlr", "no ktrl at all still reaches hc");
+
+    let _ = std::fs::remove_file(bin.join("hc"));
+    let (code, _, stderr) = run(&home);
+    assert_eq!(code, Some(127));
+    assert!(stderr.contains("start the ktrlr app"), "{stderr}");
+}
+
+#[test]
+fn the_real_ktrl_answers_the_core_stdio_probe() {
+    let status = Command::new(ktrl()).args(["core", "stdio", "--help"]).output().unwrap().status;
+    assert!(status.success(), "the script's probe would send this ktrl to the fallback");
 }
 
 struct NoCoreKtrl;

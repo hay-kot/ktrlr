@@ -38,10 +38,19 @@ const KEX_ORDER: &[kex::Name] = &[
     kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
 ];
 
+/// Sets `k` to the hub's ktrl, or to nothing when there is none.
+macro_rules! find_ktrl {
+    () => {
+        r#"k="$HOME/.local/share/ktrlr/bin/ktrl"; [ -x "$k" ] || k=$(ls -1t "$HOME"/.local/share/ktrlr/bin/ktrl-* 2>/dev/null | head -n 1); [ -x "$k" ] || k="$HOME/.local/bin/ktrl"; [ -x "$k" ] || k=$(command -v ktrl); "#
+    };
+}
+
 macro_rules! remote_ktrl {
     ($($subcommand:literal)+) => {
         concat!(
-            r#"sh -c 'k="$HOME/.local/share/ktrlr/bin/ktrl"; [ -x "$k" ] || k=$(ls -1t "$HOME"/.local/share/ktrlr/bin/ktrl-* 2>/dev/null | head -n 1); [ -x "$k" ] || k="$HOME/.local/bin/ktrl"; [ -x "$k" ] || k=$(command -v ktrl) || { echo "ktrl is not installed on this machine" >&2; exit 127; }; exec "$k" "#,
+            "sh -c '",
+            find_ktrl!(),
+            r#"[ -x "$k" ] || { echo "ktrl is not installed on this machine" >&2; exit 127; }; exec "$k" "#,
             $($subcommand,)+ "'"
         )
     };
@@ -51,8 +60,15 @@ macro_rules! remote_ktrl {
 /// `ktrl` where the desktop puts it (`~/.local/share/ktrlr/bin`, unversioned or the newest `ktrl-<version>`), then the link in
 /// `~/.local/bin`, then PATH, and exits 127 when there is none.
 pub const REMOTE_DAEMON_COMMAND: &str = remote_ktrl!("daemon stdio");
-/// The terminal channel's command (`ktrl core stdio`), found the same way.
-pub const REMOTE_CORE_COMMAND: &str = remote_ktrl!("core stdio");
+/// The terminal channel's command: `ktrl core stdio`, found the same way. A ktrl released before that subcommand existed fails the
+/// `--help` probe, and the script runs the pinned `hc connect` in the app's core session instead. `ktrl core stdio` only execs
+/// the same `hc connect`, so the bytes on the channel are the same either way. The `hc` path and session default are the
+/// ones `ktrl core stdio` uses (`KTRLR_HC`, `KTRLR_HC_SESSION`, else `ktrlr`).
+pub const REMOTE_CORE_COMMAND: &str = concat!(
+    "sh -c '",
+    find_ktrl!(),
+    r#"h="${KTRLR_HC:-$HOME/.local/share/ktrlr/bin/hc}"; if [ -x "$k" ] && "$k" core stdio --help >/dev/null 2>&1; then exec "$k" core stdio; fi; [ -x "$h" ] || { echo "neither ktrl core stdio nor the pinned hc is available on this machine; start the ktrlr app there once" >&2; exit 127; }; HC_SESSION="${KTRLR_HC_SESSION:-ktrlr}"; export HC_SESSION; exec "$h" connect'"#
+);
 
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
 const TCP_TIMEOUT: Duration = Duration::from_secs(10);
