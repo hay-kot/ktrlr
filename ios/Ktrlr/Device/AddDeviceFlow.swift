@@ -29,7 +29,7 @@ struct AddDeviceFlow: View {
                 } header: {
                     Text("The hub")
                 } footer: {
-                    Text("The machine that runs ktrl and reaches your other machines. A Tailscale name works like any other host.")
+                    Text("The machine that runs ktrl and reaches your other machines.")
                 }
                 .themedRows()
                 addressSections
@@ -78,7 +78,7 @@ struct AddDeviceFlow: View {
                 ids: AddressIDs(name: "add-device-first-name", host: "add-device-host", port: "add-device-port", rulePrefix: "add-device-first"))
             AddressSection(
                 title: sectionTitle(second.name, fallback: "Second address"), name: draft.name, host: draft.host, portText: draft.portText,
-                rule: draft.rule, namePrompt: "Tailscale",
+                rule: draft.rule, namePrompt: "Away",
                 ids: AddressIDs(name: "add-device-second-name", host: "add-device-second-host", port: "add-device-second-port", rulePrefix: "add-device-second"))
             Section {
                 Button("Remove the second address", role: .destructive) { model.removeSecondAddress() }
@@ -98,7 +98,7 @@ struct AddDeviceFlow: View {
                 }
                 .accessibilityIdentifier("add-device-second-route")
             } footer: {
-                Text("For a hub with a home address and a Tailscale name: the app picks the address that fits the network it is on, and does not dial the others.")
+                Text("For a hub with more than one address, such as one at home and one for away: the app picks the address that fits the network it is on, and does not dial the others.")
             }
             .themedRows()
         }

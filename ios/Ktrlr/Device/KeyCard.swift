@@ -44,7 +44,7 @@ struct KeyCard: View {
         } header: {
             Text("Add it on the hub")
         } footer: {
-            Text("Run this in a shell on the hub, as the user you connect with. A hub that signs you in another way, such as Tailscale SSH, needs no key.")
+            Text("Run this in a shell on the hub, as the user you connect with. A hub that signs you in another way needs no key.")
         }
         .themedRows()
     }

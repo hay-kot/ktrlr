@@ -105,7 +105,7 @@ struct RouteEditor: View {
             Form {
                 AddressSection(
                     title: draft.name.trimmingCharacters(in: .whitespaces).isEmpty ? "Address" : draft.name, name: $draft.name, host: $draft.host,
-                    portText: $draft.portText, rule: $draft.rule, namePrompt: "Tailscale",
+                    portText: $draft.portText, rule: $draft.rule, namePrompt: "Away",
                     ids: AddressIDs(name: "route-name", host: "route-host", port: "route-port", rulePrefix: "route"), permissionNote: true)
                 Section {
                     LabeledField(title: "User", text: $draft.user, prompt: "the device's login", kind: .literal, identifier: "route-user")
