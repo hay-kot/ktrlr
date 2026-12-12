@@ -2,11 +2,27 @@
 
 ## [Unreleased]
 
+## [0.1.282] - 2026-12-12
+
 ### Sessions
 
 #### Features
 
 - Every agent ktrlr starts has `KTRLR_VIEW`: `conversation` in the Conversation View, `terminal` in a session's terminal. Your own hooks, such as a claude SessionStart hook, can use it to add context for one view only.
+
+#### Improvements
+
+- A diff's Overview no longer holds up the app on a slow or large repository while it works out how far a review description is behind. It shows the description at once and fills in the count when git answers.
+
+### Chats
+
+#### Features
+
+- [CLI only] `ktrl conversation task_output` reads the last lines and web addresses of a Claude background task, also after it or the agent ended, and `ktrl conversation task_stop` stops one. Try it: `ktrl conversation task_output <session> <call>`, with the id of the call that started the task
+
+#### Fixes
+
+- A background shell or Monitor call that a Claude agent starts no longer keeps its turn spinning in the Conversation View. The call ends when Claude answers it and carries the background task's id, status, exit code and output file.
 
 ## [0.1.281] - 2026-12-12
 
