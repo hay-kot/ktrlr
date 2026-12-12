@@ -1,6 +1,6 @@
 ---
 title: Git and the status bar
-description: See a session's branch, changed lines, pull request and checks in its status bar, and commit, push, catch up and switch branches from the branch picker.
+description: See a session's branch, changed lines, pull request and checks in its status bar, commit, push, catch up and switch branches from the branch picker, and open and watch the pull request.
 ---
 
 # Git and the status bar
@@ -52,6 +52,61 @@ A new branch takes the prefix of your setup rules, unless the name has a `/`.
 
 With uncommitted changes you cannot switch to another branch. Commit or stash first, or create a new branch: it takes the changes along.
 
+## Ship the branch
+
+Ship settings say whether ktrlr opens a session's pull request and what it does when the pull request needs work. They work on GitHub, through `gh` on the session's machine. Everything is off until you turn it on.
+
+| Key | Values | What it does |
+| --- | --- | --- |
+| `open` | `off`, `ask`, `auto` | `ask` adds **Open pull request** to the branch picker and notifies you once when a pushed branch has no pull request. `auto` asks the agent for a title and description and opens the pull request as soon as they arrive. |
+| `draft` | `true`, `false` | Opens pull requests as drafts. On by default. |
+| `watch.checks` | `off`, `notify`, `agent` | When the checks turn failing, or fail again after a push. |
+| `watch.reviews` | `off`, `notify`, `agent` | When a new review arrives. |
+| `watch.conflicts` | `off`, `notify`, `catch_up`, `agent` | When the pull request conflicts with its base. `catch_up` runs Catch up and hands a clash to the agent. |
+| `max_fix_rounds` | 0 to 20 | Messages to the agent per pull request. After that, ktrlr notifies you instead. Default 3. |
+
+`notify` raises a notification that opens the pull request. `agent` types a request into the session's agent: what failed, the `gh` command that shows it, and to fix and push. The agent never replies on GitHub. A session with no running agent gets a notification instead.
+
+Set them in three places. A later one wins, key by key:
+
+1. `ship` in `daemon.json` on the session's machine, for every repo.
+2. `ship` in a setup rule, for the repos the rule matches.
+3. `ktrl session ship`, for one session.
+
+```json
+{
+  "ship": { "open": "ask", "watch": { "checks": "notify", "reviews": "notify" } },
+  "rules": [{ "pattern": "acme/*", "ship": { "open": "auto", "watch": { "checks": "agent" } } }]
+}
+```
+
+```sh
+ktrl session ship login-limit
+ktrl session ship login-limit --open auto --conflicts catch_up
+ktrl session ship login-limit --reset
+```
+
+Edits to `daemon.json` apply at once.
+
+### Open the pull request
+
+With `open` on `ask` or `auto`, the branch picker shows **Open pull request** under Push and Catch up. It is faded, with the reason, until the branch is committed and pushed. Click it to open the dialog:
+
+1. Check the title and description. They start from the agent's draft, if it wrote one. Click **Ask agent to draft** to have it write one; the fields fill when it is done.
+2. Leave **Open as a draft** on, or turn it off.
+3. Click **Open pull request**, or press <kbd>Cmd</kbd>+<kbd>Enter</kbd>.
+
+When the pull request is open, the row shows its number. Click it to open it in the browser.
+
+From an agent or the CLI:
+
+```sh
+ktrl pr draft login-limit --title "Limit login bursts" --body "What changed and why."
+ktrl pr open login-limit
+```
+
+`ktrl pr open` takes the draft's title and body unless you give `--title` and `--body`. It refuses a branch with commits left to push and a branch that already has an open pull request.
+
 ## See uncommitted files in the Changes panel
 
 In the Main layout (`layouts/main.json`), click **Changes** at the end of the tab row. The panel lists the checkout's uncommitted files. Pick a file to see its diff. To commit, use the branch picker.
@@ -88,6 +143,7 @@ The input of each op is in the [protocol reference](../docs/ktrl-protocol.md#ses
 | **Settings > Look > Session status bar** (`status_bar`) | Shows the status bar. On by default. |
 | `actions.yml` actions with `targets: [statusbar]` | Buttons at the right. `statusbar: {label: false}` shows only the icon. |
 | `daemon.json` `forges` | Forge of a git host (`github` or `gitea`), for the pull request. |
+| `daemon.json` `ship`, a rule's `ship`, `ktrl session ship` | [Ship settings](#ship-the-branch): opening and watching the pull request. |
 
 ## Related
 
