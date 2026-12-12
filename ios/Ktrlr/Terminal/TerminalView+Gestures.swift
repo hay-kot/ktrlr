@@ -83,7 +83,7 @@ extension TerminalView: UIGestureRecognizerDelegate, @preconcurrency UIEditMenuI
 
     @objc func tapped() {
         if selection != nil { terminal?.clearSelection() }
-        becomeFirstResponder()
+        setKeyboardShown(true)
     }
 
     func cell(at point: CGPoint) -> TermCell {

@@ -66,6 +66,10 @@ final class TerminalView: UIView {
     let sizeLabel = UILabel()
     let compositionLabel = UILabel()
     lazy var accessory = KeyAccessoryBar { [weak self] key in self?.send(key) }
+    /// The bar stays up with the software keyboard away: the view keeps first responder and swaps an empty input view for the keyboard.
+    var keyboardShown = false
+    var focusedOnce = false
+    var onCompose: () -> Void = {}
 
     init(open: @escaping Open, palette: TermPalette) {
         self.open = open
@@ -77,6 +81,8 @@ final class TerminalView: UIView {
         contentMode = .redraw
         isOpaque = true
         isMultipleTouchEnabled = true
+        accessory.onToggleKeyboard = { [weak self] in self?.setKeyboardShown(!(self?.keyboardShown ?? false)) }
+        accessory.onCompose = { [weak self] in self?.onCompose() }
         configureAccessibility()
         configureSubviews()
         configureGestures()
@@ -176,7 +182,33 @@ final class TerminalView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         setNeedsLayout()
+        // The bar is part of the terminal, so it shows from the start; the keyboard waits for a tap or the keyboard button. First
+        // responder is taken on the next turn, after the screen's push has put the view in the key window.
+        if window != nil, !focusedOnce {
+            focusedOnce = true
+            DispatchQueue.main.async { [weak self] in self?.focusInput() }
+        }
     }
+
+    func focusInput() {
+        accessory.setKeyboardShown(keyboardShown)
+        if isFirstResponder { reloadInputViews() } else { becomeFirstResponder() }
+    }
+
+    func setKeyboardShown(_ shown: Bool) {
+        keyboardShown = shown
+        focusInput()
+    }
+
+    /// Writes a composed line without the key row's armed ctrl or alt, which belong to the next key the person presses.
+    func sendComposed(_ text: String, enter: Bool) {
+        guard let terminal else { return }
+        stopMomentum()
+        ComposeSend.run(ComposeSend.steps(for: text, enter: enter), on: terminal)
+    }
+
+    /// Takes the theme the bar's pills and keys are drawn in.
+    func apply(theme: Theme) { accessory.apply(theme: theme) }
 
     @MainActor
     private func openTerminal() async {
@@ -397,7 +429,9 @@ final class TerminalView: UIView {
     /// Sends a key, with the sticky ctrl of the key row applied once.
     func send(_ key: TermKey) {
         var key = key
-        if accessory.takeCtrl() { key.ctrl = true }
+        let armed = accessory.takeModifiers()
+        if armed.ctrl { key.ctrl = true }
+        if armed.alt { key.alt = true }
         stopMomentum()
         terminal?.key(key: key)
     }

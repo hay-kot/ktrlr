@@ -6,13 +6,20 @@ import SwiftUI
 struct TerminalScreen: UIViewRepresentable {
     @Environment(\.theme) private var theme
     let open: TerminalView.Open
+    var handle: TerminalHandle?
+    var onCompose: () -> Void = {}
 
     func makeUIView(context: Context) -> TerminalView {
-        TerminalView(open: open, palette: TermPalette(theme: theme))
+        let view = TerminalView(open: open, palette: TermPalette(theme: theme))
+        handle?.view = view
+        view.apply(theme: theme)
+        return view
     }
 
     func updateUIView(_ view: TerminalView, context: Context) {
         view.apply(palette: TermPalette(theme: theme))
+        view.apply(theme: theme)
+        view.onCompose = onCompose
     }
 
     static func dismantleUIView(_ view: TerminalView, coordinator: ()) {
@@ -28,10 +35,15 @@ struct TerminalPage: View {
     /// The terminal's address, so the banner knows the person is looking at it.
     var address: String?
     let open: TerminalView.Open
+    @State private var handle = TerminalHandle()
+    @State private var composing = false
 
     var body: some View {
-        TerminalScreen(open: open)
+        TerminalScreen(open: open, handle: handle, onCompose: { composing = true })
             .background(theme.color("background"))
+            .sheet(isPresented: $composing, onDismiss: { handle.view?.focusInput() }) {
+                ComposeSheet { text, enter in handle.view?.sendComposed(text, enter: enter) }
+            }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)

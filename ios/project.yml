@@ -14,7 +14,11 @@ targets:
   Ktrlr:
     type: application
     platform: iOS
-    sources: [Ktrlr]
+    sources:
+      - Ktrlr
+      # The desktop's own file, referenced rather than copied so the two cannot drift (licensed in licenses/inventory.json).
+      - path: ../assets/fonts/SymbolsNerdFont-Regular.ttf
+        buildPhase: resources
     dependencies:
       - package: KtrlrCore
     settings:

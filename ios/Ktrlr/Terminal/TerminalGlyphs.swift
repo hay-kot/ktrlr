@@ -23,13 +23,16 @@ struct TerminalGlyphs {
             segment = ""
         }
         let wide = run.cols == 2 && run.text.count == 1
-        for character in run.text {
+        let characters = Array(run.text)
+        for (index, character) in characters.enumerated() {
             if character.isASCII && !wide {
                 if segment.isEmpty { segmentX = cellX }
                 segment.append(character)
             } else {
                 flush()
-                drawCell(character, cells: wide ? 2 : 1, x: cellX, top: top, font: font, color: color, in: context)
+                // A blank after an icon is room for it to grow into; the end of a run says nothing about the next cell.
+                let spaceFollows = index + 1 < characters.count && characters[index + 1] == " "
+                drawCell(character, cells: wide ? 2 : 1, spaceFollows: spaceFollows, x: cellX, top: top, font: font, color: color, in: context)
             }
             cellX += metrics.cellWidth * (wide ? 2 : 1)
         }
@@ -48,8 +51,15 @@ struct TerminalGlyphs {
         CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes)), context)
     }
 
-    private func drawCell(_ character: Character, cells: Int, x: CGFloat, top: CGFloat, font: CTFont, color: CGColor, in context: CGContext) {
+    private func drawCell(_ character: Character, cells: Int, spaceFollows: Bool, x: CGFloat, top: CGFloat, font: CTFont, color: CGColor, in context: CGContext) {
         let cell = CGSize(width: metrics.cellWidth * CGFloat(cells), height: metrics.cellHeight)
+        if character.unicodeScalars.count == 1, let scalar = character.unicodeScalars.first {
+            if Powerline.contains(scalar) {
+                drawPowerline(scalar, x: x, top: top, color: color, in: context)
+                return
+            }
+            if cells == 1, NerdFont.isIcon(scalar), drawIcon(scalar, room: spaceFollows ? 2 : 1, x: x, top: top, color: color, in: context) { return }
+        }
         switch sprites.sprite(for: character) {
         case .font:
             break
@@ -83,6 +93,39 @@ struct TerminalGlyphs {
         context.textPosition = .zero
         CTLineDraw(line, context)
         context.restoreGState()
+    }
+
+    private func drawPowerline(_ scalar: Unicode.Scalar, x: CGFloat, top: CGFloat, color: CGColor, in context: CGContext) {
+        let cell = CGRect(x: x, y: top, width: metrics.cellWidth, height: metrics.cellHeight)
+        context.saveGState()
+        context.addPath(Powerline.path(for: scalar, in: cell, scale: metrics.scale))
+        if Powerline.isSolid(scalar) {
+            context.setFillColor(color)
+            context.fillPath()
+        } else {
+            context.setStrokeColor(color)
+            context.setLineWidth(Powerline.lineWidth(cellWidth: metrics.cellWidth, scale: metrics.scale))
+            context.strokePath()
+        }
+        context.restoreGState()
+    }
+
+    /// False when the bundled font has no glyph for it, so the caller draws it the ordinary way.
+    private func drawIcon(_ scalar: Unicode.Scalar, room: Int, x: CGFloat, top: CGFloat, color: CGColor, in context: CGContext) -> Bool {
+        guard let (_, bounds) = NerdFont.glyphBounds(for: scalar) else { return false }
+        let fit = NerdFont.fit(bounds: bounds, cell: CGSize(width: metrics.cellWidth, height: metrics.cellHeight), room: room)
+        guard let font = NerdFont.font(size: NerdFont.referenceSize * fit.scale) else { return false }
+        let attributes: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
+        ]
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: String(scalar), attributes: attributes))
+        context.saveGState()
+        context.translateBy(x: x + fit.originX, y: top + fit.baseline)
+        context.textPosition = .zero
+        CTLineDraw(line, context)
+        context.restoreGState()
+        return true
     }
 
     private func fill(_ rects: [CGRect], x: CGFloat, top: CGFloat, color: CGColor, alpha: CGFloat, in context: CGContext) {

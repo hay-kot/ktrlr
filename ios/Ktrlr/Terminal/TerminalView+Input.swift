@@ -20,6 +20,10 @@ extension TerminalView: UITextInput {
 
     override var canBecomeFirstResponder: Bool { true }
     override var inputAccessoryView: UIView? { accessory }
+    override var inputView: UIView? { keyboardShown ? nil : Self.noKeyboard }
+
+    /// A zero-size input view: the system shows no keyboard for it, and the accessory bar still sits at the bottom.
+    private static let noKeyboard = UIView(frame: .zero)
 
     // MARK: UIKeyInput
 
@@ -31,7 +35,7 @@ extension TerminalView: UITextInput {
         updateCompositionOverlay()
         if text == "\n" {
             send(TermKey(key: .enter, ctrl: false, alt: false, shift: false))
-        } else if accessory.ctrlArmed, text.count == 1 {
+        } else if accessory.ctrlArmed || accessory.altArmed, text.count == 1 {
             send(TermKey(key: .character(text: text.lowercased()), ctrl: false, alt: false, shift: false))
         } else {
             stopMomentum()
