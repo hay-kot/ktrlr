@@ -12988,6 +12988,104 @@ fn real_chat_and_tab(program: &str) {
     eprintln!("{program}: agent tab {tab} answered under its own id {tab_id}");
 }
 
+/// A real agent asked to pick A or B through its own ask channel, run by hand:
+/// `just cargo test -p ktrlr-daemon --test sessions real_ask -- --ignored --nocapture`. It skips when the program is not
+/// on PATH. A question card must arrive as an asking `ask_person` item, and the agent must go on with the person's
+/// pick. pi has no ask tool of its own, so its run loads a small extension whose tool asks through a select dialog;
+/// an ACP agent asks through form elicitation, which needs a version that sends it (OpenCode 2.x, for one).
+/// `KTRLR_REAL_AGENT_ARGS` adds words to the agent line, such as a model whose login works on this machine.
+fn real_ask(program: &str) {
+    let Some(path) = on_path(program) else {
+        eprintln!("{program} is not on PATH: skipped");
+        return;
+    };
+    let h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("real-agents"), "").unwrap());
+    let mut conn = h.conn();
+    open_in_live(&h, json!({program: "conversation"}));
+    let (agent, prompt) = if program == "pi" {
+        let extension = h.dir.path().join("pick.ts");
+        std::fs::write(&extension, PI_PICK_EXTENSION).unwrap();
+        (format!("{} -e {}", path.to_string_lossy(), extension.to_string_lossy()), "Call the pick tool once, then reply with only the letter it says the person picked.")
+    } else {
+        (path.to_string_lossy().into_owned(), "Ask me to pick A or B with a form question (elicitation), not in text. Then reply with only the letter I picked.")
+    };
+    let agent = match std::env::var("KTRLR_REAL_AGENT_ARGS") {
+        Ok(args) if !args.trim().is_empty() => format!("{agent} {args}"),
+        _ => agent,
+    };
+    let id = create_id(&mut conn, json!({"name": format!("ask-{program}"), "path": h.folder(program), "agent": agent, "prompt": prompt}));
+    let deadline = Instant::now() + Duration::from_secs(240);
+    let (request, question) = loop {
+        let view = conn.call("conversation.show", json!({"session": id})).unwrap();
+        let asking = view["items"].as_array().unwrap().iter().find_map(|i| {
+            let tool = &i["tool"];
+            (tool["name"] == "ask_person" && tool["status"] == "asking").then(|| (tool["request"].as_str().unwrap().to_owned(), tool["input"]["questions"][0].clone()))
+        });
+        if let Some(found) = asking {
+            break found;
+        }
+        assert!(view["error"].is_null(), "{program}: {view}");
+        assert!(view["status"] != "idle" || Instant::now() < deadline - Duration::from_secs(200), "{program} finished its turn without asking: {view}");
+        assert!(Instant::now() < deadline, "{program} never asked: {view}");
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    eprintln!("{program}: a question card arrived: {question}");
+    let pick = question["options"].as_array().and_then(|o| o.iter().find(|o| o["label"].as_str().is_some_and(|l| l.contains('B')))).and_then(|o| o["label"].as_str()).unwrap_or("B").to_owned();
+    conn.call("conversation.answer", json!({"session": id, "request": request, "answers": {question["id"].as_str().unwrap(): [pick]}})).unwrap();
+    let done = loop {
+        let view = conn.call("conversation.show", json!({"session": id})).unwrap();
+        let replied = view["items"].as_array().unwrap().iter().any(|i| i["kind"] == "assistant" && i["text"].as_str().is_some_and(|t| !t.trim().is_empty()));
+        if view["status"] == "idle" && replied {
+            break view;
+        }
+        assert!(Instant::now() < deadline, "{program} never went on after the answer: {view}");
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    let said: String = done["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "assistant").filter_map(|i| i["text"].as_str()).collect::<Vec<_>>().join(" ");
+    assert!(said.to_lowercase().contains('b'), "{program} did not go on with the pick: {said:?}");
+    eprintln!("{program}: answered B, and the agent said {said:?}");
+}
+
+/// A pi extension with one tool that asks the person to pick A or B through `ctx.ui.select`. It imports nothing, so pi
+/// loads it from any folder.
+const PI_PICK_EXTENSION: &str = r#"export default function (pi) {
+  pi.registerTool({
+    name: "pick",
+    label: "Pick",
+    description: "Ask the person to pick A or B. Returns the letter they picked.",
+    parameters: { type: "object", properties: {} },
+    async execute(_id, _params, _signal, _update, ctx) {
+      const choice = await ctx.ui.select("Pick A or B", ["A", "B"]);
+      return { content: [{ type: "text", text: `The person picked ${choice ?? "nothing"}` }], details: {} };
+    },
+  });
+}
+"#;
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn real_ask_pi() {
+    real_ask("pi");
+}
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn real_ask_opencode() {
+    real_ask("opencode");
+}
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn real_ask_gemini() {
+    real_ask("gemini");
+}
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn real_ask_copilot() {
+    real_ask("copilot");
+}
+
 #[test]
 #[ignore = "runs a real agent: by hand, with the agent installed"]
 fn real_chat_and_tab_claude() {
