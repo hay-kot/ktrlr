@@ -8,6 +8,10 @@
 
 - The Conversation View lists the shells Claude runs in the background, such as a preview server. A "1 shell running" chip under the reply box shows each shell's command, state, last output lines and the addresses it printed, with Stop and Dismiss.
 
+#### Fixes
+
+- The subagents chip under the Conversation View's reply box no longer counts every subagent the chat ever ran ("24 subagents"). It counts the running ones, and the ones that ended since your last message or `/clear`. With none, the chip goes.
+
 ## [0.1.282] - 2026-12-12
 
 ### Sessions

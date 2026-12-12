@@ -55,14 +55,18 @@ pub(super) struct Shell {
     pub duration_ms: Option<u64>,
 }
 
-/// The conversation's background shells, running ones first, each part newest first, without the ones the person dismissed. `stopped`: the agent's
+/// The conversation's background shells the chip and its list show: every running one first, then the ones that
+/// ended in the current turn window (`session_info::Window`), each part newest first, without the ones the person
+/// dismissed. The subagents chip follows the same rule. `stopped`: the agent's
 /// process ended, and claude's shells end with it.
 pub(super) fn shells(items: &[Value], stopped: bool, dismissed: &HashSet<String>) -> Vec<Shell> {
+    let window = super::session_info::window(items);
     let mut listed: Vec<Shell> = items
         .iter()
+        .enumerate()
         .rev()
-        .filter(|i| i["kind"] == "tool" && i["tool"]["background"].is_object())
-        .filter_map(|i| {
+        .filter(|(_, i)| i["kind"] == "tool" && i["tool"]["background"].is_object())
+        .filter_map(|(position, i)| {
             let id = i["id"].as_str()?;
             if dismissed.contains(id) {
                 return None;
@@ -79,27 +83,24 @@ pub(super) fn shells(items: &[Value], stopped: bool, dismissed: &HashSet<String>
                 "stopped" => ShellRun::Stopped,
                 _ => ShellRun::Lost,
             };
-            Some(Shell {
-                id: id.to_owned(),
-                title,
-                command,
-                run,
-                exit_code: task["exit_code"].as_i64(),
-                started_at: task["started_at"].as_u64().or(i["started_at"].as_u64()),
-                duration_ms: task["duration_ms"].as_u64(),
-            })
+            let started_at = task["started_at"].as_u64().or(i["started_at"].as_u64());
+            let duration_ms = task["duration_ms"].as_u64();
+            let ended_at = started_at.zip(duration_ms).map(|(start, took)| start + took);
+            if run != ShellRun::Running && !window.holds(position, ended_at) {
+                return None;
+            }
+            Some(Shell { id: id.to_owned(), title, command, run, exit_code: task["exit_code"].as_i64(), started_at, duration_ms })
         })
         .collect();
     listed.sort_by_key(|s| s.run != ShellRun::Running);
     listed
 }
 
-/// What the shells chip says and how it looks: live while any runs, else quiet.
-pub(super) fn chip_face(shells: &[Shell]) -> (String, Option<RunStatus>) {
-    match shells.iter().filter(|s| s.run == ShellRun::Running).count() {
-        0 => (plural(shells.len(), "shell", "shells"), None),
-        running => (format!("{} running", plural(running, "shell", "shells")), Some(RunStatus::Running)),
-    }
+/// What the shells chip says and how it looks, as the subagents chip does (`session_info::tally_face`); None hides it.
+pub(super) fn chip_face(shells: &[Shell]) -> Option<(String, Option<RunStatus>)> {
+    let running = shells.iter().filter(|s| s.run == ShellRun::Running).count();
+    let failed = shells.iter().filter(|s| s.run == ShellRun::Failed).count();
+    super::session_info::tally_face(super::session_info::Tally { running, failed, ended: shells.len() - running - failed }, "shell", "shells", "ended")
 }
 
 /// How a shell that is not running ended: "Exited 0 after 3m 5s", "Failed with exit code 1", "Stopped after 4s".
@@ -174,11 +175,7 @@ impl ConversationView {
 
     /// The context line's shells chip, while the conversation has any.
     pub(super) fn shells_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let shells = self.listed_shells();
-        if shells.is_empty() {
-            return None;
-        }
-        let (label, status) = chip_face(&shells);
+        let (label, status) = chip_face(&self.listed_shells())?;
         let look = status.map_or(ChipLook::Quiet, ChipLook::Status);
         Some(self.chip(ChipMenu::Shells, label, "Shells the agent runs in the background".to_owned(), look, true, cx))
     }
@@ -259,6 +256,7 @@ impl ConversationView {
     /// The shells popover, hung from its chip.
     pub(super) fn shells_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let shells = self.listed_shells();
+        let split = shells.iter().position(|s| s.run != ShellRun::Running).filter(|at| *at > 0);
         let this = cx.entity().downgrade();
         let body = div()
             .id("conversation-shells-menu")
@@ -282,7 +280,15 @@ impl ConversationView {
                     cx.notify();
                 });
             })
-            .children(shells.into_iter().enumerate().map(|(n, shell)| self.shell_card(n, shell, cx)));
+            .children(shells.into_iter().enumerate().flat_map(|(n, shell)| {
+                let label = match (n, shell.run == ShellRun::Running) {
+                    (0, true) if split.is_some() => Some("Running"),
+                    (n, false) if split == Some(n) => Some("Finished"),
+                    _ => None,
+                };
+                let label = label.map(|text| div().px(z(8.0)).pt(z(6.0)).pb(z(2.0)).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(text).into_any_element());
+                label.into_iter().chain(std::iter::once(self.shell_card(n, shell, cx)))
+            }));
         deferred(ui::popover::place(self.anchors.below(ChipMenu::Shells.anchor(), Point::default())).child(body)).with_priority(2).into_any_element()
     }
 
@@ -416,7 +422,7 @@ mod tests {
         assert_eq!(listed.iter().map(|s| (s.id.as_str(), s.run)).collect::<Vec<_>>(), [("b", ShellRun::Running), ("a", ShellRun::Completed)]);
         assert_eq!(listed[0].title, "Start the preview server");
         assert_eq!(listed[0].started_at, Some(5000));
-        assert_eq!(chip_face(&listed), ("1 shell running".to_owned(), Some(RunStatus::Running)));
+        assert_eq!(chip_face(&listed), Some(("1 shell running".to_owned(), Some(RunStatus::Running))));
         assert_eq!(ended_words(&listed[1]), "Exited 0 after 1m 5s");
 
         let dismissed = HashSet::from(["a".to_owned()]);
@@ -426,11 +432,29 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_chip_counts_ended_shells_and_ended_words_name_the_exit() {
+    fn the_chip_counts_running_then_failed_then_ended_shells_and_ended_words_name_the_exit() {
         let shell = |run, exit_code| Shell { id: "a".into(), title: "t".into(), command: String::new(), run, exit_code, started_at: None, duration_ms: Some(2000) };
-        assert_eq!(chip_face(&[shell(ShellRun::Failed, Some(3)), shell(ShellRun::Completed, Some(0))]), ("2 shells".to_owned(), None));
+        assert_eq!(chip_face(&[shell(ShellRun::Failed, Some(3)), shell(ShellRun::Completed, Some(0))]), Some(("1 shell failed".to_owned(), Some(RunStatus::Failed))));
+        assert_eq!(chip_face(&[shell(ShellRun::Completed, Some(0)), shell(ShellRun::Stopped, None)]), Some(("2 shells ended".to_owned(), None)));
+        assert_eq!(chip_face(&[]), None, "no shell in the window: no chip");
         assert_eq!(ended_words(&shell(ShellRun::Failed, Some(3))), "Failed with exit code 3 after 2s");
         assert_eq!(ended_words(&shell(ShellRun::Stopped, None)), "Stopped after 2s");
+    }
+
+    /// t-uwym99oc: an ended shell stays only for the turn window, as an ended subagent does; a running one stays.
+    #[test]
+    fn an_ended_shell_leaves_once_the_person_writes_again_and_a_running_one_stays() {
+        let said = |id: &str, at: Option<u64>| json!({"id": id, "kind": "user", "text": "go on", "started_at": at});
+        let items = [
+            call("old", json!({"id": "b1", "status": "completed", "exit_code": 0})),
+            call("server", json!({"id": "b2", "status": "running"})),
+            call("late", json!({"id": "b3", "status": "failed", "exit_code": 1, "started_at": 1000, "duration_ms": 9000})),
+            said("u2", Some(5000)),
+        ];
+        let listed: Vec<_> = shells(&items, false, &HashSet::new()).into_iter().map(|s| s.id).collect();
+        assert_eq!(listed, ["server", "late"], "one that ended after the person wrote stays; one read back with no times goes by its place");
+        let cleared = [items[0].clone(), json!({"id": "c", "kind": "event", "event": {"kind": "cleared"}})];
+        assert!(shells(&cleared, false, &HashSet::new()).is_empty(), "/clear opens a new window too");
     }
 
     #[test]

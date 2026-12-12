@@ -3032,7 +3032,7 @@ fn menu_entries(menu: ChipMenu, view: &Value, items: &[Value]) -> Vec<ui::MenuEn
     match menu {
         ChipMenu::Mode => mode_entries(view),
         ChipMenu::Model => model_entries(view),
-        ChipMenu::Subagents => session_info::subagent_entries(session_info::lineage(items, session_info::stopped(view))),
+        ChipMenu::Subagents => session_info::subagent_entries(session_info::shown(session_info::lineage(items, session_info::stopped(view)))),
         ChipMenu::Shells => Vec::new(),
     }
 }

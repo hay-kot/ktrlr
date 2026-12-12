@@ -2209,12 +2209,14 @@ doesn't show.
   and mode chips and the send button (an up arrow, faded while there is
   nothing to send). A quiet line under the box says where the conversation
   runs: its repo or workspace, its machine ("Local" for this computer) and
-  its subagents when it has any: "N subagents running" with a spinner on the
-  working tint while any runs (a background one too, across turns), "N failed"
-  in red after a failure until the person's next message, else "N subagents".
-  It opens a list, newest first: each one's status, kind, live clock or
-  duration, newest tool call and tokens; a pick shows its call in the
-  conversation. The branch
+  its subagents: "N subagents running" with a spinner on the working tint
+  while any runs (a background one too, across turns), "N subagents failed"
+  in red after a failure in the turn window, else "N subagents done". The turn
+  window starts at the person's last message or `/clear`: a subagent that
+  ended before it leaves the chip, and with none left the chip goes. It opens
+  a list, running ones first, then a Finished section: each one's status,
+  kind, live clock or duration, newest tool call and tokens; a pick shows its
+  call in the conversation. The branch
   and its changes are in
   the session's status bar.
   On send, the app uploads each file with `conversation.attach {session, name,
@@ -2278,8 +2280,10 @@ doesn't show.
   them, newest first: status, command, live clock or how it ended, the last
   output lines, the addresses it printed (a click opens one; a loopback
   address of another machine goes through a forwarded port), Stop while it
-  runs and Dismiss once it ended. A dismissed shell leaves the list until the
-  app restarts. `conversation.shells {pane?, shown?}` shows or hides that
+  runs and Dismiss once it ended. The chip follows the subagents chip's rule:
+  running shells always, ended ones only in the turn window ("1 shell failed",
+  "2 shells ended"), and no chip when none is left. A dismissed shell leaves
+  the list at once. `conversation.shells {pane?, shown?}` shows or hides that
   popover. The daemon's `conversation.task_output {session, terminal?, call}`
   answers the last lines and the addresses from the output file on the
   session's machine; `conversation.task_stop {session, terminal?, call}`

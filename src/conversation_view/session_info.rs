@@ -48,16 +48,65 @@ pub(super) struct Subagent {
     pub tokens: Option<u64>,
     pub started_at: Option<u64>,
     pub ended_at: Option<u64>,
+    /// It ended inside the current turn window (`Window`), so the list still shows it.
+    pub recent: bool,
+}
+
+/// Where the conversation's current turn window starts: the person's last message or `/clear`. A subagent or shell
+/// that ended before it leaves the chip and its list (Hayden, t-uwym99oc: a chat read "24 subagents" with none
+/// running); a running one stays whatever its age.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Window {
+    at: usize,
+    since: Option<u64>,
+}
+
+pub(super) fn window(items: &[Value]) -> Window {
+    let opens = |i: &Value| (i["kind"] == "user" && i["parent"].is_null()) || (i["kind"] == "event" && i["event"]["kind"] == "cleared");
+    items.iter().rposition(opens).map_or_else(Window::default, |at| Window { at, since: items[at]["started_at"].as_u64() })
+}
+
+impl Window {
+    /// Whether something at `position` in the items that ended at `ended_at` belongs to the window: it sits after its
+    /// start, or (a background one started in an earlier turn) it ended after the person last wrote. Items read back
+    /// from the agent's history carry no times, so there only the position counts.
+    pub(super) fn holds(self, position: usize, ended_at: Option<u64>) -> bool {
+        position >= self.at || ended_at.zip(self.since).is_some_and(|(end, since)| end >= since)
+    }
+}
+
+/// How many listed runs run, and how many of the window's ended ones failed or finished otherwise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Tally {
+    pub running: usize,
+    pub failed: usize,
+    pub ended: usize,
+}
+
+/// What a chip of running things says: "2 subagents running" while any runs, red "1 failed" after a failure in the
+/// window, quiet "3 subagents done" for the window's others, and nothing (no chip) when the window has none. The
+/// subagents and shells chips share it so the two behave alike.
+pub(super) fn tally_face(tally: Tally, one: &str, many: &str, done: &str) -> Option<(String, Option<RunStatus>)> {
+    if tally.running > 0 {
+        Some((format!("{} running", plural(tally.running, one, many)), Some(RunStatus::Running)))
+    } else if tally.failed > 0 {
+        Some((format!("{} failed", plural(tally.failed, one, many)), Some(RunStatus::Failed)))
+    } else if tally.ended > 0 {
+        Some((format!("{} {done}", plural(tally.ended, one, many)), None))
+    } else {
+        None
+    }
 }
 
 /// The conversation's subagent calls (claude's Task or Agent tool), newest first. A subagent's own nested calls are its
 /// records, not subagents of the conversation. A background subagent outlives the turn that started it, so the list
 /// spans every turn. `stopped`: the agent's process ended, and a call it left running is stopped, not running.
 pub(super) fn lineage(items: &[Value], stopped: bool) -> Vec<Subagent> {
-    let calls = items.iter().filter(|i| i["kind"] == "tool" && i["parent"].is_null() && tool_kind(&i["tool"]) == ToolKind::Agent);
+    let window = window(items);
+    let calls = items.iter().enumerate().filter(|(_, i)| i["kind"] == "tool" && i["parent"].is_null() && tool_kind(&i["tool"]) == ToolKind::Agent);
     calls
         .rev()
-        .map(|i| {
+        .map(|(position, i)| {
             let id = i["id"].as_str().unwrap_or_default();
             let input = &i["tool"]["input"];
             let kind = input["subagent_type"].as_str().map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned);
@@ -70,36 +119,31 @@ pub(super) fn lineage(items: &[Value], stopped: bool) -> Vec<Subagent> {
                 _ => Run::Done,
             };
             let newest = items.iter().rev().find(|c| c["parent"] == id && c["kind"] == "tool").map(|c| super::tool_header(&c["tool"]).1.split_whitespace().collect::<Vec<_>>().join(" "));
-            Subagent { id: id.to_owned(), title: title.to_owned(), kind, newest, run, tokens: i["tool"]["tokens"].as_u64(), started_at: i["started_at"].as_u64(), ended_at: i["ended_at"].as_u64() }
+            let ended_at = i["ended_at"].as_u64();
+            let recent = window.holds(position, ended_at);
+            Subagent { id: id.to_owned(), title: title.to_owned(), kind, newest, run, tokens: i["tool"]["tokens"].as_u64(), started_at: i["started_at"].as_u64(), ended_at, recent }
         })
         .collect()
 }
 
-/// What the subagents chip says and how it looks, for the list `lineage` gives: live while any runs, red while a
-/// subagent of the latest turn failed and none runs, else quiet (Hayden's option D, t-hzkephj5). It counts across turns,
-/// so a background subagent keeps the chip live after the turn that started it.
-pub(super) fn chip_face(subagents: &[Subagent], failed_lately: usize) -> (String, Option<RunStatus>) {
-    let running = subagents.iter().filter(|s| s.run == Run::Running).count();
-    if running > 0 {
-        (format!("{} running", plural(running, "subagent", "subagents")), Some(RunStatus::Running))
-    } else if failed_lately > 0 {
-        (format!("{failed_lately} failed"), Some(RunStatus::Failed))
-    } else {
-        (plural(subagents.len(), "subagent", "subagents"), None)
-    }
+/// The subagents the chip and its list show: every running one, then the ones that ended in the current window.
+pub(super) fn shown(subagents: Vec<Subagent>) -> Vec<Subagent> {
+    let (running, ended): (Vec<_>, Vec<_>) = subagents.into_iter().partition(|s| s.run == Run::Running);
+    running.into_iter().chain(ended.into_iter().filter(|s| s.recent)).collect()
 }
 
-/// The subagents that failed since the person last wrote: a failure stays red until the next turn they start.
-pub(super) fn failed_lately(items: &[Value], subagents: &[Subagent]) -> usize {
-    let since = items.iter().rposition(|i| i["kind"] == "user").unwrap_or(0);
-    let lately: std::collections::HashSet<&str> = items[since..].iter().filter_map(|i| i["id"].as_str()).collect();
-    subagents.iter().filter(|s| s.run == Run::Failed && lately.contains(s.id.as_str())).count()
+/// What the subagents chip says and how it looks, for the list `shown` gives (`tally_face`); None hides it.
+pub(super) fn chip_face(subagents: &[Subagent]) -> Option<(String, Option<RunStatus>)> {
+    let running = subagents.iter().filter(|s| s.run == Run::Running).count();
+    let failed = subagents.iter().filter(|s| s.run == Run::Failed).count();
+    tally_face(Tally { running, failed, ended: subagents.len() - running - failed }, "subagent", "subagents", "done")
 }
 
 /// The subagents popover: per subagent its mark, title, kind and time (a running one's clock counts on its own), with its
 /// newest tool and its tokens under it; picking one shows its call in the feed.
 pub(super) fn subagent_entries(subagents: Vec<Subagent>) -> Vec<ui::MenuEntry> {
-    subagents
+    let split = subagents.iter().position(|s| s.run != Run::Running).filter(|at| *at > 0);
+    let mut rows: Vec<ui::MenuEntry> = subagents
         .into_iter()
         .map(|s| {
             let mut entry = ui::MenuEntry::item(s.id.clone(), s.title.clone(), None, false).run(s.run.status());
@@ -116,7 +160,12 @@ pub(super) fn subagent_entries(subagents: Vec<Subagent>) -> Vec<ui::MenuEntry> {
             let detail = [s.newest.clone(), s.tokens.map(token_words)].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
             if detail.is_empty() { entry } else { entry.detail(detail) }
         })
-        .collect()
+        .collect();
+    if let Some(at) = split {
+        rows.insert(at, ui::MenuEntry::Label("Finished".into()));
+        rows.insert(0, ui::MenuEntry::Label("Running".into()));
+    }
+    rows
 }
 
 /// A finished subagent's duration, or why there is none.
@@ -162,9 +211,8 @@ impl ConversationView {
         let session = daemon::with_sessions(|d| d.items.get(&self.session).cloned()).unwrap_or_default();
         let facts = context_facts(&session);
         let (items, view) = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| (c.items.clone(), c.view.clone()))).unwrap_or_default();
-        let subagents = lineage(&items, stopped(&view));
-        let chip = (!subagents.is_empty()).then(|| {
-            let (label, status) = chip_face(&subagents, failed_lately(&items, &subagents));
+        let subagents = shown(lineage(&items, stopped(&view)));
+        let chip = chip_face(&subagents).map(|(label, status)| {
             let look = status.map_or(ChipLook::Quiet, ChipLook::Status);
             self.chip(ChipMenu::Subagents, label, "The conversation's subagents: pick one to show it".to_owned(), look, true, cx).into_any_element()
         });
@@ -243,7 +291,7 @@ fn place(session: &Value) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{ContextFacts, Run, chip_face, context_facts, failed_lately, lineage, subagent_entries};
+    use super::{ContextFacts, Run, chip_face, context_facts, lineage, shown, subagent_entries};
     use crate::status::RunStatus;
     use crate::ui::MenuEntry;
     use serde_json::{Value, json};
@@ -278,19 +326,48 @@ mod tests {
         assert_eq!(lineage(&items, true)[0].run, Run::Stopped, "the process ended: nothing will finish it");
     }
 
-    /// t-hzkephj5, Hayden's option D: live while any runs, in any turn; red after a failure until the next message.
+    /// t-hzkephj5, Hayden's option D: live while any runs, in any turn; red after a failure in the window. t-uwym99oc:
+    /// ended ones count only in the turn window, so the chip goes once the person writes again.
     #[test]
-    fn the_chip_is_live_while_any_subagent_runs_across_turns_and_red_after_a_failure() {
+    fn the_chip_counts_running_subagents_across_turns_and_ended_ones_only_in_the_turn_window() {
+        let face = |items: &[Value]| chip_face(&shown(lineage(items, false)));
         let background = vec![agent("bg", "Watch the deploy", "running", None), said("u2"), json!({"id": "r", "kind": "assistant", "text": "Done."})];
-        let subagents = lineage(&background, false);
-        assert_eq!(chip_face(&subagents, failed_lately(&background, &subagents)), ("1 subagent running".to_owned(), Some(RunStatus::Running)), "a turn later");
+        assert_eq!(face(&background), Some(("1 subagent running".to_owned(), Some(RunStatus::Running))), "a turn later");
 
         let failed = vec![said("u1"), agent("a", "Find", "done", None), agent("b", "Test", "failed", None)];
-        let subagents = lineage(&failed, false);
-        assert_eq!(chip_face(&subagents, failed_lately(&failed, &subagents)), ("1 failed".to_owned(), Some(RunStatus::Failed)));
+        assert_eq!(face(&failed), Some(("1 subagent failed".to_owned(), Some(RunStatus::Failed))));
+        let done = vec![said("u1"), agent("a", "Find", "done", None), agent("c", "Read", "done", None)];
+        assert_eq!(face(&done), Some(("2 subagents done".to_owned(), None)));
+
         let next = [failed.clone(), vec![said("u2")]].concat();
-        let subagents = lineage(&next, false);
-        assert_eq!(chip_face(&subagents, failed_lately(&next, &subagents)), ("2 subagents".to_owned(), None), "quiet once the person wrote again");
+        assert_eq!(face(&next), None, "the person wrote again: nothing runs, so no chip (24 subagents read before)");
+        assert!(shown(lineage(&next, false)).is_empty());
+    }
+
+    /// The window after a daemon restart (items read back with no times: only their place counts), after /clear, and
+    /// for a background subagent that ended after the person wrote.
+    #[test]
+    fn the_turn_window_holds_by_place_or_by_an_end_after_the_last_message() {
+        let mut late = agent("late", "Watch", "done", None);
+        late["ended_at"] = json!(9_000);
+        let mut u2 = said("u2");
+        u2["started_at"] = json!(5_000);
+        let items = vec![agent("old", "Find", "done", None), late, u2];
+        assert_eq!(shown(lineage(&items, false)).iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["late"]);
+
+        let replayed: Vec<Value> = [agent("a", "Find", "done", None), said("u2"), agent("b", "Read", "lost", None)]
+            .into_iter()
+            .map(|mut i| {
+                i.as_object_mut().unwrap().retain(|k, _| k != "started_at" && k != "ended_at");
+                i
+            })
+            .collect();
+        let after_restart = shown(lineage(&replayed, false));
+        assert_eq!(after_restart.iter().map(|s| (s.id.as_str(), s.run)).collect::<Vec<_>>(), [("b", Run::Stopped)], "lost in this turn: listed as stopped, not running");
+        assert_eq!(chip_face(&after_restart), Some(("1 subagent done".to_owned(), None)));
+
+        let cleared = vec![agent("a", "Find", "done", None), json!({"id": "c", "kind": "event", "event": {"kind": "cleared"}})];
+        assert_eq!(chip_face(&shown(lineage(&cleared, false))), None, "/clear opens a new window");
     }
 
     #[test]
@@ -310,14 +387,17 @@ mod tests {
                     let time = hint.map(|h| h.to_string()).or(since.map(|s| format!("since {s}")));
                     (id.to_string(), label.to_string(), run, tag.map(|t| t.to_string()), time, detail.map(|d| d.to_string()))
                 }
-                other => panic!("only items: {other:?}"),
+                MenuEntry::Label(text) => (format!("# {text}"), String::new(), None, None, None, None),
+                other => panic!("only items and section labels: {other:?}"),
             })
             .collect();
         let s = |t: &str| Some(t.to_owned());
         assert_eq!(
             rows,
             vec![
+                ("# Running".into(), String::new(), None, None, None, None),
                 ("c".into(), "Explore".into(), Some(RunStatus::Running), s("Explore"), s("since 1000"), s("bun test login \u{b7} 17.8k tokens")),
+                ("# Finished".into(), String::new(), None, None, None, None),
                 ("b".into(), "Share link tests".into(), Some(RunStatus::Failed), s("Explore"), s("3s"), None),
                 ("a".into(), "Find the limiter".into(), Some(RunStatus::Succeeded), s("Explore"), s("3s"), None),
             ]

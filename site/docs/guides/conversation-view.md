@@ -149,7 +149,10 @@ The line under the box has a subagents chip:
 | Chip | Meaning |
 | --- | --- |
 | Green, with a spinner ("2 subagents running") | A subagent runs. A background subagent keeps it green after the turn ends. |
-| Red ("1 failed") | A subagent failed. It stays red until your next message. |
+| Red ("1 subagent failed") | A subagent failed. It stays red until your next message. |
+| Gray ("2 subagents done") | Subagents finished since your last message. |
+
+The chip shows only running subagents and the ones that ended since your last message or `/clear`. When none is left, the chip goes.
 
 Click the chip to list each subagent with its status, kind, run time, last step and the tokens it used. Pick one to go to its card. A background subagent that was still running when Ktrlr restarted shows as stopped, because nothing can tell Ktrlr how it ended.
 
@@ -162,7 +165,9 @@ The line under the box then has a shells chip, such as "1 shell running". Click 
 - Its description, command, and run time or how it ended ("Failed with exit code 1 after 2s").
 - The last lines of its output, read again every few seconds while it runs.
 - The web addresses it printed. Click one to open it. An address on another machine opens through a forwarded port.
-- **Stop** while it runs. **Dismiss** removes an ended shell from the list until Ktrlr restarts.
+- **Stop** while it runs. **Dismiss** removes an ended shell from the list.
+
+An ended shell stays in the list until your next message, as an ended subagent does.
 
 Click the shell's description to go to its call. Only Claude reports background shells. Codex, Pi and ACP agents do not.
 
