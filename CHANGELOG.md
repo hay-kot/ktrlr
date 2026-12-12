@@ -8,6 +8,10 @@
 
 - The Ship settings dialog looks like Settings: each row has its title and description on the left and a compact dropdown, switch or stepper on the right, and Use defaults and Done sit at the bottom right at the usual button size.
 
+#### Fixes
+
+- The pi agent mark is the same size as the claude, codex and opencode marks beside it. Before, it filled its whole box and looked larger.
+
 ## [0.1.289] - 2026-12-12
 
 ### Sessions

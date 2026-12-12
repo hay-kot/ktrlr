@@ -3,7 +3,7 @@
 - Brand icons: Simple Icons (https://simpleicons.org), CC0 1.0. Brands are their owners' trademarks.
 - Glyphs (terminal, bot, search, activity, ...), including icons in shipped mods: Lucide (https://lucide.dev), ISC, with MIT-licensed Feather-derived icons. Full notices: [LICENSE-Lucide.txt](LICENSE-Lucide.txt).
 - Agent icons: from LobeHub icons (MIT) and the agents' own marks. Full notice: [LICENSE-LobeHub.txt](LICENSE-LobeHub.txt).
-- pi.svg: pi's own mark, `apps/p4-mac/App/AppIcon.icon/Assets/pi-logo-on-dark.svg` from the pi project (https://github.com/earendil-works/pi, MIT). Full notice: [LICENSE-pi.txt](LICENSE-pi.txt).
+- pi.svg: pi's own mark, `apps/p4-mac/App/AppIcon.icon/Assets/pi-logo-on-dark.svg` from the pi project (https://github.com/earendil-works/pi, MIT), with its viewBox padded so the mark sits at the size of the other agent marks. Full notice: [LICENSE-pi.txt](LICENSE-pi.txt).
 - omp.svg: monochrome silhouette redrawn from the oh-my-pi project's own mark (https://github.com/can1357/oh-my-pi, MIT). Full notice: [LICENSE-oh-my-pi.txt](LICENSE-oh-my-pi.txt).
 
 The release's THIRD-PARTY-NOTICES includes these notices and the full CC0 text. Trademark rights are not granted by these licenses.
