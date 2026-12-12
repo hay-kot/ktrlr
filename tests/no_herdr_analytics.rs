@@ -27,12 +27,19 @@ const ALLOWED_HOSTS: &[(&str, &str, &str)] = &[
     (GTM_SITE_DESIGN, "linking to herdr.dev", "the site design credits herdr with a link"),
     (GTM_WHY_FORK, "Checked on herdr.dev", "the fork story says where its herdr facts come from"),
     (GTM_WHY_FORK, "`herdr.dev` URLs for core releases", "the fork story names the one herdr contact kept"),
+    (GTM_MESSAGING, "checked against herdr.dev and the herdr-app repo", "the comparison says where its herdr facts come from"),
+    (GTM_MESSAGING, "- https://herdr.dev", "the comparison lists the herdr pages it was checked against"),
+    (GTM_OPEN_QUESTIONS, "herdr facts checked on herdr.dev", "the open question says where the comparison's herdr facts must come from"),
+    ("site/overrides/home.html", "Checked against herdr.dev and the herdr-app README", "a template comment says where the comparison's herdr facts come from"),
+    ("site/overrides/home.html", "checked against herdr.dev and the herdr-app docs", "the comparison section says where its herdr facts come from"),
 ];
 
 const GTM_AGENTS: &str = "plugins/ktrlr-gtm/workspaces/gtm/AGENTS.md";
 const GTM_MESSAGING: &str = "plugins/ktrlr-gtm/workspaces/gtm/docs/messaging.md";
 const GTM_SITE_DESIGN: &str = "plugins/ktrlr-gtm/workspaces/gtm/docs/site-design.md";
 const GTM_WHY_FORK: &str = "plugins/ktrlr-gtm/workspaces/gtm/docs/why-fork.md";
+const GTM_HOSTING: &str = "plugins/ktrlr-gtm/workspaces/gtm/docs/decisions/hosting.md";
+const GTM_OPEN_QUESTIONS: &str = "plugins/ktrlr-gtm/workspaces/gtm/docs/open-questions.md";
 
 /// `(file, text on the line, why)`: a line that names analytics or telemetry on purpose.
 const ALLOWED_WORDS: &[(&str, &str, &str)] = &[
@@ -47,7 +54,9 @@ const ALLOWED_WORDS: &[(&str, &str, &str)] = &[
     ("site/overrides/partials/plausible.html", "<!-- Privacy-friendly analytics by Plausible -->", "the website's page view script, Hayden's own Plausible"),
     ("site/overrides/partials/plausible.html", "https://analytics.hay-kot.dev/js/", "the website's page view script, Hayden's own Plausible"),
     ("docs/security.md", "The website, ktrlr.app, uses Plausible too: a cookieless analytics script", "says the website counts page views"),
-    (GTM_WHY_FORK, "Usage telemetry is on by default in its releases", "the fork story describes herdr-app"),
+    (GTM_WHY_FORK, "Usage telemetry (a daily anonymous report) is on by default in its releases", "the fork story describes herdr-app"),
+    (GTM_HOSTING, "Never call the site free of analytics", "the hosting decision says the site counts page views"),
+    (GTM_MESSAGING, "One anonymous count a day (since 0.1.231)", "the marketing copy says what the daily active count sends"),
 ];
 
 fn analytics() -> Regex {
