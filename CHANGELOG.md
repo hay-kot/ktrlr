@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.297] - 2026-12-13
+
 ### Plugins
 
 #### Improvements
