@@ -948,6 +948,11 @@ pub struct AppWindow {
     /// The page tab that arrived with nothing to show: the first item of its sidebar opens once its sections are in place
     /// and their lists have loaded (`open_first_item`).
     first_item_for: Option<String>,
+    /// The space the start's restore showed, while nothing else has been shown since: a machine's first document
+    /// restores the saved view (and a page tab's remembered space) only then. None once the shown space changed any
+    /// other way, such as a pick or a close, so a machine that loads late never takes the window to a space the person
+    /// left (t-939axdb7).
+    start_view: Option<Option<String>>,
     /// The empty session view's focus, so Enter starts its agent.
     empty_focus: FocusHandle,
     /// Gives the keyboard back when what had it leaves the screen (`restore_focus`).
@@ -1192,6 +1197,7 @@ impl AppWindow {
             pending_space: None,
             empty_session: None,
             first_item_for: None,
+            start_view: Some(None),
             empty_focus: cx.focus_handle(),
             _focus_lost: None,
             _place: None,
@@ -3783,7 +3789,11 @@ impl AppWindow {
         // At window start no tab was shown, and the view state restores what the window showed.
         let switched = self.sidebar_tab.is_some();
         if !switched || self.sidebar_tab.as_deref() == Some(tab.id.as_str()) {
-            return self.fit_active_space(tabs, layout, !switched);
+            self.fit_active_space(tabs, layout, !switched && self.start_view.is_some());
+            if !switched && self.start_view.is_some() {
+                self.start_view = Some(self.model.active.clone());
+            }
+            return;
         }
         self.empty_session = None;
         self.first_item_for = None;
@@ -4590,6 +4600,9 @@ impl AppWindow {
 
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.start_view.as_ref().is_some_and(|shown| *shown != self.model.active) {
+            self.start_view = None;
+        }
         self.enroll_link_handlers();
         if self.option_projection_dirty {
             let look = self.shown_chrome().look.clone();
@@ -5616,13 +5629,21 @@ impl AppWindow {
             slot.document = Some(document.clone());
             if replace {
                 let on = (!machine.is_empty()).then_some(machine.as_str());
+                let restoring = first && self.start_view.is_some();
                 document.replace(&mut self.model, on);
                 if first && let Some(view) = &self.initial_view {
+                    let shown = self.model.active.clone();
                     view.apply_machine(&mut self.model, on);
+                    if !restoring {
+                        self.model.active = shown;
+                    }
                 }
                 // The restored view may name a space this page does not show.
                 let tabs = crate::pages::load(&crate::pages::kinds());
-                self.fit_active_space(&tabs, &self.layout_name.clone(), first);
+                self.fit_active_space(&tabs, &self.layout_name.clone(), restoring);
+                if restoring {
+                    self.start_view = Some(self.model.active.clone());
+                }
                 changed = true;
             }
             if conflict {
@@ -19386,6 +19407,17 @@ mod tests {
             assert_eq!(this.model.active, None, "no other session is shown");
             assert_eq!(this.shown_empty_session().as_deref(), Some("s-2"), "the closed session's empty view");
             assert!(this.model.space("s-1").is_some() && this.model.space("s-3").is_some());
+
+            // A machine whose first document arrives after the close does not restore the saved view's space there.
+            let mut remote = crate::model::Model::default();
+            remote.add_space("s-9", "nine", "/r/app", crate::model::Tab::new("e", "e", "pe", "t9"));
+            let mut saved = crate::model::Model::default();
+            saved.add_space("box/s-9", "nine", "/r/app", crate::model::Tab::new("box/e", "e", "box/pe", "box/t9"));
+            this.initial_view = Some(crate::mirror::View::capture(&saved));
+            this.documents.entry("box".into()).or_default();
+            this.documents_updated(None, vec![("box".into(), crate::mirror_sync::Outcome::Read(crate::mirror::Document::capture(&remote, None), 1))], window, cx);
+            assert!(this.model.space("box/s-9").is_some(), "the machine's spaces arrived");
+            assert_eq!((this.model.active.clone(), this.shown_empty_session()), (None, Some("s-2".into())), "the empty view stays");
 
             this.model.active = Some("s-3".into());
             this.empty_session = None;
