@@ -236,6 +236,28 @@ final class HubStore {
         try await client.answer(answer: answer)
     }
 
+    /// What a machine offers a new session. Fails while the hub is away: nothing here is answered from a cache.
+    func newSessionChoices(machine: String) async throws -> NewSessionChoices {
+        guard let client, canWrite else { throw HubError.Failed(kind: "unavailable", message: "the hub is not connected") }
+        return try await client.newSessionChoices(machine: machine)
+    }
+
+    func newSessionDefaultAgent(machine: String, repo: RepoChoice?) async -> String? {
+        guard let client, canWrite else { return nil }
+        return await client.newSessionDefaultAgent(machine: machine, repo: repo)
+    }
+
+    /// Starts the session. The daemon answers while it is still creating; its state arrives with the snapshots.
+    func createSession(form: NewSessionForm) async throws -> CreatedSession {
+        guard let client, canWrite else { throw HubError.Failed(kind: "unavailable", message: "the hub is not connected") }
+        return try await client.createSession(form: form)
+    }
+
+    func createFailure(runId: String) async -> String? {
+        guard let client else { return nil }
+        return try? await client.createFailure(runId: runId)
+    }
+
     fileprivate func apply(link: LinkState) {
         self.link = link
         if case .connected = link { routeInUse = client?.routeInUse().map(Int.init) }

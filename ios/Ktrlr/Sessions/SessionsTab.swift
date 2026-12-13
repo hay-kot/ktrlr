@@ -14,6 +14,7 @@ struct SessionsTab: View {
     @Environment(HubStore.self) private var store
     @Environment(AppNavigation.self) private var nav
     @State private var chip = SessionChip.all
+    @State private var creating = false
 
     var body: some View {
         @Bindable var nav = nav
@@ -23,6 +24,18 @@ struct SessionsTab: View {
                 .navigationTitle("Sessions")
                 .navigationBarTitleDisplayMode(.inline)
                 .linkCapsule()
+                .toolbar {
+                    if store.hasHub {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("New session", systemImage: "plus") { creating = true }
+                                .disabled(!store.canWrite)
+                                .accessibilityIdentifier("new-session")
+                        }
+                    }
+                }
+                .sheet(isPresented: $creating) {
+                    NewSessionSheet { nav.open(session: $0) }
+                }
                 .navigationDestination(for: SessionRef.self) { SessionScreen(id: $0.id).id($0.id) }
                 .navigationDestination(for: LooseTerminalRef.self) { terminal in
                     TerminalPage(title: terminal.name, address: terminal.address) { cols, rows, palette, listener in
@@ -111,8 +124,13 @@ struct SessionsTab: View {
     @ViewBuilder
     private var emptyRow: some View {
         if shown == .all {
-            ContentUnavailableView("No sessions", systemImage: "terminal", description: Text("Start one on your desktop."))
-                .listRowBackground(Color.clear)
+            ContentUnavailableView {
+                Label("No sessions", systemImage: "terminal")
+            } actions: {
+                Button("New session") { creating = true }
+                    .disabled(!store.canWrite)
+            }
+            .listRowBackground(Color.clear)
         } else {
             ContentUnavailableView {
                 Label("Nothing matches", systemImage: "line.3.horizontal.decrease")

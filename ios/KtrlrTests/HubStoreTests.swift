@@ -55,6 +55,26 @@ final class FakeHub: HubClient, @unchecked Sendable {
     func openConversation(session: String, listener: ConversationListener) async throws -> Conversation {
         throw HubError.Failed(kind: "unavailable", message: "a fake has no conversations")
     }
+
+    var choices: [String: NewSessionChoices] = [:]
+    var defaultAgent: String?
+    var createResult: Result<CreatedSession, HubError> = .failure(.Failed(kind: "unavailable", message: "a fake creates nothing"))
+    var failure: String?
+    private(set) var created: [NewSessionForm] = []
+
+    func newSessionChoices(machine: String) async throws -> NewSessionChoices {
+        guard let choices = choices[machine] else { throw HubError.Failed(kind: "unavailable", message: "\(machine) did not answer") }
+        return choices
+    }
+
+    func newSessionDefaultAgent(machine: String, repo: RepoChoice?) async -> String? { defaultAgent }
+
+    func createSession(form: NewSessionForm) async throws -> CreatedSession {
+        created.append(form)
+        return try createResult.get()
+    }
+
+    func createFailure(runId: String) async throws -> String? { failure }
 }
 
 let emptySnapshot = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], needsYou: [])

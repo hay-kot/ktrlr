@@ -142,6 +142,18 @@ pub fn new_session_default_machine(choices: Vec<MachineChoice>, last_used: Optio
     last_used.filter(|last| choices.iter().any(|c| c.name == *last && c.unavailable.is_none())).unwrap_or_else(|| HUB_MACHINE.into())
 }
 
+/// A remote or a path the person typed that no listed repository is, as a choice: `session.create` clones a remote and takes an
+/// absolute path as a folder of the machine. None for text that is neither.
+#[uniffi::export]
+pub fn new_session_typed_repo(machine: String, text: String) -> Option<RepoChoice> {
+    let text = text.trim();
+    if text.is_empty() || text.contains(char::is_whitespace) || !text.contains(['/', ':']) {
+        return None;
+    }
+    let is_path = text.starts_with('/') || text.starts_with('~');
+    Some(RepoChoice { machine, label: text.to_owned(), remote: if is_path { String::new() } else { text.to_owned() }, path: is_path.then(|| text.to_owned()) })
+}
+
 /// The workspace a chat starts in: the first one that works.
 #[uniffi::export]
 pub fn new_session_default_workspace(workspaces: Vec<WorkspaceChoice>) -> Option<WorkspaceChoice> {
@@ -468,6 +480,18 @@ mod tests {
         let cases = [(None, "local"), (Some("box"), "box"), (Some("nuc"), "local"), (Some("gone"), "local"), (Some("local"), "local")];
         for (last, want) in cases {
             assert_eq!(new_session_default_machine(choices.clone(), last.map(str::to_owned)), want, "{last:?}");
+        }
+    }
+
+    #[test]
+    fn typed_text_is_a_repository_only_when_it_reads_as_a_remote_or_a_path() {
+        let typed = |text: &str| new_session_typed_repo("box".into(), text.into()).map(|r| (r.remote, r.path));
+        assert_eq!(typed(" git@github.com:acme/api.git "), Some(("git@github.com:acme/api.git".into(), None)));
+        assert_eq!(typed("https://example.com/acme/api"), Some(("https://example.com/acme/api".into(), None)));
+        assert_eq!(typed("acme/api"), Some(("acme/api".into(), None)));
+        assert_eq!(typed("/srv/code/api"), Some((String::new(), Some("/srv/code/api".into()))));
+        for not_one in ["", "api", "two words/x", "fix the bug"] {
+            assert_eq!(typed(not_one), None, "{not_one:?}");
         }
     }
 
