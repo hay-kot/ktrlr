@@ -6648,6 +6648,32 @@ fn two_machines_plugin_install_outlives_the_change_deadline() {
     assert!(g.remote_copy().join("workflows/sweep.yaml").is_file());
 }
 
+/// Trust and install in one call through the hub: box trusts the source and installs at once, records who called, and this computer
+/// stays as it was.
+#[test]
+fn two_machines_plugin_install_with_trust() {
+    let g = Graveyard::new();
+    let local = &g.f.machines.local;
+    let done = local.json(&["plugin", "install", &format!("graveyard@{}:0.1.0", g.url), "--trust", "--machine", REMOTE]);
+    assert!(done["needs_trust"].is_null(), "the install does not wait for trust: {done}");
+    assert_eq!(
+        (done["machine"].as_str(), done["plugin"].as_str(), done["row"]["machine"].as_str(), done["row"]["origin"].as_str(), done["row"]["version"].as_str()),
+        (Some(REMOTE), Some("graveyard"), Some(REMOTE), Some("installed"), Some("0.1.0")),
+        "{done}"
+    );
+    assert!(g.remote_copy().join("workflows/sweep.yaml").is_file() && !local.path("data/plugins/hay-kot").exists());
+
+    let sources = local.json(&["plugin", "source", "list"]);
+    let rows: Vec<(&str, bool, Value)> = sources["sources"].as_array().unwrap().iter().map(|r| (r["machine"].as_str().unwrap(), r["trusted"].as_bool().unwrap(), r["pending"].clone())).collect();
+    assert_eq!(rows, [(REMOTE, true, json!([]))], "box trusts the source and nothing waits; this computer has no row: {sources}");
+    let by = &sources["sources"][0]["trusted_by"];
+    assert!(matches!(by["kind"].as_str(), Some("person" | "agent")) && by["by"].as_str().is_some_and(|by| !by.is_empty()), "box records who called: {sources}");
+
+    let jobs = local.json(&["plugin", "job", "list", "--plugin", "graveyard"]);
+    let on: Vec<(&str, bool)> = jobs["jobs"].as_array().unwrap().iter().map(|j| (j["machine"].as_str().unwrap(), j["on"].as_bool().unwrap())).collect();
+    assert_eq!(on, [(REMOTE, true)], "its cron runs on box only, as after plugin_source.trust: {jobs}");
+}
+
 #[test]
 fn two_machines_plugin_source_trust() {
     let g = Graveyard::new();
