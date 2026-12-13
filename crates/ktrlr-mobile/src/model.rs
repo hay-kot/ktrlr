@@ -52,6 +52,9 @@ pub struct Session {
     pub tags: Vec<String>,
     pub terminals: Vec<SessionTerminal>,
     pub pr: Option<PullRequest>,
+    /// The ops this session's kind does not support, such as a chat's `session.recycle`; the screens do not offer them.
+    #[serde(default)]
+    pub refuses: Vec<String>,
     pub updated_ms: i64,
     /// The row comes from the hub's last copy of an offline machine.
     pub stale: bool,
@@ -171,6 +174,8 @@ struct WireSession {
     #[serde(default)]
     pr: Option<WirePr>,
     #[serde(default)]
+    refuses: Vec<String>,
+    #[serde(default)]
     updated_at: Option<String>,
 }
 
@@ -237,6 +242,7 @@ pub fn decode_session(value: &Value, stale: bool) -> Result<Session, String> {
         workspace: wire.workspace,
         branch: wire.branch,
         tags: wire.tags,
+        refuses: wire.refuses,
         stale,
     })
 }

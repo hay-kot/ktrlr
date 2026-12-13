@@ -682,3 +682,42 @@ async fn creating_a_session_sends_one_create_and_a_form_that_does_not_check_send
     }
     assert_eq!(asking.await.unwrap().unwrap().as_deref(), Some("fatal: repository not found"));
 }
+
+#[tokio::test]
+async fn lifecycle_calls_go_to_their_ops_and_a_refused_recycle_brings_back_the_risk() {
+    use ktrlr_mobile::lifecycle::{RecycleOutcome, SessionAction};
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    daemon.handshake(&replies(vec![session("box/s-1", "api work", "idle")])).await;
+    rig.heard.connected().await;
+
+    let hub = rig.hub.clone();
+    let stopping = tokio::spawn(async move { hub.run_session_action("box/s-1".into(), SessionAction::Stop).await });
+    let request = daemon.calls.request().await;
+    assert_eq!((request["method"].as_str(), &request["params"]), (Some("session.stop"), &json!({"session": "box/s-1"})));
+    daemon.calls.send(reply(request["id"].clone(), Ok(json!({"id": "box/s-1", "state": "stopped"})))).await;
+    stopping.await.unwrap().unwrap();
+
+    let hub = rig.hub.clone();
+    let recycling = tokio::spawn(async move { hub.recycle_session("box/s-1".into()).await });
+    let request = daemon.calls.request().await;
+    assert_eq!((request["method"].as_str(), &request["params"]), (Some("session.recycle"), &json!({"session": "box/s-1", "force": false})));
+    let mut refused = ktrlr_proto::RpcError::new(ErrorKind::Conflict, "session box/s-1 has work that would be lost");
+    refused.data.detail = Some(json!({"session": "box/s-1", "owned": true, "branch": "feat/x", "dirty": [" M src/lib.rs"], "unpushed": ["abc1234 wip"]}));
+    daemon.calls.send(reply(request["id"].clone(), Err(refused))).await;
+    let RecycleOutcome::Refused { risk } = recycling.await.unwrap().unwrap() else { panic!("a refused recycle is an outcome, not an error") };
+    assert_eq!((risk.dirty, risk.unpushed), (vec![" M src/lib.rs".to_owned()], vec!["abc1234 wip".to_owned()]));
+
+    let hub = rig.hub.clone();
+    let recycling = tokio::spawn(async move { hub.recycle_session("box/s-1".into()).await });
+    let request = daemon.calls.request().await;
+    daemon.calls.send(reply(request["id"].clone(), Err(ktrlr_proto::RpcError::new(ErrorKind::Conflict, "session box/s-1 is creating")))).await;
+    let HubError::Failed { kind, .. } = recycling.await.unwrap().unwrap_err();
+    assert_eq!(kind, "conflict", "a conflict with no risk detail stays an error");
+
+    let HubError::Failed { kind, .. } = rig.hub.rename_session("box/s-1".into(), "  ".into()).await.unwrap_err();
+    assert_eq!(kind, "invalid", "a blank name is refused before any call");
+    let HubError::Failed { kind, .. } = rig.hub.run_session_action("box/s-1".into(), SessionAction::Recycle).await.unwrap_err();
+    assert_eq!(kind, "invalid");
+}
