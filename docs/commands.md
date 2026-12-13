@@ -151,12 +151,14 @@ Start a stopped daemon session (default: the shown one) again: its agent and she
 
 ## `session.open`
 
-Start one terminal in a daemon session (default: the shown one), in its checkout and with its environment: terminal `agent` (default) is its agent, `shell` a new shell, or the name of a terminal it was created with. A stopped session becomes active. It is how a session with no open tabs gets a terminal again.
+Start one terminal in a daemon session (default: the shown one), in its checkout and with its environment: terminal `agent` (default) is its agent, `shell` a new shell, or the name of a terminal it was created with. A stopped session becomes active. It is how a session with no open tabs gets a terminal again. With terminal `agent`, `agent` names another agent program to open beside the session's, and `resume` a past conversation (`ktrl conversation history`) to continue; one that a conversation view runs already is shown there.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
 | `terminal` | no |
+| `agent` | no |
+| `resume` | no |
 
 ## `session.tasks`
 
