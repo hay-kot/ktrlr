@@ -598,3 +598,80 @@ async fn an_ask_that_exists_at_connect_shows_and_one_that_arrives_by_event_joins
     let snapshot = rig.heard.snapshot(|s| s.needs_you.len() == 2).await;
     assert!(snapshot.needs_you.iter().all(|i| i.session.as_deref() == Some("local/s-1")));
 }
+
+#[tokio::test]
+async fn a_new_session_reads_one_machines_choices_and_a_list_that_fails_leaves_the_others() {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    daemon.handshake(&replies(vec![])).await;
+    rig.heard.connected().await;
+
+    let hub = rig.hub.clone();
+    let reading = tokio::spawn(async move { hub.new_session_choices("box".into()).await });
+    for _ in 0..3 {
+        let request = daemon.calls.request().await;
+        assert_eq!(request["params"]["machine"], "box", "every list is asked of the one machine");
+        let result = match request["method"].as_str().unwrap() {
+            "repo.list" => Ok(
+                json!({"repos": [{"machine": "box", "name": "acme/api", "remote": "git@github.com:acme/api.git", "source": "session"}, {"machine": "local", "name": "acme/web", "remote": "w", "source": "config"}]}),
+            ),
+            "workspace.list" => Err(ktrlr_proto::RpcError::new(ErrorKind::Unavailable, "box did not answer")),
+            "agent.detect" => {
+                let commands: Vec<&str> = request["params"]["commands"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+                assert!(commands.contains(&"claude") && commands.contains(&"codex"), "{commands:?}");
+                Ok(json!({"machine": "box", "agents": [{"command": "claude", "found": "/usr/bin/claude"}, {"command": "codex", "found": null}]}))
+            }
+            other => panic!("unexpected call {other}"),
+        };
+        daemon.calls.send(reply(request["id"].clone(), result)).await;
+    }
+    let choices = reading.await.unwrap().unwrap();
+    assert_eq!(choices.repos.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["acme/api"]);
+    assert_eq!((choices.workspaces.len(), choices.workspaces_error.as_deref()), (0, Some("box did not answer")));
+    assert_eq!(choices.agents.iter().map(|a| a.command.as_str()).collect::<Vec<_>>(), ["claude"]);
+    assert_eq!((choices.repos_error, choices.agents_error), (None, None));
+}
+
+#[tokio::test]
+async fn creating_a_session_sends_one_create_and_a_form_that_does_not_check_sends_nothing() {
+    use ktrlr_mobile::new_session::{NewSessionForm, NewSessionMode, RepoChoice};
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    daemon.handshake(&replies(vec![session("local/s-1", "api", "idle")])).await;
+    rig.heard.snapshot(|_| true).await;
+    rig.heard.connected().await;
+
+    let repo = RepoChoice { machine: "local".into(), label: "acme/api".into(), remote: "git@github.com:acme/api.git".into(), path: None };
+    let form = NewSessionForm { machine: "local".into(), mode: NewSessionMode::Code, repo: Some(repo), workspace: None, name: String::new(), prompt: "Fix the flaky test".into(), agent: None };
+
+    let taken = NewSessionForm { prompt: String::new(), ..form.clone() };
+    let HubError::Failed { kind, message } = rig.hub.create_session(taken).await.unwrap_err();
+    assert_eq!(kind, "invalid");
+    assert!(message.contains("already on Hub"), "{message}");
+
+    let hub = rig.hub.clone();
+    let creating = tokio::spawn(async move { hub.create_session(form).await });
+    let request = daemon.calls.request().await;
+    assert_eq!(request["method"], "session.create", "the refused form was never sent");
+    assert_eq!(request["params"], json!({"name": "fix-the-flaky-test", "machine": "local", "remote": "git@github.com:acme/api.git", "prompt": "Fix the flaky test"}));
+    daemon.calls.send(reply(request["id"].clone(), Ok(json!({"id": "local/s-2", "name": "fix-the-flaky-test", "state": "creating", "run_id": "local/r-9"})))).await;
+    let created = creating.await.unwrap().unwrap();
+    assert_eq!((created.id.as_str(), created.run_id.as_deref()), ("local/s-2", Some("local/r-9")));
+
+    let mut row = session("local/s-2", "fix-the-flaky-test", "idle");
+    row["state"] = json!("creating");
+    daemon.events.event("session.created", row.clone()).await;
+    rig.heard.snapshot(|s| s.sessions.iter().any(|s| s.id == "local/s-2" && s.state == "creating")).await;
+    row["state"] = json!("failed");
+    daemon.events.event("session.updated", row).await;
+    rig.heard.snapshot(|s| s.sessions.iter().any(|s| s.id == "local/s-2" && s.state == "failed")).await;
+
+    let hub = rig.hub.clone();
+    let asking = tokio::spawn(async move { hub.create_failure("local/r-9".into()).await });
+    let request = daemon.calls.request().await;
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("run.show"), json!({"run": "local/r-9"})));
+    daemon.calls.send(reply(request["id"].clone(), Ok(json!({"run": {"id": "local/r-9", "status": "failed", "error": "git clone: repository not found"}, "steps": []})))).await;
+    assert_eq!(asking.await.unwrap().unwrap().as_deref(), Some("git clone: repository not found"));
+}

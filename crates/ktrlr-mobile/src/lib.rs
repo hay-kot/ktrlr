@@ -7,6 +7,7 @@ pub mod hub;
 pub mod markdown;
 pub mod model;
 pub mod needs_you;
+pub mod new_session;
 pub mod poke;
 pub mod route;
 pub mod rpc;
