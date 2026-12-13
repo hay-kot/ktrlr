@@ -93,6 +93,31 @@ struct SessionScreen: View {
     @ViewBuilder
     private func screen(_ session: Session) -> some View {
         let shown = effective(session)
+        if shown != nil, session.state == "stopped", chat.view?.inChatView != true {
+            stopped(session)
+        } else {
+            views(session, shown: shown)
+        }
+    }
+
+    /// A stopped session has no terminal to show. A stopped chat still shows its conversation, with Start in the menu.
+    private func stopped(_ session: Session) -> some View {
+        ContentUnavailableView {
+            Label("Stopped", systemImage: "stop.circle")
+        } description: {
+            Text("Its agent and shells are not running. The checkout is as it was.")
+        } actions: {
+            if sessionActions(session: session).contains(.start) {
+                Button("Start session") { lifecycle.choose(.start, for: session, store: store) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!store.canWrite || lifecycle.busy.contains(session.id))
+                    .accessibilityIdentifier("session-start")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func views(_ session: Session, shown: SessionView?) -> some View {
         VStack(spacing: 0) {
             ViewChips(terminals: session.terminals, chatEnabled: chat.view?.inChatView == true, shown: shown) { choice = $0 }
             switch shown {
@@ -113,18 +138,7 @@ struct SessionScreen: View {
                 if shown == nil {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ContentUnavailableView {
-                        Label("No terminal", systemImage: "terminal")
-                    } description: {
-                        Text(noTerminalReason(session))
-                    } actions: {
-                        if sessionActions(session: session).contains(.start) {
-                            Button("Start session") { lifecycle.choose(.start, for: session, store: store) }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(!store.canWrite || lifecycle.busy.contains(session.id))
-                                .accessibilityIdentifier("session-start")
-                        }
-                    }
+                    ContentUnavailableView("No terminal", systemImage: "terminal", description: Text(noTerminalReason(session)))
                 }
             }
         }

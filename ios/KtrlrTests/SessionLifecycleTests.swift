@@ -128,13 +128,16 @@ final class SessionLifecycleTests: XCTestCase {
             lifecycle.choose(.rename, for: api, store: store)
             XCTAssertEqual(lifecycle.newName, "api", "the field starts with the current name")
             lifecycle.newName = unchanged
-            await lifecycle.rename(store: store)
+            await lifecycle.rename(lifecycle.renaming!, store: store)
         }
         XCTAssertEqual(hub.lifecycleCalls, [])
 
         lifecycle.choose(.rename, for: api, store: store)
         lifecycle.newName = "  api v2 "
-        await lifecycle.rename(store: store)
+        let target = lifecycle.renaming!
+        // The alert clears its target as it closes, before the button's task runs.
+        lifecycle.renaming = nil
+        await lifecycle.rename(target, store: store)
         XCTAssertEqual(hub.lifecycleCalls, [.rename("local/s-1", "api v2")])
     }
 

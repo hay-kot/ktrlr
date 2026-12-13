@@ -106,9 +106,8 @@ final class SessionLifecycle {
         }
     }
 
-    func rename(store: HubStore) async {
-        guard let target = renaming else { return }
-        renaming = nil
+    /// The alert has cleared `renaming` by the time its button's task runs, so the target comes from the alert.
+    func rename(_ target: Target, store: HubStore) async {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name != target.name, busy.insert(target.id).inserted else { return }
         defer { busy.remove(target.id) }
@@ -214,12 +213,11 @@ private struct SessionLifecycleDialogs: ViewModifier {
             } message: { _ in
                 Text("Its agent and shells end, and a turn in progress is cut off. The checkout stays, and Start runs the session again.")
             }
-            .alert("Rename session", isPresented: Binding(get: { lifecycle.renaming != nil }, set: { if !$0 { lifecycle.renaming = nil } })) {
+            .alert("Rename session", isPresented: Binding(get: { lifecycle.renaming != nil }, set: { if !$0 { lifecycle.renaming = nil } }), presenting: lifecycle.renaming) { target in
                 TextField("Name", text: $lifecycle.newName)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .accessibilityIdentifier("session-rename-field")
-                Button("Rename") { Task { await lifecycle.rename(store: store) } }
+                Button("Rename") { Task { await lifecycle.rename(target, store: store) } }
                 Button("Cancel", role: .cancel) {}
             }
             .alert(
