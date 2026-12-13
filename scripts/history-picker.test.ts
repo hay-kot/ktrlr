@@ -23,7 +23,7 @@ function element() {
 const textOf = (node: any): string => typeof node === "string" ? node : (node?.children ?? []).map(textOf).join(" ");
 const find = (node: any, id: string): any => node?.id === id ? node : (node?.children ?? []).map((c: any) => find(c, id)).find(Boolean);
 
-async function picker(replies: Record<string, any>) {
+async function picker(replies: Record<string, any>, { settle = true } = {}) {
   const source = (await readFile(new URL("../defaults/mods/history-picker/main.js", import.meta.url), "utf8"))
     .replace(/^import .*;\n/gm, "").replace("export default class HistoryPicker", "class HistoryPicker").replace(/^export function/gm, "function");
   const calls: unknown[][] = [];
@@ -40,12 +40,12 @@ async function picker(replies: Record<string, any>) {
     InputState: { new: () => input }, Input: { new: () => element() }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     div: element, svg: element, h_flex: element, v_flex: element,
   };
-  const Picker = new Function(...Object.keys(globals), `${source}; return { HistoryPicker, detailParts, emptyNote, dayGroup, groupRows, timeLabel, scrollTarget };`)(...Object.values(globals));
+  const Picker = new Function(...Object.keys(globals), `${source}; return { HistoryPicker, detailParts, emptyNote, listState, dayGroup, groupRows, timeLabel, scrollTarget };`)(...Object.values(globals));
   const view = new Picker.HistoryPicker();
   const tasks: Promise<void>[] = [];
   const cx = { notify() {}, spawn: (run: (cx: unknown) => Promise<void>) => { tasks.push(run(cx)); } };
   view.init({}, cx);
-  await Promise.all(tasks);
+  if (settle) await Promise.all(tasks);
   return { view, calls, closed, runs, cx, tasks, Picker, tree: () => view.render(cx).node };
 }
 
@@ -170,4 +170,66 @@ test("empty and unsupported lists say why", async () => {
   expect(textOf(p.tree())).toContain("gemini keeps no history");
   expect(p.Picker.emptyNote({ conversations: [] }, "zzz")).toBe("No conversation matches");
   expect(p.Picker.emptyNote({ conversations: [] }, "", "Claude conversations in globex/billing")).toBe("No past Claude conversations in globex/billing yet");
+});
+
+test("the picker opens with a loading row and skeleton rows until the first answer", async () => {
+  let answer: (reply: unknown) => void = () => {};
+  const reply = new Promise((resolve) => { answer = resolve; });
+  const p = await picker({ "conversation.history": reply }, { settle: false });
+  const loading = p.tree();
+  expect(textOf(find(loading, "history-loading"))).toContain("Reading conversations");
+  expect(find(loading, "history-loading-spinner")).toBeTruthy();
+  expect(find(loading, "history-skeleton-0")).toBeTruthy();
+  expect(find(loading, "history-searching")).toBeUndefined();
+  expect(find(loading, "history-empty")).toBeUndefined();
+  expect(find(loading, "history-footer")).toBeTruthy();
+  answer({ ok: true, result: LIST });
+  await Promise.all(p.tasks);
+  const ready = p.tree();
+  expect(find(ready, "history-loading")).toBeUndefined();
+  expect(find(ready, "history-skeleton-0")).toBeUndefined();
+  expect(find(ready, "history-c-1")).toBeTruthy();
+});
+
+test("a search in flight keeps the rows and spins in the search field", async () => {
+  const p = await picker({ "conversation.history": { ok: true, result: LIST } });
+  expect(find(p.tree(), "history-searching")).toBeUndefined();
+  p.view.pending = true;
+  const tree = p.tree();
+  expect(find(tree, "history-searching")).toBeTruthy();
+  expect(find(tree, "history-c-1")).toBeTruthy();
+  expect(find(tree, "history-loading")).toBeUndefined();
+});
+
+test("a first read that fails says so in the list and offers to try again", async () => {
+  const replies: Record<string, any> = { "conversation.history": { ok: false, error: { message: "link down" } } };
+  const p = await picker(replies);
+  const error = find(p.tree(), "history-error");
+  expect(textOf(error)).toContain("Couldn't read the conversations");
+  expect(error.tooltip).toBe("link down");
+  expect(find(p.tree(), "history-loading")).toBeUndefined();
+  expect(find(p.tree(), "history-empty")).toBeUndefined();
+  replies["conversation.history"] = { ok: true, result: LIST };
+  find(p.tree(), "history-retry").click({}, p.cx);
+  expect(find(p.tree(), "history-loading")).toBeTruthy();
+  await Promise.all(p.tasks);
+  expect(p.calls.length).toBe(2);
+  expect(find(p.tree(), "history-error")).toBeUndefined();
+  expect(find(p.tree(), "history-c-1")).toBeTruthy();
+});
+
+test("an empty history says so once loaded, with no loading row", async () => {
+  const p = await picker({ "conversation.history": { ok: true, result: { listable: ["claude"], conversations: [] } } });
+  const tree = p.tree();
+  expect(textOf(find(tree, "history-empty"))).toBe("No past Claude conversations in globex/billing yet");
+  expect(find(tree, "history-loading")).toBeUndefined();
+  expect(find(tree, "history-error")).toBeUndefined();
+});
+
+test("the list is loading, failed or ready", async () => {
+  const p = await picker({ "conversation.history": { ok: true, result: LIST } });
+  expect(p.Picker.listState(null, null)).toBe("loading");
+  expect(p.Picker.listState(null, "down")).toBe("failed");
+  expect(p.Picker.listState(LIST, "down")).toBe("ready");
+  expect(p.Picker.listState(LIST, null)).toBe("ready");
 });

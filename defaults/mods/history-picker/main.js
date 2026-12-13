@@ -11,6 +11,9 @@ const GROUP_HEIGHT = 28;
 const FOOTER = 26;
 const LIST_MAX = 480;
 const LIMIT = 100;
+// With the loading row, about the height a full list fills, so the popup keeps its size when the rows come.
+const SKELETON_ROWS = 9;
+const SKELETON_WIDTHS = [62, 48, 70, 54, 40, 66, 52, 58];
 const THIS_WEEK_DAYS = 6;
 const icon = (name) => `icons/ui/${name}.svg`;
 
@@ -81,6 +84,13 @@ export function detailParts(row, ownFolder) {
   return parts;
 }
 
+// Where the list stands: "loading" until the first answer, "failed" when that answer was an error, then "ready". A
+// later failed read keeps the last list ("ready", dimmed under the strip).
+export function listState(list, failed) {
+  if (list) return "ready";
+  return failed ? "failed" : "loading";
+}
+
 // What the list says when it has no rows, or null while it has some.
 export function emptyNote(list, query, what = "conversations") {
   if (!list) return null;
@@ -93,6 +103,7 @@ export default class HistoryPicker extends View {
   init(_props, cx) {
     this.list = null;
     this.failed = null;
+    this.pending = false;
     this.query = "";
     this.at = 0;
     this.asked = 0;
@@ -113,6 +124,7 @@ export default class HistoryPicker extends View {
   // Each keystroke asks again; only the newest answer shows. A failed read keeps the last list under the strip.
   load(cx) {
     const asked = ++this.asked;
+    this.pending = true;
     cx.spawn(async (cx) => {
       let reply;
       try {
@@ -121,6 +133,7 @@ export default class HistoryPicker extends View {
         reply = { ok: false, error: { message: String(e?.message ?? e) } };
       }
       if (asked !== this.asked) return;
+      this.pending = false;
       if (reply.ok) {
         this.list = reply.result;
         this.failed = null;
@@ -157,6 +170,36 @@ export default class HistoryPicker extends View {
         .when(parts.length > 0, (el) => el.child(h_flex().gap(6).items_center().overflow_hidden().text_size(TEXT.caption).line_height("14px").text_color(t.dim)
           .children(parts.flatMap((part, i) => (i ? [div().flex_none().child("·"), this.segment(t, part)] : [this.segment(t, part)]))))))
       .child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(timeLabel(row.updated_at, now)));
+  }
+
+  spinner(t, id) {
+    return svg(icon("spinner")).id(id).size(12).flex_none().text_color(t.muted).spin(shell().motion.spin);
+  }
+
+  // Rows of the shape a conversation takes, so the popup opens at its usual height and does not jump when they come.
+  skeleton(t, i) {
+    const bar = (w, h) => div().h(h).w(`${w}%`).rounded(RADIUS.sm).bg(t.chip);
+    return h_flex().id(`history-skeleton-${i}`).h(ROW).px(9).gap(10).items_center().flex_none().opacity(FADE.inactive)
+      .child(v_flex().flex_1().min_w(0).gap(5).child(bar(SKELETON_WIDTHS[i % SKELETON_WIDTHS.length], 9)).child(bar(28, 7)))
+      .child(div().h(7).w(30).rounded(RADIUS.sm).bg(t.chip));
+  }
+
+  loading(t) {
+    return [
+      h_flex().id("history-loading").h(GROUP_HEIGHT).px(9).gap(6).items_center().flex_none().text_size(TEXT.detail).text_color(t.muted)
+        .child(this.spinner(t, "history-loading-spinner")).child("Reading conversations…"),
+      ...Array.from({ length: SKELETON_ROWS - 1 }, (_, i) => this.skeleton(t, i)),
+    ];
+  }
+
+  // The first read failed: say so at a row's place, with the full error on hover and a way to ask again.
+  failure(t) {
+    return h_flex().id("history-error").h(ROW).px(9).gap(8).items_center().flex_none().text_size(TEXT.body).text_color(t.dim)
+      .tooltip(this.failed)
+      .child(svg(icon("alert")).size(12).flex_none().text_color(t.danger))
+      .child(div().flex_1().min_w(0).truncate().child("Couldn't read the conversations"))
+      .child(div().id("history-retry").h(22).px(8).flex_none().flex().items_center().rounded(RADIUS.control).text_color(t.foreground)
+        .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.failed = null; this.load(cx); cx.notify(); }).child("Try again"));
   }
 
   heading(t, label) {
@@ -198,6 +241,7 @@ export default class HistoryPicker extends View {
     const now = new Date();
     const { name, agent, repo, folder, machine } = props();
     const what = `${name ?? agent} conversations${repo || folderName(folder) ? ` in ${repo ?? folderName(folder)}` : ""}`;
+    const state = listState(this.list, this.failed);
     const note = emptyNote(this.list, this.query, what);
     const strip = this.failed ? (machine ? `Couldn't connect to ${machine}` : "Couldn't read the conversations") : null;
     return v_flex().id("history-picker").w_full().max_h(LIST_MAX).min_h(0).bg(t.popover).p(5).gap(4).text_size(TEXT.field)
@@ -212,10 +256,12 @@ export default class HistoryPicker extends View {
       .child(this.header(t))
       .child(h_flex().h(28).px(9).gap(8).items_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).flex_none()
         .child(svg(icon("search")).size(12).flex_none().text_color(t.dim))
-        .child(Input.new(this.input).flex_1().text_color(t.foreground)))
+        .child(Input.new(this.input).flex_1().text_color(t.foreground))
+        .child(div().size(12).flex_none().when(this.pending && state === "ready", (el) => el.child(this.spinner(t, "history-searching")))))
       .child(v_flex().id("history-rows").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll)
         .when(Boolean(this.failed && this.list), (el) => el.opacity(FADE.inactive))
-        .when(!this.list && !this.failed, (el) => el.child(div().id("history-loading").h(ROW).px(9).flex().items_center().text_size(TEXT.body).text_color(t.dim).child("Reading conversations…")))
+        .when(state === "loading", (el) => el.children(this.loading(t)))
+        .when(state === "failed", (el) => el.child(this.failure(t)))
         .when(Boolean(note), (el) => el.child(div().id("history-empty").h(ROW).px(9).flex().items_center().text_size(TEXT.body).text_color(t.dim).child(note)))
         .children(groupRows(rows, now).flatMap((group) => [this.heading(t, group.label), ...group.rows.map(({ row, index }) => this.row(t, row, index, now, cx))]))
         .when(Boolean(this.list?.truncated) && rows.length > 0, (el) => el.child(div().px(9).py(6).text_size(TEXT.caption).text_color(t.dim).child("Older ones: search to find them"))))

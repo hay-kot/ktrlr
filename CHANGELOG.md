@@ -4,6 +4,10 @@
 
 ### Sessions
 
+#### Improvements
+
+- The conversation history picker opens at once with a spinner and placeholder rows while the list loads, spins in the search field while a search runs, and says when it couldn't read the conversations, with a Try again button. The list loads faster: the daemon keeps each conversation's title and counts and reads again only the ones that changed, so the second open and every search keystroke skip the files that did not change.
+
 #### Fixes
 
 - Closing the session you are in, its last tab or its last pane shows an empty view instead of another session. A session that ends or is recycled under you, or that another screen closes, does the same. Closing one of several tabs or panes still moves to the one beside it.
