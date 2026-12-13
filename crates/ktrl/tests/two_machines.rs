@@ -43,8 +43,6 @@ const PENDING: &[(&str, &str)] = &[
     ("pin.remove", "the hub keeps pins for targets on every machine and never forwards them; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("cloud.login", "home-only: signs the hub itself in, and no machine is asked; used by two_machines_cloud_push, covered in crates/ktrlr-daemon/tests/cloud.rs"),
     ("cloud.logout", "home-only: removes the hub's own token, and no machine is asked; covered in crates/ktrlr-daemon/tests/cloud.rs"),
-    ("conversation.task_output", "needs a stub claude with a background shell on the remote; routed like conversation.image (t-lmtg431b)"),
-    ("conversation.task_stop", "needs a stub claude with a background shell on the remote; routed like conversation.interrupt (t-lmtg431b)"),
     ("pr.open", "needs a fake gh on the remote machine; routed like branch.push (BY_SESSION), covered with a fake gh in crates/ktrlr-daemon/tests/sessions.rs"),
     ("conversation.adopt", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("session.end", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),
@@ -5352,6 +5350,26 @@ while IFS= read -r line; do
 done
 "#;
 
+/// A claude that starts a background shell on the first message: the call `sh` runs task `b3f`, whose output file sits beside the
+/// stub on its machine. A `stop_task` request ends the task, as claude reports it.
+const STUB_CLAUDE_BACKGROUND: &str = r#"#!/bin/sh
+out="$(dirname "$0")/b3f.output"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.stdin"
+  case "$line" in
+    *'"subtype":"stop_task"'*)
+      printf '{"type":"system","subtype":"task_notification","task_id":"b3f","tool_use_id":"sh","status":"stopped","output_file":"%s","summary":"Start the preview"}\n' "$out" ;;
+    *'"type":"user"'*)
+      printf 'serving on the box\n' > "$out"
+      printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"sh","name":"Bash","input":{"command":"zensical serve","description":"Start the preview","run_in_background":true}}]}}'
+      printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"b3f","tool_use_id":"sh","is_backgrounded":true,"task_type":"local_bash"}'
+      printf '{"type":"user","tool_use_result":{"backgroundTaskId":"b3f","backgroundOutputPath":"%s"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"sh","content":"Command running in background with ID: b3f."}]}}\n' "$out"
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"started"}' ;;
+  esac
+done
+"#;
+
 #[cfg(unix)]
 struct Conversations {
     f: Fixture,
@@ -5415,6 +5433,13 @@ impl Conversations {
     }
 
     /// What the remote's claude read; the local's must have read nothing.
+    /// Sends a message to the remote session, whose stub must be `STUB_CLAUDE_BACKGROUND`, and waits for its background shell.
+    fn start_background(&self) -> Value {
+        self.switch("conversation");
+        self.ktrl("send", &[&Fixture::qualified(), "start the preview"]);
+        self.until(|v| background_status(v) == Some("running".to_owned()))
+    }
+
     fn remote_stdin(&self) -> String {
         assert!(!self.f.machines.local.path("agent/claude.stdin").exists(), "the local claude got input");
         std::fs::read_to_string(self.f.machines.remote.path("agent/claude.stdin")).unwrap_or_default()
@@ -5610,6 +5635,39 @@ fn two_machines_conversation_image() {
 
     let here = c.f.machines.local.run(&["conversation", "image", &format!("local/{SAME_ID}"), id]);
     assert!(!here.status.success(), "the local session with the same id has no such image: {}", stderr(&here));
+}
+
+/// The status of the background task of call `sh` in a conversation view.
+#[cfg(unix)]
+fn background_status(view: &Value) -> Option<String> {
+    view["items"].as_array()?.iter().find(|i| i["tool"]["id"] == "sh" || i["id"] == "sh").and_then(|i| i["tool"]["background"]["status"].as_str()).map(str::to_owned)
+}
+
+/// The output file is the remote's: the hub reads it there, and the local session with the same id has no such call.
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_task_output() {
+    let c = Conversations::with_agent("claude", STUB_CLAUDE_BACKGROUND);
+    c.start_background();
+    let read = c.ktrl("task_output", &[&Fixture::qualified(), "sh"]);
+    assert_eq!((read["session"].as_str(), read["machine"].as_str(), read["call"].as_str()), (Some("box/s-same0001"), Some(REMOTE), Some("sh")), "{read}");
+    assert!(read["output"].as_str().is_some_and(|o| o.contains("serving on the box")), "the box's output file: {read}");
+
+    let here = c.f.machines.local.run(&["conversation", "task_output", &format!("local/{SAME_ID}"), "sh"]);
+    assert!(!here.status.success(), "the local session with the same id started no task: {}", stderr(&here));
+}
+
+/// The stop goes to the remote claude's stdin only, and the remote's answer ends the task.
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_task_stop() {
+    let c = Conversations::with_agent("claude", STUB_CLAUDE_BACKGROUND);
+    c.start_background();
+    let stopped = c.ktrl("task_stop", &[&Fixture::qualified(), "sh"]);
+    assert_eq!(stopped["session"], "box/s-same0001", "{stopped}");
+    wait_for("the remote claude to read the stop", || c.remote_stdin().contains(r#""subtype":"stop_task""#));
+    assert!(c.remote_stdin().contains(r#""task_id":"b3f""#), "the stop names the remote's task: {}", c.remote_stdin());
+    c.until(|v| background_status(v) == Some("stopped".to_owned()));
 }
 
 #[cfg(unix)]
