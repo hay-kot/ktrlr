@@ -319,7 +319,7 @@ fn on_machine(what: &str, machine: Option<&str>) -> String {
 }
 
 /// `90s`, `5m`, `2h`, `1d`: the largest unit that divides the duration, so a poll interval reads as it was written.
-fn short_duration(duration: std::time::Duration) -> String {
+pub(crate) fn short_duration(duration: std::time::Duration) -> String {
     let secs = duration.as_secs();
     match secs {
         0 => format!("{}ms", duration.as_millis()),

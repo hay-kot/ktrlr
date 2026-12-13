@@ -1106,8 +1106,8 @@ test("a plugin's jobs show where they run on its page, a new one waits in Needs 
     result: {
       jobs: [
         jobRow(),
-        jobRow({ machine: "box", on: false, new: true, new_reason: "folder" }),
-        jobRow({ job: "schedule:standup:standup#daily", kind: "schedule", title: "Daily in Standup", on: false }),
+        jobRow({ machine: "box", on: false, new: true, new_reason: "folder", trigger: "GitHub every 5m" }),
+        jobRow({ job: "schedule:standup:standup#daily", kind: "schedule", title: "Daily in Standup", on: false, trigger: "Weekdays at 9:00" }),
         jobRow({ machine: "box", plugin: null, job: "schedule:/x/gtm#daily", kind: "schedule", title: "Daily in GTM", on: false, new: true }),
       ],
       machines,
@@ -1136,8 +1136,8 @@ test("a plugin's jobs show where they run on its page, a new one waits in Needs 
     view.reveal = null;
     const pageTree = pageOf(view.pluginPage({}, "standup", cx));
     const text = [...renderedItems(pageTree)].filter((item): item is string => typeof item === "string");
-    expect(text, "the second line says what the job is and, on the picked machine, that it waits").toContain("Workflow · New on box: off until you turn it on");
-    expect(text).toContain("Schedule");
+    expect(text, "the second line says what the job is, what starts it and, on the picked machine, that it waits").toContain("Workflow · GitHub every 5m · New on box: off until you turn it on");
+    expect(text, "a job the picked machine lacks still says what starts it").toContain("Schedule · Weekdays at 9:00");
     expect(control(pageTree, "st-job-box/workflow:digest"), "one switch per job, for the picked machine").toBeDefined();
     expect(control(pageTree, "st-job-local/workflow:digest"), "none for the other machines").toBeUndefined();
     expect(text, "no per-machine table head").not.toContain("Job");

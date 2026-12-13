@@ -35825,6 +35825,13 @@
               "title": {
                 "description": "The workflow's or the schedule's name.",
                 "type": "string"
+              },
+              "trigger": {
+                "description": "What starts the job, in words: a schedule's time (`Weekdays at 9:00`, or `Cron <expression>` for a shape with no words), a\nworkflow's sources (`GitHub every 5m, Every day at 9:00`). Absent for a workflow with no source, and from a daemon that predates it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -36044,6 +36051,13 @@
           "title": {
             "description": "The workflow's or the schedule's name.",
             "type": "string"
+          },
+          "trigger": {
+            "description": "What starts the job, in words: a schedule's time (`Weekdays at 9:00`, or `Cron <expression>` for a shape with no words), a\nworkflow's sources (`GitHub every 5m, Every day at 9:00`). Absent for a workflow with no source, and from a daemon that predates it.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

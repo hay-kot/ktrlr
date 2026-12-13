@@ -2751,7 +2751,8 @@ export default class Settings extends View {
       const row = entry.rows.find((r) => r.machine === machine);
       const waiting = row?.new;
       const stopped = row?.on && row.stopped;
-      const second = [entry.kind === "workflow" ? "Workflow" : "Schedule", waiting ? `New on ${this.machineInText(machine)}: off until you turn it on` : null, stopped ? `Stopped: ${row.stopped}` : null].filter(Boolean).join(" · ");
+      const trigger = row?.trigger ?? entry.rows.find((r) => r.trigger)?.trigger;
+      const second = [entry.kind === "workflow" ? "Workflow" : "Schedule", trigger, waiting ? `New on ${this.machineInText(machine)}: off until you turn it on` : null, stopped ? `Stopped: ${row.stopped}` : null].filter(Boolean).join(" · ");
       return h_flex().id(`st-job-row-${entry.job}`).w_full().min_h(SETTING.rowMin).px(SETTING.padX).py(SETTING.padY).gap(SETTING.gap).items_start()
         .child(h_flex().flex_none().h(20).items_center().child(this.jobSwitch(t, entry, machine, down)))
         .child(v_flex().flex_1().min_w(0).gap(SETTING.textGap)

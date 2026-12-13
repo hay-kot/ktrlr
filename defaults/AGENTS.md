@@ -5514,7 +5514,8 @@ use as a release.
   that arrives any other way (a sync, a pull, a file written by hand) starts off with
   `new: true` until someone switches it. `ktrl plugin job list [--machine box]
   [--plugin p]` lists every machine's jobs with `plugin` (null for a schedule of an
-  external workspace), `kind`, `title`, `on`, `new`, `new_reason` (`plugin_new`: none of
+  external workspace), `kind`, `title`, `trigger` (what starts it, in words: `Weekdays
+  at 9:00`, `GitHub every 5m`), `on`, `new`, `new_reason` (`plugin_new`: none of
   its plugin's jobs was switched there yet; `folder`: it appeared beside switched ones)
   and `stopped` (its plugin is disabled there); the rows of one job id across machines say where it runs, and one
   that is off everywhere runs nowhere (linked machines only). `ktrl plugin job set

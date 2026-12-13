@@ -4057,6 +4057,7 @@ fn a_job_switch_stops_a_schedule_live_and_an_added_folders_schedule_starts_off()
         (Some("local"), Some("schedule"), Some(false), Some("personal"), Some("Daily check in Home")),
         "{off}"
     );
+    assert_eq!(off["trigger"], "Every day at 9:00", "the row says what starts the job: {off}");
     assert_eq!(schedule_row(&mut conn, "daily")["stopped"], "it is switched off on this machine");
     assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0, "a schedule switched off does not fire");
     assert!(scheduled_chats(&mut conn).is_empty());
@@ -8074,6 +8075,8 @@ fn a_slow_exec_in_one_plugin_does_not_hold_back_another_plugins_cron() {
     wait_until("the other plugin's due time to land", || item_titles(&mut conn, &mornings) == ["morning 2026-12-07 09:00"]);
     assert!(!done.exists(), "the cron landed while the exec command still ran");
     wait_until("the slow command's answer", || source_row(&mut conn, "local/lab:ci/builds")["last_poll_at"].is_number());
+    let triggers = ["workflow:lab:ci", "workflow:ops:mornings"].map(|job| job_row_maybe(&mut conn, job).and_then(|row| row["trigger"].as_str().map(str::to_owned)));
+    assert_eq!(triggers, [Some("Command every 5m".to_owned()), Some("Every day at 9:00".to_owned())], "a workflow's job row says what its sources poll on (the exec's default interval)");
 }
 
 // ---- plugins and jobs -----------------------------------------------------------

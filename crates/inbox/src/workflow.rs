@@ -178,6 +178,18 @@ impl Source {
         }
     }
 
+    /// What makes the source bring items in, in words: `GitHub every 5m`, `Command every 1h`, `Weekdays at 9:00`.
+    pub fn trigger(&self) -> String {
+        match self {
+            Source::Github(github) => format!("GitHub every {}", crate::graph::short_duration(github.interval)),
+            Source::Exec(exec) => format!("Command every {}", crate::graph::short_duration(exec.interval)),
+            Source::Cron(cron) => match cron.input() {
+                Some(key) => format!("Schedule from input {key}"),
+                None => ktrlr_kernel::cron::describe(&cron.schedule).unwrap_or_else(|| format!("Cron {}", cron.schedule.trim())),
+            },
+        }
+    }
+
     /// The `key_scope` of the items the source makes, `address` being the source node's `<workflow>/<node>`. Two exec or cron
     /// nodes never share items, because each has its own ids.
     pub fn key_scope(&self, address: &str) -> String {

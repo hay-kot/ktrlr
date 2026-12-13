@@ -297,6 +297,27 @@ pub(crate) fn workflow_titles(state: &State) -> Vec<(String, String)> {
     state.inbox.workflows.values().map(|workflow| (workflow.id.clone(), workflow.name.clone())).collect()
 }
 
+/// Each workflow's id, title and what starts it: its sources' triggers in node order, each once. None for a workflow with no source.
+pub(crate) fn workflow_triggers(state: &State) -> Vec<(String, String, Option<String>)> {
+    state
+        .inbox
+        .workflows
+        .values()
+        .map(|workflow| {
+            let mut triggers: Vec<String> = Vec::new();
+            for node in &workflow.nodes {
+                if let NodeKind::Source(source) = &node.kind {
+                    let trigger = source.trigger();
+                    if !triggers.contains(&trigger) {
+                        triggers.push(trigger);
+                    }
+                }
+            }
+            (workflow.id.clone(), workflow.name.clone(), (!triggers.is_empty()).then(|| triggers.join(", ")))
+        })
+        .collect()
+}
+
 fn no_inbox(inbox: &str) -> RpcError {
     RpcError::new(ErrorKind::NotFound, format!("no inbox {inbox:?}")).hint("inbox.list shows the inboxes")
 }

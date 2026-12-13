@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Plugins
+
+#### Improvements
+
+- A plugin's job rows say what starts each job: a schedule's time, such as "Weekdays at 9:00", or a workflow's sources, such as "GitHub every 5m". `ktrl plugin job list` has the same words in `trigger`.
+
 ### Sessions
 
 #### Improvements

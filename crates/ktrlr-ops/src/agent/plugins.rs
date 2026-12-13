@@ -609,6 +609,10 @@ pub struct JobRow {
     pub kind: JobKind,
     /// The workflow's or the schedule's name.
     pub title: String,
+    /// What starts the job, in words: a schedule's time (`Weekdays at 9:00`, or `Cron <expression>` for a shape with no words), a
+    /// workflow's sources (`GitHub every 5m, Every day at 9:00`). Absent for a workflow with no source, and from a daemon that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
     /// The machine's switch for the job: whether it runs there.
     pub on: bool,
     /// The job appeared on the machine by a sync or a hand edit, not through an op of that machine, and nobody has switched it yet. It

@@ -43,6 +43,47 @@ pub fn clock_text(at: &ZonedDateTime) -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}", dt.year(), dt.month(), dt.day(), dt.hour(), dt.minute())
 }
 
+/// When a cron comes due, in words (`Weekdays at 9:00`), for the common shapes: hourly, daily, weekdays, one weekday or one day of
+/// the month at a fixed time, and the aliases that are one of those. None for any other expression, which reads best as written.
+pub fn describe(expr: &str) -> Option<String> {
+    let expr = match expr.trim() {
+        "@hourly" => "0 * * * *",
+        "@daily" | "@midnight" => "0 0 * * *",
+        "@weekly" => "0 0 * * 0",
+        "@monthly" => "0 0 1 * *",
+        other => other,
+    };
+    let number =
+        |field: &str, max: u32| -> Option<u32> { (!field.is_empty() && field.len() <= 2 && field.bytes().all(|b| b.is_ascii_digit())).then(|| field.parse().ok()).flatten().filter(|n| *n <= max) };
+    let fields: Vec<&str> = expr.split_whitespace().collect();
+    let [minute, hour, dom, month, dow] = fields[..] else { return None };
+    let minute = number(minute, 59)?;
+    if (hour, dom, month, dow) == ("*", "*", "*", "*") {
+        return Some(if minute == 0 { "Every hour".to_owned() } else { format!("Every hour at :{minute:02}") });
+    }
+    let at = format!("{}:{minute:02}", number(hour, 23)?);
+    match (dom, month, dow) {
+        ("*", "*", "*") => Some(format!("Every day at {at}")),
+        ("*", "*", "1-5") => Some(format!("Weekdays at {at}")),
+        ("*", "*", day) => {
+            const DAYS: [&str; 7] = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
+            Some(format!("{} at {at}", DAYS[number(day, 6)? as usize]))
+        }
+        (day, "*", "*") => {
+            let day = number(day, 31).filter(|d| *d >= 1)?;
+            let suffix = match (day % 10, day % 100) {
+                (_, 11..=13) => "th",
+                (1, _) => "st",
+                (2, _) => "nd",
+                (3, _) => "rd",
+                _ => "th",
+            };
+            Some(format!("Monthly on the {day}{suffix} at {at}"))
+        }
+        _ => None,
+    }
+}
+
 /// A parsed 5-field cron expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cron {
@@ -394,5 +435,19 @@ mod tests {
     fn results_stay_in_the_start_zone() {
         let from = at("2026-03-02T08:00:00+09:00[Asia/Tokyo]");
         assert_eq!(next("0 9 * * *", &from.to_string()), "2026-03-02T09:00:00+09:00[Asia/Tokyo]");
+    }
+    #[test]
+    fn common_shapes_read_as_words_and_the_rest_does_not() {
+        assert_eq!(describe("0 9 * * 1-5").as_deref(), Some("Weekdays at 9:00"));
+        assert_eq!(describe(" 30  2 * * * ").as_deref(), Some("Every day at 2:30"));
+        assert_eq!(describe("0 18 * * 0").as_deref(), Some("Sundays at 18:00"));
+        assert_eq!(describe("0 * * * *").as_deref(), Some("Every hour"));
+        assert_eq!(describe("5 * * * *").as_deref(), Some("Every hour at :05"));
+        assert_eq!(describe("0 9 22 * *").as_deref(), Some("Monthly on the 22nd at 9:00"));
+        assert_eq!(describe("0 9 11 * *").as_deref(), Some("Monthly on the 11th at 9:00"));
+        assert_eq!(describe("@daily").as_deref(), Some("Every day at 0:00"));
+        for expr in ["*/5 * * * *", "0 9 * * MON", "0 9 * 1 *", "0 9 1 * 1", "0 24 * * *", "0 9 * *", ""] {
+            assert_eq!(describe(expr), None, "{expr:?}");
+        }
     }
 }

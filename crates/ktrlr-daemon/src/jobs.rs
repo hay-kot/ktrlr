@@ -30,8 +30,8 @@ const CLAIMS_DIR: &str = ".ktrlr/claims";
 
 /// A job as this machine has it.
 enum Job {
-    Workflow { id: String, title: String },
-    Schedule { workspace: String, id: String, title: String },
+    Workflow { id: String, title: String, trigger: Option<String> },
+    Schedule { workspace: String, id: String, title: String, cron: String },
 }
 
 impl Job {
@@ -44,9 +44,14 @@ impl Job {
 }
 
 fn all_jobs(inner: &Arc<Inner>) -> Vec<Job> {
-    let mut jobs: Vec<Job> = crate::inbox::workflow_titles(&inner.state()).into_iter().map(|(id, title)| Job::Workflow { id, title }).collect();
+    let mut jobs: Vec<Job> = crate::inbox::workflow_triggers(&inner.state()).into_iter().map(|(id, title, trigger)| Job::Workflow { id, title, trigger }).collect();
     for source in schedule_sources(inner) {
-        jobs.extend(source.schedules.iter().map(|schedule| Job::Schedule { workspace: source.key.clone(), id: schedule.id.clone(), title: format!("{} in {}", schedule.display_name(), source.name) }));
+        jobs.extend(source.schedules.iter().map(|schedule| Job::Schedule {
+            workspace: source.key.clone(),
+            id: schedule.id.clone(),
+            title: format!("{} in {}", schedule.display_name(), source.name),
+            cron: schedule.cron.clone(),
+        }));
     }
     jobs
 }
@@ -61,9 +66,9 @@ pub(crate) fn switch_on_jobs_of(inner: &Arc<Inner>, plugin: &str) {
 fn row(inner: &Inner, job: &Job) -> JobRow {
     let piece = job.piece();
     let state = plugins::job_state(inner, piece);
-    let (kind, title) = match job {
-        Job::Workflow { title, .. } => (JobKind::Workflow, title.clone()),
-        Job::Schedule { title, .. } => (JobKind::Schedule, title.clone()),
+    let (kind, title, trigger) = match job {
+        Job::Workflow { title, trigger, .. } => (JobKind::Workflow, title.clone(), trigger.clone()),
+        Job::Schedule { title, cron, .. } => (JobKind::Schedule, title.clone(), Some(ktrlr_kernel::cron::describe(cron).unwrap_or_else(|| format!("Cron {}", cron.trim())))),
     };
     JobRow {
         machine: LOCAL.to_owned(),
@@ -71,6 +76,7 @@ fn row(inner: &Inner, job: &Job) -> JobRow {
         job: piece.job(),
         kind,
         title,
+        trigger,
         on: state.on,
         new: state.new,
         new_reason: state.new_reason.map(str::to_owned),
