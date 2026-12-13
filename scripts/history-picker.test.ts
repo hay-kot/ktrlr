@@ -28,61 +28,137 @@ async function picker(replies: Record<string, any>) {
     .replace(/^import .*;\n/gm, "").replace("export default class HistoryPicker", "class HistoryPicker").replace(/^export function/gm, "function");
   const calls: unknown[][] = [];
   const closed: unknown[] = [];
+  const runs: unknown[][] = [];
   const input = { on() {}, focus() {}, value: () => "" };
   const globals = {
     View: class {}, shell: () => shellStub(), theme: () => ({}), relativeTime: (await loadUi()).relativeTime,
-    props: () => ({ overlay: "o1", session: "box/s-1", agent: "claude", name: "Claude", machine: "box" }),
+    props: () => ({ overlay: "o1", session: "box/s-1", agent: "claude", name: "Claude", machine: "box", repo: "globex/billing", folder: "/w", icon: "c.svg", tint: true }),
+    run: (name: string, args: unknown) => runs.push([name, args]),
+    image: element,
     daemonCall: async (method: string, args: unknown) => { calls.push([method, args]); return replies[method]; },
     closeOverlay: (id: unknown) => closed.push(id),
     InputState: { new: () => input }, Input: { new: () => element() },
     div: element, svg: element, h_flex: element, v_flex: element,
   };
-  const Picker = new Function(...Object.keys(globals), `${source}; return { HistoryPicker, detailLine, emptyNote };`)(...Object.values(globals));
+  const Picker = new Function(...Object.keys(globals), `${source}; return { HistoryPicker, detailParts, emptyNote, dayGroup, groupRows, timeLabel };`)(...Object.values(globals));
   const view = new Picker.HistoryPicker();
   const tasks: Promise<void>[] = [];
   const cx = { notify() {}, spawn: (run: (cx: unknown) => Promise<void>) => { tasks.push(run(cx)); } };
   view.init({}, cx);
   await Promise.all(tasks);
-  return { view, calls, closed, cx, tasks, Picker, tree: () => view.render(cx).node };
+  return { view, calls, closed, runs, cx, tasks, Picker, tree: () => view.render(cx).node };
 }
 
+const today = new Date();
+const at = (daysAgo: number, hour = 12, minute = 5) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysAgo, hour, minute).getTime();
 const LIST = { listable: ["claude"], conversations: [
-  { id: "c-1", title: "Fix the login page", updated_at: Date.now() - 5 * 60000, turns: 3, branch: "feat/login", folder: "/w" },
-  { id: "c-2", title: "Held one", updated_at: Date.now() - 3600000, held: "claude-2", folder: "/w" },
+  { id: "c-1", title: "Fix the login page", updated_at: at(0, 9, 5), turns: 3, branch: "feat/login", folder: "/w" },
+  { id: "c-2", title: "Held one", updated_at: at(0, 8, 30), held: "claude-2", held_terminal: "t9", folder: "/w" },
+  { id: "c-3", title: "Older work", updated_at: at(8), turns: 1, folder: "/w-checkout" },
 ] };
 
 test("the picker lists the session machine's conversations and resumes a pick in a new tab", async () => {
   const p = await picker({ "conversation.history": { ok: true, result: LIST }, "session.open": { ok: true, result: {} } });
   expect(p.calls[0]).toEqual(["conversation.history", { session: "box/s-1", agent: "claude", query: "", limit: 100 }]);
   const text = textOf(p.tree());
+  expect(text).toContain("Claude conversations");
+  expect(text).toContain("globex/billing");
   expect(text).toContain("Fix the login page");
-  expect(text).toContain("feat/login · 3 messages");
-  expect(text).toContain("5m");
+  expect(text).toContain("feat/login");
+  expect(text).toContain("3 messages");
+  expect(text).toContain("09:05");
   find(p.tree(), "history-c-1").click({}, p.cx);
   await Promise.all(p.tasks);
   expect(p.calls[1]).toEqual(["session.open", { session: "box/s-1", terminal: "agent", agent: "claude", resume: "c-1" }]);
   expect(p.closed).toEqual(["o1"]);
 });
 
-test("a held conversation stays in place, faded, and a pick does nothing", async () => {
+test("rows fall under day groups, empty groups are left out and the cursor runs across them", async () => {
   const p = await picker({ "conversation.history": { ok: true, result: LIST } });
-  const held = find(p.tree(), "history-c-2");
-  expect(held.opacity).toBe(shellStub().fade.disabled);
-  expect(held.tooltip).toContain("claude-2");
-  held.click({}, p.cx);
-  expect(p.calls.length).toBe(1);
+  const tree = p.tree();
+  expect(find(tree, "history-group-Today")).toBeTruthy();
+  expect(find(tree, "history-group-Earlier")).toBeTruthy();
+  expect(find(tree, "history-group-Yesterday")).toBeUndefined();
+  expect(find(tree, "history-group-This week")).toBeUndefined();
+  const now = new Date();
+  const groups = p.Picker.groupRows(LIST.conversations, now);
+  expect(groups.map((g: any) => [g.label, g.rows.map((r: any) => r.index)])).toEqual([["Today", [0, 1]], ["Earlier", [2]]]);
 });
 
-test("a machine that can't answer shows one strip at the bottom with the error on hover", async () => {
+test("This week ends six days back and a day is a calendar day", async () => {
+  const p = await picker({ "conversation.history": { ok: true, result: LIST } });
+  const now = new Date(2026, 11, 12, 0, 10);
+  const group = (d: Date) => p.Picker.dayGroup(d.getTime(), now);
+  expect(group(new Date(2026, 11, 12, 0, 1))).toBe("Today");
+  expect(group(new Date(2026, 11, 11, 23, 50))).toBe("Yesterday");
+  expect(group(new Date(2026, 11, 10, 23, 50))).toBe("This week");
+  expect(group(new Date(2026, 11, 6, 0, 0))).toBe("This week");
+  expect(group(new Date(2026, 11, 5, 23, 59))).toBe("Earlier");
+});
+
+test("today and yesterday show a clock time, older rows a date", async () => {
+  const p = await picker({ "conversation.history": { ok: true, result: LIST } });
+  const now = new Date(2026, 11, 12, 15, 0);
+  expect(p.Picker.timeLabel(new Date(2026, 11, 12, 9, 5).getTime(), now)).toBe("09:05");
+  expect(p.Picker.timeLabel(new Date(2026, 11, 11, 17, 18).getTime(), now)).toBe("17:18");
+  expect(p.Picker.timeLabel(new Date(2026, 11, 8, 10, 0).getTime(), now)).toBe("Dec 8");
+});
+
+test("the second line names the checkout folder only when it is not the session's own", async () => {
+  const p = await picker({ "conversation.history": { ok: true, result: LIST } });
+  const text = (row: unknown, own = "/w") => p.Picker.detailParts(row, own).map((part: any) => part.text);
+  expect(text({ branch: "main", turns: 1, folder: "/w" })).toEqual(["main", "1 message"]);
+  expect(text({ branch: "main", turns: 4, folder: "/w/" })).toEqual(["main", "4 messages"]);
+  expect(text({ turns: 2, folder: "/code/billing-retries" })).toEqual(["2 messages", "billing-retries"]);
+  expect(text({ turns: 2, folder: "/code/billing-retries" }, "")).toEqual(["2 messages"]);
+  expect(textOf(find(p.tree(), "history-c-3"))).toContain("w-checkout");
+  expect(find(p.tree(), "history-c-1").tooltip).toBeUndefined();
+});
+
+test("a held row looks like any other and a pick shows the terminal that runs it", async () => {
+  const p = await picker({ "conversation.history": { ok: true, result: LIST } });
+  const held = find(p.tree(), "history-c-2");
+  expect(held.opacity).toBeUndefined();
+  expect(held.tooltip).toBeUndefined();
+  expect(textOf(held)).toContain("Open in claude-2");
+  held.click({}, p.cx);
+  expect(p.calls.length).toBe(1);
+  expect(p.runs).toEqual([["pane.focus", { terminal: "t9" }]]);
+  expect(p.closed).toEqual(["o1"]);
+});
+
+test("a held row without a terminal address only closes the picker", async () => {
+  const list = { ...LIST, conversations: [{ ...LIST.conversations[1], held_terminal: undefined }] };
+  const p = await picker({ "conversation.history": { ok: true, result: list } });
+  find(p.tree(), "history-c-2").click({}, p.cx);
+  expect(p.runs).toEqual([]);
+  expect(p.calls.length).toBe(1);
+  expect(p.closed).toEqual(["o1"]);
+});
+
+test("a machine that can't answer swaps the key hints for one strip, with the error on hover", async () => {
+  const ok = await picker({ "conversation.history": { ok: true, result: LIST } });
+  expect(find(ok.tree(), "history-footer")).toBeTruthy();
+  expect(find(ok.tree(), "history-strip")).toBeUndefined();
+  expect(textOf(find(ok.tree(), "history-footer"))).toContain("Resume in a new tab");
+
   const p = await picker({ "conversation.history": { ok: false, error: { message: "link down" } } });
   const strip = find(p.tree(), "history-strip");
   expect(textOf(strip)).toContain("Couldn't connect to box");
   expect(strip.tooltip).toBe("link down");
+  expect(find(p.tree(), "history-footer")).toBeUndefined();
+});
+
+test("a failed read keeps the last list, dimmed", async () => {
+  const p = await picker({ "conversation.history": { ok: true, result: LIST } });
+  p.view.failed = "link down";
+  expect(find(p.tree(), "history-rows").opacity).toBe(shellStub().fade.inactive);
+  expect(find(p.tree(), "history-c-1")).toBeTruthy();
 });
 
 test("empty and unsupported lists say why", async () => {
   const p = await picker({ "conversation.history": { ok: true, result: { listable: [], conversations: [], unsupported: "gemini keeps no history ktrlr can list" } } });
   expect(textOf(p.tree())).toContain("gemini keeps no history");
   expect(p.Picker.emptyNote({ conversations: [] }, "zzz")).toBe("No conversation matches");
-  expect(p.Picker.detailLine({ turns: 1 })).toBe("1 message");
+  expect(p.Picker.emptyNote({ conversations: [] }, "", "Claude conversations in globex/billing")).toBe("No past Claude conversations in globex/billing yet");
 });

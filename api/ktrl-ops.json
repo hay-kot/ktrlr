@@ -4860,6 +4860,13 @@
                   "null"
                 ]
               },
+              "held_terminal": {
+                "description": "The core address of that terminal, as `pane.focus {terminal}` takes it. Absent when a conversation view holds it\nwithout a terminal.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "id": {
                 "description": "The id the agent resumes it by: `session.open <session> agent --resume <id>`.",
                 "type": "string"

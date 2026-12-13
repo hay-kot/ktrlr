@@ -828,6 +828,13 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
             set_machine(slot, machine);
         }
         qualify_field(machine, reply, "session");
+        if method == "conversation.history" {
+            for row in reply.get_mut("conversations").and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(Value::String(address)) = row.get_mut("held_terminal") {
+                    qualify_address(machine, address);
+                }
+            }
+        }
     } else if method.starts_with("schedule.") {
         schedule_reply(machine, method, reply);
     } else if method.starts_with("drive.") {
@@ -1297,6 +1304,13 @@ mod tests {
         let mut listed = json!({"asks": [{"id": "ask-2", "machine": "local"}]});
         reply("box", "ask.list", &mut listed);
         assert_eq!(listed["asks"][0]["id"], "box/ask-2");
+    }
+
+    #[test]
+    fn a_held_conversation_names_the_terminal_with_its_machine() {
+        let mut history = json!({"session": "s-1", "machine": "local", "conversations": [{"id": "c-1", "held": "claude", "held_terminal": "t7"}, {"id": "c-2"}]});
+        reply("box", "conversation.history", &mut history);
+        assert_eq!((history["conversations"][0]["held_terminal"].as_str(), history["conversations"][1].get("held_terminal")), (Some("box/t7"), None));
     }
 
     #[test]

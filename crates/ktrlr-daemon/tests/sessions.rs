@@ -10379,6 +10379,7 @@ fn another_programs_conversation_resumes_as_an_extra_agent_and_shows_held() {
 
     let listed = conn.call("conversation.history", json!({"session": id, "agent": "codex"})).unwrap();
     assert_eq!(listed["conversations"][0]["held"], "codex", "{listed}");
+    assert_eq!(listed["conversations"][0]["held_terminal"].as_str(), Some(address.as_str()), "pane.focus takes the terminal that runs it: {listed}");
     let none = conn.call("conversation.history", json!({"session": id, "agent": "gemini"})).unwrap();
     assert!(none["unsupported"].as_str().is_some_and(|why| why.contains("gemini")), "{none}");
 }

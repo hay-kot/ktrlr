@@ -984,6 +984,10 @@ pub struct PastConversation {
     /// The session's agent terminal that runs it now (`claude`, `claude-2`): opening it again would run it twice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<String>,
+    /// The core address of that terminal, as `pane.focus {terminal}` takes it. Absent when a conversation view holds it
+    /// without a terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_terminal: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

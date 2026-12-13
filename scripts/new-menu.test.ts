@@ -268,7 +268,7 @@ test("in a session each agent row has a clock that opens its past conversations"
   expect(stopped).toBe(true);
   expect(menu.runs).toEqual([]);
   expect(menu.closed).toEqual([["o1"]]);
-  expect(menu.opened).toEqual([{ mod: "history-picker", kind: "popup", width: 460, props: { session: "s1", agent: "claude", name: "Claude", machine: null } }]);
+  expect(menu.opened).toEqual([{ mod: "history-picker", kind: "popup", width: 520, props: { session: "s1", agent: "claude", name: "Claude", machine: null, repo: null, folder: null, icon: "c.svg" } }]);
 });
 
 test("the right arrow on an agent row opens its history, and the plain terminals space has no clocks", async () => {

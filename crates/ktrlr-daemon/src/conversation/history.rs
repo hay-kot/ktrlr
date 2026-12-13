@@ -117,22 +117,26 @@ fn listable(inner: &Inner) -> Vec<String> {
     ["claude", "codex", "pi"].into_iter().filter(|name| Agent::named(name).and_then(|agent| agent.adapter().store(inner)).is_some_and(|store| store.lists())).map(str::to_owned).collect()
 }
 
-/// The conversation ids the session's agents run now, with the terminal that runs each.
-fn held(inner: &Arc<Inner>, session: &Session) -> Vec<(String, String)> {
+/// The conversation ids the session's agents run now, with the name of the agent terminal that runs each and its core
+/// address (none for a conversation view that holds it without a terminal).
+fn held(inner: &Arc<Inner>, session: &Session) -> Vec<(String, String, Option<String>)> {
     let terminals = live_terminals(inner, session);
-    let mut held: Vec<(String, String)> =
-        terminals.iter().filter(|t| t.is_live()).filter_map(|t| Some((t.labels.get(sessions::view::AGENT_SESSION_LABEL)?.clone(), t.labels.get(sessions::view::TERMINAL_LABEL)?.clone()))).collect();
+    let mut held: Vec<(String, String, Option<String>)> = terminals
+        .iter()
+        .filter(|t| t.is_live())
+        .filter_map(|t| Some((t.labels.get(sessions::view::AGENT_SESSION_LABEL)?.clone(), t.labels.get(sessions::view::TERMINAL_LABEL)?.clone(), Some(t.address.clone()))))
+        .collect();
     let main_runs = main_agent(&terminals).is_some() || super::main_runs(inner, &session.id);
     if let (true, Some(id)) = (main_runs, &session.agent_session_id) {
         let command = session.launch.agent.as_deref().unwrap_or(agent_sessions::DEFAULT_AGENT);
-        held.push((id.clone(), agent_name(command)));
+        held.push((id.clone(), agent_name(command), None));
     }
     let state = inner.state();
     let extras = session.props.get(ktrlr_ops::agent::conversation::CONVERSATIONS_PROP).and_then(|c| c.as_object());
     for (name, entry) in extras.into_iter().flatten() {
         let runs = state.conversations.by_key.get(&ConvKey::extra(&session.id, name)).is_some_and(|c| c.status != ktrlr_ops::agent::conversation::ConversationStatus::Stopped);
         if let (true, Some(id)) = (runs, entry.get("agent_session_id").and_then(|v| v.as_str())) {
-            held.push((id.to_owned(), name.clone()));
+            held.push((id.to_owned(), name.clone(), None));
         }
     }
     held
@@ -195,7 +199,8 @@ pub(super) fn history(inner: &Arc<Inner>, input: ConversationHistoryIn) -> Resul
         let Some((text, whole)) = read_record(path, *size) else { continue };
         let Some(summary) = store.summary(path, &text, whole) else { continue };
         let row = PastConversation {
-            held: held.iter().find(|(id, _)| *id == summary.id).map(|(_, name)| name.clone()),
+            held: held.iter().find(|(id, ..)| *id == summary.id).map(|(_, name, _)| name.clone()),
+            held_terminal: held.iter().find(|(id, ..)| *id == summary.id).and_then(|(.., address)| address.clone()),
             id: summary.id,
             title: summary.title,
             updated_at: *at,

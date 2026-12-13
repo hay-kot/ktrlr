@@ -1,37 +1,78 @@
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { daemonCall, closeOverlay, props, theme, shell } from "ktrlr";
+import { daemonCall, closeOverlay, props, theme, shell, run } from "ktrlr";
 import { relativeTime } from "ktrlr-ui";
 
 const TEXT = shell().text;
 const RADIUS = shell().radius;
 const FADE = shell().fade;
-// A row with a second line, as the palette's.
 const ROW = 40;
+const GROUP_HEIGHT = 28;
+const FOOTER = 26;
+const LIST_MAX = 480;
 const LIMIT = 100;
+const THIS_WEEK_DAYS = 6;
 const icon = (name) => `icons/ui/${name}.svg`;
 
 // One agent program's past conversations for the session's repo or chat folder (conversation.history), hung from the
-// clock on the + menu's agent row (props: { session, agent, name, machine }). The daemon on the session's machine reads
-// the agent's own records and searches them, newest first. Up and Down move, Enter or a click resumes the conversation
-// in a new tab of the session (session.open with resume), in the view the agent opens in. A conversation an agent of
-// the session runs now keeps its place, faded, naming the terminal that has it.
+// clock on the + menu's agent row (props: { session, agent, name, machine, repo, folder, icon, tint }). The daemon on
+// the session's machine reads the agent's own records and searches them, newest first. Up and Down move, Enter or a
+// click resumes the conversation in a new tab of the session (session.open with resume), in the view the agent opens
+// in. A conversation an agent of the session runs now is not started twice: picking it shows the terminal that runs it.
 
-// The second line of a row: branch, how many messages the person sent, the terminal that runs it.
-export function detailLine(row) {
+const calendarDays = (d) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
+
+const GROUPS = ["Today", "Yesterday", "This week", "Earlier"];
+
+// Calendar days, not 24-hour spans: a row from 23:50 last night is Yesterday at 00:10.
+export function dayGroup(updatedAt, now) {
+  const days = calendarDays(now) - calendarDays(new Date(updatedAt));
+  if (days <= 0) return GROUPS[0];
+  if (days === 1) return GROUPS[1];
+  return days <= THIS_WEEK_DAYS ? GROUPS[2] : GROUPS[3];
+}
+
+// Rows keep the daemon's newest-first order, so each group is one run; `index` is the row's place in the whole list
+// for the keyboard cursor. A group with no rows is not listed.
+export function groupRows(rows, now) {
+  const groups = [];
+  rows.forEach((row, index) => {
+    const label = dayGroup(row.updated_at, now);
+    const last = groups[groups.length - 1];
+    if (last?.label === label) last.rows.push({ row, index });
+    else groups.push({ label, rows: [{ row, index }] });
+  });
+  return groups;
+}
+
+// Clock time for today and yesterday, where the group heading already says the day; a date for older rows.
+export function timeLabel(updatedAt, now) {
+  const d = new Date(updatedAt);
+  const group = dayGroup(updatedAt, now);
+  if (group !== GROUPS[0] && group !== GROUPS[1]) return relativeTime(d, now);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+const folderName = (path) => String(path ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+const sameFolder = (a, b) => String(a).replace(/[\\/]+$/, "") === String(b).replace(/[\\/]+$/, "");
+
+// The second line of a row as segments: branch, how many messages the person sent, the checkout's folder name when
+// it is not the session's own, and where an open one runs.
+export function detailParts(row, ownFolder) {
   const parts = [];
-  if (row.branch) parts.push(row.branch);
-  if (row.turns != null) parts.push(`${row.turns} ${row.turns === 1 ? "message" : "messages"}`);
-  if (row.held) parts.push(`Open in ${row.held}`);
-  return parts.join(" · ");
+  if (row.branch) parts.push({ icon: "git-branch", text: row.branch });
+  if (row.turns != null) parts.push({ text: `${row.turns} ${row.turns === 1 ? "message" : "messages"}` });
+  if (row.folder && ownFolder && !sameFolder(row.folder, ownFolder)) parts.push({ icon: "folder", text: folderName(row.folder) });
+  if (row.held) parts.push({ icon: "terminal", text: `Open in ${row.held}` });
+  return parts;
 }
 
 // What the list says when it has no rows, or null while it has some.
-export function emptyNote(list, query) {
+export function emptyNote(list, query, what = "conversations") {
   if (!list) return null;
   if (list.unsupported) return list.unsupported;
   if (list.conversations.length) return null;
-  return query.trim() ? "No conversation matches" : "No past conversations here yet";
+  return query.trim() ? "No conversation matches" : `No past ${what} yet`;
 }
 
 export default class HistoryPicker extends View {
@@ -76,7 +117,12 @@ export default class HistoryPicker extends View {
   }
 
   pick(row, cx) {
-    if (!row || row.held || this.opening) return;
+    if (!row || this.opening) return;
+    if (row.held) {
+      closeOverlay(props().overlay);
+      if (row.held_terminal) run("pane.focus", { terminal: row.held_terminal });
+      return;
+    }
     this.opening = true;
     this.error = null;
     cx.notify();
@@ -89,19 +135,57 @@ export default class HistoryPicker extends View {
     });
   }
 
+  segment(t, part) {
+    return h_flex().gap(3).items_center().min_w(0).flex_none()
+      .when(Boolean(part.icon), (el) => el.child(svg(icon(part.icon)).size(11).flex_none().text_color(t.dim)))
+      .child(div().truncate().child(part.text));
+  }
+
   row(t, row, index, now, cx) {
-    const detail = detailLine(row);
-    return h_flex().id(`history-${row.id}`).h(ROW).px(9).gap(10).rounded(RADIUS.control).items_center().flex_none()
+    const parts = detailParts(row, props().folder);
+    return h_flex().id(`history-${row.id}`).relative().h(ROW).px(9).gap(10).rounded(RADIUS.control).items_center().flex_none()
       .text_color(t.foreground)
-      .when(index === this.at, (el) => el.bg(t.selected))
-      .when(index !== this.at && !row.held, (el) => el.hover((s) => s.bg(t.hover)))
-      .when(Boolean(row.held), (el) => el.opacity(FADE.disabled).tooltip(`${row.held} runs this conversation now`))
-      .when(!row.held, (el) => el.tooltip(row.title || row.id))
+      .when(index === this.at, (el) => el.bg(t.selected)
+        .child(div().absolute().left(0).top(8).bottom(8).w(2).rounded(2).bg(t.accent)))
+      .when(index !== this.at, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click((_e, cx) => this.pick(row, cx))
-      .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().truncate().text_size(TEXT.body).child(row.title || row.id))
-        .when(Boolean(detail), (el) => el.child(div().truncate().text_size(TEXT.caption).text_color(t.dim).child(detail))))
-      .child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(relativeTime(new Date(row.updated_at), now)));
+      .child(v_flex().flex_1().min_w(0).gap(3)
+        .child(div().truncate().text_size(TEXT.body).line_height("16px").child(row.title || row.id))
+        .when(parts.length > 0, (el) => el.child(h_flex().gap(6).items_center().overflow_hidden().text_size(TEXT.caption).line_height("14px").text_color(t.dim)
+          .children(parts.flatMap((part, i) => (i ? [div().flex_none().child("·"), this.segment(t, part)] : [this.segment(t, part)]))))))
+      .child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(timeLabel(row.updated_at, now)));
+  }
+
+  heading(t, label) {
+    return div().id(`history-group-${label}`).h(GROUP_HEIGHT).px(9).pb(5).flex_none().flex().items_end()
+      .text_size(TEXT.detail).font_semibold().text_color(t.muted).child(label);
+  }
+
+  header(t) {
+    const { name, agent, repo, folder } = props();
+    const where = repo ?? folderName(folder);
+    const glyph = props().icon
+      ? (props().tint ? svg(props().icon).size(14).text_color(t.foreground) : image(props().icon).size(14))
+      : null;
+    return h_flex().id("history-header").h(28).px(9).gap(8).items_center().flex_none()
+      .when(Boolean(glyph), (el) => el.child(glyph))
+      .child(div().text_size(TEXT.field).font_semibold().text_color(t.foreground).child(`${name ?? agent} conversations`))
+      .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.body).text_color(t.dim).child(where)));
+  }
+
+  hint(t, key, label) {
+    return h_flex().gap(4).items_center().flex_none()
+      .child(div().h(16).px(4).rounded(RADIUS.sm).flex().items_center().text_size(TEXT.caption).bg(t.chip).text_color(t.chip_foreground).child(key))
+      .child(div().child(label));
+  }
+
+  footer(t, strip) {
+    return h_flex().id(strip ? "history-strip" : "history-footer").h(FOOTER).px(9).gap(12).items_center().flex_none().border_t_1().border_color(t.border)
+      .text_size(TEXT.caption).text_color(t.dim)
+      .when(Boolean(strip), (el) => el.tooltip(this.failed)
+        .child(svg(icon("alert")).size(12).flex_none().text_color(t.danger))
+        .child(div().truncate().child(strip)))
+      .when(!strip, (el) => el.child(this.hint(t, "↑↓", "Move")).child(this.hint(t, "↵", "Resume in a new tab")).child(this.hint(t, "esc", "Close")));
   }
 
   render(cx) {
@@ -109,10 +193,11 @@ export default class HistoryPicker extends View {
     const rows = this.rows();
     this.at = Math.max(0, Math.min(this.at, rows.length - 1));
     const now = new Date();
-    const note = emptyNote(this.list, this.query);
-    const machine = props().machine;
+    const { name, agent, repo, folder, machine } = props();
+    const what = `${name ?? agent} conversations${repo || folderName(folder) ? ` in ${repo ?? folderName(folder)}` : ""}`;
+    const note = emptyNote(this.list, this.query, what);
     const strip = this.failed ? (machine ? `Couldn't connect to ${machine}` : "Couldn't read the conversations") : null;
-    return v_flex().id("history-picker").w_full().h(460).min_h(0).bg(t.popover).p(5).gap(4).text_size(TEXT.field)
+    return v_flex().id("history-picker").w_full().max_h(LIST_MAX).min_h(0).bg(t.popover).p(5).gap(4).text_size(TEXT.field)
       .on_key_down((e, cx) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
         if ((e.key !== "down" && e.key !== "up") || rows.length === 0) return;
@@ -120,18 +205,17 @@ export default class HistoryPicker extends View {
         cx.stop_propagation();
         cx.notify();
       })
+      .child(this.header(t))
       .child(h_flex().h(28).px(9).gap(8).items_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).flex_none()
         .child(svg(icon("search")).size(12).flex_none().text_color(t.dim))
         .child(Input.new(this.input).flex_1().text_color(t.foreground)))
       .when(Boolean(this.error), (el) => el.child(div().id("history-error").px(9).py(4).text_size(TEXT.caption).text_color(t.danger).child(this.error)))
       .child(v_flex().id("history-rows").flex_1().min_h(0).overflow_y_scrollbar()
-        .when(!this.list && !this.failed, (el) => el.child(div().id("history-loading").px(9).py(6).text_color(t.dim).child("Reading conversations…")))
-        .when(Boolean(note), (el) => el.child(div().id("history-empty").px(9).py(6).text_color(t.dim).child(note)))
-        .children(rows.map((row, i) => this.row(t, row, i, now, cx)))
+        .when(Boolean(this.failed && this.list), (el) => el.opacity(FADE.inactive))
+        .when(!this.list && !this.failed, (el) => el.child(div().id("history-loading").h(ROW).px(9).flex().items_center().text_size(TEXT.body).text_color(t.dim).child("Reading conversations…")))
+        .when(Boolean(note), (el) => el.child(div().id("history-empty").h(ROW).px(9).flex().items_center().text_size(TEXT.body).text_color(t.dim).child(note)))
+        .children(groupRows(rows, now).flatMap((group) => [this.heading(t, group.label), ...group.rows.map(({ row, index }) => this.row(t, row, index, now, cx))]))
         .when(Boolean(this.list?.truncated) && rows.length > 0, (el) => el.child(div().px(9).py(6).text_size(TEXT.caption).text_color(t.dim).child("Older ones: search to find them"))))
-      .when(Boolean(strip), (el) => el.child(h_flex().id("history-strip").h(26).px(9).gap(6).items_center().flex_none().border_t_1().border_color(t.border)
-        .tooltip(this.failed)
-        .child(svg(icon("alert")).size(12).flex_none().text_color(t.danger))
-        .child(div().truncate().text_size(TEXT.caption).text_color(t.dim).child(strip))));
+      .child(this.footer(t, strip));
   }
 }

@@ -84,7 +84,10 @@ export default class NewMenu extends View {
     const space = this.historySpace();
     if (!space || this.historyWhy(agent)) return;
     closeOverlay(props().overlay);
-    openOverlay({ mod: "history-picker", kind: "popup", width: 460, props: { session: space.id, agent: agent.key, name: agent.name, machine: space.machine ?? null } });
+    openOverlay({ mod: "history-picker", kind: "popup", width: 520, props: {
+      session: space.id, agent: agent.key, name: agent.name, machine: space.machine ?? null,
+      repo: space.repo ?? null, folder: space.folder ?? null, icon: agent.icon, tint: agent.tint,
+    } });
   }
   clock(agent) {
     const t = theme();
@@ -105,7 +108,8 @@ export default class NewMenu extends View {
       .on_click(() => { closeOverlay(props().overlay); action(); })
       .child(icon).child(div().flex_1().child(name))
       .when(Boolean(trailing), el => el.child(trailing))
-      .child(div().text_size(TEXT.caption).text_color(t.dim).child(hint));
+      // Digits differ in width; a fixed hint column keeps the history clocks in one line.
+      .child(div().text_size(TEXT.caption).text_color(t.dim).when(Boolean(trailing), el => el.flex_none().min_w(12).text_right()).child(hint));
   }
   render(cx) {
     const t = theme();
