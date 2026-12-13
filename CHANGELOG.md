@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Plugins
+
+#### Improvements
+
+- `app.settings` takes an `anchor` on every Settings page and scrolls that block to the top: `needs` and `installed` on Plugins, and each group on the core pages (for example `updates#notes`, `look#theme`). An unknown anchor opens the top of the page. Try it: `ktrlr do app.settings '{"section":"plugins","anchor":"installed"}'`
+
 ## [0.1.299] - 2026-12-13
 
 ### Plugins

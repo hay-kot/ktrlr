@@ -117,6 +117,8 @@ const ADD_WIDTH = 520;
 const ADD_SWITCH_SLOT = 40;
 // Every page that shows plugin data: Plugins and each plugin's page.
 const pluginsShown = (section) => section === "plugins" || pluginPageId(section) !== null;
+// A core page's reveal target, so it never meets a plugin's id.
+const corePage = (section) => `core:${section}`;
 const pluginPageId = (section) => (typeof section === "string" && /^plugin:[a-z0-9-]+$/.test(section) ? section.slice("plugin:".length) : null);
 
 // settings.json drive.reader: the defaults and ranges match `Reader` in src/settings.rs.
@@ -287,8 +289,6 @@ export default class Settings extends View {
     this.releases = null; // { notes } or { error } once read, { loading } while reading; read when Updates first shows
     this.releasesShown = RELEASES_FIRST;
     this.releasesWidth = 0;
-    // app.whats_new opens Updates at its release notes.
-    this.revealNotes = this.section === "updates" && props()?.anchor === "notes";
     this.addPlugin = null; // the Add plugin dialog while open: { step, machine, source, ref, catalog, chosen, follow, loading, busy, error, review }
     this.addToken = 0; // a read or install that finishes after the dialog moved on is dropped
     this.addAsk = false; // app.settings' source, read once the lists land
@@ -307,6 +307,8 @@ export default class Settings extends View {
       const { anchor, machine } = props() ?? {};
       if (machine) this.pluginMachine[linked] = machine;
       this.reveal = { id: linked, anchor: anchor ?? null };
+    } else if (typeof props()?.anchor === "string" && props().anchor) {
+      this.reveal = { id: corePage(this.section), anchor: props().anchor };
     }
     this.pieces = {}; // "machine/plugin" -> { pieces } or { error } once read, { loading } while reading; cleared when the plugins change
     this.jobPending = {}; // "machine/job" -> the state a job switch is going to
@@ -807,6 +809,16 @@ export default class Settings extends View {
   }
 
   look(t, cx) {
+    return this.stacked(this.lookBlocks(t, cx));
+  }
+
+  // A page as its blocks, [anchor, element]: each is a direct child of the body, so app.settings' anchor can scroll one to the top.
+  // An anchor is the group's id (its title as words joined by dashes); a block with none is an intro or a note.
+  stacked(blocks) {
+    return v_flex().w_full().gap(GROUP_GAP).children(blocks.map(([, el]) => el));
+  }
+
+  lookBlocks(t, cx) {
     const s = settings();
     const everyTheme = themes();
     const p = this.person;
@@ -862,20 +874,22 @@ export default class Settings extends View {
       fontRow("ui_font", null, "Interface font", s.ui_font_family, DEFAULT_UI_FONT),
     ];
     const markdownRows = this.markdownSizeRows(t);
-    return v_flex()
-      .w_full()
-      .gap(GROUP_GAP)
-      .when(Boolean(this.pageOptions(t)), (el) => el.child(this.pageOptions(t)))
-      .child(this.group(t, "Theme", [
+    const pageOptions = this.pageOptions(t);
+    return [
+      pageOptions ? ["page", pageOptions] : null,
+      ["theme", this.group(t, "Theme", [
         this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t, cx)),
         this.row(t, "Dark", null, this.themePicker(t, false, everyTheme)),
         this.row(t, "Light", null, this.themePicker(t, true, everyTheme)),
-      ], pages().some((p) => p.layout === shared("layout")) ? "For every page." : "For the layout you're in: each layout keeps its own light and dark theme."))
-      .child(this.group(t, "Size and fonts", typography))
-      .when(markdownRows.length > 0, (el) =>
-        el.child(this.group(t, "Markdown text size", markdownRows, "The body text of each view; headings and code follow it. The reader's spacing and line length are in Settings > Drive.")))
-      .when(features().some((f) => f.id === "conversation" && f.enabled), (el) =>
-        el.child(this.group(t, "Conversation", CONVERSATION.map((spec) => this.stepperRow(t, "st-conversation", ["conversation"], spec)), "The conversation view's column. A narrow pane uses its whole width.")));
+      ], pages().some((p) => p.layout === shared("layout")) ? "For every page." : "For the layout you're in: each layout keeps its own light and dark theme.")],
+      ["size-and-fonts", this.group(t, "Size and fonts", typography)],
+      markdownRows.length > 0
+        ? ["markdown-text-size", this.group(t, "Markdown text size", markdownRows, "The body text of each view; headings and code follow it. The reader's spacing and line length are in Settings > Drive.")]
+        : null,
+      features().some((f) => f.id === "conversation" && f.enabled)
+        ? ["conversation", this.group(t, "Conversation", CONVERSATION.map((spec) => this.stepperRow(t, "st-conversation", ["conversation"], spec)), "The conversation view's column. A narrow pane uses its whole width.")]
+        : null,
+    ].filter(Boolean);
   }
 
   // One row per view that renders Markdown, its sample line drawn at the size it will read at.
@@ -926,21 +940,22 @@ export default class Settings extends View {
 
   // drive.reader in settings.json. Open readers redraw when the file changes, so the document is the preview.
   drive(t) {
+    return this.stacked(this.driveBlocks(t));
+  }
+
+  driveBlocks(t) {
     const reader = this.person.drive?.reader ?? {};
     const rows = DRIVE_READER.map((spec) => this.stepperRow(t, "st-drive", ["drive", "reader"], spec));
     const changed = DRIVE_READER.some(({ key }) => reader[key] !== undefined);
-    return v_flex()
-      .w_full()
-      .gap(GROUP_GAP)
-      .child(this.group(t, "Reader", rows, "How Drive shows a document. Changes show at once in open documents."))
-      .child(
-        h_flex().child(
-          this.button(t, "st-drive-reset", "Reset to defaults", (_e, cx) => this.change((q) => {
-            if (q.drive) delete q.drive.reader;
-            if (q.drive && Object.keys(q.drive).length === 0) delete q.drive;
-          }, cx), !changed),
-        ),
-      );
+    return [
+      ["reader", this.group(t, "Reader", rows, "How Drive shows a document. Changes show at once in open documents.")],
+      [null, h_flex().child(
+        this.button(t, "st-drive-reset", "Reset to defaults", (_e, cx) => this.change((q) => {
+          if (q.drive) delete q.drive.reader;
+          if (q.drive && Object.keys(q.drive).length === 0) delete q.drive;
+        }, cx), !changed),
+      )],
+    ];
   }
 
   keyboard(t) {
@@ -1119,8 +1134,9 @@ export default class Settings extends View {
     cx.notify();
   }
 
-  // Called by the page with the sections it drew, in order under its header (the body's first child).
-  revealAnchor(id, shown, cx) {
+  // Called by the page with the sections it drew, in order. A plugin page has its header as the body's first child (offset 1);
+  // a core page's blocks start at the top (offset 0).
+  revealAnchor(id, shown, cx, offset = 1) {
     const want = this.reveal;
     if (want?.id !== id) return;
     this.reveal = null;
@@ -1131,7 +1147,9 @@ export default class Settings extends View {
     }
     const at = want.anchor ? shown.indexOf(want.anchor) : -1;
     if (at < 0) return;
-    this.bodyScroll.scroll_to_item(at + 1, "top");
+    this.bodyScroll.scroll_to_item(at + offset, "top");
+    // The release notes are ~170 entries tall: a ring around them marks nothing.
+    if (want.anchor === "notes") return;
     const flash = (this.flash = { anchor: want.anchor, fading: false });
     cx.timer.after(MOTION.flash, (cx) => {
       if (this.flash !== flash) return;
@@ -2112,11 +2130,17 @@ export default class Settings extends View {
     this.keepPluginsFresh(cx);
     const data = this.pluginData;
     if (!data) return div().px(2).text_size(TEXT.body).text_color(t.dim).child("Reading...");
-    return v_flex().w_full().gap(GROUP_GAP)
-      .child(this.pluginsHeader(t, data))
-      .children([this.needsBlock(t, data)].filter(Boolean))
-      .child(this.installedBlock(t, data))
-      .when(Boolean(data.error), (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(data.error)));
+    return this.stacked(this.pluginsBlocks(t, data, cx));
+  }
+
+  pluginsBlocks(t, data) {
+    const needs = this.needsBlock(t, data);
+    return [
+      [null, this.pluginsHeader(t, data)],
+      needs ? ["needs", needs] : null,
+      ["installed", this.installedBlock(t, data)],
+      data.error ? [null, div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(data.error)] : null,
+    ].filter(Boolean);
   }
 
   // Add plugin -----------------------------------------------------------------
@@ -2781,20 +2805,36 @@ export default class Settings extends View {
   pagePieces(t, cx) {
     const id = pluginPageId(this.section);
     if (id) return this.pluginPage(t, id, cx);
-    return [
-      this.section === "setup" ? this.setupSection(t, cx)
-      : this.section === "look" ? this.look(t, cx)
-      : this.section === "features" ? this.featureToggles(t)
-      : this.section === "drive" ? this.drive(t)
-      : this.section === "plugins" ? this.pluginsSection(t, cx)
-      : this.section === "keyboard" ? this.keyboard(t)
-      : this.section === "machines" ? this.machines(t)
-      : this.section === "alerts" ? this.alerts(t, cx)
-      : this.section === "config" ? this.configSection(t, cx)
-      : this.section === "agents" ? this.agentsSection(t, cx)
-      : this.updates(t),
-      ...(this.section === "updates" ? [this.releaseNotesBlock(t, cx)] : []),
-    ];
+    const blocks = this.coreBlocks(t, cx);
+    // A block's anchor reveals it once its page has what it names: the daemon's groups and the release notes come later.
+    if (!blocks.loading) this.revealAnchor(corePage(this.section), blocks.map(([anchor]) => anchor), cx, 0);
+    return blocks.map(([anchor, block]) => anchor ? this.flashed(t, anchor, block) : block);
+  }
+
+  // The anchors app.settings takes on each core page.
+  coreBlocks(t, cx) {
+    switch (this.section) {
+      case "setup": return this.setupBlocks(t, cx);
+      case "look": return this.lookBlocks(t, cx);
+      case "features": return [["features", this.featureToggles(t)]];
+      case "drive": return this.driveBlocks(t);
+      case "plugins": {
+        if (!this.pluginData) return Object.assign([[null, this.pluginsSection(t, cx)]], { loading: true });
+        this.keepPluginsFresh(cx);
+        return this.pluginsBlocks(t, this.pluginData, cx);
+      }
+      case "keyboard": return [["option-key", this.keyboard(t)]];
+      case "machines": return [["machines", this.machines(t)]];
+      case "alerts": return this.alertsBlocks(t, cx);
+      case "config": return this.configBlocks(t, cx);
+      case "agents": return this.agentsBlocks(t, cx);
+      default: {
+        const blocks = [...this.updatesBlocks(t), ["notes", this.releaseNotesBlock(t, cx)]];
+        // Before the notes come there is nothing to scroll to; the groups above them are there at once.
+        blocks.loading = this.reveal?.anchor === "notes" && (!this.releases || Boolean(this.releases.loading));
+        return blocks;
+      }
+    }
   }
 
   // Config ---------------------------------------------------------------
@@ -2868,6 +2908,10 @@ export default class Settings extends View {
   }
 
   configSection(t, cx) {
+    return this.stacked(this.configBlocks(t, cx));
+  }
+
+  configBlocks(t, cx) {
     const machines = this.setupMachines();
     if (!machines.includes(this.configMachine)) this.configMachine = "local";
     const machine = this.configMachine;
@@ -2882,16 +2926,20 @@ export default class Settings extends View {
       .child(div().w(12).h(12).flex_none().when(loading, (el) => el.child(svg("icons/ui/spinner.svg").size(12).text_color(t.working).spin(900))))
       .child(div().flex_1())
       .child(this.button(t, "st-cfg-again", "Read again", (_e, cx) => this.loadConfig(machine, cx), loading));
-    return v_flex().w_full().gap(GROUP_GAP)
-      .child(v_flex().w_full().gap(10)
+    const blocks = [
+      [null, v_flex().w_full().gap(10)
         .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Every file, folder, binary and database ktrlr uses on a machine, as its daemon reports them. Read only."))
-        .child(intro))
-      .when(Boolean(state?.error), (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)))
-      .when(!groups.length && loading, (el) => el.child(this.card(t, [this.setupRow(t, "st-cfg-first", "Reading...", null, [t.dim, "Reading"]).opacity(0.5)])))
-      .children(groups.map((g) => {
+        .child(intro)],
+      state?.error ? [null, div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)] : null,
+      !groups.length && loading ? [null, this.card(t, [this.setupRow(t, "st-cfg-first", "Reading...", null, [t.dim, "Reading"]).opacity(0.5)])] : null,
+      ...groups.map((g) => {
         const rows = (g.id === "binaries" && appRow ? [appRow, ...g.rows] : g.rows).map((row, i) => this.configRow(t, machine, g.id, row, i));
-        return v_flex().w_full().id(`st-cfg-g-${g.id}`).opacity(loading ? 0.5 : 1).child(this.heading(t, g.title)).child(this.card(t, rows));
-      }));
+        return [g.id, v_flex().w_full().id(`st-cfg-g-${g.id}`).opacity(loading ? 0.5 : 1).child(this.heading(t, g.title)).child(this.card(t, rows))];
+      }),
+    ].filter(Boolean);
+    // The groups come from the daemon: an anchor waits for them.
+    blocks.loading = loading;
+    return blocks;
   }
 
   // Agents ---------------------------------------------------------------
@@ -2956,6 +3004,10 @@ export default class Settings extends View {
   }
 
   agentsSection(t, cx) {
+    return this.stacked(this.agentsBlocks(t, cx));
+  }
+
+  agentsBlocks(t, cx) {
     const machines = this.setupMachines();
     if (!machines.includes(this.agentsMachine)) this.agentsMachine = "local";
     const machine = this.agentsMachine;
@@ -2977,24 +3029,30 @@ export default class Settings extends View {
       : !rows.length
       ? [this.setupRow(t, "st-agents-none", loading ? "Reading..." : "No agents found on this machine", null, [t.dim, loading ? "Reading" : "None"]).opacity(loading ? 0.5 : 1)]
       : rows.map((row) => this.row(t, `Open new ${row.name} agents in`, about(row), this.agentViewChoice(t, machine, row)));
-    return v_flex().w_full().gap(GROUP_GAP)
-      .child(v_flex().w_full().gap(10)
+    return [
+      [null, v_flex().w_full().gap(10)
         .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("New agents open in the terminal. Pick Conversation per agent, on each machine, to open new sessions and new tabs of that agent in Conversation View."))
-        .child(intro))
-      .when(Boolean(state?.error), (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)))
-      .child(v_flex().w_full().id("st-agents-rows").opacity(loading && rows.length ? 0.5 : 1).child(this.card(t, body)));
+        .child(intro)],
+      state?.error ? [null, div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)] : null,
+      ["views", v_flex().w_full().id("st-agents-rows").opacity(loading && rows.length ? 0.5 : 1).child(this.card(t, body))],
+    ].filter(Boolean);
   }
 
   setupSection(t, cx) {
+    return this.stacked(this.setupBlocks(t, cx));
+  }
+
+  setupBlocks(t, cx) {
     const busy = this.setupMachines().some((m) => !this.setup[m] || this.setup[m].loading);
     const actions = h_flex().gap(8).items_center().flex_wrap()
       .child(this.button(t, "st-setup-again", "Check again", (_e, cx) => this.runSetupChecks(cx), busy))
       .child(this.button(t, "st-setup-welcome", "Run onboarding again", () => { run("app.welcome"); this.close(); }));
-    return v_flex().w_full().gap(GROUP_GAP)
-      .child(v_flex().w_full().gap(10)
+    return [
+      [null, v_flex().w_full().gap(10)
         .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Whether each machine has what ktrlr needs. Pick a fix to apply it, then the checks run again."))
-        .child(actions))
-      .children(this.setupMachines().concat(daemonMachines().filter((m) => m.link !== "connected").map((m) => m.name)).map((name) => this.setupGroup(t, name, cx)));
+        .child(actions)],
+      ...this.setupMachines().concat(daemonMachines().filter((m) => m.link !== "connected").map((m) => m.name)).map((name) => [name, this.setupGroup(t, name, cx)]),
+    ];
   }
 
   // Machines -------------------------------------------------------------
@@ -3430,12 +3488,16 @@ export default class Settings extends View {
   }
 
   alerts(t, cx) {
+    return this.stacked(this.alertsBlocks(t, cx));
+  }
+
+  alertsBlocks(t, cx) {
     const { file, value } = this.soundChoice();
     const problem = value === "custom" ? soundProblem() : null;
     const name = file ? file.split(/[\\/]/).pop() : null;
     const detail = value === "none" ? "No sound." : problem ?? (name && value === "custom" ? name : "Ktrlr's own sounds.");
     const toasts = this.group(t, "Toasts", TOASTS.map((spec) => this.stepperRow(t, "st-toasts", ["notifications", "toasts"], spec)), "The pop-ups in the window's corner. Every notification also stays in the list under the bell.");
-    return v_flex().w_full().gap(GROUP_GAP).child(this.notifications(t, cx)).child(toasts).child(this.group(t, "Sounds", [
+    return [["notifications", this.notifications(t, cx)], ["toasts", toasts], ["sounds", this.group(t, "Sounds", [
       this.row(
           t,
           "Sound",
@@ -3450,12 +3512,16 @@ export default class Settings extends View {
             .child(this.button(t, "st-sound-preview", "Preview", () => run("sound.preview"), value === "none"))
             .child(this.button(t, "st-sound-reset", "Reset", () => run("sound.set", { path: null }), !name)),
       ),
-    ], "Pick a .wav, .mp3, .m4a, .aiff or .caf file. Ktrlr keeps a copy, so it still plays if the original moves."));
+    ], "Pick a .wav, .mp3, .m4a, .aiff or .caf file. Ktrlr keeps a copy, so it still plays if the original moves.")]];
   }
 
   // Updates --------------------------------------------------------------
 
   updates(t) {
+    return this.stacked(this.updatesBlocks(t));
+  }
+
+  updatesBlocks(t) {
     const u = updates();
     const at = (secs) => {
       const d = new Date(secs * 1000);
@@ -3509,15 +3575,16 @@ export default class Settings extends View {
       : d.state === "starting"
         ? "Starting\u2026"
         : `${d.error ?? "Not running."}${d.hint ? ` ${d.hint}` : ""}`;
-    return v_flex().w_full().gap(GROUP_GAP)
-      .child(this.group(t, "Channel", this.channelRows(t, u)))
-      .child(this.group(t, "Versions", [
+    return [
+      ["channel", this.group(t, "Channel", this.channelRows(t, u))],
+      ["versions", this.group(t, "Versions", [
         this.row(t, `Ktrlr ${u.app.version}`, app[0], h_flex().max_w_full().flex_wrap().gap(8)
           .when(Boolean(app[1]), (el) => el.child(app[1]))),
         this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()),
         this.row(t, `ktrl daemon ${d.version ?? ""}`, daemon, div()),
-      ], "Ktrlr looks for updates every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates. The ktrl daemon keeps tasks for the app, the ktrl command and agents; Ktrlr starts it and updates it with the app, and it keeps running when Ktrlr quits."))
-      .child(this.group(t, "Daily count", [this.dailyCountRow(t, u)]));
+      ], "Ktrlr looks for updates every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates. The ktrl daemon keeps tasks for the app, the ktrl command and agents; Ktrlr starts it and updates it with the app, and it keeps running when Ktrlr quits.")],
+      ["daily-count", this.group(t, "Daily count", [this.dailyCountRow(t, u)])],
+    ];
   }
 
   // The daily active count (settings.json `updates.daily_count`, src/daily_count.rs, t-c8v1udtj). On when the key is
@@ -3630,11 +3697,6 @@ export default class Settings extends View {
   // Every release, newest first: the running one marked, the ones past it (an update waiting) tinted.
   releaseNotesBlock(t, cx) {
     const r = this.releases;
-    // After the notes come, not on the first frame: before the page has a layout there is nothing to scroll to.
-    if (this.revealNotes && r?.notes) {
-      this.revealNotes = false;
-      this.bodyScroll.scroll_to_item(1, "top");
-    }
     const quiet = (id, text, color = t.dim) => div().id(id).px(2).py(4).text_size(TEXT.body).text_color(color).child(text);
     const block = v_flex().id("st-release-notes").w_full().child(this.heading(t, "Release notes"));
     if (!r || r.loading) return block.child(quiet("st-releases-loading", "Reading the release notes\u2026"));

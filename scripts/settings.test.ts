@@ -2670,16 +2670,65 @@ test("a stable release's dev releases fold under it, and a channel switch reads 
   }
 });
 
-test("app.whats_new's link opens Updates scrolled to the release notes", () => {
+const timedCx = { ...plainCx, timer: { after: () => {} } };
+
+test("app.settings' anchor on a core page scrolls its group to the top and waits for what it names", () => {
   const scrolled: [number, string][] = [];
-  const view = new Settings();
-  Object.assign(view, { section: "updates", revealNotes: true, releases: { loading: true }, releasesShown: 8, bodyScroll: { scroll_to_item: (ix: number, to: string) => scrolled.push([ix, to]) } });
-  view.releaseNotesBlock({}, plainCx);
+  const open = (anchor: string | null) => {
+    scrolled.length = 0;
+    const view = new Settings();
+    Object.assign(view, { section: "updates", reveal: anchor ? { id: "core:updates", anchor } : null, releases: { loading: true }, releasesShown: 8, bodyScroll: { scroll_to_item: (ix: number, to: string) => scrolled.push([ix, to]) } });
+    return view;
+  };
+  const notes = open("notes");
+  notes.pagePieces({}, timedCx);
   expect(scrolled, "nothing to scroll to while the notes load").toEqual([]);
-  view.releases = { notes: [] };
-  view.releaseNotesBlock({}, plainCx);
-  view.releaseNotesBlock({}, plainCx);
-  expect(scrolled, "the notes are the page's second piece, scrolled to once").toEqual([[1, "top"]]);
+  notes.releases = { notes: [] };
+  notes.pagePieces({}, timedCx);
+  notes.pagePieces({}, timedCx);
+  expect(scrolled, "the notes follow the Channel, Versions and Daily count groups, scrolled to once").toEqual([[3, "top"]]);
+  expect(notes.flash, "the notes are too tall to ring").toBeFalsy();
+
+  const count = open("daily-count");
+  count.pagePieces({}, timedCx);
+  expect(scrolled, "a group's id is its anchor, shown before the notes load").toEqual([[2, "top"]]);
+  expect(count.flash?.anchor).toBe("daily-count");
+  expect(count.reveal).toBeNull();
+
+  const unknown = open("nope");
+  unknown.pagePieces({}, timedCx);
+  expect(scrolled, "an unknown anchor stays at the top").toEqual([]);
+  expect(unknown.reveal, "and is dropped").toBeNull();
+});
+
+test("Settings pages draw their groups under the anchors app.settings takes", () => {
+  const anchors = (section: string, setup: object = {}) => {
+    const view = new Settings();
+    Object.assign(view, { section, person: {}, machineBusy: {}, machineResults: {}, ...setup });
+    return view.coreBlocks({}, plainCx).map(([anchor]: [string | null]) => anchor).filter(Boolean);
+  };
+  expect(anchors("features")).toEqual(["features"]);
+  expect(anchors("keyboard")).toEqual(["option-key"]);
+  expect(anchors("drive")).toEqual(["reader"]);
+  expect(anchors("alerts")).toEqual(["notifications", "toasts", "sounds"]);
+  expect(anchors("updates", { releases: { notes: [] } })).toEqual(["channel", "versions", "daily-count", "notes"]);
+});
+
+test("the Plugins page takes needs and installed as anchors, and lands at the top when nothing needs you", async () => {
+  pluginLists([pluginRow({ enabled: true })]);
+  record = true;
+  const scrolls: [number, string][] = [];
+  const view = pluginsView();
+  view.bodyScroll = { scroll_to_item: (index: number, strategy: string) => scrolls.push([index, strategy]) };
+  view.readShownSection(plainCx);
+  await drain();
+  view.reveal = { id: "core:plugins", anchor: "installed" };
+  view.pagePieces({}, timedCx);
+  expect(scrolls, "header, then Installed").toEqual([[1, "top"]]);
+  view.reveal = { id: "core:plugins", anchor: "needs" };
+  view.pagePieces({}, timedCx);
+  expect(scrolls, "nothing needs you: no block, no scroll").toHaveLength(1);
+  expect(view.reveal).toBeNull();
 });
 
 test("What it adds lists each piece of the picked machine with its kind, opens what opens and fades Open where it can't", async () => {
