@@ -203,7 +203,7 @@ Open a coding session's diff as a tab (default: the shown space's session): ever
 
 ## `conversation.switch`
 
-Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else a session, else the shown space's. A working agent, or one waiting on a claude Stop hook, is refused unless force is true, which stops its turn or ends the hook; from the pane's Terminal View button the app asks first.
+Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else a session, else the shown space's. With view terminal, send is text the agent's terminal gets once it is ready, such as a terminal-only command (/login). A working agent, or one waiting on a claude Stop hook, is refused unless force is true, which stops its turn or ends the hook; from the pane's Terminal View button the app asks first.
 
 | Argument | Required |
 |---|---|
@@ -211,6 +211,7 @@ Experimental (feature conversation). Switch the pane that shows a claude, codex 
 | `session` | no |
 | `view` | no |
 | `force` | no |
+| `send` | no |
 
 ## `conversation.new`
 
@@ -242,6 +243,25 @@ Experimental (feature conversation). Attach files of this computer to the messag
 |---|---|
 | `pane` | no |
 | `paths` | yes |
+
+## `conversation.shells`
+
+Experimental (feature conversation). Show or hide the background shells popover of a conversation pane (default: the focused one, else the only one), as a click on its shells chip does: shown true or false, else it toggles. It lists the shells and monitors the agent left running past the call that started them, with their last output lines, the addresses they printed, Stop and Dismiss. Answers { shown, shells: [{ call, title, status }] }.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `shown` | no |
+
+## `conversation.scroll`
+
+Experimental (feature conversation). Scroll a conversation pane's transcript (default: the focused one, else the only one) as the wheel does: pages moves by the pane's height, negative up toward older messages, and may be fractional; to "bottom" jumps to the latest and follows new output again, as the jump button and End do. Scrolled more than a pane's height up, the jump button shows. Answers { following }.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `pages` | no |
+| `to` | no |
 
 ## `conversation.question`
 
@@ -496,11 +516,12 @@ Open a run (a background command the daemon ran, such as a session's create) as 
 
 ## `workspace.open`
 
-Open an agent workspace (an id from `ktrl workspace list`, like `local/workspace/homelab`) in an editor tab: name, command, MCP servers, skill packages, context and problems, saved with Save through the daemon. A tab that shows it already is shown instead. An external workspace shows read-only.
+Open an agent workspace (an id from `ktrl workspace list`, like `local/workspace/homelab`) in an editor tab: name, command, MCP servers, skill packages, context and problems, saved with Save through the daemon. A tab that shows it already is shown instead. An external workspace shows read-only. schedule (a schedule id from its manifest) unfolds that schedule's editor in the Schedules section.
 
 | Argument | Required |
 |---|---|
 | `id` | yes |
+| `schedule` | no |
 
 ## `workspace.new`
 
@@ -519,6 +540,15 @@ Open Edit for a chat workspace (`local/workspace/homelab`): its name and its tag
 | Argument | Required |
 |---|---|
 | `id` | yes |
+
+## `repo.checkout_settings`
+
+Open the checkout settings of a repository on a machine (default: local): whether its new sessions are a full clone or a worktree, and whether full clones and worktrees are copied on write (macOS only). Saved in that machine's daemon.json; sessions that exist keep their checkouts. The Checkout settings... entry of a repository group's menu in the Sessions section does the same.
+
+| Argument | Required |
+|---|---|
+| `repo` | yes |
+| `machine` | no |
 
 ## `drive.edit`
 
@@ -747,6 +777,19 @@ Show a Drive item in its view's Files tree: the folders above it open, a folded 
 | `path` | no |
 | `alone` | no |
 
+## `drive.table_show`
+
+Move the open CSV or TSV table's cursor to row and column (from 0, in the shown order) and scroll to it, and ask for a sort (a column from 0, descending: true for the other way, null for the file's order) or a filter (rows that contain the text; "" for none). The Text view switches back to the table. Answers { rows, complete, sort, filter, pending, cursor, shown }, shown true once the cursor's cell has loaded: a new sort or filter shows once the document's machine has built it, so pending is true until then; call again with no arguments to read the state. Fails with "No table is open" when the view shows no table.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `row` | no |
+| `column` | no |
+| `sort` | no |
+| `descending` | no |
+| `filter` | no |
+
 ## `drive.send`
 
 Send an agent a line that points at a Drive document: "Read <absolute path>", typed into the session's agent with enter pressed, never forced. path defaults to the open document; session is a session or chat id from the sessions list (box/s-1a2b on another machine). Answers { project, path, session }. The path exists only on the document's own machine, so a session on another machine fails with "The document is on <machine>"; an agent that waits on a prompt is refused with the daemon's words. A person's call with no session opens the Send to agent dialog and answers { asked: "session" }; an agent's call without session fails.
@@ -805,6 +848,40 @@ Run now: start a workflow's chat or session node that a cron source feeds, at on
 ## `workflow.panel`
 
 In a workflow tab (default: the focused one, else the only one), show or hide the descriptions panel so the graph takes the whole width. Every workflow tab shares the choice, and it is kept across restarts. Replies {shown}. The tab's panel button and B do the same.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `workflow.palette`
+
+In a workflow tab (default: the focused one, else the only one), show or hide the node palette on the left: the node types of the workflow's machine, grouped, with a filter. Drag a type onto the graph, or double-click it, to add a node (`workflow.change` of the daemon). Every workflow tab shares the choice. Replies {shown}. The tab's palette button does the same.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `workflow.remove`
+
+In a workflow tab (default: the focused one, else the only one), remove a node with its wires, or a wire (`wire`: {from, out, to}), from the workflow through `workflow.change` of the daemon. With neither, it removes the selected node or wire. Cmd-Z (`workflow.undo`) brings it back. A toast names any other node whose settings still name a removed one. Replies {removed}: false when there is nothing to remove or a change is still on its way. Delete or Backspace on the graph, and Remove in a node's or a wire's right-click menu, do the same.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `node` | no |
+| `wire` | no |
+
+## `workflow.undo`
+
+In a workflow tab (default: the focused one, else the only one), undo the last change the tab made to the workflow (a node added from the palette, a wire drawn between ports), by sending its opposite to the daemon. Replies {undone}: false when the tab has nothing to undo or a change is still on its way. Cmd-Z (Ctrl-Z off macOS) in the tab does the same.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `workflow.preview`
+
+In a workflow tab (default: the focused one, else the only one), run Preview: `workflow.preview` of the daemon on the saved workflow, which saves nothing. Each node card then shows its run (done with its counts, failed with its error, or skipped when nothing reached it). Replies {started}: false while a preview already runs or the workflow has no graph. The tab's Preview button does the same.
 
 | Argument | Required |
 |---|---|

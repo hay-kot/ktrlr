@@ -77,6 +77,9 @@ run = [
   "bun install --frozen-lockfile --cwd web/cloud",
   "bun run test:scripts",
   'scripts/cargo test --locked -p ktrlr $([ "$(uname)" = Linux ] && echo -p ktrlr-shell) $KTRLR_KTRL_PKGS $KTRLR_LIB_PKGS',
+  # The ktrlr tests above build target/debug/ktrlr, which the check reads. CI is off, so this is where a new op without
+  # a row in docs/ktrl-protocol.md, or a stale docs/commands.md, fails.
+  "bun scripts/docs.ts check",
   '[ "$(uname)" != Linux ] || nice -n 10 bash scripts/test-base',
 ]
 run_windows = [
