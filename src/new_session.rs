@@ -759,7 +759,7 @@ impl NewSession {
 
     fn no_workspace_reason(&self) -> String {
         let word = WORKSPACE_LABEL.to_lowercase();
-        format!("{} has no {word} to chat in. Turn on a plugin that has one in Settings > All plugins, or make one with ktrl workspace create.", machine_label(&self.machine))
+        format!("{} has no {word} to chat in. Turn on a plugin that has one in Settings > Plugins, or make one with ktrl workspace create.", machine_label(&self.machine))
     }
 
     fn workspace_picked(&mut self, item: &SelectItem, window: &mut Window, cx: &mut Context<Self>) {

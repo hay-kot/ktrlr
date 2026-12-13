@@ -7,7 +7,7 @@ description: Install, update, configure and switch plugins on each machine, from
 
 A plugin is a folder of agent workspaces, workflows, mods, layouts, skills, MCP servers and commands. You install it from git or a folder, and switch it on or off per machine.
 
-![Settings > All plugins: an empty Needs you list, the installed plugins personal and the built-in ktrlr, each with a green dot for this computer, and Jobs by machine listing the Failing builds workflow switched on.](../assets/shots/shot-plugins-all.webp)
+![Settings > Plugins: the installed plugins, each with a switch for this computer.](../assets/shots/shot-plugins-all.webp)
 
 ## What a plugin holds
 
@@ -33,12 +33,12 @@ A collection is a folder with a `ktrlr-plugins.yaml` that lists its plugins. Eac
 
 ## See your plugins
 
-Open **Settings > All plugins**:
+Open **Settings > Plugins**. With more than one machine, a picker in the header sets the machine the switches speak for. **Add plugin...** opens Browse sources.
 
-- **Needs you**: problems, sources that wait for trust, and new plugins and jobs that stay off. **Open** goes to the fix.
-- **Installed**: every plugin, with a dot per machine. Click a row to open its page.
-- **Jobs by machine**: every workflow and schedule, with a switch per machine.
-- **Sources**: your collections and install sources.
+- **Needs you**: problems, sources that wait for trust, and new plugins and jobs that stay off. Each item has one button: **Open** or **Show** goes to its plugin's page on that machine, and **Review...** shows the source's waiting plugins. The list is gone when nothing waits.
+- **Installed**: every installed plugin, with a switch for the picked machine. A plugin that machine lacks stays in the list, faded. The gear opens its page.
+
+A machine that does not answer shows in a line at the bottom of the page, with the error on hover.
 
 From a terminal:
 
@@ -51,7 +51,7 @@ Each row of `ktrl plugin list` has `origin`, `enabled`, `state` (`ok`, `disabled
 
 ## Install a plugin
 
-1. In **Settings > All plugins**, click **Browse sources**.
+1. In **Settings > Plugins**, click **Add plugin...**.
 2. Paste a git URL (https or ssh), `github.com/<owner>/<repo>` or a folder.
 3. Optional: type a branch, tag or commit in the field beside it.
 4. Click **Read**. Each plugin shows what it adds: workspaces and their agent, workflows, schedules, MCP servers, mods, skills and commands.
@@ -108,7 +108,7 @@ ktrl plugin update acme-release-notes --version 0.1.0
 
 ## Add a collection
 
-1. In **Settings > All plugins**, click **Add collection...**.
+1. In **Settings > Plugins**, click **Add plugin...**. On Browse sources, click **Add collection...**.
 2. Pick the machine.
 3. Type the folder that holds `ktrlr-plugins.yaml`, or click **Choose...**.
 4. Click **Add collection**.
@@ -130,7 +130,7 @@ ktrl plugin enable acme-release-notes --machine box
 
 When a plugin is off, nothing new starts on that machine. Running chats finish.
 
-A workflow or workspace schedule is a job, with its own switch per machine. A job that arrives by a sync or a pull starts off. Switch jobs in **Jobs** on the plugin's page, in **Jobs by machine**, or with a command:
+A workflow or workspace schedule is a job, with its own switch per machine. A job that arrives by a sync or a pull starts off. Switch jobs in **Jobs** on the plugin's page, or with a command:
 
 ```sh
 ktrl plugin job list --plugin acme-release-notes

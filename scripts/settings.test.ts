@@ -210,7 +210,7 @@ test("the nav groups its pages under headings, and a group with no shown page go
     expect(groups.map(pagesOf)).toEqual([["st-s-setup", "st-s-look", "st-s-alerts"], ["st-s-machines", "st-s-config"], ["st-s-features", "st-s-agents"], ["st-s-updates"], ["st-s-plugins"]]);
     expect([...renderedItems(control(tree, "st-gh-core")!)]).toContain("Core features");
     expect(texts(control(tree, "st-s-config")!)).toContain("Paths");
-    expect(texts(control(tree, "st-s-plugins")!)).toContain("All plugins");
+    expect(texts(control(tree, "st-s-plugins")!)).toContain("Plugins");
     featureList = [];
     const all = view.navList({}, false);
     expect(pagesOf(control(all, "st-g-core")!)).toEqual(["st-s-features", "st-s-agents", "st-s-drive"]);
@@ -917,7 +917,7 @@ test("a plugin switch goes to the machine of its row, and a refusal reverts it w
   }
 });
 
-test("the Plugins page lists each plugin once with where it is on, and its page shows the problems of the machine picked", async () => {
+test("the Plugins page lists each plugin once with its switch, and its page shows the problems of the machine picked", async () => {
   pluginLists(
     [
       pluginRow({ path: "/p/standup" }),
@@ -929,33 +929,33 @@ test("the Plugins page lists each plugin once with where it is on, and its page 
   );
   record = true;
   try {
-    const view = new Settings();
-    Object.assign(view, { section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, navPlugins: null });
-    const cx = plainCx;
-    view.readShownSection(cx);
+    const view = pluginsView();
+    view.readShownSection(plainCx);
     await drain();
-    const tree = view.pluginsSection({}, cx);
-    const text = [...renderedItems(tree)].filter((item): item is string => typeof item === "string");
+    const tree = view.pluginsSection({}, plainCx);
     const installed = texts(control(tree, "st-pblock-installed")!);
-    expect(control(tree, "st-plugin-open-standup")).toBeDefined();
     expect(installed.filter((x) => x === "standup"), "one row per plugin, not per machine").toHaveLength(1);
-    expect(control(tree, "st-plugin-dot-local-standup"), "a dot per machine that has it").toBeDefined();
-    expect(control(tree, "st-plugin-dot-box-standup")).toBeDefined();
-    expect(installed).toContain("Yours · team");
+    expect(control(tree, "st-plugin-local/standup"), "its switch is the picked machine's").toBeDefined();
+    expect(control(tree, "st-plugin-box/standup")).toBeUndefined();
+    expect(texts(control(tree, "st-plugin-local/ktrlr")!), "a built-in plugin has no switch").toEqual(["Always on"]);
+    expect(installed.indexOf("standup"), "built-in plugins sort last").toBeLessThan(installed.indexOf("ktrlr"));
     const needs = texts(control(tree, "st-pblock-needs")!);
-    expect(needs).toContain("workflow:sweep: it panicked");
-    expect(needs).toContain("bad index");
-    expect(needs, "a plugin with a problem is not also listed as new").not.toContain("New on this computer: off until you turn it on.");
-    expect(text).toContain("Couldn't connect to box");
+    expect(needs).toContain("standup has a problem on box: workflow:sweep: it panicked");
+    expect(needs).toContain("Collection team on this computer: bad index");
+    expect(needs, "a plugin with a problem is not also listed as new").not.toContain("standup is new on box: off until you turn it on.");
+    expect(texts(tree), "an unreachable machine is the page's footer strip, not a block").not.toContain("Couldn't connect to box");
 
     Object.assign(view, { handle: { focus: () => {} }, picking: null, installConfirm: null, inputEdit: null });
-    control(tree, "st-plugin-open-standup")!.click!(null, cx);
-    expect(view.section).toBe("plugin:standup");
-    const page = texts(pageOf(view.pluginPage({}, "standup", cx)));
+    control(tree, "st-plugin-gear-standup")!.click!(null, plainCx);
+    expect([view.section, view.pluginMachine.standup], "the gear opens the page on the picked machine").toEqual(["plugin:standup", "local"]);
+    view.section = "plugins";
+    control(tree, "st-need-open-box/standup")!.click!(null, plainCx);
+    expect([view.section, view.pluginMachine.standup]).toEqual(["plugin:standup", "box"]);
+    const page = texts(pageOf(view.pluginPage({}, "standup", plainCx)));
     expect(page, "the machine with the problem shows first").toContain("workflow:sweep: it panicked");
     expect(page).toContain("New on box: off until you turn it on.");
-    expect(page).toContain("Couldn't connect to box");
-    const built = texts(pageOf(view.pluginPage({}, "ktrlr", cx)));
+    expect(page, "the footer strip is the shell's, not the page's").not.toContain("Couldn't connect to box");
+    const built = texts(pageOf(view.pluginPage({}, "ktrlr", plainCx)));
     expect(built).toContain("/data/built-in/ktrlr");
     expect(built).not.toContain("On this machine");
   } finally {
@@ -964,9 +964,127 @@ test("the Plugins page lists each plugin once with where it is on, and its page 
   }
 });
 
+test("the Plugins header shows the machine picker only with more than one machine, and Add plugin... opens Browse sources on the machine picked", async () => {
+  pluginLists([pluginRow({ enabled: true })]);
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    let tree = view.pluginsSection({}, plainCx);
+    const header = texts(control(tree, "st-plugins-header")!);
+    expect(header).toEqual(["Plugins", "Add plugin...", "Plugins from a source you haven't trusted stay off on this computer."]);
+    expect(control(tree, "st-plugins-machine"), "no picker for one machine").toBeUndefined();
+    control(tree, "st-plugins-add")!.click!(null, plainCx);
+    expect([view.section, view.browseMachine]).toEqual(["plugins:browse", "local"]);
+
+    const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }, { name: "far", state: "offline", error: "ssh timed out" }];
+    pluginLists([pluginRow({ enabled: true }), pluginRow({ name: "other", enabled: false }), pluginRow({ machine: "box", enabled: false })], undefined, machines);
+    view.section = "plugins";
+    view.loadPlugins(plainCx);
+    await drain();
+    tree = view.pluginsSection({}, plainCx);
+    expect(texts(control(tree, "st-plugins-machine")!), "the picker names the machine shown").toEqual(["This computer"]);
+    control(tree, "st-plugins-machine")!.click!(null, plainCx);
+    tree = view.pluginsSection({}, plainCx);
+    expect(texts(control(tree, "st-plugins-machine-list")!), "each machine with how many of its plugins are on").toEqual(["This computer · 1 of 2 on", "box · 0 of 1 on", "far · Couldn't connect"]);
+    control(tree, "st-plugins-machine-box")!.click!(null, plainCx);
+    expect(view.pluginsMachine).toBe("box");
+    tree = view.pluginsSection({}, plainCx);
+    expect(texts(control(tree, "st-plugins-rule")!)).toEqual(["Plugins from a source you haven't trusted stay off on box."]);
+    control(tree, "st-plugins-add")!.click!(null, plainCx);
+    expect([view.section, view.browseMachine], "Add plugin... reads sources on the machine shown").toEqual(["plugins:browse", "box"]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("Installed has a gear and a switch per plugin for the machine picked, and a plugin that machine lacks keeps its row, faded, with a switch that can't be clicked", async () => {
+  daemonCalls.length = 0;
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
+  pluginLists([
+    pluginRow({ name: "standup", enabled: true }),
+    pluginRow({ name: "standup", machine: "box", enabled: false }),
+    pluginRow({ name: "only-box", machine: "box", enabled: true }),
+  ], undefined, machines);
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    let tree = view.pluginsSection({}, plainCx);
+    expect(control(tree, "st-plugin-gear-only-box"), "every row has a gear").toBeDefined();
+    expect(control(tree, "st-plugin-gear-standup")!.tip).toBe("standup settings");
+    expect(control(tree, "st-plugin-only-box-slot")).toBeUndefined();
+    const missing = control(tree, "st-plugin-local/only-box-slot")!;
+    expect(missing.tip, "a faded switch says why").toBe("Not on this computer");
+    expect(control(tree, "st-plugin-local/only-box")!.click, "and takes no click").toBeUndefined();
+    expect(texts(control(tree, "st-plugin-about-only-box")!)).toEqual(["Not on this computer."]);
+    control(tree, "st-plugin-gear-only-box")!.click!(null, plainCx);
+    expect([view.section, view.pluginMachine["only-box"]], "its gear opens the machine that has it").toEqual(["plugin:only-box", "box"]);
+    view.section = "plugins";
+
+    control(tree, "st-plugin-local/standup")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.disable", { machine: "local", plugin: "standup" }]);
+
+    view.pickPluginsMachine("box", plainCx);
+    tree = view.pluginsSection({}, plainCx);
+    expect(typeof control(tree, "st-plugin-box/only-box-slot")!.tip, "on box it has a live switch, with no reason").not.toBe("string");
+    expect(control(tree, "st-plugin-box/only-box")!.click).toBeDefined();
+    daemonCalls.length = 0;
+    control(tree, "st-plugin-box/standup")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.enable", { machine: "box", plugin: "standup" }]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("machines that did not answer are one footer strip under the page of every plugin page, not part of the page", async () => {
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }, { name: "far", state: "error", error: "timed out" }];
+  pluginLists([pluginRow({ enabled: true })], undefined, machines);
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    for (const section of ["plugins", "plugins:browse", "plugin:standup"]) {
+      view.section = section;
+      const strip = view.pageStrip({})!;
+      expect(strip.id, section).toBe("st-plugins-down");
+      expect(texts(strip)).toEqual(["Couldn't connect to far"]);
+      expect(strip.tip, "the error waits on hover").toBe("Couldn't connect to far: timed out");
+    }
+    view.section = "look";
+    expect(view.pageStrip({}), "a page with no plugin data has no strip").toBeNull();
+
+    view.section = "plugins";
+    expect(texts(view.pluginsSection({}, plainCx))).not.toContain("Couldn't connect to far");
+    expect(control(view.pluginsSection({}, plainCx), "st-plugins-down")).toBeUndefined();
+    expect(control(pageOf(view.pluginPage({}, "standup", plainCx)), "st-ppage-down")).toBeUndefined();
+
+    pluginLists([pluginRow({ enabled: true })], undefined, [...machines, { name: "gone", state: "offline" }]);
+    view.loadPlugins(plainCx);
+    await drain();
+    expect(texts(view.pageStrip({})!)).toEqual(["2 machines unreachable"]);
+
+    pluginLists([pluginRow({ enabled: true })]);
+    view.loadPlugins(plainCx);
+    await drain();
+    expect(view.pageStrip({}), "nothing down, no strip").toBeNull();
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
 const jobRow = (over: any = {}) => ({ machine: "local", plugin: "standup", job: "workflow:digest", kind: "workflow", title: "Digest", on: true, new: false, stopped: null, ...over });
 
-test("a plugin's jobs show where they run, a new one says so, and a switch goes to its machine", async () => {
+
+test("a plugin's jobs show where they run on its page, a new one waits in Needs you with Show, and a switch goes to its machine", async () => {
   daemonCalls.length = 0;
   resetDisk(null);
   const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
@@ -985,22 +1103,25 @@ test("a plugin's jobs show where they run, a new one says so, and a switch goes 
   };
   record = true;
   try {
-    const view = new Settings();
-    Object.assign(view, { section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, navPlugins: null, jobPending: {} });
+    const view = pluginsView();
     const cx = plainCx;
     view.readShownSection(cx);
     await drain();
     expect(daemonCalls).toContainEqual(["plugin_job.list", {}]);
-    const overview = [...renderedItems(view.pluginsSection({}, cx))].filter((item): item is string => typeof item === "string");
-    expect(overview).toContain("Jobs by machine");
-    expect(overview).toContain("No plugin");
-    expect(overview).toContain("Daily in GTM");
-    expect(overview, "every plugin's jobs show on the overview too").toContain("Workflow · Runs on this computer");
-    expect(overview).toContain("New workflow in standup: off until you turn it on.");
-    expect(overview).toContain("New schedule: off until you turn it on.");
     const tree0 = view.pluginsSection({}, cx);
-    expect(control(tree0, "st-need-j-about-box/workflow:digest")!.tip, "the daemon's reason waits in the tooltip").toBe("It appeared in standup's folder, by a sync or an edit, and nobody has switched it on box yet.");
-    expect(control(tree0, "st-need-j-about-box/schedule:/x/gtm#daily")!.tip, "a daemon without a reason says only that it waits").toBe("Nobody has switched it on box yet.");
+    const overview = texts(tree0);
+    expect(overview, "jobs are not listed on the overview").not.toContain("Jobs by machine");
+    expect(overview).not.toContain("Workflow · Runs on this computer");
+    const needs = texts(control(tree0, "st-pblock-needs")!);
+    expect(needs).toContain("standup has a new workflow on box, Digest: off until you turn it on.");
+    expect(needs, "a job of no plugin still waits, with no page to Show").toContain("New schedule on box, Daily in GTM: off until you turn it on.");
+    expect(control(tree0, "st-need-show-box/schedule:/x/gtm#daily")).toBeUndefined();
+    expect(texts(control(tree0, "st-need-show-box/workflow:digest")!)).toEqual(["Show"]);
+    expect(control(tree0, "st-need-j-box/workflow:digest-text")!.tip, "the daemon's reason waits in the tooltip").toBe("It appeared in standup's folder, by a sync or an edit, and nobody has switched it on box yet.");
+    expect(control(tree0, "st-need-j-box/schedule:/x/gtm#daily-text")!.tip, "a daemon without a reason says only that it waits").toBe("Nobody has switched it on box yet.");
+    control(tree0, "st-need-show-box/workflow:digest")!.click!(null, cx);
+    expect([view.section, view.pluginMachine.standup, view.reveal], "Show opens the plugin's page on that machine at its jobs").toEqual(["plugin:standup", "box", { id: "standup", anchor: "jobs" }]);
+    view.reveal = null;
     const pageTree = pageOf(view.pluginPage({}, "standup", cx));
     const text = [...renderedItems(pageTree)].filter((item): item is string => typeof item === "string");
     expect(text).toContain("Workflow · Runs on this computer");
@@ -1087,11 +1208,11 @@ test("every switch on the plugin pages takes a click, ignores a second one while
     const overview = () => view.pluginsSection({}, plainCx);
     const page = () => pageOf(view.pluginPage({}, "core", plainCx));
 
-    expect(control(overview(), "st-need-job-local/workflow:github"), "a new job waits in Needs you").toBeDefined();
-    control(overview(), "st-need-job-local/workflow:github")!.click!(null, plainCx);
+    expect(control(overview(), "st-need-j-local/workflow:github"), "a new job waits in Needs you").toBeDefined();
+    control(page(), "st-job-local/workflow:github")!.click!(null, plainCx);
     await drain();
     await drain();
-    expect(control(overview(), "st-need-job-local/workflow:github"), "turning it on clears it from Needs you").toBeUndefined();
+    expect(control(overview(), "st-need-j-local/workflow:github"), "turning it on clears it from Needs you").toBeUndefined();
     expect(faceOf(page(), "st-job-local/workflow:github")).toBe(true);
     state.job = false;
     pluginsChanged++;
@@ -1099,6 +1220,12 @@ test("every switch on the plugin pages takes a click, ignores a second one while
     await drain();
 
     await switchRoundTrip("job", { view, draw: page, id: () => "st-job-local/workflow:github", setOp: () => "plugin_job.set", sent: (on) => ({ machine: "local", job: "workflow:github", on }), flipOutside: () => { state.job = true; } });
+    await switchRoundTrip("Installed row", { view, draw: overview, id: () => "st-plugin-local/core", setOp: (on) => (on ? "plugin.enable" : "plugin.disable"), sent: () => ({ machine: "local", plugin: "core" }), flipOutside: () => { state.plugin = true; } });
+    state.plugin = false;
+    pluginsChanged++;
+    page();
+    await drain();
+    await drain();
     await switchRoundTrip("plugin", { view, draw: page, id: () => "st-plugin-local/core", setOp: (on) => (on ? "plugin.enable" : "plugin.disable"), sent: () => ({ machine: "local", plugin: "core" }), flipOutside: () => { state.plugin = true; } });
     await switchRoundTrip("bool input", { view, draw: page, id: () => "st-input-sw-local/core/loud", setOp: () => "plugin_input.set", sent: (on) => ({ machine: "local", plugin: "core", key: "loud", value: on }), flipOutside: () => { state.flag = true; } });
   } finally {
@@ -1114,7 +1241,7 @@ const texts = (tree: Rendered) => [...renderedItems(tree)].filter((item): item i
 const pluginsView = () => {
   const view = new Settings();
   Object.assign(view, {
-    section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, navPlugins: null, picking: null, jobPending: {}, installBusy: {}, trustOpen: {}, installConfirm: null,
+    section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, pluginsMachine: null, picking: null, jobPending: {}, installBusy: {}, trustOpen: {}, installConfirm: null,
     inputEdit: null, inputBusy: {}, inboxChoices: {}, versionChoices: {}, handle: { focus: () => {} }, inputField: fakeField(), pieces: {},
     browseMachine: null, browseSource: null, catalogs: {}, browseField: fakeField(), browseRef: fakeField(), catalogConfirm: null,
     collectionAdd: null, collectionField: fakeField(),
@@ -1143,7 +1270,7 @@ const plainCx = {
 };
 beforeEach(() => { clickStale = false; });
 
-test("a problem on one of two machines is one Needs-you row with that machine's chip, and Open shows its page there", async () => {
+test("a problem on one of two machines is one Needs-you line with its machine in the sentence, and Open shows its page there", async () => {
   pluginLists(
     [pluginRow({ enabled: true }), pluginRow({ machine: "box", enabled: true, problems: [{ kind: "plugin_yaml", message: "plugin.yaml: bad input" }, { kind: "job", message: "it panicked", piece: "workflow:sweep" }] })],
     undefined,
@@ -1156,11 +1283,10 @@ test("a problem on one of two machines is one Needs-you row with that machine's 
     await drain();
     const tree = view.pluginsSection({}, plainCx);
     const needs = control(tree, "st-pblock-needs")!;
-    const rows = [...renderedItems(needs)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && /^st-need-p-[^/]+\/[^/]+$/.test(item.id) && !/-(m|about|more)-/.test(item.id));
-    expect(rows.map((r) => r.id)).toEqual(["st-need-p-box/standup"]);
-    expect(texts(rows[0])).toEqual(expect.arrayContaining(["standup", "box", "plugin.yaml: bad input", "1 more problem"]));
-    expect(texts(rows[0])).not.toContain("This computer");
-    expect(texts(needs)).not.toContain("Nothing needs you.");
+    const lines = [...renderedItems(needs)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && /^st-need-p-[^/]+\/[^/]+$/.test(item.id) && !item.id.endsWith("-text"));
+    expect(lines.map((r) => r.id)).toEqual(["st-need-p-box/standup"]);
+    expect(texts(lines[0]), "one sentence and one button").toEqual(["standup has a problem on box: plugin.yaml: bad input (1 more)", "Open"]);
+    expect(texts(needs)).toEqual(["Needs you", "1", "standup has a problem on box: plugin.yaml: bad input (1 more)", "Open"]);
 
     control(tree, "st-need-open-box/standup")!.click!(null, plainCx);
     expect(view.section).toBe("plugin:standup");
@@ -1169,14 +1295,41 @@ test("a problem on one of two machines is one Needs-you row with that machine's 
     pluginLists([pluginRow({ enabled: true })]);
     view.loadPlugins(plainCx);
     await drain();
-    expect(texts(view.pluginsSection({}, plainCx)), "the section stays, saying so, when nothing waits").toContain("Nothing needs you.");
+    const quiet = view.pluginsSection({}, plainCx);
+    expect(control(quiet, "st-pblock-needs"), "the block, heading and all, is gone when nothing waits").toBeUndefined();
+    expect(texts(quiet)).not.toContain("Needs you");
   } finally {
     record = false;
     daemonAnswers = {};
   }
 });
 
-test("a source that waits for trust leads with the daemon's summary, folds the commands, and Trust goes to its machine", async () => {
+test("a one-machine Needs-you line leaves the machine out, and a new plugin and a collection problem each get a line", async () => {
+  pluginLists(
+    [pluginRow({ name: "fresh", new: true, enabled: false }), pluginRow({ name: "broken", can_toggle: false, state: "problem", problems: [{ kind: "plugin_yaml", message: "bad yaml" }] })],
+    [{ machine: "local", name: "team", path: "/p", own: false, problems: [{ kind: "index", message: "bad index" }], plugins: 2 }],
+  );
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    const tree = view.pluginsSection({}, plainCx);
+    expect(texts(control(tree, "st-pblock-needs")!)).toEqual([
+      "Needs you", "3",
+      "broken doesn't load: bad yaml", "Open",
+      "Collection team: bad index",
+      "fresh is new here: off until you turn it on.", "Show",
+    ]);
+    control(tree, "st-need-show-local/fresh")!.click!(null, plainCx);
+    expect([view.section, view.pluginMachine.fresh]).toEqual(["plugin:fresh", "local"]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("a source that waits for trust is one Needs-you line, and Review... shows the daemon's summary, folds the commands, and Trust goes to its machine", async () => {
   daemonCalls.length = 0;
   resetDisk(null);
   const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
@@ -1192,26 +1345,28 @@ test("a source that waits for trust leads with the daemon's summary, folds the c
     { machine: "box", source: "https://github.com/hay-kot/plugins", key: "github.com/hay-kot/plugins", name: "hay-kot", trusted: false, pending: ["graveyard"], waiting: [{ plugin: "graveyard", spec: "graveyard@https://github.com/hay-kot/plugins", adds }], installed: [], removed: [] },
     { machine: "local", source: "/srv/mine", key: "/srv/mine", name: "mine", trusted: true, pending: [], waiting: [], installed: ["x"], removed: [] },
   ], machines } };
+  daemonAnswers["plugin.catalog"] = { ok: true, result: { machine: "box", source: "https://github.com/hay-kot/plugins", name: "hay-kot", commit: "0123456789abcdef", trusted: false, plugins: [] } };
   record = true;
   try {
     const view = pluginsView();
     view.readShownSection(plainCx);
     await drain();
-    const tree = view.pluginsSection({}, plainCx);
-    const text = texts(tree);
-    const needs = texts(control(tree, "st-pblock-needs")!);
+    const overview = view.pluginsSection({}, plainCx);
+    expect(texts(control(overview, "st-pblock-needs")!), "one line and one button; the summary waits behind Review...").toEqual(["Needs you", "1", "hay-kot wants to add a plugin on box.", "Review..."]);
+    control(overview, "st-need-review-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
+    await drain();
+    expect([view.section, view.browseMachine]).toEqual(["plugins:browse", "box"]);
+    const tree = pageOf(view.pagePieces({}, plainCx));
+    const needs = texts(control(tree, "st-browse-waiting")!);
     expect(needs).toEqual(expect.arrayContaining([...summary.lines, ...summary.risks, "graveyard needs plugin feed@hay-kot.", "Details"]));
     expect(needs, "the source shows as its key").toContain("github.com/hay-kot/plugins");
     expect(needs).not.toContain("https://github.com/hay-kot/plugins");
     expect(needs.join(" "), "no template syntax and no command until Details opens").not.toMatch(/\{\{|<prompt>/);
     control(tree, "st-src-details-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
-    const opened = texts(control(view.pluginsSection({}, plainCx), "st-pblock-needs")!);
+    const opened = texts(control(pageOf(view.pagePieces({}, plainCx)), "st-browse-waiting")!);
     expect(opened).toEqual(expect.arrayContaining(["Hide details", "graveyard runs", "claude --dangerously-skip-permissions -- <prompt>"]));
     expect(opened.join(" ")).not.toContain("{{");
     expect(needs, "a trusted source waits for nothing").not.toContain("mine");
-    const sources = texts(control(tree, "st-pblock-sources")!);
-    expect(sources).toContain("mine");
-    expect(sources).toContain("Trusted on this computer.");
 
     daemonAnswers["plugin_source.trust"] = { ok: true, result: { source: {}, installed: [], failed: [{ plugin: "graveyard", error: "id taken by mine/graveyard" }] } };
     control(tree, "st-src-trust-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
@@ -1242,10 +1397,11 @@ test("Browse sources reads a source on the picked machine, installs from it, and
     const view = pluginsView();
     view.readShownSection(plainCx);
     await drain();
-    control(view.pluginsSection({}, plainCx), "st-psrc-browse-github.com/hay-kot/plugins")!.click!(null, plainCx);
+    view.openBrowse("box", null, plainCx);
+    control(pageOf(view.pagePieces({}, plainCx)), "st-browse-known-github.com/hay-kot/plugins")!.click!(null, plainCx);
     await drain();
     expect(view.section).toBe("plugins:browse");
-    expect(view.browseMachine, "a source row browses on its own machine").toBe("box");
+    expect(view.browseMachine, "a source browses on the machine picked").toBe("box");
     expect(daemonCalls).toContainEqual(["plugin.catalog", { machine: "box", source: "https://github.com/hay-kot/plugins" }]);
 
     let tree = pageOf(view.pagePieces({}, plainCx));
@@ -1325,7 +1481,7 @@ test("A pasted git URL with a ref reads that ref, shows what the plugin adds, an
   }
 });
 
-test("Add collection adds a folder on the picked machine, keeps a refusal in the form, and picks folders only on this computer", async () => {
+test("Add collection, on the Browse sources page, adds a folder on the picked machine, keeps a refusal in the form, and picks folders only on this computer", async () => {
   daemonCalls.length = 0;
   resetDisk(null);
   const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
@@ -1335,19 +1491,22 @@ test("Add collection adds a folder on the picked machine, keeps a refusal in the
     const view = pluginsView();
     view.readShownSection(plainCx);
     await drain();
-    let block = control(view.pluginsSection({}, plainCx), "st-pblock-sources")!;
+    expect(control(view.pluginsSection({}, plainCx), "st-psrc-add"), "the Plugins page has no Add collection...").toBeUndefined();
+    view.openBrowse(null, null, plainCx);
+    const browse = () => pageOf(view.pagePieces({}, plainCx));
+    let block = browse();
     expect(control(block, "st-pcoll-form"), "the form opens on a click").toBeUndefined();
     control(block, "st-psrc-add")!.click!(null, plainCx);
 
     picked.folder = "/Users/demo/plugins";
-    block = control(view.pluginsSection({}, plainCx), "st-pblock-sources")!;
+    block = browse();
     expect(texts(control(block, "st-pcoll-machine")!)).toContain("On this computer");
     control(block, "st-pcoll-choose")!.click!(null, plainCx);
     await drain();
     expect(view.collectionField.value(), "the folder picker fills the field for this computer").toBe("/Users/demo/plugins");
 
     view.pickCollectionMachine("box", plainCx);
-    block = control(view.pluginsSection({}, plainCx), "st-pblock-sources")!;
+    block = browse();
     expect(control(block, "st-pcoll-choose")!.click, "the picker shows this computer's folders, so it is off for box").toBeUndefined();
     expect(control(block, "st-pcoll-choose-slot"), "and stays in place, faded with the reason").toBeDefined();
 
@@ -1356,7 +1515,7 @@ test("Add collection adds a folder on the picked machine, keeps a refusal in the
     control(block, "st-pcoll-add")!.click!(null, plainCx);
     await drain();
     expect(daemonCalls).toContainEqual(["plugin_collection.add", { machine: "box", path: "/srv/team" }]);
-    block = control(view.pluginsSection({}, plainCx), "st-pblock-sources")!;
+    block = browse();
     expect(texts(control(block, "st-pcoll-error")!)).toEqual(["/srv/team has no ktrlr-plugins.yaml create the index first"]);
     expect(view.collectionField.value(), "a refusal keeps what was typed").toBe("/srv/team");
 
@@ -1405,7 +1564,7 @@ test("Browse sources installs on this computer by default, refuses quietly on an
   }
 });
 
-test("updates available show on the Installed row, the plugin page and its source, and Check for updates asks every reachable machine", async () => {
+test("updates available show on the Installed row of the machine picked and on the plugin page, Update all follows the picker, and Check for updates asks every reachable machine", async () => {
   daemonCalls.length = 0;
   resetDisk(null);
   const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }, { name: "far", state: "error", error: "timed out" }];
@@ -1419,8 +1578,8 @@ test("updates available show on the Installed row, the plugin page and its sourc
     view.readShownSection(plainCx);
     await drain();
     const section = view.pluginsSection({}, plainCx);
-    expect(texts(control(section, "st-plugin-avail-graveyard")!)).toEqual(["0.2.0 available"]);
-    expect(texts(control(section, "st-psrc-avail-github.com/hay-kot/plugins")!)).toEqual(["Updates available: graveyard 0.2.0 on box."]);
+    expect(control(section, "st-plugin-avail-graveyard"), "this computer's copy is current").toBeUndefined();
+    expect(control(section, "st-pinst-update-all")).toBeUndefined();
     view.pluginMachine.graveyard = "box";
     expect(texts(pageOf(view.pluginPage({}, "graveyard", plainCx)))).toContain("0.2.0 available");
     view.pluginMachine.graveyard = "local";
@@ -1432,6 +1591,15 @@ test("updates available show on the Installed row, the plugin page and its sourc
     expect(daemonCalls.filter(([m]) => m === "plugin.check_updates"), "every reachable machine, not the one that is down").toEqual([["plugin.check_updates", { machine: "local" }], ["plugin.check_updates", { machine: "box" }]]);
     expect(disk.toasts.at(-1)?.title).toBe("Couldn't check every plugin");
     expect(daemonCalls.filter(([m]) => m === "plugin.list").length, "then the lists are read again").toBeGreaterThan(1);
+
+    view.pickPluginsMachine("box", plainCx);
+    const onBox = view.pluginsSection({}, plainCx);
+    expect(texts(control(onBox, "st-plugin-avail-graveyard")!)).toEqual(["0.2.0 available"]);
+    expect(texts(control(onBox, "st-pinst-update-all")!)).toEqual(["Update all 1"]);
+    expect(control(onBox, "st-pinst-check"), "Update all takes the place of Check for updates").toBeUndefined();
+    control(onBox, "st-pinst-update-all")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.update", { machine: "box", plugin: "graveyard" }]);
   } finally {
     record = false;
     daemonAnswers = {};
@@ -1733,11 +1901,12 @@ test("an installed plugin's version picker lists its tags newest first and moves
   }
 });
 
-test("the nav lists a page per plugin that is on somewhere or needs a look, fixed while Settings stays open", async () => {
+test("the nav lists a page per plugin that is not built in, faded while it is off on the machine the Plugins page shows", async () => {
   daemonCalls.length = 0;
   const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }, { name: "far", state: "offline", error: "ssh timed out" }];
   pluginLists([
     pluginRow({ name: "standup", enabled: true }),
+    pluginRow({ name: "standup", machine: "box", enabled: true }),
     pluginRow({ name: "scratch", title: "Scratch", origin: "mine", enabled: true }),
     pluginRow({ name: "quiet", enabled: false }),
     pluginRow({ name: "only-far", machine: "far", enabled: true }),
@@ -1750,10 +1919,10 @@ test("the nav lists a page per plugin that is on somewhere or needs a look, fixe
     const view = pluginsView();
     view.readShownSection(plainCx);
     await drain();
-    expect(view.pluginEntries().map((e) => e.label)).toEqual(["broken", "fresh", "Scratch", "standup"]);
+    expect(view.pluginEntries().map((e) => e.label), "every plugin that is not built in, on or off, wherever it is").toEqual(["broken", "fresh", "only-far", "quiet", "Scratch", "standup"]);
     let nav = view.navList({}, false);
     const pages = (tree: Rendered) => [...renderedItems(control(tree, "st-g-plugins")!)].filter((i): i is Rendered => typeof i !== "string" && typeof i.id === "string" && i.id.startsWith("st-s-")).map((r) => r.id);
-    expect(pages(nav)).toEqual(["st-s-plugins", "st-s-plugin:broken", "st-s-plugin:fresh", "st-s-plugin:scratch", "st-s-plugin:standup"]);
+    expect(pages(nav)).toEqual(["st-s-plugins", "st-s-plugin:broken", "st-s-plugin:fresh", "st-s-plugin:only-far", "st-s-plugin:quiet", "st-s-plugin:scratch", "st-s-plugin:standup"]);
 
     const cx = { ...plainCx, stop_propagation: () => {} };
     view.section = "plugins";
@@ -1762,14 +1931,25 @@ test("the nav lists a page per plugin that is on somewhere or needs a look, fixe
     view.step(10, cx);
     expect(view.section).toBe("plugin:standup");
 
-    // Switched off everywhere: the entry stays, faded, until Settings opens again.
-    pluginLists([pluginRow({ name: "standup", enabled: false }), pluginRow({ name: "scratch", title: "Scratch", origin: "mine", enabled: true })], undefined, machines);
+    const faded = () => view.pluginEntries().map((e) => [e.id, e.faded]);
+    expect(faded(), "faded where it is off or missing on this computer").toEqual([["broken", true], ["fresh", true], ["only-far", true], ["quiet", true], ["scratch", false], ["standup", false]]);
+    expect(control(nav, "st-s-plugin:quiet")!.tip, "the fade says where it is off").toBe("Off on this computer");
+    view.pickPluginsMachine("box", plainCx);
+    expect(faded(), "the nav follows the machine the Plugins page shows").toEqual([["broken", true], ["fresh", true], ["only-far", true], ["quiet", true], ["scratch", true], ["standup", false]]);
+    expect(view.pluginEntries().length, "the set itself does not change with the picker").toBe(6);
+
+    view.pickPluginsMachine("local", plainCx);
+    pluginLists([
+      pluginRow({ name: "standup", enabled: false }),
+      pluginRow({ name: "scratch", title: "Scratch", origin: "mine", enabled: true }),
+      pluginRow({ name: "ktrlr", collection: null, origin: "built-in", can_toggle: false, enabled: true }),
+    ], undefined, machines);
     view.loadPlugins(plainCx);
     await drain();
-    expect(view.pluginEntries().map((e) => [e.id, e.faded])).toEqual([["broken", true], ["fresh", true], ["scratch", false], ["standup", true]]);
+    expect(faded()).toEqual([["scratch", false], ["standup", true]]);
 
-    // A page with no entry of its own keeps All plugins selected.
-    view.section = "plugin:quiet";
+    // A built-in plugin has no entry; its page keeps Plugins selected.
+    view.section = "plugin:ktrlr";
     nav = view.navList({}, false);
     // A selected row carries the focus bar as one more child; a plugin's row also has its badges.
     const selected = (id: string) => control(nav, id)!.items.length === (id.startsWith("st-s-plugin:") ? 4 : 3);
@@ -1778,9 +1958,6 @@ test("the nav lists a page per plugin that is on somewhere or needs a look, fixe
     nav = view.navList({}, false);
     expect(selected("st-s-plugins")).toBe(false);
     expect(selected("st-s-plugin:standup")).toBe(true);
-    const fresh = pluginsView();
-    fresh.pluginData = view.pluginData;
-    expect(fresh.pluginEntries().map((e) => e.id), "a new open takes the new set").toEqual(["scratch"]);
   } finally {
     record = false;
     daemonAnswers = {};
@@ -1855,8 +2032,8 @@ test("a plugin shows its title everywhere, sorts and filters by it, and adds its
     expect([view.pluginTip("zebra"), view.pluginTip("apple")], "the tooltip names the id behind a title").toEqual(["Animals (zebra)", "apple"]);
 
     const overview = view.pluginsSection({}, plainCx);
-    expect(texts(control(overview, "st-plugin-open-recipinned-gtm")!).slice(0, 2)).toEqual(["GTM", "recipinned-gtm"]);
-    expect(texts(control(overview, "st-plugin-open-zebra")!)[0]).toBe("Animals");
+    expect(texts(control(overview, "st-plugin-row-recipinned-gtm")!).slice(0, 2)).toEqual(["GTM", "recipinned-gtm"]);
+    expect(texts(control(overview, "st-plugin-row-zebra")!)[0]).toBe("Animals");
 
     const page = pageOf(view.pluginPage({}, "zebra", plainCx));
     expect(texts(page)).toContain("Animals");
@@ -2018,7 +2195,7 @@ test("a link scrolls its section to the top and marks it, and a problem's link g
   }
 });
 
-test("a link to a plugin no machine has opens All plugins, and Needs you opens a problem's section", async () => {
+test("a link to a plugin no machine has opens Plugins, and Needs you opens a problem's section", async () => {
   pluginLists([pluginRow({ enabled: true, state: "problem", problems: [{ kind: "job", message: "panicked", piece: "workflow:digest", section: "jobs" }] })]);
   record = true;
   try {

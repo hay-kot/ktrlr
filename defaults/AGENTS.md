@@ -5510,28 +5510,32 @@ use as a release.
   list` and `schedule list` rows carry `job`, `on` and `new` too. A plugin's page in
   Settings lists its jobs in a table with a switch per machine, "Runs on ...", "Off on
   <machine>" or "Off everywhere" ("Runs on no linked machine" only when no machine that
-  has it answers), and a "New on <machine>" line for a job no one switched yet, its
-  reason in the tooltip; All plugins lists every job by plugin, and the ones of no plugin last. A job added with `plugin add` (an outside folder) starts off too.
+  has it answers), and a Needs you line for a job no one switched yet (Show goes to the
+  page), its reason in the tooltip. A job added with `plugin add` (an outside folder) starts off too.
   `ktrl plugin collection list`,
   `ktrl plugin collection add <path>` and `ktrl plugin collection remove <name or path>`
   (each takes `--machine box`; the path is on that machine and needs a
   `ktrlr-plugins.yaml`) change `plugins.collections`.
-  Settings has a Plugins group: All plugins, then a page per plugin that is on for a
-  reachable machine or has a problem or a new arrival (the own collection's first; the set stays
-  fixed while Settings is open, and an entry that no longer qualifies fades). Each
-  plugin entry counts its problems (red) and what waits for a yes (amber), and the
-  Plugins heading sums them. The Filter row over the page list keeps the pages whose
-  title or plugin id matches; typing while the list has the keyboard goes there, Esc
-  clears it, and Up and Down walk only the pages it shows.
-  All plugins shows four sections. Needs you, on every machine, each row with its
-  machine: plugin problems (Open goes to the plugin's page on that machine),
-  collection problems, sources that wait for trust (what each install adds, Trust and
-  install or Dismiss), and plugins and jobs that arrived by sync and stay off (their
-  switch); "Nothing needs you." when empty. Installed: one row per plugin under its
-  group (Yours or Collection, Installed, Built-in), with a dot per machine (on, off as
-  a ring, a problem) and a click to its page. Jobs by machine: every job with a switch
-  per machine. Sources: collections and install sources, and where each is trusted.
-  Its Add collection... button adds a collection (below), and Browse sources opens `plugins:browse`. A plugin's page shows one
+  Settings has a Plugins group: Plugins, then a page per installed plugin, by name. The
+  built-in ktrlr plugin gets an entry only with a problem. An entry is faded while the
+  plugin is off on the machine the Plugins page shows. Each plugin entry counts its
+  problems (red) and what waits for a yes (amber), and the Plugins heading sums them.
+  The Filter row over the page list keeps the pages whose title or plugin id matches;
+  typing while the list has the keyboard goes there, Esc clears it, and Up and Down walk
+  only the pages it shows.
+  Plugins has a header: a machine picker (only with more than one machine; every switch
+  on the page speaks for the picked machine), and Add plugin..., which opens Browse
+  sources. A line under it says that plugins from a source you haven't trusted stay off
+  on that machine. Needs you lists one line per item that waits, each with one button:
+  Open or Show goes to the plugin's page on that machine, and Review... opens Browse
+  sources for that source. The block goes away when nothing waits. Installed is one card
+  with a row per plugin: a gear opens its page, and a switch turns it on or off on the
+  picked machine. A plugin that machine lacks stays in the list, faded, with "Not on
+  <machine>". There is no jobs list across plugins: a job's switch is on its plugin's
+  page. A machine that doesn't answer shows in a strip at the bottom of the page,
+  "Couldn't connect to <machine>", with the error on hover. Add collection... is on
+  Browse sources.
+  A plugin's page shows one
   machine at a time (a picker of the machines that have it; it opens on the first one
   with a problem, else this computer): its problems, its switch there and where it is
   on elsewhere, Inputs (Edit, a switch for a bool, Use default), Inboxes and
@@ -5545,9 +5549,9 @@ use as a release.
   the page shows. The short form `app.settings:plugin:<id>#<anchor>@<machine>` is what
   a problem's `settings` field gives. A plugin problem that appears on any machine while
   the app runs raises one toast whose Open goes there; what was wrong at start, or when
-  a machine connects, shows only in Settings. A plugin no machine has opens All plugins, an
+  a machine connects, shows only in Settings. A plugin no machine has opens Plugins, an
   anchor the page lacks opens its top, and a machine without the plugin gets the usual
-  pick. Sources' Browse sources (and Browse on a source row) opens
+  pick. The Browse sources page (Add plugin... opens it too) opens
   `app.settings {"section": "plugins:browse"}` (`machine` picks where installs go,
   `source` reads that source at once; short form `app.settings:plugins:browse@box`): type a git URL,
   `github.com/<owner>/<repo>` or folder (https and ssh URLs, `git@host:owner/repo`
@@ -5556,10 +5560,10 @@ use as a release.
   with what each plugin adds, Install, Open for one already installed, or why one
   can't install. Install from a source the machine doesn't trust asks on the row first;
   its Trust and install installs and trusts the source. An install that still waits
-  (an agent's) shows under Waiting for trust, with what it adds, until Trust and install. Sources' Add collection... takes a machine (default this computer)
+  (an agent's) shows under Waiting for trust, with what it adds, until Trust and install. Add collection... on Browse sources takes a machine (default this computer)
   and a folder on it that holds a `ktrlr-plugins.yaml` (Choose... opens the folder picker,
   this computer only), and calls `plugin_collection.add`; a refusal stays in the form.
-  Each problem on the page links to its section, and Needs you's Open goes
+  Each problem on the page links to its section, and Needs you's Open or Show goes
   there. `ktrl plugin install` does the same from the shell. `plugin.changed {machine}` on the `plugins` topic says a list
   changed; read it again. A page mod gets the same news as the `plugins().changed`
   counter.
@@ -5630,7 +5634,7 @@ use as a release.
   commit or the folder's content otherwise; a ref pin is not checked) and answers
   `available` and `failed`. The daemon also checks a minute after it starts and every
   6 hours. A find shows on the row as `installed.update` (`version` or `commit`), and in
-  Settings > All plugins as "0.2.0 available" with a Check for updates button.
+  Settings > Plugins as "0.2.0 available" with a Check for updates button.
   `ktrl plugin remove <id> [--stop] [--purge] [--machine box]` deletes the copy and its
   switches and inputs, and keeps inboxes, items, runs and Drive folders.
   `--purge` also deletes `plugin-state/<id>`. The id then shows under `removed` in

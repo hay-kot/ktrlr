@@ -27,7 +27,7 @@ Press <kbd>Cmd</kbd>+<kbd>,</kbd> (<kbd>Ctrl</kbd>+<kbd>,</kbd> on Linux), click
 | **Agents** | Per agent and machine: terminal or Conversation View. Needs the conversation feature. |
 | **Drive** | Text size, spacing and line length of the Drive reader. Shows while Drive is on. |
 | **Updates** | **Channel**, versions, release notes. See [Updates](updates.md). |
-| **All plugins** | Every plugin, what waits for you, collections, sources. |
+| **Plugins** | Installed plugins with a switch for the picked machine, what waits for you, and Add plugin.... |
 | one page per plugin | Switch, version, inputs, jobs. See [Plugins](plugins.md). |
 
 ## Where settings live

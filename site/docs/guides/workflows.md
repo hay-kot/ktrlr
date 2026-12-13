@@ -162,7 +162,7 @@ The row's menu has **Edit...** (name and tags), **Open in editor**, **Refresh** 
 
 ## Choose where it runs
 
-Each workflow has a job switch per machine, and runs only where it is on. A workflow you make with **New workflow** or `ktrl workflow create` starts on. A file that arrives by a sync, a pull or a hand copy starts off. Switch jobs under **Jobs** on the plugin's page in **Settings > All plugins**, or run:
+Each workflow has a job switch per machine, and runs only where it is on. A workflow you make with **New workflow** or `ktrl workflow create` starts on. A file that arrives by a sync, a pull or a hand copy starts off. Switch jobs under **Jobs** on the plugin's page in **Settings > Plugins**, or run:
 
 ```sh
 ktrl plugin job set workflow:<workflow> --on true

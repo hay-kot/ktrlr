@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Plugins
+
+#### Improvements
+
+- Settings > Plugins is one page. A header holds the machine picker (with more than one machine) and Add plugin.... Needs you lists one line per item with one button (Open, Review... or Show) and goes away when nothing waits. Installed is one list with a switch for the picked machine and a gear to each plugin's page, and a plugin that machine lacks stays in the list, faded. The cross-plugin jobs view and the Sources block are gone: a job's switch is on its plugin's page, and Add collection... is on Browse sources. Machines that don't answer show in a fixed strip at the bottom of the page, the error on hover. The nav lists every installed plugin, faded when it is off on the picked machine.
+
 ## [0.1.294] - 2026-12-12
 
 ### Plugins
