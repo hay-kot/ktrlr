@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.304] - 2026-12-13
+
 ### Settings
 
 #### Fixes
