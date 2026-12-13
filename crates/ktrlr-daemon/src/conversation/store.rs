@@ -53,7 +53,8 @@ pub(crate) fn log_dropped(session: &str, agent: &str, file: &std::path::Path, dr
     }
 }
 
-pub(crate) trait TranscriptStore {
+/// `Sync`: `conversation.history` summarises records on several threads.
+pub(crate) trait TranscriptStore: Sync {
     /// Whether the agent keeps conversation `id`, so a new process can resume it. Without a `cwd` the whole store is
     /// probed. True where the store cannot tell, since a wrong "absent" abandons a real conversation without a word.
     fn has(&self, cwd: Option<&str>, id: &str) -> bool;
