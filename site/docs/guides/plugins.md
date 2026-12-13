@@ -40,6 +40,8 @@ Open **Settings > Plugins**. With more than one machine, a picker in the header 
 
 The CLI and the files still say `mine`, `collection` and `installed`.
 
+To rename a plugin of yours, click its title on its page. Type the new title and press Enter, or Esc to cancel. Clear the field to show the id again. Installed plugins and other collections keep their title. When you make a plugin from the New workflow dialog (**New plugin...**), you type a title and the id under the field is made from it.
+
 A machine that does not answer shows in a line at the bottom of the page, with the error on hover.
 
 From a terminal:

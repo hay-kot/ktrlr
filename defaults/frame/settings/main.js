@@ -241,6 +241,10 @@ export default class Settings extends View {
       const edit = this.machineEdit;
       if (edit?.action === "rename") this.machineAction(edit.machine, "rename", cx, edit.name);
     });
+    this.titleInput = InputState.new();
+    this.titleInput.on("submit", (_e, cx) => this.saveTitle(cx));
+    this.titleInput.on("blur", (_e, cx) => this.saveTitle(cx, true));
+    this.titleEdit = null; // { machine, plugin, error, busy, refused } while a plugin page's title is a field
     this.quietFrom = InputState.new({ placeholder: "22:00", value: DEFAULT_QUIET.from });
     this.quietTo = InputState.new({ placeholder: "08:00", value: DEFAULT_QUIET.to });
     for (const field of [this.quietFrom, this.quietTo]) {
@@ -2532,8 +2536,18 @@ export default class Settings extends View {
   pluginPageHeader(t, id, row, rows, machine, down, hasJobs) {
     const origin = this.originWord(row.origin);
     const note = (key, color, text) => div().id(key).text_size(TEXT.body).line_height("17px").text_color(color).child(text);
+    const label = this.pluginLabel(id);
+    const editing = this.titleEdit?.plugin === id && this.titleEdit.machine === row.machine ? this.titleEdit : null;
+    // Only a plugin of the machine's own collection has a title to change; the daemon refuses the rest too.
+    const renamable = row.origin === "mine" && !down.has(row.machine);
+    const heading = editing
+      // The title stays in the slot, unseen, so the slot keeps its width and the chips beside it stay put; the field fills it.
+      ? div().relative().child(div().opacity(0).text_size(TEXT.heading).font_semibold().child(label))
+        .child(Input.new(this.titleInput).absolute().inset_0().min_w(0).text_size(TEXT.heading).font_semibold().text_color(t.foreground))
+      : div().id(`st-ppage-title-${id}`).text_size(TEXT.heading).font_semibold().text_color(t.foreground).child(label)
+        .when(renamable, (el) => el.cursor_pointer().tooltip("Rename").on_click((_e, cx) => this.editTitle(row, cx)));
     const title = h_flex().gap(8).items_center().flex_wrap()
-      .child(div().text_size(TEXT.heading).font_semibold().text_color(t.foreground).child(this.pluginLabel(id)))
+      .child(heading)
       .when(this.pluginLabel(id) !== id, (el) => el.child(div().id(`st-ppage-id-${id}`).font_family(mono()).text_size(TEXT.body).text_color(t.dim).child(id)))
       .when(Boolean(origin), (el) => el.child(Chip.new(`st-ppage-origin-${id}`, { label: origin, tone: "neutral" })))
       .when(Boolean(row.version), (el) => el.child(Chip.new(`st-ppage-version-${id}`, { label: row.version })));
@@ -2543,9 +2557,60 @@ export default class Settings extends View {
         .child(div().flex_1().min_w(0).child(title))
         .when(rows.length > 1, (el) => el.child(this.machinePicker(t, id, rows, machine, down)))
         .when(switchable, (el) => el.child(this.pluginSwitch(t, row, down.has(row.machine), true))))
+      .when(Boolean(editing?.error), (el) => el.child(note("st-ppage-title-error", t.danger, editing.error)))
       .when(Boolean(row.description), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(row.description)))
       .when(row.new, (el) => el.child(note(`st-plugin-new-${row.machine}-${id}`, t.blocked, `New on ${this.machineInText(row.machine)}: off until you turn it on.`)))
       .when(switchable && hasJobs && !row.enabled, (el) => el.child(note("st-ppage-jobs-stop", t.muted, "Its jobs stop too while it's off.")));
+  }
+
+  // The title becomes a field with its text selected. Clearing it and saving takes the title away, so the id shows again.
+  editTitle(row, cx) {
+    if (this.titleEdit?.busy) return;
+    const text = row.title ?? "";
+    this.titleEdit = { machine: row.machine, plugin: row.name, error: null, busy: false };
+    this.titleInput.set_value(text);
+    this.titleInput.set_selected_range({ start: 0, end: encodeURIComponent(text).replace(/%[0-9A-F]{2}/g, "_").length });
+    this.titleInput.focus();
+    cx.notify();
+  }
+
+  cancelTitle(cx) {
+    this.titleEdit = null;
+    this.handle.focus();
+    cx.notify();
+  }
+
+  // `fromBlur`: a click elsewhere saves, but not the text the daemon just refused, so a refusal cannot loop.
+  saveTitle(cx, fromBlur = false) {
+    const edit = this.titleEdit;
+    if (!edit || edit.busy) return;
+    const row = this.pluginRowsOf(this.pluginData, edit.plugin).find((r) => r.machine === edit.machine);
+    const title = this.titleInput.value().trim();
+    if (title === (row?.title ?? "") || (!row?.title && title === edit.plugin)) return this.cancelTitle(cx);
+    if (fromBlur && title === edit.refused) return;
+    edit.busy = true;
+    edit.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let failure = null;
+      try {
+        const answer = await daemonCall("plugin.set_title", { machine: edit.machine, plugin: edit.plugin, title });
+        if (!answer.ok) failure = answer.error?.message || "The daemon refused.";
+      } catch (e) {
+        failure = String(e?.message ?? e);
+      }
+      edit.busy = false;
+      if (this.titleEdit !== edit) return;
+      if (failure) {
+        edit.error = /[.!?]$/.test(failure) ? failure : `${failure}.`;
+        edit.refused = title;
+      } else {
+        this.titleEdit = null;
+        this.handle.focus();
+        this.loadPlugins(cx);
+      }
+      cx.notify();
+    });
   }
 
   // The button that fixes a problem, or null when nothing on the page does. A file opens in the editor on the row's machine
@@ -3861,8 +3926,8 @@ export default class Settings extends View {
           }
           return;
         }
-        if (this.machineEdit || this.inputEdit) {
-          if (k === "escape") { this.machineEdit = null; this.inputEdit = null; }
+        if (this.machineEdit || this.inputEdit || this.titleEdit) {
+          if (k === "escape") { this.machineEdit = null; this.inputEdit = null; this.titleEdit = null; }
           else return;
           this.handle.focus();
           cx.stop_propagation();

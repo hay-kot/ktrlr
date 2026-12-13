@@ -4964,7 +4964,7 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
 - `workflow.new {machine?, title?, plugin?}` makes an empty workflow called `title` (default "New workflow") on `machine` (default: this
   one), in the machine's own plugin `plugin`, with `workflow.create` and opens it; without `plugin` the daemon refuses it. A person's call
   with none of them opens a dialog with a name, a machine picker (when the app knows other machines) and a Plugin picker (the machine's own
-  plugins and New plugin..., starting on the last one used there or the machine's only one; Create waits for a plugin) first. `workflow.edit {workflow}` opens Edit for a workflow (`<machine>/<id>` or a bare
+  plugins and New plugin..., starting on the last one used there or the machine's only one; Create waits for a plugin) first. New plugin... asks for a title, shows the id it makes under the field (lowercase letters and digits, words joined by `-`) and calls `plugin.new` with that id as `name` and the title. `workflow.edit {workflow}` opens Edit for a workflow (`<machine>/<id>` or a bare
   `<id>`): its title and its tags, in one dialog. A changed title goes to the daemon's `workflow.rename` (the file's `name:`; its comments and
   the id stay) and the tags to `tag.edit` with kind `workflow`. Workflow rows show the tag mark that session rows show. An agent
   renames one with `ktrl workflow rename`.
@@ -5467,7 +5467,7 @@ use as a release.
   writes `title` on the plugin's entry in the machine's own collection index and keeps
   the rest of the file; an empty title removes it, so the id shows again. Only plugins
   of the own collection take one: an installed copy, another collection's plugin and
-  the built-in `ktrlr` are refused. `workspace create` and
+  the built-in `ktrlr` are refused. On a plugin's Settings page the header title of an own plugin is a click-to-rename field: Enter saves with `plugin.set_title` on the page's machine, Esc cancels, a refusal shows under the title and keeps the text, and an empty title resets it to the id. Other plugins' titles are plain text. `workspace create` and
   `workflow create` need `--plugin`, an own plugin of that machine; without it they
   are refused, and the hint lists the machine's own plugins. Deleting the workspace at the top of an
   outside path removes its plugin's entry; the folder stays. The root's old

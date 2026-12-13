@@ -1256,14 +1256,14 @@ const pluginsView = () => {
   const view = new Settings();
   Object.assign(view, {
     section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, pluginsMachine: null, picking: null, jobPending: {}, installBusy: {}, trustOpen: {}, installConfirm: null,
-    inputEdit: null, inputBusy: {}, inboxChoices: {}, versionChoices: {}, handle: { focus: () => {}, is_focused: () => true }, inputField: fakeField(), pieces: {},
+    inputEdit: null, inputBusy: {}, inboxChoices: {}, versionChoices: {}, handle: { focus: () => {}, is_focused: () => true }, inputField: fakeField(), titleInput: fakeField(), titleEdit: null, pieces: {},
     addPlugin: null, addToken: 0, addAsk: false, addSourceField: fakeField(), addRefField: fakeField(),
   });
   return view;
 };
 function fakeField() {
   let text = "";
-  return { value: () => text, set_value: (next: string) => { text = next; }, focus: () => {} };
+  return { value: () => text, set_value: (next: string) => { text = next; }, set_selected_range: () => {}, focus: () => {} };
 }
 // The cx a spawned body gets lasts across awaits. A click's cx does not: the host reports a stale-context error when one is used
 // after an await, so this one throws then too, and a handler that keeps it fails the test instead of looking fine.
@@ -2184,6 +2184,78 @@ test("a plugin shows its title everywhere, sorts and filters by it, and adds its
     expect(view.navIds(), "the filter matches the title").toEqual(["plugin:zebra"]);
     view.setNavQuery("zeb", plainCx);
     expect(view.navIds(), "and still the id").toEqual(["plugin:zebra"]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("a plugin of your own collection renames its title in place, and every other plugin's title is plain text", async () => {
+  pluginLists([
+    pluginRow({ name: "scratch", title: "Scratch", origin: "mine", enabled: true }),
+    pluginRow({ name: "bare", origin: "mine", enabled: true }),
+    pluginRow({ name: "team-one", title: "Team", enabled: true }),
+    pluginRow({ name: "graveyard", origin: "installed", enabled: true }),
+  ]);
+  record = true;
+  daemonCalls.length = 0;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    const page = (id: string) => pageOf(view.pluginPage({}, id, plainCx));
+    expect(control(page("scratch"), "st-ppage-title-scratch")!.click, "your own plugin's title takes a click").toBeDefined();
+    expect(control(page("scratch"), "st-ppage-title-scratch")!.tip).toBe("Rename");
+    expect(control(page("team-one"), "st-ppage-title-team-one")!.click, "a collection of someone else's is plain text").toBeUndefined();
+    expect(control(page("graveyard"), "st-ppage-title-graveyard")!.click, "an installed copy too").toBeUndefined();
+
+    control(page("scratch"), "st-ppage-title-scratch")!.click!({}, plainCx);
+    expect(view.titleEdit).toMatchObject({ machine: "local", plugin: "scratch" });
+    expect(view.titleInput.value(), "the field starts on the title").toBe("Scratch");
+    expect(control(page("scratch"), "st-ppage-title-scratch"), "the field takes the title's place").toBeUndefined();
+    expect(control(page("bare"), "st-ppage-title-bare"), "another plugin's page is not editing").toBeDefined();
+
+    daemonAnswers["plugin.set_title"] = { ok: false, error: { message: "title is too long" } };
+    view.titleInput.set_value("Scratch pad");
+    view.saveTitle(asyncCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.set_title", { machine: "local", plugin: "scratch", title: "Scratch pad" }]);
+    expect(view.titleEdit, "a refusal keeps the field").not.toBeNull();
+    expect(view.titleInput.value(), "and its text").toBe("Scratch pad");
+    expect(texts(page("scratch")), "and says why in the header").toContain("title is too long.");
+
+    daemonCalls.length = 0;
+    view.saveTitle(asyncCx, true);
+    await drain();
+    expect(daemonCalls, "a click elsewhere with the refused text asks nothing").toEqual([]);
+    expect(view.titleEdit, "and the field stays open with its error").not.toBeNull();
+
+    daemonAnswers["plugin.set_title"] = { ok: true, result: pluginRow({ name: "scratch", title: "Scratch pad", origin: "mine" }) };
+    view.titleInput.set_value("Scratch pad 2");
+    view.saveTitle(asyncCx, true);
+    await drain();
+    expect(daemonCalls, "a click elsewhere with new text saves it").toContainEqual(["plugin.set_title", { machine: "local", plugin: "scratch", title: "Scratch pad 2" }]);
+    expect(view.titleEdit).toBeNull();
+    view.editTitle(view.pluginRowsOf(view.pluginData, "scratch")[0], plainCx);
+    view.titleInput.set_value("Scratch pad");
+    daemonCalls.length = 0;
+    view.saveTitle(asyncCx);
+    await drain();
+    expect(view.titleEdit).toBeNull();
+    expect(daemonCalls.map(([m]) => m), "the page reads the plugins again").toContain("plugin.list");
+
+    view.editTitle(view.pluginRowsOf(view.pluginData, "scratch")[0], plainCx);
+    view.titleInput.set_value("");
+    daemonCalls.length = 0;
+    view.saveTitle(asyncCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.set_title", { machine: "local", plugin: "scratch", title: "" }]);
+
+    view.editTitle(view.pluginRowsOf(view.pluginData, "bare")[0], plainCx);
+    daemonCalls.length = 0;
+    view.saveTitle(asyncCx);
+    expect(daemonCalls, "an unchanged title writes nothing").toEqual([]);
+    expect(view.titleEdit).toBeNull();
   } finally {
     record = false;
     daemonAnswers = {};

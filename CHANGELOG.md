@@ -6,7 +6,8 @@
 
 #### Improvements
 
-- The workspace editor switches a schedule with the same switch row as a plugin's page: a switch for the workspace's machine, the cron under the name and why it is off in the tooltip, instead of Run here and Stop here. Its plugin chip opens the plugin's page in Settings. In the sidebar, a workflow or schedule that is off on its machine fades, with the reason first in its tooltip. `workspace.list` schedule rows carry `on`, `new` and `stopped`.
+- Your own plugins' names change from Settings now. New plugin... asks for a title and makes the id from it, and a click on the title of your own plugin's page renames it in place (Enter or a click elsewhere saves, Esc cancels; an empty title goes back to the id).
+- In the sidebar, a schedule that is off on its machine fades too, with the reason first in its tooltip, as a workflow does. `workspace.list` schedule rows carry `on`, `new` and `stopped`.
 
 ## [0.1.298] - 2026-12-13
 

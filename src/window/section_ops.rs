@@ -65,8 +65,8 @@ impl AppWindow {
         let has_plugin_picker = spec.plugins.is_some();
         let dialog = cx.new(|cx| crate::create_dialog::CreateDialog::new(spec, window, cx));
         let subscription = cx.subscribe_in(&dialog, window, move |this, dialog, event: &CreateDialogEvent, window, cx| {
-            if let CreateDialogEvent::NewPlugin { machine, name } = event {
-                this.make_plugin_for(dialog.clone(), machine.clone(), name.clone(), window, cx);
+            if let CreateDialogEvent::NewPlugin { machine, name, title } = event {
+                this.make_plugin_for(dialog.clone(), machine.clone(), name.clone(), title.clone(), window, cx);
                 return;
             }
             this.close_create_dialog(window, cx);
@@ -90,8 +90,8 @@ impl AppWindow {
     }
 
     /// The dialog's "New plugin..." row: `plugin.new` on the machine, then the picker lists the new plugin and chooses it.
-    fn make_plugin_for(&mut self, dialog: Entity<crate::create_dialog::CreateDialog>, machine: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let params = json!({ "machine": machine, "name": name });
+    fn make_plugin_for(&mut self, dialog: Entity<crate::create_dialog::CreateDialog>, machine: String, name: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        let params = json!({ "machine": machine, "name": name, "title": title });
         self.record_op("plugin.new", &params);
         // A window test has no daemon to ask.
         if cfg!(test) {

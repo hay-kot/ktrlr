@@ -208,7 +208,7 @@ impl WorkspaceView {
         };
         let mut subscriptions = vec![
             cx.subscribe_in(&machines, window, |this, _, SelectEvent::Change(item), window, cx| this.machine_picked(item.value.to_string(), window, cx)),
-            cx.subscribe_in(&plugin, window, |this, _, PluginPickEvent::New { machine, name }, window, cx| this.make_plugin(machine.clone(), name.clone(), window, cx)),
+            cx.subscribe_in(&plugin, window, |this, _, PluginPickEvent::New { machine, name, title }, window, cx| this.make_plugin(machine.clone(), name.clone(), title.clone(), window, cx)),
             cx.subscribe_in(&preset, window, |this, _, SelectEvent::Change(item), window, cx| this.preset_picked(item, window, cx)),
             cx.subscribe_in(&dir, window, move |this, _, event: &InputEvent, _, cx| changed(this, event, cx)),
             cx.subscribe_in(&path, window, move |this, _, event: &InputEvent, _, cx| changed(this, event, cx)),
@@ -328,9 +328,9 @@ impl WorkspaceView {
     }
 
     /// The picker's "New plugin..." row: `plugin.new` on the machine, then the picker lists and chooses it.
-    fn make_plugin(&mut self, machine: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn make_plugin(&mut self, machine: String, name: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
         self.failure = None;
-        let input = json!({ "machine": machine, "name": name });
+        let input = json!({ "machine": machine, "name": name, "title": title });
         self.load(
             window,
             cx,
@@ -1706,11 +1706,11 @@ mod tests {
             v.plugin.update(cx, |p, cx| {
                 p.pick_for_test("+new", window, cx);
                 assert!(p.is_naming(), "the name field takes the picker's place");
-                p.type_name_for_test("notes", window, cx);
+                p.type_name_for_test("Notes", window, cx);
             });
         });
         cx.run_until_parked();
-        assert_eq!(*made.lock().unwrap(), [json!({ "machine": "box", "name": "notes" })]);
+        assert_eq!(*made.lock().unwrap(), [json!({ "machine": "box", "name": "notes", "title": "Notes" })]);
         assert_eq!(listed(&view, cx), ["lab", "notes", "+new"]);
         assert_eq!(cx.read(|cx| view.read(cx).plugin.read(cx).chosen().map(str::to_owned)), Some("notes".to_owned()));
         assert!(!cx.read(|cx| view.read(cx).plugin.read(cx).is_naming()));

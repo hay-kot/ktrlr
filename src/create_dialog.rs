@@ -51,6 +51,7 @@ pub enum CreateDialogEvent {
     NewPlugin {
         machine: String,
         name: String,
+        title: String,
     },
 }
 
@@ -121,9 +122,9 @@ impl CreateDialog {
             }));
         }
         if let Some(plugins) = &plugin_picker {
-            subscriptions.push(cx.subscribe(plugins, |this, _, PluginPickEvent::New { machine, name }, cx| {
+            subscriptions.push(cx.subscribe(plugins, |this, _, PluginPickEvent::New { machine, name, title }, cx| {
                 this.error = None;
-                cx.emit(CreateDialogEvent::NewPlugin { machine: machine.clone(), name: name.clone() });
+                cx.emit(CreateDialogEvent::NewPlugin { machine: machine.clone(), name: name.clone(), title: title.clone() });
             }));
         }
         let weak = cx.entity().downgrade();
@@ -357,13 +358,13 @@ mod tests {
         let picker = cx.read(|cx| dialog.read(cx).plugin_picker().unwrap());
         picker.update_in(cx, |p, window, cx| {
             p.pick_for_test("+new", window, cx);
-            p.type_name_for_test("notes", window, cx);
+            p.type_name_for_test("My  Notes_2 ", window, cx);
         });
-        assert_eq!(*events.borrow(), [CreateDialogEvent::NewPlugin { machine: "local".into(), name: "notes".into() }]);
+        assert_eq!(*events.borrow(), [CreateDialogEvent::NewPlugin { machine: "local".into(), name: "my-notes-2".into(), title: "My  Notes_2".into() }]);
 
-        dialog.update_in(cx, |d, window, cx| d.plugin_made("local", "notes", window, cx));
-        assert_eq!(cx.read(|cx| picker.read(cx).chosen().map(str::to_owned)), Some("notes".to_owned()));
-        assert_eq!(cx.read(|cx| picker.read(cx).listed(cx)), ["home", "lab", "notes", "+new"]);
+        dialog.update_in(cx, |d, window, cx| d.plugin_made("local", "my-notes-2", window, cx));
+        assert_eq!(cx.read(|cx| picker.read(cx).chosen().map(str::to_owned)), Some("my-notes-2".to_owned()));
+        assert_eq!(cx.read(|cx| picker.read(cx).listed(cx)), ["home", "lab", "my-notes-2", "+new"]);
     }
 
     #[gpui::test]
