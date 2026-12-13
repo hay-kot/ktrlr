@@ -15,6 +15,7 @@ struct SessionsTab: View {
     @Environment(AppNavigation.self) private var nav
     @State private var chip = SessionChip.all
     @State private var creating = false
+    @State private var lifecycle = SessionLifecycle()
 
     var body: some View {
         @Bindable var nav = nav
@@ -36,6 +37,7 @@ struct SessionsTab: View {
                 .sheet(isPresented: $creating) {
                     NewSessionSheet { nav.open(session: $0) }
                 }
+                .sessionLifecycle(lifecycle)
                 .navigationDestination(for: SessionRef.self) { SessionScreen(id: $0.id).id($0.id) }
                 .navigationDestination(for: LooseTerminalRef.self) { terminal in
                     TerminalPage(title: terminal.name, address: terminal.address) { cols, rows, palette, listener in
@@ -90,6 +92,8 @@ struct SessionsTab: View {
                         }
                         .accessibilityIdentifier("session-\(session.name)")
                         .disabled(!store.canWrite)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) { SessionSwipeAction(session: session, lifecycle: lifecycle) }
+                        .contextMenu { SessionActionButtons(session: session, lifecycle: lifecycle) }
                     }
                 } header: {
                     BandHeader(band: band, machines: store.snapshot.machines)

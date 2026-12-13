@@ -1,0 +1,179 @@
+import KtrlrCore
+import SwiftUI
+import XCTest
+
+@testable import Ktrlr
+
+@MainActor
+final class SessionLifecycleTests: XCTestCase {
+    private func flush() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
+    private func live(_ hub: FakeHub) async -> HubStore {
+        let store = HubStore { listener in
+            hub.listener = listener
+            return hub
+        }
+        hub.listener?.onLink(link: .connected(kex: "k", postQuantum: false))
+        await flush()
+        return store
+    }
+
+    private func until(_ what: String, _ condition: () -> Bool) async {
+        while !condition() { await Task.yield() }
+    }
+
+    private let atRisk = RecycleRisk(owned: true, branch: "feat/x", dirty: [" M src/lib.rs", "?? notes.md"], unpushed: ["abc1234 wip"], reason: nil)
+
+    func testEachStateOffersItsActionsAndOnlyTheDestructiveOnesAreMarked() {
+        let cases: [(state: String, refuses: [String], stale: Bool, want: [SessionAction])] = [
+            ("active", [], false, [.stop, .recycle, .rename]),
+            ("stopped", [], false, [.start, .recycle, .rename]),
+            ("creating", [], false, []),
+            ("failed", [], false, []),
+            ("active", ["session.recycle"], false, [.stop, .rename]),
+            ("active", [], true, []),
+        ]
+        for row in cases {
+            let offered = sessionActions(session: session("local/s-1", name: "api", stale: row.stale, state: row.state, refuses: row.refuses))
+            XCTAssertEqual(offered, row.want, "\(row.state) refuses=\(row.refuses) stale=\(row.stale)")
+        }
+        XCTAssertEqual([SessionAction.start, .stop, .recycle, .rename].filter(\.isDestructive), [.stop, .recycle])
+    }
+
+    func testStartRunsAtOnceAndStopWaitsForItsConfirmation() async {
+        let hub = FakeHub()
+        let store = await live(hub)
+        let lifecycle = SessionLifecycle()
+
+        lifecycle.choose(.stop, for: session("local/s-1", name: "api"), store: store)
+        await flush()
+        XCTAssertEqual(lifecycle.stopping?.id, "local/s-1")
+        XCTAssertEqual(hub.lifecycleCalls, [], "a tap on Stop sends nothing until it is confirmed")
+        await lifecycle.run(.stop, on: lifecycle.stopping!, store: store)
+        XCTAssertEqual(hub.lifecycleCalls, [.run("local/s-1", .stop)])
+
+        lifecycle.choose(.start, for: session("local/s-2", name: "docs", state: "stopped"), store: store)
+        await until("the start is sent") { hub.lifecycleCalls.count == 2 }
+        XCTAssertEqual(hub.lifecycleCalls.last, .run("local/s-2", .start))
+        XCTAssertNil(lifecycle.failure)
+    }
+
+    func testARecycleChecksFirstAndWorkAtRiskIsRefusedWithItsLists() async {
+        let hub = FakeHub()
+        hub.risk = atRisk
+        let store = await live(hub)
+        let lifecycle = SessionLifecycle()
+
+        lifecycle.choose(.recycle, for: session("local/s-1", name: "api"), store: store)
+        XCTAssertEqual(lifecycle.recycleStep, .checking)
+        await until("the risk is read") { lifecycle.recycleStep != .checking }
+        XCTAssertEqual(lifecycle.recycleStep, .refused(atRisk))
+        XCTAssertEqual(RiskSection.sections(of: atRisk), [RiskSection(title: "Changed files (2)", lines: atRisk.dirty), RiskSection(title: "Unpushed commits (1)", lines: atRisk.unpushed)])
+
+        await lifecycle.recycle(store: store)
+        XCTAssertEqual(hub.lifecycleCalls, [.risk("local/s-1")], "a refused recycle has no way to go on")
+    }
+
+    func testACleanCheckoutRecyclesAfterTheConfirmAndClosesItsScreen() async {
+        let hub = FakeHub()
+        let store = await live(hub)
+        let lifecycle = SessionLifecycle()
+        var closed: [String] = []
+        lifecycle.onRecycled = { closed.append($0) }
+
+        lifecycle.choose(.recycle, for: session("local/s-1", name: "api"), store: store)
+        await until("the risk is read") { lifecycle.recycleStep != .checking }
+        XCTAssertEqual(lifecycle.recycleStep, .confirm(hub.risk))
+        XCTAssertEqual(hub.lifecycleCalls, [.risk("local/s-1")], "nothing is recycled before the confirm")
+
+        await lifecycle.recycle(store: store)
+        XCTAssertEqual(hub.lifecycleCalls, [.risk("local/s-1"), .recycle("local/s-1")])
+        XCTAssertNil(lifecycle.recycling)
+        XCTAssertEqual(closed, ["local/s-1"])
+    }
+
+    func testWorkMadeAfterTheCheckStillRefusesTheRecycle() async {
+        let hub = FakeHub()
+        hub.recycleOutcome = .refused(risk: atRisk)
+        let store = await live(hub)
+        let lifecycle = SessionLifecycle()
+
+        lifecycle.choose(.recycle, for: session("local/s-1", name: "api"), store: store)
+        await until("the risk is read") { lifecycle.recycleStep != .checking }
+        await lifecycle.recycle(store: store)
+        XCTAssertEqual(lifecycle.recycleStep, .refused(atRisk))
+        XCTAssertNotNil(lifecycle.recycling, "the sheet stays open on the lists")
+    }
+
+    func testAFolderOfThePersonsOwnAndAChatAreNeverRefused() {
+        let own = RecycleRisk(owned: false, branch: "main", dirty: [" M a.rs"], unpushed: [], reason: nil)
+        XCTAssertEqual(RecycleStep.after(own), .confirm(own))
+        XCTAssertEqual(RecycleBody.allClear(own), "Its folder is yours and stays as it is.")
+        let chat = RecycleRisk(owned: false, branch: nil, dirty: [], unpushed: [], reason: "a chat has no checkout")
+        XCTAssertEqual(RecycleStep.after(chat), .confirm(chat))
+        XCTAssertEqual(RecycleBody.allClear(chat), "This session has no checkout, so nothing can be lost.")
+    }
+
+    func testRenameSendsTheTrimmedNameAndSkipsABlankOrUnchangedOne() async {
+        let hub = FakeHub()
+        let store = await live(hub)
+        let lifecycle = SessionLifecycle()
+        let api = session("local/s-1", name: "api")
+
+        for unchanged in ["api", "   ", ""] {
+            lifecycle.choose(.rename, for: api, store: store)
+            XCTAssertEqual(lifecycle.newName, "api", "the field starts with the current name")
+            lifecycle.newName = unchanged
+            await lifecycle.rename(store: store)
+        }
+        XCTAssertEqual(hub.lifecycleCalls, [])
+
+        lifecycle.choose(.rename, for: api, store: store)
+        lifecycle.newName = "  api v2 "
+        await lifecycle.rename(store: store)
+        XCTAssertEqual(hub.lifecycleCalls, [.rename("local/s-1", "api v2")])
+    }
+
+    func testAFailureIsShownWithTheDaemonsWordsAndNothingIsSentOffline() async {
+        let hub = FakeHub()
+        hub.lifecycleError = .Failed(kind: "conflict", message: "session api is not active")
+        let store = await live(hub)
+        let lifecycle = SessionLifecycle()
+        let target = SessionLifecycle.Target(id: "local/s-1", name: "api")
+
+        await lifecycle.run(.stop, on: target, store: store)
+        XCTAssertEqual(lifecycle.failure, SessionLifecycle.Failure(title: "Couldn't stop api", message: "session api is not active"))
+        XCTAssertTrue(lifecycle.busy.isEmpty)
+
+        hub.listener?.onLink(link: .reconnecting)
+        await flush()
+        lifecycle.failure = nil
+        await lifecycle.run(.stop, on: target, store: store)
+        XCTAssertEqual(hub.lifecycleCalls.count, 1, "offline: nothing is sent or queued")
+        XCTAssertEqual(lifecycle.failure?.message, "the hub is not connected")
+    }
+
+    /// Draws the sheet's steps. The pictures are written only when LIFECYCLE_SNAPSHOTS names a folder (pass it as
+    /// TEST_RUNNER_LIFECYCLE_SNAPSHOTS).
+    func testTheRecycleSheetDrawsEachStep() throws {
+        let clean = RecycleRisk(owned: true, branch: "main", dirty: [], unpushed: [], reason: nil)
+        let steps: [(String, RecycleStep)] = [("checking", .checking), ("confirm", .confirm(clean)), ("refused", .refused(atRisk)), ("failed", .failed("the hub is not connected"))]
+        for (name, step) in steps {
+            let view = VStack(alignment: .leading, spacing: 16) { RecycleBody(step: step) }
+                .padding(20)
+                .frame(width: 390, alignment: .leading)
+                .environment(\.theme, .hive)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.uiImage, name)
+            XCTAssertGreaterThan(image.size.height, 20, name)
+            if let folder = ProcessInfo.processInfo.environment["LIFECYCLE_SNAPSHOTS"] {
+                try image.pngData()?.write(to: URL(fileURLWithPath: folder).appendingPathComponent("recycle-\(name).png"))
+            }
+        }
+    }
+}

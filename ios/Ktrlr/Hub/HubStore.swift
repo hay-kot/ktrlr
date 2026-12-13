@@ -230,6 +230,30 @@ final class HubStore {
         return try await client.openConversation(session: session, listener: listener)
     }
 
+    /// The hub for a write. Nothing is queued: with the hub away the call fails and nothing is sent.
+    private func writer() throws -> HubClient {
+        guard let client, canWrite else { throw HubError.Failed(kind: "unavailable", message: "the hub is not connected") }
+        return client
+    }
+
+    /// Starts a stopped session or stops an active one. The daemon's event brings the new state.
+    func run(_ action: SessionAction, on session: String) async throws {
+        try await writer().runSessionAction(session: session, action: action)
+    }
+
+    func recycleRisk(of session: String) async throws -> RecycleRisk {
+        try await writer().recycleRisk(session: session)
+    }
+
+    /// Recycles without force: work at risk comes back as `refused` with the lists.
+    func recycle(_ session: String) async throws -> RecycleOutcome {
+        try await writer().recycleSession(session: session)
+    }
+
+    func rename(_ session: String, to name: String) async throws {
+        try await writer().renameSession(session: session, name: name)
+    }
+
     /// Sends an answer that is not tied to a Needs you item, such as the chat's docked ask. Nothing is queued: with the hub away it fails.
     func send(answer: Answer) async throws {
         guard let client, canWrite else { throw HubError.Failed(kind: "unavailable", message: "the hub is not connected") }

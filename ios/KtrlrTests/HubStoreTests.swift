@@ -75,12 +75,43 @@ final class FakeHub: HubClient, @unchecked Sendable {
     }
 
     func createFailure(runId: String) async throws -> String? { failure }
+
+    enum LifecycleCall: Equatable {
+        case risk(String)
+        case run(String, SessionAction)
+        case recycle(String)
+        case rename(String, String)
+    }
+
+    private(set) var lifecycleCalls: [LifecycleCall] = []
+    var risk = RecycleRisk(owned: true, branch: "main", dirty: [], unpushed: [], reason: nil)
+    var recycleOutcome = RecycleOutcome.recycled
+    var lifecycleError: HubError?
+
+    private func record(_ call: LifecycleCall) throws {
+        lifecycleCalls.append(call)
+        if let lifecycleError { throw lifecycleError }
+    }
+
+    func recycleRisk(session: String) async throws -> RecycleRisk {
+        try record(.risk(session))
+        return risk
+    }
+
+    func runSessionAction(session: String, action: SessionAction) async throws { try record(.run(session, action)) }
+
+    func recycleSession(session: String) async throws -> RecycleOutcome {
+        try record(.recycle(session))
+        return recycleOutcome
+    }
+
+    func renameSession(session: String, name: String) async throws { try record(.rename(session, name)) }
 }
 
 let emptySnapshot = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], needsYou: [])
 
-func session(_ id: String, name: String, status: String? = nil, repo: String = "acme/api", machine: String = "local", tags: [String] = [], stale: Bool = false) -> Session {
-    Session(id: id, name: name, machine: machine, kind: "code", state: "active", status: status, repo: repo, workspace: nil, branch: nil, tags: tags, terminals: [], pr: nil, updatedMs: 0, stale: stale)
+func session(_ id: String, name: String, status: String? = nil, repo: String = "acme/api", machine: String = "local", tags: [String] = [], stale: Bool = false, state: String = "active", refuses: [String] = []) -> Session {
+    Session(id: id, name: name, machine: machine, kind: "code", state: state, status: status, repo: repo, workspace: nil, branch: nil, tags: tags, terminals: [], pr: nil, refuses: refuses, updatedMs: 0, stale: stale)
 }
 
 @MainActor

@@ -13,9 +13,11 @@ struct SessionScreen: View {
     @Environment(HubStore.self) private var store
     @Environment(AppNavigation.self) private var nav
     @Environment(\.theme) private var theme
+    @Environment(\.dismiss) private var dismiss
     let id: String
     @State private var choice: SessionView?
     @State private var chat = ChatStore()
+    @State private var lifecycle = SessionLifecycle()
 
     private var session: Session? {
         store.snapshot.sessions.first { $0.id == id }
@@ -37,16 +39,37 @@ struct SessionScreen: View {
             if isChat && chat.view?.inChatView == true {
                 ToolbarItem(placement: .topBarTrailing) { ChatTextSizeMenu() }
             }
+            if let session, !sessionActions(session: session).isEmpty {
+                ToolbarItem(placement: .topBarTrailing) { actionsMenu(session) }
+            }
         }
+        .sessionLifecycle(lifecycle)
         .task(id: store.isLive) {
             chat.attach(session: id, hub: store)
             if store.isLive { await chat.open() }
         }
-        .onAppear { nav.sessionAppeared(id) }
+        .onAppear {
+            nav.sessionAppeared(id)
+            lifecycle.onRecycled = { _ in dismiss() }
+        }
         .onDisappear {
             nav.sessionDisappeared(id)
             chat.close()
         }
+    }
+
+    private func actionsMenu(_ session: Session) -> some View {
+        Menu {
+            SessionActionButtons(session: session, lifecycle: lifecycle)
+        } label: {
+            if lifecycle.busy.contains(session.id) {
+                ProgressView()
+            } else {
+                Image(systemName: "ellipsis.circle")
+            }
+        }
+        .accessibilityLabel("Session actions")
+        .accessibilityIdentifier("session-actions")
     }
 
     private var isChat: Bool {
@@ -90,7 +113,18 @@ struct SessionScreen: View {
                 if shown == nil {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ContentUnavailableView("No terminal", systemImage: "terminal", description: Text(noTerminalReason(session)))
+                    ContentUnavailableView {
+                        Label("No terminal", systemImage: "terminal")
+                    } description: {
+                        Text(noTerminalReason(session))
+                    } actions: {
+                        if sessionActions(session: session).contains(.start) {
+                            Button("Start session") { lifecycle.choose(.start, for: session, store: store) }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(!store.canWrite || lifecycle.busy.contains(session.id))
+                                .accessibilityIdentifier("session-start")
+                        }
+                    }
                 }
             }
         }
