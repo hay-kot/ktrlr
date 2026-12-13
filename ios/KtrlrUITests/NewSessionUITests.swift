@@ -1,0 +1,99 @@
+import XCTest
+
+/// New session against a scratch hub: the sheet opens on the hub's most recent repository, Create starts a session there and the
+/// app lands in it, and a remote that cannot be cloned shows the run's reason in the form.
+/// Needs TEST_RUNNER_KTRLR_POKE_DAEMON, _CORE, TEST_RUNNER_POKE_SHOT_DIR, TEST_RUNNER_POKE_NEW_REPO (the label of a repository
+/// the hub lists and can clone) and TEST_RUNNER_POKE_BAD_REMOTE (a remote no clone can reach, such as a file:// URL of a folder
+/// that does not exist); skipped without them. Every wait is on something the app shows, never on time.
+final class NewSessionUITests: XCTestCase {
+    private struct Hub {
+        let daemon: String
+        let core: String
+        let shots: String
+    }
+
+    private func hub() throws -> Hub {
+        let env = ProcessInfo.processInfo.environment
+        guard let daemon = env["KTRLR_POKE_DAEMON"], let core = env["KTRLR_POKE_CORE"], let shots = env["POKE_SHOT_DIR"] else {
+            throw XCTSkip("needs a poke hub: see the comment of NewSessionUITests")
+        }
+        return Hub(daemon: daemon, core: core, shots: shots)
+    }
+
+    private func launch(_ hub: Hub) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["KTRLR_POKE_DAEMON": hub.daemon, "KTRLR_POKE_CORE": hub.core]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 60), "the link capsule says Connected")
+        return app
+    }
+
+    func testCreateStartsASessionOnTheRepositoryAndOpensIt() throws {
+        let hub = try hub()
+        guard let repo = ProcessInfo.processInfo.environment["POKE_NEW_REPO"] else { throw XCTSkip("needs POKE_NEW_REPO") }
+        let app = launch(hub)
+
+        app.buttons["new-session"].tap()
+        let repoRow = app.buttons["new-session-repo"]
+        XCTAssertTrue(repoRow.waitForExistence(timeout: 30), "the repositories of the hub are read")
+        try save(app, hub.shots, "new-session.png")
+
+        repoRow.tap()
+        let choice = app.buttons["new-session-repo-\(repo)"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 30), "the repository is listed")
+        try save(app, hub.shots, "new-session-repos.png")
+        choice.tap()
+
+        let name = "phone-\(Int(Date().timeIntervalSince1970) % 100_000)"
+        let nameField = app.textFields["new-session-name"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 30))
+        nameField.tap()
+        nameField.typeText(name)
+        let prompt = app.descendants(matching: .any)["new-session-prompt"]
+        prompt.tap()
+        prompt.typeText("Say hello from the phone")
+        try save(app, hub.shots, "new-session-filled.png")
+
+        app.buttons["new-session-create"].tap()
+        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 120), "the sheet closes and the new session opens")
+        let landed = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'terminal' OR identifier == 'chat-composer'")).firstMatch
+        XCTAssertTrue(landed.waitForExistence(timeout: 60), "the session shows its default view")
+        try save(app, hub.shots, "new-session-opened.png")
+    }
+
+    func testARemoteThatCannotBeClonedShowsWhyInTheForm() throws {
+        let hub = try hub()
+        guard let remote = ProcessInfo.processInfo.environment["POKE_BAD_REMOTE"] else { throw XCTSkip("needs POKE_BAD_REMOTE") }
+        let app = launch(hub)
+
+        app.buttons["new-session"].tap()
+        let repoRow = app.buttons["new-session-repo"]
+        XCTAssertTrue(repoRow.waitForExistence(timeout: 30))
+        repoRow.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 30))
+        search.tap()
+        search.typeText(remote)
+        let typed = app.buttons["new-session-repo-typed"]
+        XCTAssertTrue(typed.waitForExistence(timeout: 30), "a typed remote is offered as it is")
+        try save(app, hub.shots, "new-session-typed-remote.png")
+        typed.tap()
+
+        let nameField = app.textFields["new-session-name"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 30))
+        nameField.tap()
+        nameField.typeText("phone-bad-\(Int(Date().timeIntervalSince1970) % 100_000)")
+        app.buttons["new-session-create"].tap()
+
+        let status = app.staticTexts["new-session-status"]
+        let failed = expectation(for: NSPredicate(format: "label CONTAINS 'did not start'"), evaluatedWith: status)
+        XCTAssertEqual(XCTWaiter().wait(for: [failed], timeout: 120), .completed, "the form says why the create failed")
+        XCTAssertTrue(app.buttons["new-session-create"].exists, "the sheet stays up for another try")
+        try save(app, hub.shots, "new-session-failed.png")
+    }
+
+    private func save(_ app: XCUIApplication, _ directory: String, _ name: String) throws {
+        try app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
+    }
+}
