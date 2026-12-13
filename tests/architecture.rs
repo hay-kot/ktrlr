@@ -515,7 +515,7 @@ fn a_raw_notify_watcher_is_listed_with_its_fallback() {
 /// temporary name into place, where two writers could swap each other's half-written file. These may only shrink.
 const RAW_DAEMON_RENAMES: &[(&str, usize, &str)] = &[
     ("crates/ktrlr-daemon/src/agent_workspaces.rs", 2, "moves a workspace folder, and moves it back when the rows fail"),
-    ("crates/ktrlr-daemon/src/claude_trust.rs", 1, "renames only when claude did not change the file since the read"),
+    ("crates/ktrlr-daemon/src/agent_trust.rs", 1, "renames only when the agent did not change the file since the read"),
     ("crates/ktrlr-daemon/src/cloud.rs", 1, "the staged token file has owner-only permissions"),
     ("crates/ktrlr-daemon/src/conversation/attachments.rs", 1, "moves a received tar aside so a folder of its name can take its place"),
     ("crates/ktrlr-daemon/src/conversation/mod.rs", 1, "moves a conversation file to another folder"),
