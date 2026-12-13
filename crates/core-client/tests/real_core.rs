@@ -24,15 +24,9 @@ struct Session {
     core: Arc<Core>,
 }
 
-impl Session {
-    fn command(&self) -> Command {
-        command(&self.hc, &self.name)
-    }
-}
-
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.command().args(["server", "stop"]).output();
+        test_support::end_core_session(&self.hc, &self.name);
     }
 }
 
@@ -105,6 +99,17 @@ fn run_lists_by_label_and_read_sees_the_output() {
     wait_for_some("the program's output", || session.core.read(&address, 0).ok().filter(|r| r.text.contains("printed-by-run")));
     session.core.kill(&address).unwrap();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_test_session_leaves_no_state_folder_behind() {
+    let Some(session) = session() else { return };
+    let address = session.core.run(&sh("sleep 30")).unwrap();
+    session.core.kill(&address).unwrap();
+    let state = test_support::core_state_dir(&session.name);
+    assert!(state.as_ref().is_none_or(|dir| dir.is_dir()), "core keeps its state in {state:?}; the check below would see nothing");
+    drop(session);
+    assert!(state.is_none_or(|dir| !dir.exists()), "the test's core session leaves no state folder behind");
 }
 
 #[test]

@@ -66,7 +66,7 @@ struct CoreSession {
 
 impl Drop for CoreSession {
     fn drop(&mut self) {
-        let _ = Command::new(&self.hc).args(["server", "stop"]).env("HC_SESSION", &self.name).output();
+        test_support::end_core_session(&self.hc, &self.name);
     }
 }
 
@@ -213,4 +213,10 @@ fn a_shell_only_session_runs_in_core_and_answers_a_command() {
 
     let recycled = run.json(&["session", "recycle", "plain"]);
     assert_eq!(recycled["state"], "recycled");
+
+    let state = test_support::core_state_dir(&core.name);
+    assert!(state.as_ref().is_none_or(|dir| dir.is_dir()), "core keeps its state in {state:?}; the check below would see nothing");
+    drop(run);
+    drop(core);
+    assert!(state.is_none_or(|dir| !dir.exists()), "the test's core session leaves no state folder behind");
 }

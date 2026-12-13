@@ -164,7 +164,7 @@ impl Drop for Hub<'_> {
         }
         let _ = self.hc(&["machine", "rm", BOX, "--json"]);
         let _ = common::run_with_deadline(self.command(&["daemon", "stop"]));
-        let _ = self.hc(&["server", "stop"]);
+        test_support::end_core_session(&self.the_box.hc, &self.session);
     }
 }
 

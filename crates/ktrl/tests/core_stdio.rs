@@ -77,7 +77,7 @@ struct CoreSession {
 
 impl Drop for CoreSession {
     fn drop(&mut self) {
-        let _ = Command::new(&self.hc).args(["server", "stop"]).env("HC_SESSION", &self.name).output();
+        test_support::end_core_session(&self.hc, &self.name);
     }
 }
 
