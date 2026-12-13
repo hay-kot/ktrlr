@@ -122,7 +122,7 @@ fn agent_dir_from_env() -> Option<PathBuf> {
 
 /// pi's own folder for this daemon. A daemon given its sessions folder reads pi's settings beside it, never the real
 /// `~/.pi/agent`: a test daemon must not depend on the default model of the machine that runs it.
-fn agent_dir(inner: &Inner) -> Option<PathBuf> {
+pub(crate) fn agent_dir(inner: &Inner) -> Option<PathBuf> {
     match &inner.options.pi_sessions_dir {
         Some(sessions) => sessions.parent().map(Path::to_owned),
         None => agent_dir_from_env(),

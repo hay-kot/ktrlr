@@ -871,7 +871,7 @@ pub(crate) fn place_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str
 pub(crate) fn start_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str>, prompt: Option<&str>) -> Result<(), RpcError> {
     let record = resolve(&inner.state(), session)?;
     let placed = slot(inner, &record, terminal, agent_command(inner, &record).unwrap_or_default())?;
-    crate::claude_trust::trust_for(inner, &placed.command, std::path::Path::new(&record.path));
+    crate::agent_trust::trust_for_claude(inner, &placed.command, std::path::Path::new(&record.path));
     let view = show(inner, session, terminal)?;
     inner.state().hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
     if let Some(text) = prompt.filter(|p| !p.trim().is_empty()) {
@@ -2055,7 +2055,7 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
     {
         return Err(agent_sessions::wrong_state(&stored));
     }
-    crate::claude_trust::trust_for(inner, command, std::path::Path::new(&session.path));
+    crate::agent_trust::trust_for_claude(inner, command, std::path::Path::new(&session.path));
     let settings = settings_of(session);
     // Before `launch`, which may give the slot a new conversation id: the mark is of the transcript the view read.
     let history = history_mark(inner, slot, agent);

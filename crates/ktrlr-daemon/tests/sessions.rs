@@ -993,10 +993,10 @@ fn copy_on_write_checkouts_copy_a_fetched_cache_and_recycling_a_copied_clone_rem
     assert!(!Path::new(next["path"].as_str().unwrap()).exists());
 }
 
-/// A copy on write gets a new random path for every session, so claude would ask whether to trust each one before it
-/// reads its prompt (t-07e5f4uk). The daemon trusts the checkouts it makes; a folder the person gave stays theirs.
+/// A copy on write gets a new random path for every session, so claude, codex and pi would ask whether to trust each
+/// one before they read their prompt (t-07e5f4uk). The daemon trusts the checkouts it makes; a folder the person gave stays theirs.
 #[test]
-fn a_checkout_the_daemon_makes_is_trusted_for_claude_and_an_adopted_folder_is_not() {
+fn a_checkout_the_daemon_makes_is_trusted_for_its_agent_and_an_adopted_folder_is_not() {
     let h = Harness::start();
     let mut conn = h.conn();
     let mut sub = h.conn();
@@ -1024,7 +1024,13 @@ fn a_checkout_the_daemon_makes_is_trusted_for_claude_and_an_adopted_folder_is_no
     let folder = h.folder("mine");
     create(&mut conn, json!({"name": "mine", "path": &folder, "agent": "claude"})).unwrap();
     assert_eq!(trusted(Path::new(&folder)), Value::Null, "a folder the person gave is not trusted for them");
-    create(&mut conn, json!({"name": "pi", "remote": remote, "agent": "pi"})).unwrap();
+    let pi = create(&mut conn, json!({"name": "pi", "remote": remote, "agent": "pi"})).unwrap();
+    let pi_trust: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.data_home.join("pi/trust.json")).unwrap()).unwrap();
+    let pi_path = std::fs::canonicalize(pi["path"].as_str().unwrap()).unwrap();
+    assert_eq!(pi_trust, json!({pi_path.to_string_lossy(): true}), "pi gets its checkout trusted, nothing else");
+    let codex = create(&mut conn, json!({"name": "codex", "remote": remote, "agent": "codex"})).unwrap();
+    let codex_config: toml::Table = std::fs::read_to_string(h.paths.data_home.join("codex/config.toml")).unwrap().parse().unwrap();
+    assert_eq!(codex_config["projects"][codex["path"].as_str().unwrap()]["trust_level"].as_str(), Some("trusted"), "{codex_config}");
     let file: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
     let names = [&copy, &tree].map(|made| Path::new(made["path"].as_str().unwrap()).file_name().unwrap().to_owned());
     let only_claudes = file["projects"].as_object().unwrap().keys().all(|key| names.iter().any(|name| Path::new(key).file_name() == Some(name.as_os_str())));

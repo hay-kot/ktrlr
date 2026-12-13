@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- codex and pi no longer stop on their folder-trust question in a new copy-on-write checkout, as claude already doesn't. The daemon marks each clone, copy and worktree it makes trusted in codex's `config.toml` and pi's `trust.json` before the agent starts there. A folder you give a session stays your call, and so does a codex folder you set to untrusted.
+
 ## [0.1.300] - 2026-12-13
 
 ### Sessions

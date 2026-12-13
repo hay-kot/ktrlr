@@ -103,7 +103,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
             return Err(e);
         }
     };
-    crate::claude_trust::trust_for(inner, &command, &dir);
+    crate::agent_trust::trust_for_claude(inner, &command, &dir);
     let in_view = crate::conversation::opens_in_conversation(inner, &command);
     if in_view {
         if let Err(e) = crate::conversation::place_new(inner, &session.id, None, "") {
@@ -182,7 +182,7 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
             return Err(e);
         }
     };
-    crate::claude_trust::trust_for(inner, &command, &dir);
+    crate::agent_trust::trust_for_claude(inner, &command, &dir);
     // A chat in the conversation view resumes as the daemon's own process, not in a terminal.
     if !in_view {
         let argv = agent_terminal_argv(inner, &login_shell(), &crate::conversation::terminal_launch(inner, &line), None, AfterAgent::Close);

@@ -5,13 +5,13 @@
 mod actions;
 mod agent_alerts;
 mod agent_sessions;
+mod agent_trust;
 mod agent_wiring;
 mod agent_workspaces;
 mod agents;
 mod asks;
 mod built_in;
 mod chats;
-mod claude_trust;
 mod cloud;
 mod cloud_client;
 mod cloud_news;

@@ -827,11 +827,11 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
 }
 
 /// Trusts the session's checkout for its agent when the daemon made it (a clone, a copy or a worktree). A copy on write
-/// gets a new random path each time, so without this claude asks whether to trust it and the agent waits before its
-/// prompt (t-07e5f4uk). A folder the person gave is theirs to trust.
+/// gets a new random path each time, so without this claude, codex and pi ask whether to trust it and the agent waits
+/// before its prompt (t-07e5f4uk). A folder the person gave is theirs to trust.
 fn trust_own_checkout(inner: &Inner, session: &Session, agent: &str) {
     if session.owned {
-        crate::claude_trust::trust_for(inner, agent, Path::new(&session.path));
+        crate::agent_trust::trust_for(inner, agent, Path::new(&session.path));
     }
 }
 

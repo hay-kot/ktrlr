@@ -2423,6 +2423,7 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   Claude Code's config (`projects.<folder>.hasTrustDialogAccepted` in
   `$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`), so a new
   workspace's first chat, or a scheduled one, does not stop on the trust question.
+  A session's own checkout is trusted the same way (see `copy_on_write` under `daemon.json`).
 - Four ways to start a chat. The + on a workspace row in the Chats section runs
   `chat.new {workspace}` (a workspace id from `ktrl workspace list`): no dialog; the
   chat is named after the workspace (numbered when that name is taken), runs on the
@@ -4296,7 +4297,10 @@ unavailable (exit 5) with the reason and both paths.
   so a large repo is ready in seconds; copies share disk blocks until they
   change, so `du` counts each in full; a recycled copy is deleted, not kept; elsewhere
   the checkout is a plain one and its create run says why; the caches live under
-  `.cow` in the repos folder and are safe to delete;
+  `.cow` in the repos folder and are safe to delete; every checkout the daemon
+  makes (clone, copy or worktree) is marked trusted for the session's claude,
+  codex or pi before it starts there, so a new path never stops on the agent's
+  folder-trust question, while a folder you give a session is left to you;
   `ktrl repo checkout show <remote>` reads these two keys and
   `ktrl repo checkout set <remote> [--clone full|worktree] [--copy-on-write-full true|false] [--copy-on-write-worktree true|false]`
   writes them, on `--machine`'s daemon.json),
