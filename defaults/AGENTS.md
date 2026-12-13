@@ -5741,7 +5741,9 @@ use as a release.
   `set`. `ktrl plugin input set <plugin>
   <key> [<value>] [--machine box]` writes the machine's value (a number or
   true/false reads as one, a string input takes it as text); without a value the
-  default applies again.
+  default applies again. A workflow whose cron `schedule: $inputs.<key>` has no
+  value here, or one that does not parse, is a `piece` problem `input:<key>` with
+  section `inputs`: setting the input fixes it.
 - **Moving a workflow into a plugin**: `ktrl plugin move workflow <id> --to <plugin>
   [--machine box]` puts it in the plugin's `workflows/` as `<plugin>:<stem>` (the
   plugin must be a folder of your own collection). Each deliver node's inbox id

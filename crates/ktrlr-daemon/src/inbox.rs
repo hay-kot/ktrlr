@@ -16,6 +16,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel}
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::plugin_bindings::{FillError, INPUT_PIECE};
 use ::inbox::github_client::{ItemRef, SearchKey};
 use ::inbox::graph;
 use ::inbox::notify as rules;
@@ -103,6 +104,8 @@ pub(crate) struct InboxState {
     workflows: BTreeMap<String, Workflow>,
     /// Why the newest text of a workflow file was refused.
     errors: BTreeMap<String, String>,
+    /// The input whose value on this machine would fix a refused workflow, by id. Only an id in `errors` reads it.
+    input_errors: BTreeMap<String, String>,
     /// What each file held when it was last read, so an event that changes nothing reloads nothing.
     read_text: BTreeMap<String, String>,
     /// By source address, `<workflow>/<node>`.
@@ -169,6 +172,7 @@ impl InboxState {
         InboxState {
             store,
             workflows: BTreeMap::new(),
+            input_errors: BTreeMap::new(),
             errors: BTreeMap::new(),
             read_text: BTreeMap::new(),
             sources: BTreeMap::new(),
@@ -819,9 +823,14 @@ fn reload(inner: &Arc<Inner>) {
         if inner.state().inbox.read_text.get(stem) == Some(&read) {
             continue;
         }
-        match check_workflow(stem, &text).and_then(|workflow| crate::plugin_bindings::fill_inputs(inner, found.file.plugin.as_deref(), workflow)) {
+        match check_workflow(stem, &text).map_err(FillError::from).and_then(|workflow| crate::plugin_bindings::fill_inputs(inner, found.file.plugin.as_deref(), workflow)) {
             Ok(workflow) => accept(inner, workflow, read),
-            Err(error) => refuse(inner, stem, &format!("{}: {error}", found.file.shown), Some(read)),
+            Err(FillError { input, message }) => {
+                refuse(inner, stem, &format!("{}: {message}", found.file.shown), Some(read));
+                if let Some(input) = input {
+                    inner.state().inbox.input_errors.insert(stem.to_owned(), input);
+                }
+            }
         }
     }
 
@@ -839,15 +848,19 @@ fn reload(inner: &Arc<Inner>) {
     }
 
     let mut problems = clashes;
+    let mut input_problems = Vec::new();
     {
         let state = inner.state();
         for (id, error) in &state.inbox.errors {
-            if let Some(plugin) = state.inbox.files.get(id).and_then(|file| file.plugin.clone()) {
-                problems.push((plugin, Piece::Workflow(id).job(), error.clone()));
+            let Some(plugin) = state.inbox.files.get(id).and_then(|file| file.plugin.clone()) else { continue };
+            match state.inbox.input_errors.get(id) {
+                Some(input) => input_problems.push((plugin, format!("{INPUT_PIECE}{input}"), error.clone())),
+                None => problems.push((plugin, Piece::Workflow(id).job(), error.clone())),
             }
         }
     }
     plugins::set_piece_problems(inner, "workflow:", problems);
+    plugins::set_piece_problems(inner, INPUT_PIECE, input_problems);
 }
 
 /// Reads every workflow file again now; one that reads as before is skipped (`read_key`).
@@ -912,6 +925,7 @@ fn refuse(inner: &Arc<Inner>, stem: &str, error: &str, text: Option<String>) {
     }
     let mut state = inner.state();
     state.inbox.errors.insert(stem.to_owned(), error.to_owned());
+    state.inbox.input_errors.remove(stem);
     if let Some(text) = text {
         state.inbox.read_text.insert(stem.to_owned(), text);
     }

@@ -30379,7 +30379,7 @@
               },
               "section": {
                 "default": "",
-                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `inputs`, `jobs`, `adds` or `source`. Empty from a daemon\nthat predates it.",
                 "type": "string"
               },
               "settings": {
@@ -31209,7 +31209,7 @@
               },
               "section": {
                 "default": "",
-                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `inputs`, `jobs`, `adds` or `source`. Empty from a daemon\nthat predates it.",
                 "type": "string"
               },
               "settings": {
@@ -31491,7 +31491,7 @@
               },
               "section": {
                 "default": "",
-                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `inputs`, `jobs`, `adds` or `source`. Empty from a daemon\nthat predates it.",
                 "type": "string"
               },
               "settings": {
@@ -31918,7 +31918,7 @@
               },
               "section": {
                 "default": "",
-                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `inputs`, `jobs`, `adds` or `source`. Empty from a daemon\nthat predates it.",
                 "type": "string"
               },
               "settings": {
@@ -32377,7 +32377,7 @@
               },
               "section": {
                 "default": "",
-                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `inputs`, `jobs`, `adds` or `source`. Empty from a daemon\nthat predates it.",
                 "type": "string"
               },
               "settings": {
@@ -33027,7 +33027,7 @@
               },
               "section": {
                 "default": "",
-                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `inputs`, `jobs`, `adds` or `source`. Empty from a daemon\nthat predates it.",
                 "type": "string"
               },
               "settings": {
@@ -33432,7 +33432,7 @@
               },
               "section": {
                 "default": "",
-                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `inputs`, `jobs`, `adds` or `source`. Empty from a daemon\nthat predates it.",
                 "type": "string"
               },
               "settings": {
@@ -33787,7 +33787,7 @@
               },
               "section": {
                 "default": "",
-                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `inputs`, `jobs`, `adds` or `source`. Empty from a daemon\nthat predates it.",
                 "type": "string"
               },
               "settings": {
@@ -34069,7 +34069,7 @@
               },
               "section": {
                 "default": "",
-                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `inputs`, `jobs`, `adds` or `source`. Empty from a daemon\nthat predates it.",
                 "type": "string"
               },
               "settings": {
@@ -34376,7 +34376,7 @@
               },
               "section": {
                 "default": "",
-                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `inputs`, `jobs`, `adds` or `source`. Empty from a daemon\nthat predates it.",
                 "type": "string"
               },
               "settings": {
@@ -35059,7 +35059,7 @@
               },
               "section": {
                 "default": "",
-                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `inputs`, `jobs`, `adds` or `source`. Empty from a daemon\nthat predates it.",
                 "type": "string"
               },
               "settings": {
@@ -35292,7 +35292,7 @@
               },
               "section": {
                 "default": "",
-                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `inputs`, `jobs`, `adds` or `source`. Empty from a daemon\nthat predates it.",
                 "type": "string"
               },
               "settings": {
@@ -36782,7 +36782,7 @@
               },
               "section": {
                 "default": "",
-                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `inputs`, `jobs`, `adds` or `source`. Empty from a daemon\nthat predates it.",
                 "type": "string"
               },
               "settings": {

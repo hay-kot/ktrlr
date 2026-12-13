@@ -464,6 +464,7 @@ fn problem_section(problem: &Problem) -> &'static str {
     match problem.kind.as_str() {
         kind::JOB => section::JOBS,
         kind::PIECE if problem.piece.as_deref().is_some_and(|piece| piece.starts_with(crate::plugin_bindings::PIECE_PREFIX)) => section::BINDINGS,
+        kind::PIECE if problem.piece.as_deref().is_some_and(|piece| piece.starts_with(crate::plugin_bindings::INPUT_PIECE)) => section::INPUTS,
         kind::PIECE if problem.piece.as_deref().is_some_and(|piece| ADDED_PIECES.iter().any(|prefix| piece.starts_with(prefix))) => section::ADDS,
         kind::PIECE | kind::REQUIRES_PLUGIN => section::PROBLEMS,
         _ => section::SOURCE,
@@ -1558,7 +1559,7 @@ mod tests {
         }
         let binding = format!("{}inbox.alerts", crate::plugin_bindings::PIECE_PREFIX);
         for kind in kind::ALL {
-            for piece in [None, Some("workflow:lab:sweep"), Some(binding.as_str())] {
+            for piece in [None, Some("workflow:lab:sweep"), Some(binding.as_str()), Some("input:schedule")] {
                 let problem = Problem { kind: (*kind).to_owned(), message: String::new(), piece: piece.map(str::to_owned) };
                 assert!(section::ALL.contains(&problem_section(&problem)), "{kind} {piece:?}");
             }
@@ -1568,13 +1569,14 @@ mod tests {
             [
                 section_of(kind::JOB, Some("workflow:lab:sweep")),
                 section_of(kind::PIECE, Some(&binding)),
+                section_of(kind::PIECE, Some("input:schedule")),
                 section_of(kind::PIECE, Some("mod:panel")),
                 section_of(kind::PIECE, Some("skills:skills.yml")),
                 section_of(kind::REQUIRES_PLUGIN, None),
                 section_of(kind::FOLDER_MISSING, None),
                 section_of(kind::PLUGIN_YAML, None)
             ],
-            ["jobs", "bindings", "adds", "adds", "problems", "source", "source"],
+            ["jobs", "bindings", "inputs", "adds", "adds", "problems", "source", "source"],
         );
         let collection = to_row_problem(&Problem::new(kind::INDEX, "bad"), None, None);
         assert_eq!((collection.section.as_str(), collection.settings), ("source", None), "a collection has no plugin page to open");

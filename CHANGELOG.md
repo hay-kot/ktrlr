@@ -8,6 +8,10 @@
 
 - A plugin's job rows say what starts each job: a schedule's time, such as "Weekdays at 9:00", or a workflow's sources, such as "GitHub every 5m". `ktrl plugin job list` has the same words in `trigger`.
 
+#### Fixes
+
+- A workflow that takes its schedule from a plugin input with no value on a machine shows its problem with a Set input button, which opens the plugin's Inputs section. The problem used to point at What it adds.
+
 ### Sessions
 
 #### Improvements

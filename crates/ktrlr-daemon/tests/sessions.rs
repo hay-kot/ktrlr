@@ -3947,7 +3947,6 @@ fn a_schedule_the_scheduler_first_sees_does_not_fire_for_times_before_it() {
 }
 
 #[test]
-#[test]
 fn workspace_list_carries_each_schedules_switch_and_why_it_is_off() {
     let h = Harness::start_seeded(|paths, _| {
         write_home(&personal(&paths.config_home).join("workspaces"), &format!("{DAILY}  - id: weekly\n    cron: \"0 9 * * 1\"\n    prompt: weekly\n"));
@@ -8010,6 +8009,34 @@ fn a_plugin_cron_takes_its_schedule_from_an_input_and_follows_a_new_value() {
 
     let bad = conn.call("plugin_input.set", json!({"plugin": "lab", "key": "when", "value": "every day"})).unwrap_err();
     assert_eq!(kind(&bad), "invalid", "a cron input refuses a value that does not parse: {bad}");
+}
+
+#[test]
+fn a_cron_input_with_no_value_is_a_problem_in_the_inputs_section_until_it_is_set() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let team = team_collection(&h, &mut conn, &["lab"]);
+    let lab = team.join("lab");
+    std::fs::write(lab.join("plugin.yaml"), "schema: 1\ninputs:\n  when: { type: cron }\ninboxes:\n  - { key: ticks, title: Ticks }\n").unwrap();
+    std::fs::write(
+        lab.join("workflows/tick.yaml"),
+        "name: Tick\nnodes:\n  - { id: tick, type: cron, schedule: $inputs.when }\n  - { id: to, type: deliver, inbox: $inbox.ticks }\nwires:\n  - { from: tick, to: to }\n",
+    )
+    .unwrap();
+    let problems = |conn: &mut Conn| -> Vec<Value> {
+        let listed = conn.call("plugin.list", json!({})).unwrap();
+        let lab = listed["plugins"].as_array().unwrap().iter().find(|row| row["name"] == "lab").unwrap_or_else(|| panic!("no lab in {listed}")).clone();
+        lab["problems"].as_array().unwrap().clone()
+    };
+    wait_until("the input's problem", || problems(&mut conn).iter().any(|p| p["piece"] == "input:when"));
+    let problem = problems(&mut conn).into_iter().find(|p| p["piece"] == "input:when").unwrap();
+    assert_eq!((problem["kind"].as_str(), problem["section"].as_str(), problem["settings"].as_str()), (Some("piece"), Some("inputs"), Some("app.settings:plugin:lab#inputs@local")), "{problem}");
+    assert!(problem["message"].as_str().is_some_and(|m| m.contains("input when has no value on this machine")), "{problem}");
+    assert!(!problems(&mut conn).iter().any(|p| p["piece"] == "workflow:lab:tick"), "the input's problem is not the workflow's too");
+
+    conn.call("plugin_input.set", json!({"plugin": "lab", "key": "when", "value": "0 9 * * *"})).unwrap();
+    wait_until("the workflow to load with the value", || job_row_maybe(&mut conn, "workflow:lab:tick").is_some());
+    wait_until("the problem to clear", || !problems(&mut conn).iter().any(|p| p["piece"] == "input:when"));
 }
 
 #[test]

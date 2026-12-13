@@ -653,15 +653,31 @@ pub(crate) fn input_signature(inner: &Inner, plugin: &str) -> String {
     format!("{declared:?}{:?}", plugins::input_values(inner, plugin))
 }
 
+/// The piece of a plugin problem that a value of the input fixes: `input:<key>`.
+pub(crate) const INPUT_PIECE: &str = "input:";
+
+/// Why `fill_inputs` refused a workflow. `input` names the input whose value on this machine would fix it; None when the workflow or
+/// `plugin.yaml` is wrong instead.
+pub(crate) struct FillError {
+    pub(crate) input: Option<String>,
+    pub(crate) message: String,
+}
+
+impl From<String> for FillError {
+    fn from(message: String) -> Self {
+        FillError { input: None, message }
+    }
+}
+
 /// Fills in each cron node whose schedule is `$inputs.<key>` with this machine's value of that input, or its default. A schedule that
 /// has no value here, or does not parse, refuses the workflow with the reason, like any other error in it.
-pub(crate) fn fill_inputs(inner: &Inner, plugin: Option<&str>, mut workflow: ::inbox::workflow::Workflow) -> Result<::inbox::workflow::Workflow, String> {
+pub(crate) fn fill_inputs(inner: &Inner, plugin: Option<&str>, mut workflow: ::inbox::workflow::Workflow) -> Result<::inbox::workflow::Workflow, FillError> {
     use ::inbox::workflow::{NodeKind, Source};
     let wanted = workflow.nodes.iter().any(|node| matches!(&node.kind, NodeKind::Source(Source::Cron(cron)) if cron.input().is_some()));
     if !wanted {
         return Ok(workflow);
     }
-    let Some(name) = plugin else { return Err("$inputs.<key> needs the workflow to belong to a plugin".to_owned()) };
+    let Some(name) = plugin else { return Err("$inputs.<key> needs the workflow to belong to a plugin".to_owned().into()) };
     let found = plugins::bindable(inner).into_iter().find(|candidate| candidate.name == name).ok_or_else(|| format!("plugin {name} does not load on this machine"))?;
     let values = plugins::input_values(inner, name);
     for node in &mut workflow.nodes {
@@ -669,15 +685,16 @@ pub(crate) fn fill_inputs(inner: &Inner, plugin: Option<&str>, mut workflow: ::i
         let Some(key) = cron.input().map(str::to_owned) else { continue };
         let input = found.provides.input(&key).ok_or_else(|| format!("node {:?}: plugin {name} has no input {key}", node.id))?;
         if !matches!(input.kind, InputType::Cron | InputType::String) {
-            return Err(format!("node {:?}: input {key} is a {}, not a cron expression", node.id, input.kind.name()));
+            return Err(format!("node {:?}: input {key} is a {}, not a cron expression", node.id, input.kind.name()).into());
         }
-        let value = values
-            .get(&key)
-            .filter(|value| value.is_string())
-            .or(input.default.as_ref())
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("node {:?}: input {key} has no value on this machine: ktrl plugin input set {name} {key} \"<cron>\"", node.id))?;
-        cron.cron = Some(ktrlr_kernel::cron::Cron::parse(value.trim()).map_err(|e| format!("node {:?}: input {key} {value:?} is not a cron expression: {e}", node.id))?);
+        let value =
+            values.get(&key).filter(|value| value.is_string()).or(input.default.as_ref()).and_then(Value::as_str).ok_or_else(|| FillError {
+                message: format!("node {:?}: input {key} has no value on this machine: ktrl plugin input set {name} {key} \"<cron>\"", node.id),
+                input: Some(key.clone()),
+            })?;
+        let parsed = ktrlr_kernel::cron::Cron::parse(value.trim())
+            .map_err(|e| FillError { message: format!("node {:?}: input {key} {value:?} is not a cron expression: {e}", node.id), input: Some(key.clone()) })?;
+        cron.cron = Some(parsed);
     }
     Ok(workflow)
 }

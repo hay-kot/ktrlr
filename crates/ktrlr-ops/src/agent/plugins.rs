@@ -50,13 +50,15 @@ pub mod section {
     /// The page's list of problems, for one that no other section shows.
     pub const PROBLEMS: &str = "problems";
     pub const BINDINGS: &str = "bindings";
+    /// The plugin's inputs: for a workflow that takes its schedule from an input that has no usable value on the machine.
+    pub const INPUTS: &str = "inputs";
     pub const JOBS: &str = "jobs";
     /// What it adds: workspaces, workflows, skills, MCP servers, mods, layouts and bin commands.
     pub const ADDS: &str = "adds";
     /// Version and source: the folder, the collection entry and the installed copy.
     pub const SOURCE: &str = "source";
 
-    pub const ALL: &[&str] = &[PROBLEMS, BINDINGS, JOBS, ADDS, SOURCE];
+    pub const ALL: &[&str] = &[PROBLEMS, BINDINGS, INPUTS, JOBS, ADDS, SOURCE];
 }
 
 /// What `ktrlr do` runs to open `plugin`'s Settings page at `section` for `machine`: `app.settings:plugin:<id>#<section>@<machine>`.
@@ -75,7 +77,7 @@ pub struct PluginProblem {
     /// The piece the problem is about, when it is narrower than the plugin: the job that failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub piece: Option<String>,
-    /// The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon
+    /// The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `inputs`, `jobs`, `adds` or `source`. Empty from a daemon
     /// that predates it.
     #[serde(default)]
     pub section: String,
