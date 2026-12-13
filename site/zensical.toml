@@ -171,7 +171,7 @@ Reference pages, too large for llms-full.txt:
   { "guides/terminals.md" = "Work with tabs, panes, plain and session terminals, helper agents, closed tabs and links in terminal text." },
   { "guides/agents.md" = "Pick the agent CLIs your sessions run, set their permission level, give them ktrl's tools, and switch a session's agent." },
   { "guides/conversation-view.md" = "Show a session's agent as a conversation instead of its terminal, and answer its plans and questions in place." },
-  { "guides/git.md" = "See a session's branch, changed lines, pull request and checks in its status bar, and commit, push, catch up and switch branches from the branch picker." },
+  { "guides/git.md" = "See a session's branch, changed lines, pull request and checks in its status bar, commit, push, catch up and switch branches from the branch picker, and open and watch the pull request." },
   { "guides/diff-and-reviews.md" = "Read everything a session changed in one Diff pane, comment on lines and files, and send your comments to the agent." },
   { "guides/organize.md" = "Find sessions, chats and terminals in the Code sidebar with pins, colours, sections, filters, saved views, tags and runs." },
   { "guides/chats.md" = "Talk to an agent in an agent workspace, with no repo or checkout, and run its prompts on a schedule." },

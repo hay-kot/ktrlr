@@ -228,6 +228,16 @@ ktrlr do drive.open --project local/drive/acme/api --path plans/export.md
 
 `ktrlr --skill` prints the agent manual for the window. `ktrlr commands` lists every command, and works without a window. `ktrlr do` runs one in the open window. See [Commands](../docs/commands.md).
 
+## Relay herdr-core
+
+```sh
+ssh box ktrl core stdio
+```
+
+`ktrl core stdio` connects stdin and stdout to the machine's herdr-core, in ktrlr's core session. A client that reaches the machine over ssh uses it to show that machine's terminals. The experimental iPhone app does this.
+
+The relay speaks herdr-core's own framed protocol (`hc connect`). It adds no op, and the daemon does not take part. It ends when either side closes. `KTRLR_HC` sets the `hc` binary and `KTRLR_HC_SESSION` sets the core session. If herdr-core is not installed, start the ktrlr app on the machine once.
+
 ## Find the op you need
 
 ```sh
@@ -252,6 +262,7 @@ ktrl events --topic sessions
 | `ktrl drive init\|path\|show\|comments` | Link a checkout to Drive, and use its documents. |
 | `ktrl ask create\|wait` | Ask the person a question. |
 | `ktrl notify` | Raise a notification. |
+| `ktrl core stdio` | Relay stdin and stdout to the machine's herdr-core, for a client over ssh. |
 | `ktrl ops`, `ktrl events` | The op catalog and the event stream. |
 | `ktrlr do`, `ktrlr --skill` | Drive the window. |
 
