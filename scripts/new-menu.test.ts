@@ -85,7 +85,7 @@ test("the agent menu lists only installed agents", async () => {
 
 const AGENTS = [{ key: "claude", name: "Claude", installed: true, run: ["claude"], icon: "c.svg" }];
 
-async function newMenu(menuProps: Record<string, unknown>, plain = false, own: Record<string, unknown> | null = null, more: { space?: Record<string, unknown>, agents?: unknown[], history?: unknown } = {}) {
+async function newMenu(menuProps: Record<string, unknown>, plain = false, own: Record<string, unknown> | null = null, more: { space?: Record<string, unknown>, agents?: unknown[], history?: unknown | ((method: string, input: any) => unknown) } = {}) {
   const menuSource = (await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8"))
     .replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "class NewMenu");
   const runs: unknown[][] = [];
@@ -102,7 +102,7 @@ async function newMenu(menuProps: Record<string, unknown>, plain = false, own: R
     knownAgents: async () => more.agents ?? AGENTS,
     run: (...args: unknown[]) => runs.push(args), closeOverlay: (...args: unknown[]) => closed.push(args),
     openOverlay: (spec: unknown) => { opened.push(spec); return "o2"; },
-    daemonCall: async (method: string, input: unknown) => { calls.push([method, input]); return more.history ?? { ok: true, result: { listable: ["claude"] } }; },
+    daemonCall: async (method: string, input: unknown) => { calls.push([method, input]); return (typeof more.history === "function" ? more.history(method, input) : more.history) ?? { ok: true, result: { listable: ["claude"] } }; },
     theme: () => ({ selected: "selected", hover: "hover" }), props: () => ({ overlay: "o1", ...menuProps }), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [{ pane: "p1", tab: "tab1" }],
     div: element, svg: element, image: element, h_flex: element, v_flex: element,
   };
@@ -259,7 +259,7 @@ test("number keys pick the installed agents in order, with no row before them", 
 test("in a session each agent row has a clock that opens its past conversations", async () => {
   const agents = [...AGENTS, { key: "gemini", name: "Gemini", installed: true, run: ["gemini"], icon: "g.svg" }];
   const menu = await newMenu({}, false, null, { agents });
-  expect(menu.calls).toEqual([["conversation.history", { session: "s1", limit: 0 }]]);
+  expect(menu.calls).toEqual([["conversation.history", { session: "s1", limit: 0 }], ["conversation.history", { session: "s1", agent: "gemini", limit: 0 }]]);
   expect(menu.find("history-gemini")).toBeTruthy();
   menu.find("history-gemini").click({}, { stop_propagation() {} });
   expect(menu.opened).toEqual([]);
@@ -269,6 +269,18 @@ test("in a session each agent row has a clock that opens its past conversations"
   expect(menu.runs).toEqual([]);
   expect(menu.closed).toEqual([["o1"]]);
   expect(menu.opened).toEqual([{ mod: "history-picker", kind: "popup", width: 520, props: { session: "s1", agent: "claude", name: "Claude", machine: null, repo: null, folder: null, icon: "c.svg" } }]);
+});
+
+test("an agent the session's answer leaves out is asked by itself and its clock opens when it lists", async () => {
+  const agents = [...AGENTS, { key: "gemini", name: "Gemini", installed: true, run: ["gemini"], icon: "g.svg" }, { key: "opencode", name: "OpenCode", installed: true, run: ["opencode"], icon: "o.svg" }];
+  const history = (_method: string, input: any) => input.agent === "gemini" ? { ok: true, result: { listable: ["claude", "gemini"] } }
+    : input.agent === "opencode" ? { ok: true, result: { listable: ["claude"], unsupported: "opencode can't list its past conversations" } } : { ok: true, result: { listable: ["claude"] } };
+  const menu = await newMenu({}, false, null, { agents, history });
+  expect(menu.calls.map((c: any) => c[1].agent)).toEqual([undefined, "gemini", "opencode"]);
+  menu.find("history-gemini").click({}, { stop_propagation() {} });
+  expect((menu.opened as any[])[0]?.props?.agent).toBe("gemini");
+  menu.find("history-opencode").click({}, { stop_propagation() {} });
+  expect(menu.opened).toHaveLength(1);
 });
 
 test("the right arrow on an agent row opens its history, and the plain terminals space has no clocks", async () => {

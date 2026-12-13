@@ -11,6 +11,7 @@
 //! workspace command is a template codex has no resume form for) and pi (`pi.rs`).
 
 pub(crate) mod acp;
+pub(crate) mod acp_list;
 pub(crate) mod adapter;
 pub(crate) mod attachments;
 pub(crate) mod claude;
@@ -1062,7 +1063,7 @@ fn codex_history(inner: &Arc<Inner>, session: &Session, command: &str) -> Result
             }
         }
     });
-    let mut call = OneShot { stdin, replies: rx, next: 0, deadline: Instant::now() + HISTORY_DEADLINE };
+    let mut call = OneShot { name: "codex", stdin, replies: rx, next: 0, deadline: Instant::now() + HISTORY_DEADLINE };
     let read = (|| {
         call.ask("initialize", codex::initialize_params())?.map_err(|e| format!("codex refused initialize: {e}"))?;
         call.tell("initialized")?;
@@ -1089,26 +1090,31 @@ fn codex_history(inner: &Arc<Inner>, session: &Session, command: &str) -> Result
 }
 
 /// One request at a time to a codex app-server, each answer awaited before the next request.
-struct OneShot {
-    stdin: ChildStdin,
-    replies: std::sync::mpsc::Receiver<Value>,
-    next: u64,
-    deadline: Instant,
+pub(super) struct OneShot {
+    /// The agent's name, for the errors.
+    pub(super) name: &'static str,
+    pub(super) stdin: ChildStdin,
+    pub(super) replies: std::sync::mpsc::Receiver<Value>,
+    pub(super) next: u64,
+    pub(super) deadline: Instant,
 }
 
 impl OneShot {
     fn tell(&mut self, method: &str) -> Result<(), String> {
-        writeln!(self.stdin, "{}", json!({ "method": method, "params": {} })).map_err(|e| format!("cannot write to codex: {e}"))
+        writeln!(self.stdin, "{}", json!({ "method": method, "params": {} })).map_err(|e| format!("cannot write to {}: {e}", self.name))
     }
 
     /// The outer error: codex is gone or slow. The inner one: codex answered with an error.
-    fn ask(&mut self, method: &str, params: Value) -> Result<Result<Value, String>, String> {
+    pub(super) fn ask(&mut self, method: &str, params: Value) -> Result<Result<Value, String>, String> {
         self.next += 1;
         let id = self.next;
-        writeln!(self.stdin, "{}", json!({ "id": id, "method": method, "params": params })).map_err(|e| format!("cannot write to codex: {e}"))?;
+        writeln!(self.stdin, "{}", json!({ "id": id, "method": method, "params": params })).map_err(|e| format!("cannot write to {}: {e}", self.name))?;
         loop {
             let left = self.deadline.saturating_duration_since(Instant::now());
-            let record = self.replies.recv_timeout(left).map_err(|_| "codex did not answer in time".to_owned())?;
+            let record = self.replies.recv_timeout(left).map_err(|e| match e {
+                std::sync::mpsc::RecvTimeoutError::Timeout => format!("{} did not answer in time", self.name),
+                std::sync::mpsc::RecvTimeoutError::Disconnected => format!("{} ended without an answer", self.name),
+            })?;
             if record["id"] == id {
                 return Ok(match record.get("error") {
                     Some(error) => Err(error["message"].as_str().unwrap_or("codex refused the request").to_owned()),

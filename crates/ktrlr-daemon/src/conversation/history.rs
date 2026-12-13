@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use ktrlr_ops::agent::conversation::{ConversationHistoryIn, ConversationHistoryOut, PastConversation};
-use ktrlr_proto::RpcError;
+use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::{Kind, Session};
 
 use super::{Agent, ConvKey, agent_command, program};
@@ -112,9 +112,12 @@ fn real_and_given(folder: &str) -> Vec<String> {
     both
 }
 
-/// The agent programs whose records this daemon lists.
+/// The agent programs whose records this daemon lists, and the ACP agents that said they can list and load.
 fn listable(inner: &Inner) -> Vec<String> {
-    ["claude", "codex", "pi"].into_iter().filter(|name| Agent::named(name).and_then(|agent| agent.adapter().store(inner)).is_some_and(|store| store.lists())).map(str::to_owned).collect()
+    let mut programs: Vec<String> =
+        ["claude", "codex", "pi"].into_iter().filter(|name| Agent::named(name).and_then(|agent| agent.adapter().store(inner)).is_some_and(|store| store.lists())).map(str::to_owned).collect();
+    programs.extend(inner.acp_capabilities.listable_programs());
+    programs
 }
 
 /// The conversation ids the session's agents run now, with the name of the agent terminal that runs each and its core
@@ -184,6 +187,9 @@ pub(super) fn history(inner: &Arc<Inner>, input: ConversationHistoryIn) -> Resul
     };
     let listable = listable(inner);
     let mut out = ConversationHistoryOut { session: session.id.clone(), machine: session.machine.clone(), agent: program.clone(), listable, ..Default::default() };
+    if let Some(acp) = super::acp::named(&program) {
+        return acp_history(inner, &session, acp, &input, out);
+    }
     let store = Agent::named(&program).and_then(|agent| agent.adapter().store(inner)).filter(|store| store.lists());
     let Some(store) = store else {
         out.unsupported = Some(match Agent::named(&program) {
@@ -230,6 +236,57 @@ pub(super) fn history(inner: &Arc<Inner>, input: ConversationHistoryIn) -> Resul
             out.conversations.push(row);
         }
     }
+    Ok(out)
+}
+
+/// An ACP agent's conversations: from its own `session/list`, asked through a short-lived process of the agent. What it
+/// can do is known once any `initialize` of it was seen; until then the first call here starts the probe, also for limit 0.
+fn acp_history(inner: &Arc<Inner>, session: &Session, acp: &'static super::acp::Program, input: &ConversationHistoryIn, mut out: ConversationHistoryOut) -> Result<ConversationHistoryOut, RpcError> {
+    let session_command = agent_command(inner, session)?;
+    // A full command as `agent` (the one `session.open` takes) is the line to probe, unless the session's own agent is this program.
+    let command = match &input.agent {
+        Some(given) if program(&session_command) != acp.name => given.trim().to_owned(),
+        _ => session_command.clone(),
+    };
+    let base = if command == session_command { super::protocol_command(inner, session, &command)? } else { agent_sessions::wired(inner, &command) };
+    let line = acp.acp_line(&acp.without_resume_flags(&base));
+    let known = inner.acp_capabilities.get(acp.name, &line);
+    if let Some(missing) = known.and_then(|c| c.missing(acp.name)) {
+        out.unsupported = Some(missing);
+        return Ok(out);
+    }
+    if known.is_some() && input.limit == 0 {
+        return Ok(out);
+    }
+    let folders = scope(inner, session).folders;
+    let probed = super::acp_list::probe(inner, session, acp.name, &line, &folders, input.limit > 0)
+        .map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot list {}'s past conversations: {e}", acp.name)))?;
+    out.listable = listable(inner);
+    if let Some(missing) = probed.capabilities.missing(acp.name) {
+        out.unsupported = Some(missing);
+        return Ok(out);
+    }
+    let held = held(inner, session);
+    let words: Vec<String> = input.query.split_whitespace().map(str::to_lowercase).collect();
+    let mut rows: Vec<PastConversation> = probed
+        .conversations
+        .into_iter()
+        .map(|listed| PastConversation {
+            held: held.iter().find(|(id, ..)| *id == listed.id).map(|(_, name, _)| name.clone()),
+            held_terminal: held.iter().find(|(id, ..)| *id == listed.id).and_then(|(.., address)| address.clone()),
+            id: listed.id,
+            title: listed.title,
+            updated_at: listed.updated_at,
+            turns: None,
+            branch: None,
+            folder: listed.folder,
+        })
+        .filter(|row| matches_query(row, &words))
+        .collect();
+    rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
+    out.truncated = probed.cut || rows.len() > input.limit as usize;
+    rows.truncate(input.limit as usize);
+    out.conversations = rows;
     Ok(out)
 }
 

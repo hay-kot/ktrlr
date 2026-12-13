@@ -34,6 +34,7 @@ export default class NewMenu extends View {
     const machine = spaces().find(s => s.active)?.machine;
     const where = machine ?? "";
     this.at = 0;
+    this.whyNot = {};
     this.agents = shared(KNOWN)?.[where] ?? [];
     const history = this.historySpace();
     const listableOn = history?.machine ?? "";
@@ -55,6 +56,8 @@ export default class NewMenu extends View {
           } else this.historyFailed = reply.error.message;
         }
         catch (e) { this.historyFailed = String(e?.message ?? e); }
+        cx.notify();
+        await this.askOtherAgents(history, listableOn);
       }
       cx.notify();
     });
@@ -74,11 +77,27 @@ export default class NewMenu extends View {
     const space = this.space();
     return space?.session && !space.plain ? space : null;
   }
+  // The first answer covers the session's own agent. An agent that lists through its protocol (ACP) only says so when
+  // asked, which starts it once on the machine, so each installed agent the answer left out is asked by itself.
+  async askOtherAgents(history, listableOn) {
+    if (!this.listable) return;
+    const others = this.agents.filter(a => a.installed && !this.listable.includes(a.key));
+    await Promise.all(others.map(async a => {
+      try {
+        const reply = await daemonCall("conversation.history", { session: history.id, agent: a.key, limit: 0 });
+        if (!reply.ok) this.whyNot[a.key] = `Couldn't check ${a.name}'s past conversations: ${reply.error.message}`;
+        else if (reply.result.listable.includes(a.key)) this.listable = [...this.listable, a.key];
+        else if (reply.result.unsupported) this.whyNot[a.key] = reply.result.unsupported;
+      }
+      catch (e) { this.whyNot[a.key] = `Couldn't check ${a.name}'s past conversations: ${String(e?.message ?? e)}`; }
+    }));
+    setShared(LISTABLE, { ...shared(LISTABLE), [listableOn]: this.listable });
+  }
   // Why an agent's clock is faded, or null when it opens the history.
   historyWhy(agent) {
     if (this.historyFailed) return `Couldn't check past conversations: ${this.historyFailed}`;
     if (!this.listable) return "Checking past conversations…";
-    return this.listable.includes(agent.key) ? null : `${agent.name} keeps no history Ktrlr can list`;
+    return this.listable.includes(agent.key) ? null : (this.whyNot[agent.key] ?? `${agent.name} keeps no history Ktrlr can list`);
   }
   openHistory(agent) {
     const space = this.historySpace();

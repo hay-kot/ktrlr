@@ -114,9 +114,9 @@ Claude and pi continue from their first start: ktrlr gives each session's agent 
 
 ## Resume a past conversation
 
-Click **+** on a session's tab bar or its row. Each agent in the menu has a clock icon: click it, or press → on the agent's row, to list that agent's past conversations in this repo. The list shows Claude, Codex and pi conversations from every checkout of the repo on the session's machine, newest first, also ones from sessions you already recycled. Each row shows the title or first message, the branch, how many messages you sent and when it was last used. Type to search. Click a row, or press Enter, to open it in a new tab, in the view the agent opens in, and keep going.
+Click **+** on a session's tab bar or its row. Each agent in the menu has a clock icon: click it, or press → on the agent's row, to list that agent's past conversations in this repo. The list shows Claude, Codex and pi conversations, and those of agents that speak ACP and can list and load their sessions (Gemini, Copilot and OpenCode, when the installed version can), from every checkout of the repo on the session's machine, newest first, also ones from sessions you already recycled. Each row shows the title or first message, the branch, how many messages you sent and when it was last used. ACP agents give a title and a time only, so their rows have no branch or message count. The first time you open one, ktrlr starts the agent for a moment to ask it, so the clock can take a few seconds to turn on. Type to search. Click a row, or press Enter, to open it in a new tab, in the view the agent opens in, and keep going.
 
-A conversation that an agent of the session runs now is faded, with the tab that has it. An agent whose history ktrlr can't read, such as Gemini, shows its clock faded with the reason.
+A conversation that an agent of the session runs now is faded, with the tab that has it. An agent that can't list its past conversations shows its clock faded with the reason.
 
 ```sh
 ktrl conversation history login-limit --agent codex

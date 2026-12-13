@@ -350,6 +350,8 @@ struct Inner {
     forwards: forwards::Forwards,
     /// The process groups of running conversation agents, which the daemon's stop ends.
     conversation_groups: conversation::group::Groups,
+    /// What each ACP agent's `initialize` said it can do, by program and command line (`conversation::acp_list`).
+    acp_capabilities: conversation::acp_list::CapabilityCache,
     op_ids: op_ids::OpIds,
     workspaces: agent_workspaces::Workspaces,
     plugins: plugins::Runtime,
@@ -477,6 +479,7 @@ impl Daemon {
             config_watcher: Mutex::new(None),
             forwards: Default::default(),
             conversation_groups: Default::default(),
+            acp_capabilities: Default::default(),
         };
         let inner = Arc::new(inner);
         let reach = Arc::downgrade(&inner);

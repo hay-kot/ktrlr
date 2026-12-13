@@ -1017,11 +1017,11 @@ impl Op for ConversationHistory {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "List an agent's past conversations for a session's repo or chat folder (experimental)",
-        guidance: "List the conversations an agent program keeps on the machine that runs the session, newest first, from the agent's own records: claude's projects folder, codex's rollouts, pi's sessions. \
+        guidance: "List the conversations an agent program keeps on the machine that runs the session, newest first, from the agent's own records: claude's projects folder, codex's rollouts, pi's sessions. An ACP agent (gemini, copilot, opencode) is listed through its own session/list when its initialize answer offers it and loadSession; the daemon starts the agent briefly to ask, and the rows carry no turns or branch. \
                    For a coding session they are the ones run in any checkout of the same repository on that machine: the session's folder, the folders of its other sessions with the same remote, and every clone, copy or worktree ktrlr made of it (also ones already deleted). For a chat, its workspace folder. \
                    A row has the id, a title (the name the person gave it, else the first message), the last write time, the branch and the count of the person's messages when cheap, and held when an agent terminal of this session runs it now. \
                    Resume one with session.open <session> agent --resume <id> --agent <program>. \
-                   An agent whose records ktrlr cannot read answers no rows and says why in unsupported; listable names the programs that work, and limit 0 answers only that.",
+                   An agent whose records ktrlr cannot read, or an ACP agent that lacks session/list or loadSession, answers no rows and says why in unsupported; an ACP agent that fails to start or answer is an error; listable names the programs that work, and limit 0 answers only that.",
     };
     type In = ConversationHistoryIn;
     type Out = ConversationHistoryOut;

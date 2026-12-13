@@ -52,13 +52,13 @@ pub(crate) fn named(program: &str) -> Option<&'static Program> {
 
 impl Program {
     /// `line` without its resume flag and value: ktrlr picks the conversation itself.
-    fn without_resume_flags(&self, line: &str) -> String {
+    pub(super) fn without_resume_flags(&self, line: &str) -> String {
         let (words, drop) = self.resume_words(line);
         super::cut_words(line, &words, &drop)
     }
 
     /// `command` in ACP mode: the ACP words right after the program word, the person's other flags kept.
-    fn acp_line(&self, command: &str) -> String {
+    pub(super) fn acp_line(&self, command: &str) -> String {
         let words = super::shell_word_ranges(command);
         let Some(first) = words.first() else { return command.to_owned() };
         format!("{} {}{}", &command[..first.end], self.acp_args.join(" "), &command[first.end..])
@@ -184,8 +184,19 @@ impl AgentAdapter for Program {
         let mut fold = Fold::new(self.name, session.agent_session_id.clone(), &session.path);
         fold.wanted = Wanted { mode: settings.mode.map(str::to_owned), model: settings.model.map(str::to_owned), effort: settings.effort.map(str::to_owned) };
         fold.mcp_servers = mcp_servers(inner, self.name, &slot.session.id);
-        Ok((self.acp_line(&command), Box::new(fold)))
+        let line = self.acp_line(&command);
+        fold.known = Some((inner.acp_capabilities.clone(), line.clone()));
+        Ok((line, Box::new(fold)))
     }
+}
+
+/// What ktrlr says in `initialize`, for a conversation and for a history probe alike.
+pub(super) fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "elicitation": { "form": {} } },
+        "clientInfo": { "name": "ktrlr", "version": env!("CARGO_PKG_VERSION") },
+    })
 }
 
 /// The tool name of the plan item: ACP's plan is no tool call, but the app draws a Todo tool as a checklist.
@@ -265,6 +276,8 @@ pub(crate) struct Fold {
     current_mode: Option<String>,
     mcp_servers: Value,
     news: ModelNews,
+    /// Where to report what `initialize` says the agent can do: the daemon's cache and the command line this process ran.
+    known: Option<(super::acp_list::CapabilityCache, String)>,
 }
 
 impl Fold {
@@ -289,6 +302,7 @@ impl Fold {
             current_mode: None,
             mcp_servers: json!([]),
             news: ModelNews::default(),
+            known: None,
         }
     }
 
@@ -403,6 +417,9 @@ impl Fold {
             (Pending::Initialize, None) => {
                 self.login = result["authMethods"].as_array().into_iter().flatten().find_map(|m| m["description"].as_str()).map(str::to_owned);
                 let can_load = result["agentCapabilities"]["loadSession"] == true;
+                if let Some((cache, line)) = &self.known {
+                    cache.put(self.agent, line, super::acp_list::Capabilities::from_initialize(result));
+                }
                 match self.resume.clone() {
                     Some(session) if can_load => {
                         // The replay is the whole conversation, so it replaces what an earlier process left.
@@ -772,13 +789,7 @@ fn put_tool(items: &mut Transcript, call: &Value) -> Option<String> {
 
 impl FoldApi for Fold {
     fn start(&mut self) -> Vec<Value> {
-        let version = env!("CARGO_PKG_VERSION");
-        let params = json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "elicitation": { "form": {} } },
-            "clientInfo": { "name": "ktrlr", "version": version },
-        });
-        vec![self.request("initialize", params, Pending::Initialize)]
+        vec![self.request("initialize", initialize_params(), Pending::Initialize)]
     }
 
     fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {

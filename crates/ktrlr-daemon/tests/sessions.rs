@@ -10404,8 +10404,8 @@ fn another_programs_conversation_resumes_as_an_extra_agent_and_shows_held() {
     let listed = conn.call("conversation.history", json!({"session": id, "agent": "codex"})).unwrap();
     assert_eq!(listed["conversations"][0]["held"], "codex", "{listed}");
     assert_eq!(listed["conversations"][0]["held_terminal"].as_str(), Some(address.as_str()), "pane.focus takes the terminal that runs it: {listed}");
-    let none = conn.call("conversation.history", json!({"session": id, "agent": "gemini"})).unwrap();
-    assert!(none["unsupported"].as_str().is_some_and(|why| why.contains("gemini")), "{none}");
+    let none = conn.call("conversation.history", json!({"session": id, "agent": "aider"})).unwrap();
+    assert!(none["unsupported"].as_str().is_some_and(|why| why.contains("aider")), "{none}");
 }
 
 /// The resume model (t-c1l39iu1, rules 1 and 2): a terminal agent's slot holds a conversation id from its first start,
@@ -13500,6 +13500,101 @@ fn an_acp_agent_runs_in_the_conversation_view_and_asks_through_conversation_answ
     let lines = std::fs::read_to_string(bin.join("gemini.lines")).unwrap();
     assert!(lines.lines().all(|l| l.contains(r#""jsonrpc":"2.0""#)), "{lines}");
     assert!(lines.contains(r#""method":"session/prompt""#) && lines.contains(r#""optionId":"ok""#), "{lines}");
+}
+
+/// A fake ACP agent with a conversation list. It offers `session/list` when `$0.list` exists and always `loadSession`. The
+/// list is two pages: the first holds `s-old` and a cursor, the second `s-new` and `s-bare`, which has no title or time.
+/// It logs its arguments to `$0.args` and every line it reads to `$0.lines`.
+const STUB_ACP_LIST: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+send() { printf '%s\n' "$1"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.lines"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      if [ -e "$0.list" ]; then lists=',"sessionCapabilities":{"list":{}}'; else lists=''; fi
+      send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true$lists}}}" ;;
+    *'"method":"session/list"'*'"cursor":"p2"'*)
+      send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessions\":[{\"sessionId\":\"s-new\",\"cwd\":\"/work/app\",\"title\":\"Newest work\",\"updatedAt\":\"2026-06-01T00:00:00Z\"},{\"sessionId\":\"s-bare\",\"cwd\":\"/work/app\"}]}}" ;;
+    *'"method":"session/list"'*)
+      send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessions\":[{\"sessionId\":\"s-old\",\"cwd\":\"/work/app\",\"title\":\"Older work\",\"updatedAt\":\"2026-01-01T00:00:00Z\"}],\"nextCursor\":\"p2\"}}" ;;
+    *'"method":"session/load"'*)
+      send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+  esac
+done
+"#;
+
+fn logged_lines(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn an_acp_agent_that_lists_and_loads_shows_its_conversations_and_a_pick_resumes_through_session_load() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("acplist");
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
+    let gemini = executable(&bin.join("gemini"), STUB_ACP_LIST);
+    std::fs::write(bin.join("gemini.list"), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "acplist", "path": folder, "agent": claude.to_string_lossy()}));
+    let agent = gemini.to_string_lossy().into_owned();
+    let starts = || logged_lines(&bin.join("gemini.args")).len();
+
+    let known = conn.call("conversation.history", json!({"session": id, "agent": agent, "limit": 0})).unwrap();
+    assert!(known["listable"].as_array().unwrap().contains(&json!("gemini")), "the probe found it can list and load: {known}");
+    assert!(known.get("unsupported").is_none() && known["conversations"].as_array().unwrap().is_empty(), "{known}");
+    assert_eq!(starts(), 1);
+    assert!(!logged_lines(&bin.join("gemini.lines")).iter().any(|l| l.contains("session/list")), "limit 0 asks no list");
+
+    let listed = conn.call("conversation.history", json!({"session": id, "agent": agent})).unwrap();
+    let rows: Vec<(&str, &str, i64, &str)> = listed["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["id"].as_str().unwrap(), r["title"].as_str().unwrap(), r["updated_at"].as_i64().unwrap(), r["folder"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        rows,
+        [("s-new", "Newest work", 1_780_272_000_000, "/work/app"), ("s-old", "Older work", 1_767_225_600_000, "/work/app"), ("s-bare", "Untitled conversation", 0, "/work/app")],
+        "newest first over both pages, an agent that gives no time last: {listed}"
+    );
+    assert!(listed["conversations"][0].get("turns").is_none() && listed["conversations"][0].get("branch").is_none(), "{listed}");
+    assert_eq!(starts(), 2, "the probe ended and the next list starts its own");
+    let sent = logged_lines(&bin.join("gemini.lines"));
+    assert!(sent.iter().any(|l| l.contains("session/list") && l.contains("\"cursor\":\"p2\"")), "the second page asks for the cursor: {sent:?}");
+
+    let found = conn.call("conversation.history", json!({"session": id, "agent": agent, "query": "older"})).unwrap();
+    assert_eq!(found["conversations"].as_array().unwrap().len(), 1, "{found}");
+
+    open_in_live(&h, json!({"gemini": "conversation"}));
+    conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": agent, "resume": "s-old"})).unwrap();
+    test_support::wait_for_some("gemini loads the picked conversation", || {
+        logged_lines(&bin.join("gemini.lines")).into_iter().find(|l| l.contains("\"method\":\"session/load\"") && l.contains("\"sessionId\":\"s-old\""))
+    });
+    let held = conn.call("conversation.history", json!({"session": id, "agent": agent})).unwrap();
+    assert_eq!(held["conversations"].as_array().unwrap().iter().find(|r| r["id"] == "s-old").map(|r| r["held"].clone()), Some(json!("gemini")), "{held}");
+}
+
+#[test]
+fn an_acp_agent_without_session_list_is_unsupported_with_what_it_lacks_and_is_asked_once() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("acpnolist");
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
+    let gemini = executable(&bin.join("gemini"), STUB_ACP_LIST);
+    let id = create_id(&mut conn, json!({"name": "acpnolist", "path": folder, "agent": claude.to_string_lossy()}));
+    let agent = gemini.to_string_lossy().into_owned();
+
+    for limit in [0, 50] {
+        let out = conn.call("conversation.history", json!({"session": id, "agent": agent, "limit": limit})).unwrap();
+        assert_eq!(out["unsupported"], "gemini can't list its past conversations: it does not offer session/list", "{out}");
+        assert!(!out["listable"].as_array().unwrap().contains(&json!("gemini")) && out["conversations"].as_array().unwrap().is_empty(), "{out}");
+    }
+    assert_eq!(logged_lines(&bin.join("gemini.args")).len(), 1, "the answer is kept, so the second call starts no process");
+    assert!(!logged_lines(&bin.join("gemini.lines")).iter().any(|l| l.contains("session/list")));
 }
 
 /// The program's path on PATH, for the tests against real agents.

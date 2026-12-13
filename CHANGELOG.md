@@ -13,6 +13,7 @@
 #### Improvements
 
 - The conversation history picker groups conversations under Today, Yesterday, This week and Earlier, fits its height to the list, and names the agent and repo at the top. Picking a conversation that is already open switches to its tab, also when a Conversation View runs it, and the arrow keys keep the selected row in sight.
+- The history picker lists the past conversations of ACP agents (Gemini, Copilot, OpenCode and other ACP adapters) that can list and load their sessions, and a pick resumes through `session/load`.
 - The clocks in the + menu line up.
 - `ktrlr do session.open` takes `agent` and `resume`, as `ktrl session open` does.
 
