@@ -44,6 +44,7 @@ pub struct Pairing {
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
 pub enum PairingError {
     #[error("this is not a ktrlr pairing code")]
     NotAPairingCode,
@@ -131,7 +132,7 @@ pub const LAN_ROUTE_NAME: &str = "Home network";
 /// - With extras and no name: every route on any network, LAN first. A Wi-Fi rule needs a name to ever match, and the phone cannot
 ///   read the Wi-Fi name today, so the dial walks them in order with the short timeout instead.
 #[uniffi::export]
-pub fn routes_from_pairing(pairing: &Pairing, home_wifi: Option<String>) -> Vec<NamedRoute> {
+pub fn routes_from_pairing(pairing: Pairing, home_wifi: Option<String>) -> Vec<NamedRoute> {
     let lan = |rule: RouteRule, name: &str| NamedRoute { name: name.into(), route: Route { host: pairing.host.clone(), port: pairing.port, user: None, rule } };
     if pairing.routes.is_empty() {
         return vec![lan(RouteRule::AnyOtherNetwork, "")];
@@ -271,18 +272,18 @@ mod tests {
             ),
         ];
         for (what, pairing, wifi, expected) in cases {
-            assert_eq!(summary(&routes_from_pairing(&pairing, wifi.map(String::from))), expected, "{what}");
+            assert_eq!(summary(&routes_from_pairing(pairing, wifi.map(String::from))), expected, "{what}");
         }
     }
 
     #[test]
     fn paired_routes_dial_lan_first_wherever_the_phone_is() {
         use crate::route::{NetworkKind, choose_route};
-        let routes: Vec<Route> = routes_from_pairing(&pairing(vec![extra("Tailscale", "t", None)]), None).into_iter().map(|r| r.route).collect();
+        let routes: Vec<Route> = routes_from_pairing(pairing(vec![extra("Tailscale", "t", None)]), None).into_iter().map(|r| r.route).collect();
         for network in [NetworkKind::Wifi { ssid: None }, NetworkKind::Wifi { ssid: Some("Cafe".into()) }, NetworkKind::Cellular] {
             assert_eq!(choose_route(&routes, &network), vec![0, 1], "{network:?}");
         }
-        let homed: Vec<Route> = routes_from_pairing(&pairing(vec![extra("Tailscale", "t", None)]), Some("Home".into())).into_iter().map(|r| r.route).collect();
+        let homed: Vec<Route> = routes_from_pairing(pairing(vec![extra("Tailscale", "t", None)]), Some("Home".into())).into_iter().map(|r| r.route).collect();
         assert_eq!(choose_route(&homed, &NetworkKind::Wifi { ssid: Some("Home".into()) }), vec![0]);
         assert_eq!(choose_route(&homed, &NetworkKind::Cellular), vec![1]);
     }

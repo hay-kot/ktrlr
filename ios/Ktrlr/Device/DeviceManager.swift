@@ -8,6 +8,8 @@ final class DeviceManager {
     let store: DeviceStore
     /// The Add a device sheet is open.
     var isAdding = false
+    /// A pairing link the system opened the app with, until Add a device takes it.
+    var pairingCode: String?
     /// The person closed the changed-key sheet without removing the device; the Settings row still says why the link is shut.
     var changedKeyDismissed = false
     private let makeKeys: () throws -> KeyStore

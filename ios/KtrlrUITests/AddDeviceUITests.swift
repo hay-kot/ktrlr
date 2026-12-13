@@ -146,6 +146,52 @@ final class AddDeviceUITests: XCTestCase {
         try save(app, hub.shots, "ssh-terminal.png")
     }
 
+    /// Opens the demo hub's pairing link as the Camera app would. Needs TEST_RUNNER_ADD_DEVICE_PAIR_LINK too: the link the hub prints.
+    func testAPairingLinkFillsTheFormPinsTheHostKeyAndSkipsTheTrustSheet() throws {
+        let hub = try hub()
+        guard let link = ProcessInfo.processInfo.environment["ADD_DEVICE_PAIR_LINK"], let url = URL(string: link) else { throw XCTSkip("needs TEST_RUNNER_ADD_DEVICE_PAIR_LINK") }
+        continueAfterFailure = false
+        let app = launch([:])
+        XCTAssertTrue(app.buttons["empty-add-device"].waitForExistence(timeout: 60), "the app is up with no device")
+        app.open(url)
+
+        let host = app.textFields["add-device-host"]
+        XCTAssertTrue(host.waitForExistence(timeout: 30), "the link opens Add a device")
+        XCTAssertEqual(host.value as? String, hub.host)
+        XCTAssertEqual(app.textFields["add-device-port"].value as? String, hub.port)
+        XCTAssertEqual(app.textFields["add-device-user"].value as? String, hub.user)
+        try save(app, hub.shots, "pairing-filled.png")
+        let fingerprint = app.staticTexts["add-device-code-fingerprint"]
+        XCTAssertTrue(scrollTo(fingerprint, in: app), "the form shows the code's host key")
+        XCTAssertEqual(fingerprint.label, hub.fingerprint)
+        try save(app, hub.shots, "pairing-host-key.png")
+        let keyLine = app.staticTexts["device-key-line"]
+        XCTAssertTrue(scrollTo(keyLine, in: app))
+        let line = keyLine.label
+
+        connect(app)
+        let status = app.descendants(matching: .any)["add-device-status"]
+        let sessions = app.buttons["session-\(hub.session)"]
+        // The refusal shows under the Connect button, below the fold: the form is a List, which holds only the rows near the screen.
+        var refused = false
+        for _ in 0..<18 where !sessions.exists && !refused {
+            refused = status.waitForExistence(timeout: 5)
+            if !refused && !sessions.exists { app.swipeUp() }
+        }
+        try save(app, hub.shots, "pairing-after-connect.png")
+        XCTAssertFalse(app.staticTexts["trust-fingerprint"].exists, "a code's key needs no trust sheet")
+        if refused {
+            let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: hub.authorized))
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data((line + "\n").utf8))
+            try handle.close()
+            connect(app)
+        }
+        XCTAssertTrue(sessions.waitForExistence(timeout: 90), "the demo sessions show on the Sessions tab")
+        XCTAssertFalse(app.staticTexts["trust-fingerprint"].exists)
+        try save(app, hub.shots, "pairing-sessions.png")
+    }
+
     func testAChangedHostKeyBlocksWithNoWayToTrustIt() throws {
         let hub = try hub()
         continueAfterFailure = false

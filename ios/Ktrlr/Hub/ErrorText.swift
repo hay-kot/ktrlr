@@ -10,6 +10,10 @@ extension Error {
             switch error {
             case .Failed(_, let message): return message
             }
+        case let error as PairingError:
+            switch error {
+            case .NotAPairingCode(let message), .Unreadable(let message), .TooNew(let message): return message
+            }
         default:
             return localizedDescription
         }

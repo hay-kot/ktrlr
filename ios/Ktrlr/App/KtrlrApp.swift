@@ -100,6 +100,11 @@ struct RootTabs: View {
             // With a hub to look at, the app opens on its sessions.
             if store.hasHub { nav.selection = .sessions }
         }
+        .onOpenURL { url in
+            guard url.scheme == "ktrlr", url.host() == "pair" else { return }
+            devices.pairingCode = url.absoluteString
+            devices.isAdding = true
+        }
         .sheet(isPresented: $devices.isAdding) {
             AddDeviceSheet { nav.selection = .sessions }
         }

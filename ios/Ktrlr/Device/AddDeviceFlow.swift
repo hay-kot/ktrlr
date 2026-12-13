@@ -9,6 +9,7 @@ struct AddDeviceFlow: View {
 
     private enum Field { case name, user }
     @FocusState private var focus: Field?
+    @State private var scanning = false
 
     init(model: AddDeviceModel, added: @escaping (Device) -> Void) {
         _model = State(initialValue: model)
@@ -19,6 +20,7 @@ struct AddDeviceFlow: View {
         @Bindable var model = model
         NavigationStack {
             Form {
+                PairingCodeSection(error: model.codeError, scan: CodeScanner.hasCamera ? { scanning = true } : nil) { model.apply(code: $0) }
                 Section {
                     LabeledField(title: "Name", text: $model.name, prompt: "Studio", identifier: "add-device-name")
                         .focused($focus, equals: .name)
@@ -33,6 +35,19 @@ struct AddDeviceFlow: View {
                 }
                 .themedRows()
                 addressSections
+                if let fingerprint = model.codeFingerprint {
+                    Section {
+                        Text(fingerprint)
+                            .font(.callout.monospaced())
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("add-device-code-fingerprint")
+                    } header: {
+                        Text("Host key")
+                    } footer: {
+                        Text("From the pairing code. Ktrlr connects only to a hub that offers this key.")
+                    }
+                    .themedRows()
+                }
                 KeyCard(keys: model.keys)
                 connectSection
             }
@@ -47,6 +62,12 @@ struct AddDeviceFlow: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .onSubmit { focus = nil }
+            .sheet(isPresented: $scanning) {
+                CodeScannerSheet { code in
+                    scanning = false
+                    model.apply(code: code)
+                }
+            }
             .sheet(item: trustOffer) { offer in
                 TrustSheet(host: model.host.trimmingCharacters(in: .whitespaces), offer: offer) {
                     Task { await model.trust(offer) }

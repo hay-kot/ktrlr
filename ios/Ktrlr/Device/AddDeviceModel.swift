@@ -48,6 +48,8 @@ final class AddDeviceModel {
     var second: RouteDraft?
     private(set) var phase = Phase.editing
     private(set) var lastAdded: Device?
+    /// Why the last scanned or pasted pairing code was not used.
+    private(set) var codeError: String?
 
     let keys: KeyStore
     private let makeProbe: (DeviceConfig) -> DeviceProbe
@@ -55,6 +57,9 @@ final class AddDeviceModel {
     private var probe: DeviceProbe?
     private var pinned: String?
     private var target = ""
+    /// The host key a pairing code named, and the hosts it named it for.
+    private var codeKey: String?
+    private var codeHosts: Set<String> = []
 
     init(keys: KeyStore, makeProbe: @escaping (DeviceConfig) -> DeviceProbe, commit: @escaping (Device) throws -> Void) {
         self.keys = keys
@@ -68,6 +73,51 @@ final class AddDeviceModel {
 
     var canConnect: Bool {
         !user.trimmed.isEmpty && routes != nil && phase != .connecting
+    }
+
+    /// Fills the form from a pairing code the desktop showed. The code's host key is pinned for the addresses it names, so
+    /// connecting to them asks for no trust. A code that does not read leaves the form as it was.
+    func apply(code: String) {
+        do {
+            let pairing = try decodePairing(code: code)
+            // The form holds two addresses; a code with more keeps its LAN host and its first extra.
+            let filled = routesFromPairing(pairing: pairing, homeWifi: nil).prefix(2)
+            guard let first = filled.first else { return }
+            name = pairing.name
+            user = pairing.user
+            host = first.route.host
+            portText = String(first.route.port)
+            primaryRouteName = first.name
+            primaryRule = RuleDraft(kind: .anyOther)
+            second = filled.dropFirst().first.map { extra in
+                var draft = RouteDraft()
+                draft.name = extra.name
+                draft.host = extra.route.host
+                draft.portText = String(extra.route.port)
+                draft.rule = RuleDraft(kind: .anyOther)
+                return draft
+            }
+            codeKey = pairing.hostKey
+            codeHosts = Set(filled.map(\.route.host))
+            codeError = nil
+            probe = nil
+            pinned = nil
+            target = ""
+            phase = .editing
+        } catch {
+            codeError = error.plainText
+        }
+    }
+
+    /// The fingerprint of the code's host key while every address on the form is one the code named. An address typed over
+    /// with another host gets no pin from the code: that host is trusted on first use like any typed one.
+    var codeFingerprint: String? {
+        codePin.flatMap { HostKeyFingerprint.sha256(openssh: $0) }
+    }
+
+    private var codePin: String? {
+        guard let codeKey, let routes, routes.allSatisfy({ codeHosts.contains($0.host) }) else { return nil }
+        return codeKey
     }
 
     func addSecondAddress() {
@@ -97,7 +147,7 @@ final class AddDeviceModel {
         if now != target {
             target = now
             probe = nil
-            pinned = nil
+            pinned = codePin
         }
         let probe = self.probe ?? makeProbe(DeviceConfig(routes: routes.map { $0.core() }, user: user.trimmed, name: displayName, pinnedHostKey: pinned))
         self.probe = probe
@@ -134,7 +184,7 @@ final class AddDeviceModel {
 
     /// The person declined the key, or closed the changed-key sheet: back to the form, nothing pinned.
     func backToForm() {
-        if case .trust = phase { pinned = nil; probe = nil }
+        if case .trust = phase { pinned = nil; probe = nil; target = "" }
         phase = .editing
     }
 

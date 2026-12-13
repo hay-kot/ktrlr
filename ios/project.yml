@@ -21,6 +21,13 @@ targets:
         buildPhase: resources
     dependencies:
       - package: KtrlrCore
+    # The build settings below still fill the generated keys; this file only adds what they cannot say.
+    info:
+      path: Ktrlr/Info.plist
+      properties:
+        CFBundleURLTypes:
+          - CFBundleURLName: app.ktrlr.ios.pair
+            CFBundleURLSchemes: [ktrlr]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.ktrlr.ios
@@ -29,6 +36,7 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_CFBundleDisplayName: Ktrlr
+        INFOPLIST_KEY_NSCameraUsageDescription: Ktrlr uses the camera to scan the pairing code your desktop shows.
         INFOPLIST_KEY_NSFaceIDUsageDescription: Ktrlr uses Face ID to unlock the app and to sign in to your hub with this iPhone's key.
   KtrlrUITests:
     type: bundle.ui-testing

@@ -32,10 +32,18 @@ struct AddDeviceSheet: View {
                     makeProbe: { config in Hub.overSsh(config: config, signer: keys, cachePath: nil, listener: SilentListener()) },
                     commit: { device in try devices.add(device, to: store) }
                 )
+                takePairingCode()
             } catch {
                 keyError = error.plainText
             }
         }
+        .onChange(of: devices.pairingCode) { _, _ in takePairingCode() }
+    }
+
+    private func takePairingCode() {
+        guard let model, let code = devices.pairingCode else { return }
+        devices.pairingCode = nil
+        model.apply(code: code)
     }
 }
 

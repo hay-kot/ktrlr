@@ -129,6 +129,77 @@ final class AddDeviceModelTests: XCTestCase {
         XCTAssertTrue(committed.isEmpty)
     }
 
+    // MARK: Pairing codes
+
+    private let codeKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+
+    private func code(extra: String? = nil) -> String {
+        let routes = extra.map { [PairingRoute(label: "Tailscale", host: $0, port: nil)] } ?? []
+        return encodePairing(pairing: Pairing(name: "Studio", user: "demo", host: "studio.local", port: 2200, hostKey: codeKey, routes: routes))
+    }
+
+    private func pairedModel(_ probe: FakeProbe, configs: @escaping (DeviceConfig) -> Void = { _ in }) -> AddDeviceModel {
+        AddDeviceModel(keys: keys, makeProbe: { configs($0); return probe }, commit: { self.committed.append($0) })
+    }
+
+    func testAPairingCodeFillsTheFormAndConnectsWithItsKeyPinnedAndNoTrustSheet() async {
+        let hostKey = HostKey(algorithm: "ssh-ed25519", openssh: codeKey, sha256: "SHA256:demo")
+        let probe = FakeProbe([.keyRefused(publicKeyLine: "x"), .connected(kex: "k", postQuantum: true, hostKey: hostKey)])
+        var configs: [DeviceConfig] = []
+        let model = pairedModel(probe) { configs.append($0) }
+        model.apply(code: code())
+        XCTAssertNil(model.codeError)
+        XCTAssertEqual([model.name, model.user, model.host, model.portText], ["Studio", "demo", "studio.local", "2200"])
+        XCTAssertNil(model.second, "a code with one address shows the one-address form")
+        XCTAssertEqual(model.codeFingerprint, HostKeyFingerprint.sha256(openssh: codeKey))
+        await model.connect()
+        XCTAssertEqual(configs.first?.pinnedHostKey, codeKey, "the first connect already checks the code's key")
+        XCTAssertEqual(model.phase, .failed(.keyRefused), "the key exchange is still by hand")
+        await model.connect()
+        XCTAssertEqual(model.phase, .added)
+        XCTAssertEqual(committed.first?.pinnedHostKey, codeKey)
+        XCTAssertTrue(probe.pinned.isEmpty, "nothing was trusted on first use")
+    }
+
+    func testACodeWithAnExtraAddressFillsBothAndBothAreDialledOnAnyNetwork() {
+        let model = pairedModel(FakeProbe([]))
+        model.apply(code: code(extra: "studio.tail1234.ts.net"))
+        XCTAssertEqual(model.routes?.map(\.title), ["Home network", "Tailscale"])
+        XCTAssertEqual(model.routes?.map(\.host), ["studio.local", "studio.tail1234.ts.net"])
+        XCTAssertEqual(model.routes?.map(\.port), [2200, 2200])
+        XCTAssertEqual(model.routes?.map(\.rule), [.anyOtherNetwork, .anyOtherNetwork])
+        XCTAssertNotNil(model.codeFingerprint)
+    }
+
+    func testAHostTypedOverTheCodesLosesTheCodesPin() async {
+        var configs: [DeviceConfig] = []
+        let model = pairedModel(FakeProbe([.hostKeyUnknown(hostKey: demoHostKey, kex: "k", postQuantum: false)])) { configs.append($0) }
+        model.apply(code: code())
+        model.host = "other.example.net"
+        XCTAssertNil(model.codeFingerprint)
+        await model.connect()
+        XCTAssertNil(configs.first?.pinnedHostKey)
+        guard case .trust = model.phase else { return XCTFail("a typed host is trusted on first use, got \(model.phase)") }
+    }
+
+    func testACodeThatDoesNotReadSaysWhyAndLeavesTheForm() {
+        let model = model(FakeProbe([]))
+        model.apply(code: "https://example.com")
+        XCTAssertEqual(model.codeError, "this is not a ktrlr pairing code")
+        XCTAssertEqual(model.host, "studio.example.net")
+        XCTAssertNil(model.codeFingerprint)
+        model.apply(code: code())
+        XCTAssertNil(model.codeError, "a good code clears the error")
+    }
+
+    func testAChangedKeyAgainstTheCodeBlocks() async {
+        let model = pairedModel(FakeProbe([.hostKeyChanged(pinned: codeKey, offered: demoHostKey)]))
+        model.apply(code: code())
+        await model.connect()
+        XCTAssertEqual(model.phase, .changed(pinned: codeKey, offered: demoHostKey))
+        XCTAssertTrue(committed.isEmpty)
+    }
+
     func testTheFormNeedsAHostAUserAndAPort() {
         let model = model(FakeProbe([]))
         XCTAssertTrue(model.canConnect)

@@ -1,7 +1,7 @@
 //! A made-up hub for the simulator: an ssh server on localhost with a made-up host key, serving `ktrl daemon stdio` of a scratch
 //! daemon and `ktrl core stdio` of the scratch core session, which holds one made-up terminal (a key menu) for the app to open. The app connects to it as to a real hub, so Add a device, the trust sheet and Needs you can run end to end.
 //!
-//!   demo_hub [--port N] [--home DIR] [--hc-session NAME] [--ktrl PATH] [--authorize 'ecdsa-sha2-nistp256 AAAA...']
+//!   demo_hub [--port N] [--home DIR] [--hc-session NAME] [--ktrl PATH] [--authorize 'ecdsa-sha2-nistp256 AAAA...'] [--pair-extra HOST]
 //!
 //! Defaults: a random port on 127.0.0.1, home /var/tmp/ktrlr-ios-demo-hub, core session ktrlr-demo-hub, `ktrl` from PATH
 //! (or KTRLR_DEMO_KTRL), `hc` from KTRLR_HC or the app's pinned one. The daemon runs with KTRLR_APP_HOME and KTRLR_HC_SESSION set to those, never your own, and exits with
@@ -14,6 +14,7 @@ mod support;
 
 use core_client::types::{Labels, RunSpec};
 use core_client::{ConnectOptions, Core};
+use ktrlr_mobile::pairing::{Pairing, PairingRoute, encode_pairing};
 use ktrlr_mobile::signer::{SoftwareSigner, authorized_keys_line, public_key};
 use ktrlr_mobile::ssh::{REMOTE_CORE_COMMAND, REMOTE_DAEMON_COMMAND};
 use russh::keys::ssh_key::PublicKey;
@@ -123,6 +124,9 @@ async fn main() {
     println!("demo_hub: test key file {}", key_file.display());
     println!("demo_hub: test key line {}", authorized_keys_line(&test_signer, "demo test key").unwrap());
     println!("demo_hub: authorize more keys by appending to {}", authorized_file.display());
+    let routes = flag(&args, "--pair-extra").map(|host| vec![PairingRoute { label: "Tailscale".into(), host, port: None }]).unwrap_or_default();
+    let pairing = Pairing { name: "Demo hub".into(), user: "demo".into(), host: server.addr.ip().to_string(), port: server.addr.port(), host_key: ssh_server::openssh(&host_key), routes };
+    println!("demo_hub: pairing link {}", encode_pairing(pairing));
     let _ = tokio::signal::ctrl_c().await;
     println!("demo_hub: stopping");
 }
