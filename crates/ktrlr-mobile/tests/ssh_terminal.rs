@@ -266,6 +266,8 @@ fn the_core_command_runs_ktrl_core_stdio_when_the_hub_has_it() {
             .arg("-c")
             .arg(REMOTE_CORE_COMMAND)
             .env("HOME", home)
+            // The command falls back to a ktrl on PATH, and a machine with ktrlr installed has one.
+            .env("PATH", "/usr/bin:/bin")
             .env_remove("KTRLR_HC")
             .env_remove("KTRLR_HC_SESSION")
             .stdin(std::process::Stdio::null())
