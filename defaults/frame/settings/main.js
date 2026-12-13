@@ -1873,7 +1873,7 @@ export default class Settings extends View {
     if (need.kind === "collection") {
       const c = need.collection;
       const key = `${c.machine}/${c.name}`;
-      return this.needLine(t, `st-need-c-${key}`, t[LEVEL.error.token], `Collection ${c.name || "Other"}${this.onMachine(data, c.machine)}: ${c.problems.map((p) => p.message).join(" ")}`, null);
+      return this.needLine(t, `st-need-c-${key}`, t[LEVEL.error.token], `The ${c.name || "other"} folder${this.onMachine(data, c.machine)} has a problem: ${c.problems.map((p) => p.message).join(" ")}`, null);
     }
     if (need.kind === "job") {
       const j = need.job;
@@ -1952,6 +1952,11 @@ export default class Settings extends View {
         .child(`Plugins from a source you haven't trusted stay off on ${this.machineInText(machine)}.`));
   }
 
+  // The two words people see for where a plugin lives. Files, the CLI and the ops keep mine, collection and installed.
+  originWord(origin) {
+    return origin === "installed" ? "Git" : origin === "built-in" ? null : "Folder";
+  }
+
   // One row per plugin id across machines; the row speaks for the picked machine.
   installedEntries(data) {
     const ids = [...new Set(data.plugins.map((p) => p.name))];
@@ -2005,21 +2010,81 @@ export default class Settings extends View {
     });
   }
 
+  // The band an entry sits in: its row on the picked machine, else the first machine that has it.
+  bandOf(entry, machine) {
+    const row = entry.rows.find((r) => r.machine === machine) ?? entry.rows[0];
+    return row.origin === "installed" ? "git" : row.origin === "built-in" ? "built-in" : "folder";
+  }
+
+  // The Folder bands: one per collection with a plugin on the picked machine, in the order that machine reads them.
+  folderBands(data, machine, entries) {
+    const nameOf = (e) => (e.rows.find((r) => r.machine === machine) ?? e.rows[0]).collection ?? "";
+    const order = data.collections.filter((c) => c.machine === machine).map((c) => c.name);
+    const names = [...new Set(entries.map(nameOf))].sort((a, b) => (order.indexOf(a) + 1 || 1e9) - (order.indexOf(b) + 1 || 1e9));
+    return names.map((name) => ({
+      name,
+      key: name || "other",
+      collection: data.collections.find((c) => c.machine === machine && c.name === name) ?? null,
+      entries: entries.filter((e) => nameOf(e) === name),
+    }));
+  }
+
+  // The Git band's sources on the picked machine, each once.
+  bandSources(entries, machine) {
+    const sources = entries.flatMap((e) => e.rows.filter((r) => r.machine === machine && r.installed).map((r) => r.installed.source));
+    return [...new Set(sources)];
+  }
+
+  // A band: its head on the left and its own actions on the right, an optional line under them, then a card of rows.
+  installedBand(t, id, head, entries, about, actions, machine, down) {
+    return v_flex().id(`st-pband-${id}`).w_full()
+      .child(h_flex().w_full().items_start().justify_between().gap(8)
+        .child(div().flex_1().min_w(0).child(head))
+        .child(h_flex().id(`st-pband-${id}-actions`).flex_none().gap(8).pb(8).children(actions)))
+      .when(Boolean(about), (el) => el.child(div().id(`st-pband-${id}-about`).px(2).pb(8).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(about)))
+      .child(this.card(t, entries.map((e) => this.installedRow(t, e, machine, down))));
+  }
+
   installedBlock(t, data) {
     const down = this.downMachines(data);
     const machine = this.pluginsOn(data);
     const entries = this.installedEntries(data);
-    const behind = data.plugins.filter((p) => p.machine === machine && p.installed?.update);
-    const anyInstalled = data.plugins.some((p) => p.origin === "installed");
-    const action = behind.length
-      ? this.button(t, "st-pinst-update-all", this.updatesChecking ? "Updating..." : `Update all ${behind.length}`, (_e, cx) => this.updateAll(machine, behind, cx), this.updatesChecking || down.has(machine))
-      : this.button(t, "st-pinst-check", this.updatesChecking ? "Checking..." : "Check for updates", (_e, cx) => this.checkUpdates(data, cx), this.updatesChecking || !anyInstalled);
-    return v_flex().id("st-pblock-installed").w_full()
-      .child(h_flex().w_full().items_center().justify_between()
-        .child(this.heading(t, "Installed", entries.length))
-        .child(div().id("st-pinst-check-slot").pb(8).when(!anyInstalled, (el) => el.tooltip("No installed plugins to check. Plugins in a folder change with the folder.")).child(action)))
-      .child(entries.length ? this.card(t, entries.map((e) => this.installedRow(t, e, machine, down)))
-        : div().px(2).text_size(TEXT.body).text_color(t.dim).child("No plugins yet. Add plugin... installs one."));
+    const inBand = (band) => entries.filter((e) => this.bandOf(e, machine) === band);
+    const bands = [];
+
+    const folder = inBand("folder");
+    const here = machine === "local";
+    this.folderBands(data, machine, folder).forEach((band, i) => {
+      const id = `folder-${band.key}`;
+      const path = band.collection?.path;
+      if (i === 0) bands.push(div().id("st-pband-folder-about").px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Edits apply at once. Run git pull in the folder to get changes."));
+      const head = v_flex()
+        .child(h_flex().items_center().gap(6).px(2).pb(path ? 2 : 8)
+          .child(SectionLabel.new(`st-h-${id}`, { text: "Folder" }))
+          .child(div().text_size(TEXT.field).text_color(t.foreground).child(band.name || "Other"))
+          .child(div().text_size(TEXT.detail).text_color(t.muted).child(String(band.entries.length))))
+        .when(Boolean(path), (el) => el.child(div().id(`st-pband-${id}-path`).px(2).pb(8).truncate().font_family(mono()).text_size(TEXT.detail).text_color(t.dim).tooltip(path).child(path)));
+      const open = path ? [div().id(`st-pband-${id}-open-slot`).flex_none().when(!here, (el) => el.tooltip("Only for this computer's folders"))
+        .child(this.button(t, `st-pband-${id}-open`, "Open folder", () => run("app.reveal", { path }), !here || down.has(machine)))] : [];
+      bands.push(this.installedBand(t, id, head, band.entries, null, open, machine, down));
+    });
+
+    const git = inBand("git");
+    if (git.length) {
+      const behind = data.plugins.filter((p) => p.machine === machine && p.installed?.update);
+      const action = behind.length
+        ? this.button(t, "st-pinst-update-all", this.updatesChecking ? "Updating..." : `Update all ${behind.length}`, (_e, cx) => this.updateAll(machine, behind, cx), this.updatesChecking || down.has(machine))
+        : this.button(t, "st-pinst-check", this.updatesChecking ? "Checking..." : "Check for updates", (_e, cx) => this.checkUpdates(data, cx), this.updatesChecking);
+      const sources = this.bandSources(git, machine);
+      bands.push(this.installedBand(t, "git", this.heading(t, "Git", git.length), git, sources.length ? `From ${sources.join(", ")}.` : null, [action], machine, down));
+    }
+
+    const builtIn = inBand("built-in");
+    if (builtIn.length) bands.push(this.installedBand(t, "built-in", this.heading(t, "Built-in", builtIn.length), builtIn, null, [], machine, down));
+
+    return v_flex().id("st-pblock-installed").w_full().gap(16)
+      .child(this.heading(t, "Installed", entries.length))
+      .children(bands.length ? bands : [div().px(2).text_size(TEXT.body).text_color(t.dim).child("No plugins yet. Add plugin... installs one.")]);
   }
 
   // The strip under the page for the machines that didn't answer, outside the scroll as Drive's is, the errors on hover.
@@ -2465,12 +2530,12 @@ export default class Settings extends View {
   // One line: the title with its id and chips, the machine picker when more than one machine has the plugin, and the plugin's
   // switch on the picked machine. The notes under it say what the switch does not show.
   pluginPageHeader(t, id, row, rows, machine, down, hasJobs) {
-    const origin = { mine: "Yours", collection: "Collection", installed: "Installed", "built-in": "Built-in" }[row.origin] ?? row.origin;
+    const origin = this.originWord(row.origin);
     const note = (key, color, text) => div().id(key).text_size(TEXT.body).line_height("17px").text_color(color).child(text);
     const title = h_flex().gap(8).items_center().flex_wrap()
       .child(div().text_size(TEXT.heading).font_semibold().text_color(t.foreground).child(this.pluginLabel(id)))
       .when(this.pluginLabel(id) !== id, (el) => el.child(div().id(`st-ppage-id-${id}`).font_family(mono()).text_size(TEXT.body).text_color(t.dim).child(id)))
-      .child(Chip.new(`st-ppage-origin-${id}`, { label: origin }))
+      .when(Boolean(origin), (el) => el.child(Chip.new(`st-ppage-origin-${id}`, { label: origin, tone: "neutral" })))
       .when(Boolean(row.version), (el) => el.child(Chip.new(`st-ppage-version-${id}`, { label: row.version })));
     const switchable = row.origin !== "built-in";
     return v_flex().id("st-ppage-header").w_full().gap(6).px(2)
@@ -2580,12 +2645,10 @@ export default class Settings extends View {
 
   pluginSourceBlock(t, id, row, down) {
     const isDown = down.has(row.machine);
-    const rows = [
-      div().id("st-ppage-path").w_full().child(this.row(t, row.collection ? `Collection ${row.collection}` : "Folder",
-        div().font_family(mono()).child(row.path), div())),
-      ...(row.installed ? [div().id(`st-plugin-row-${row.machine}-${id}`).w_full().when(isDown, (el) => el.opacity(FADE.inactive))
-        .child(this.row(t, "Installed copy", this.installedAbout(t, row), this.installedControls(t, row, isDown, false)))] : []),
-    ];
+    const rows = row.installed
+      ? [div().id(`st-plugin-row-${row.machine}-${id}`).w_full().when(isDown, (el) => el.opacity(FADE.inactive))
+        .child(this.row(t, "Git", this.installedAbout(t, row), this.installedControls(t, row, isDown, false)))]
+      : [div().id("st-ppage-path").w_full().child(this.row(t, this.originWord(row.origin) ?? "Built-in", div().font_family(mono()).child(row.path), div()))];
     return v_flex().id("st-ppage-source").w_full()
       .child(this.heading(t, "Version and source"))
       .child(this.card(t, rows));

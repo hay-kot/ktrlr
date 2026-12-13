@@ -941,9 +941,18 @@ test("the Plugins page lists each plugin once with its switch, and its page show
     expect(control(tree, "st-plugin-box/standup")).toBeUndefined();
     expect(texts(control(tree, "st-plugin-local/ktrlr")!), "a built-in plugin has no switch").toEqual(["Always on"]);
     expect(installed.indexOf("standup"), "built-in plugins sort last").toBeLessThan(installed.indexOf("ktrlr"));
+    expect(["Folder", "Git"].filter((w) => installed.includes(w)), "only the bands that hold a plugin show").toEqual(["Folder"]);
+    expect(installed).toContain("Built-in");
+    expect(control(tree, "st-pband-git"), "no Git band without an installed copy").toBeUndefined();
+    expect(texts(control(tree, "st-pband-folder-about")!)).toEqual(["Edits apply at once. Run git pull in the folder to get changes."]);
+    expect(texts(control(tree, "st-pband-folder-team")!).slice(0, 3), "the label, the collection and its count").toEqual(["Folder", "team", "1"]);
+    expect(texts(control(tree, "st-pband-folder-team-path")!)).toEqual(["/p"]);
+    expect(control(tree, "st-pband-folder-team-open"), "Open folder for a folder on this computer").toBeDefined();
+    expect(control(tree, "st-pband-built-in-actions"), "built-in has no actions").toBeDefined();
+    expect(texts(control(tree, "st-pband-built-in")!).filter((x) => x === "Folder" || x === "Git")).toEqual([]);
     const needs = texts(control(tree, "st-pblock-needs")!);
     expect(needs).toContain("standup has a problem on box: workflow:sweep: it panicked");
-    expect(needs).toContain("Collection team on this computer: bad index");
+    expect(needs).toContain("The team folder on this computer has a problem: bad index");
     expect(needs, "a plugin with a problem is not also listed as new").not.toContain("standup is new on box: off until you turn it on.");
     expect(texts(tree), "an unreachable machine is the page's footer strip, not a block").not.toContain("Couldn't connect to box");
 
@@ -1322,7 +1331,7 @@ test("a one-machine Needs-you line leaves the machine out, and a new plugin and 
     expect(texts(control(tree, "st-pblock-needs")!)).toEqual([
       "Needs you", "3",
       "broken doesn't load: bad yaml", "Open",
-      "Collection team: bad index",
+      "The team folder has a problem: bad index",
       "fresh is new here: off until you turn it on.", "Show",
     ]);
     control(tree, "st-need-show-local/fresh")!.click!(null, plainCx);
@@ -2403,7 +2412,7 @@ test("a plugin page sits under the Plugins bar and has one header line: title, i
 
     let tree = pageOf(view.pluginPage({}, "standup", plainCx));
     const header = control(tree, "st-ppage-header")!;
-    expect(texts(header).slice(0, 4), "title, id, origin, version").toEqual(["Daily standup", "standup", "Collection", "1.2.0"]);
+    expect(texts(header).slice(0, 4), "title, id, origin, version").toEqual(["Daily standup", "standup", "Folder", "1.2.0"]);
     expect(texts(header)).toContain("This computer");
     expect(control(header, "st-pmachine-standup"), "two machines have it, so the picker shows").toBeDefined();
     expect(control(header, "st-plugin-local/standup"), "the switch of the picked machine").toBeDefined();
@@ -2807,4 +2816,69 @@ test("the setup page maps each check state to the words its tooltip shows", () =
   expect(source).toMatch(/ok: \[t\.ansi2, "Working"\]/);
   expect(source).toMatch(/warn: \[t\.ansi3, "Needs a fix"\]/);
   expect(source).toMatch(/skip: \[t\.dim, "Not set"\]/);
+});
+
+test("Installed groups plugins in Folder, Git and Built-in bands, each with its own actions, and the page chip says Folder or Git", async () => {
+  const machines = [{ name: "local", state: "connected" }];
+  pluginLists([
+    pluginRow({ name: "scratch", title: "Scratch", origin: "mine", enabled: true }),
+    installedRow({ name: "lab-tools", collection: "lab-tools" }),
+    pluginRow({ name: "ktrlr", collection: null, origin: "built-in", can_toggle: false, enabled: true }),
+  ], [{ machine: "local", name: "team", path: "/p", own: false, problems: [], plugins: 1 }], machines);
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    const tree = view.pluginsSection({}, plainCx);
+    expect(texts(control(tree, "st-pband-folder-team")!)).toContain("Folder");
+    expect(control(tree, "st-pband-folder-other"), "no second Folder band without a second folder").toBeUndefined();
+    expect(texts(control(tree, "st-pband-git")!)).toContain("Git");
+    expect(texts(control(tree, "st-pband-git-about")!)).toEqual(["From https://github.com/hay-kot/plugins."]);
+    expect(control(control(tree, "st-pband-git")!, "st-pinst-check"), "Check for updates sits in the Git band").toBeDefined();
+    expect(control(control(tree, "st-pband-folder-team")!, "st-pinst-check")).toBeUndefined();
+    expect(control(control(tree, "st-pband-folder-team")!, "st-pband-folder-team-open")).toBeDefined();
+    expect(texts(control(tree, "st-pband-built-in")!)).not.toContain("Git");
+
+    const git = texts(control(pageOf(view.pluginPage({}, "lab-tools", plainCx)), "st-ppage-header")!);
+    expect(git).toContain("Git");
+    expect(git).not.toContain("Collection");
+    const source = texts(control(pageOf(view.pluginPage({}, "lab-tools", plainCx)), "st-ppage-source")!);
+    expect(source).toContain("Git");
+    expect(source.join(" ")).not.toContain("Collection");
+    const mine = texts(control(pageOf(view.pluginPage({}, "scratch", plainCx)), "st-ppage-header")!);
+    expect(mine).toContain("Folder");
+    const built = texts(control(pageOf(view.pluginPage({}, "ktrlr", plainCx)), "st-ppage-header")!);
+    expect(built, "built-in has no chip").not.toContain("Built-in");
+    expect(control(pageOf(view.pluginPage({}, "ktrlr", plainCx)), "st-ppage-origin-ktrlr")).toBeUndefined();
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("each folder is its own Folder band with its path and one Open folder, and the git pull line shows once", async () => {
+  pluginLists([
+    pluginRow({ name: "scratch", origin: "mine", collection: "personal", enabled: true }),
+    pluginRow({ name: "standup", collection: "acme", enabled: true }),
+    pluginRow({ name: "digest", collection: "acme", enabled: true }),
+  ], [
+    { machine: "local", name: "personal", path: "/home/me/personal", own: true, problems: [], plugins: 1 },
+    { machine: "local", name: "acme", path: "/code/acme", own: false, problems: [], plugins: 2 },
+  ]);
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    const tree = view.pluginsSection({}, plainCx);
+    expect(texts(control(tree, "st-pband-folder-personal")!).slice(0, 3)).toEqual(["Folder", "personal", "1"]);
+    expect(texts(control(tree, "st-pband-folder-acme")!).slice(0, 3)).toEqual(["Folder", "acme", "2"]);
+    expect(texts(control(tree, "st-pband-folder-acme-path")!)).toEqual(["/code/acme"]);
+    expect(texts(tree).filter((x) => x.startsWith("Edits apply at once")), "the caption shows once").toHaveLength(1);
+    expect(texts(tree).filter((x) => x === "Open folder"), "one Open folder per band").toHaveLength(2);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
 });

@@ -36,7 +36,9 @@ A collection is a folder with a `ktrlr-plugins.yaml` that lists its plugins. Eac
 Open **Settings > Plugins**. With more than one machine, a picker in the header sets the machine the switches speak for. **Add plugin...** opens the Add plugin dialog.
 
 - **Needs you**: problems, sources that wait for trust, and new plugins and jobs that stay off. Each item has one button: **Open** or **Show** goes to its plugin's page on that machine, and **Review...** opens the Add plugin dialog with the source's waiting plugins. The list is gone when nothing waits.
-- **Installed**: every installed plugin, with a switch for the picked machine. A plugin that machine lacks stays in the list, faded. The gear opens its page.
+- **Installed**: every plugin, in bands by where it lives, each with a switch for the picked machine. **Folder** has one band per collection: edits apply at once, and you run `git pull` in the folder yourself. Each band names its folder, shows the path and has **Open folder** on this computer. **Git** holds installed copies: its head names the sources and has **Check for updates** or **Update all**. **Built-in** has no actions. A plugin that machine lacks stays in its band, faded. The gear opens its page, where the chip says Folder or Git.
+
+The CLI and the files still say `mine`, `collection` and `installed`.
 
 A machine that does not answer shows in a line at the bottom of the page, with the error on hover.
 

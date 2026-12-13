@@ -6,6 +6,7 @@
 
 #### Improvements
 
+- Settings shows where a plugin comes from in two words: Folder (a folder you or a collection keep, where edits apply at once) and Git (an installed copy that Update and Version move). Installed groups plugins into a band per folder with Open folder, a Git band with Check for updates and Update all, and Built-in. A plugin page's chip and its Version and source section use the same words. The CLI, files and ops still say `mine`, `collection` and `installed`.
 - A plugin's page in Settings has one header line: title, id, origin, version, the machine picker and its switch. The On this machine card is gone. A plugin that didn't load shows its switch faded, "Not loaded: fix the problem first". Each problem is one row with a status dot and the button that fixes it: Open plugin.yaml opens the file on its machine, Pick inbox and Set input go to their section. Jobs come first, one row per job with a switch for the picked machine. Plugin problems from `plugin list` carry `file`, the file to edit on that machine, for a broken plugin.yaml or collection index.
 
 ## [0.1.296] - 2026-12-13

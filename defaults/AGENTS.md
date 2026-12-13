@@ -5528,14 +5528,14 @@ use as a release.
   plugin dialog. A line under it says that plugins from a source you haven't trusted stay off
   on that machine. Needs you lists one line per item that waits, each with one button:
   Open or Show goes to the plugin's page on that machine, and Review... opens the Add
-  plugin dialog at its second step for that source. The block goes away when nothing waits. Installed is one card
+  plugin dialog at its second step for that source. The block goes away when nothing waits. Installed groups plugins in bands by origin, shown as two words: Folder (the origins `mine` and `collection`: edits apply at once, `git pull` by hand; one band per folder, its head showing the collection name, count and path, with one Open folder button, on this computer only) and Git (the origin `installed`: an installed copy; its head names the sources and has Check for updates or Update all), then Built-in with no actions. A band with no plugin is left out. Each band is one card
   with a row per plugin: a gear opens its page, and a switch turns it on or off on the
   picked machine. A plugin that machine lacks stays in the list, faded, with "Not on
   <machine>". There is no jobs list across plugins: a job's switch is on its plugin's
   page. A machine that doesn't answer shows in a strip at the bottom of the page,
   "Couldn't connect to <machine>", with the error on hover.
   A plugin's page shows one
-  machine at a time. One header line holds the title, the id, the origin and version chips,
+  machine at a time. One header line holds the title, the id, the origin chip (Folder or Git, none for built-in) and the version chip,
   a picker of the machines that have it (only when more than one does; it opens on the first
   one with a problem, else this computer) and the plugin's switch there. A plugin that did
   not load shows the switch faded, "Not loaded: fix the problem first". While it is off and
