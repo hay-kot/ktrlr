@@ -1,7 +1,7 @@
 //! The Schedules section: the manifest's schedules as a list (name, timing in words, next and last run, an on switch),
 //! each opening in place into its editor (name, a time picker, the prompt, what a missed time does, the ID under
 //! Advanced) with the machine's actions for a saved one. Every edit waits for the page's Save, like the rest of the form;
-//! the actions (Pause, Run here, Run now) act at once because they are the machine's state, not the manifest's.
+//! the actions (Pause, Run now) act at once because they are the machine's state, not the manifest's.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -543,20 +543,14 @@ impl WorkspaceView {
             let actionable = self.schedule_actionable(&schedule);
             let switchable = self.schedule_switchable(&schedule);
             let (pause_op, pause_label) = if schedule.paused { ("schedule.resume", strings::RESUME) } else { ("schedule.pause", strings::PAUSE) };
-            let switch_label = if schedule.on { strings::STOP_HERE } else { strings::RUN_HERE };
-            let (pause_id, run_id, switch_id) = (schedule.id.clone(), schedule.id.clone(), schedule.id.clone());
+            let (pause_id, run_id) = (schedule.id.clone(), schedule.id.clone());
             footer = footer
+                .child(self.job_switch_row(key, &schedule, switchable, cx))
                 .child(
                     Button::new(("ws-schedule-pause", key), pause_label, ButtonKind::Secondary)
                         .compact()
                         .disabled(!actionable)
                         .on_click(cx.listener(move |this, _, window, cx| this.schedule_action(pause_op, &pause_id, window, cx))),
-                )
-                .child(
-                    Button::new(("ws-schedule-switch", key), switch_label, ButtonKind::Secondary)
-                        .compact()
-                        .disabled(!switchable)
-                        .on_click(cx.listener(move |this, _, window, cx| this.schedule_action(SWITCH_OP, &switch_id, window, cx))),
                 )
                 .child(
                     Button::new(("ws-schedule-run", key), strings::RUN_NOW, ButtonKind::Secondary)
@@ -574,6 +568,36 @@ impl WorkspaceView {
                     .on_click(cx.listener(move |this, _, _, cx| this.remove_schedule(key, cx))),
             )
         })
+    }
+
+    /// The schedule's switch on the workspace's machine, as the plugin page draws a job: the switch top-aligned with the name, the
+    /// timing muted under it, and why it is off as the tooltip. The manifest's disabled flag does not matter: the switch says where
+    /// it would fire once enabled.
+    fn job_switch_row(&self, key: u64, schedule: &Schedule, switchable: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let machine = machine_of(&schedule.workspace);
+        let reason = crate::sidebar_list::off_reason(machine, schedule.on, schedule.new, schedule.stopped.as_deref());
+        let id = schedule.id.clone();
+        let switch = ui::Switch::new(("ws-schedule-job-switch", key), schedule.on).disabled(!switchable).label(strings::run_on(&strings::machine_words(machine))).on_change({
+            let view = cx.entity();
+            move |_, window, cx| view.update(cx, |this, cx| this.schedule_action(SWITCH_OP, &id, window, cx))
+        });
+        div()
+            .id(("ws-schedule-job", key))
+            .flex()
+            .items_start()
+            .gap(z(10.0))
+            .flex_none()
+            .child(switch)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(z(ui::setting::TEXT_GAP))
+                    .min_w_0()
+                    .child(div().truncate().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(schedule.name.clone()))
+                    .child(div().truncate().font_family(ui::mono()).text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(schedule.cron.clone())),
+            )
+            .when_some(reason, |d, reason| d.tooltip(move |_, cx| cx.new(|_| ui::Tip(reason.clone().into())).into()))
     }
 
     /// Scrolls the page so the schedule's row sits near the top. It measures at paint time, when the row's place is

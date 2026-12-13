@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 /// The params key of an idempotent write (the daemon's `op_ids::KEY`).
 const KEY_PARAM: &str = "op_id";
-/// The op behind Run here and Stop here.
+/// The op behind a schedule's switch on its machine.
 const SWITCH_OP: &str = "plugin_job.set";
 
 /// The machine of a workspace id (`<machine>/workspace/<key>`).
@@ -58,6 +58,8 @@ pub enum WorkspaceViewEvent {
     OpenChat(String),
     /// New chat: the window starts one in the workspace.
     NewChat(String),
+    /// The plugin chip in the header: the window opens the plugin's Settings page on `machine`.
+    OpenPlugin { machine: String, plugin: String },
 }
 
 impl EventEmitter<WorkspaceViewEvent> for WorkspaceView {}
@@ -444,8 +446,7 @@ impl WorkspaceView {
         !schedule.disabled && !self.schedules_acting.contains(&schedule.id)
     }
 
-    /// Run here and Stop here flip the schedule's switch on the workspace's machine. The manifest's disabled flag does not matter: the
-    /// switch says where it would fire once enabled.
+    /// The switch row flips the schedule's switch on the workspace's machine.
     fn schedule_switchable(&self, schedule: &Schedule) -> bool {
         !schedule.job.is_empty() && !self.schedules_acting.contains(&schedule.id)
     }
@@ -991,7 +992,18 @@ impl WorkspaceView {
                 .items_center()
                 .gap(z(8.0))
                 .min_w_0()
-                .when(!plugin.is_empty(), |el| el.child(ui::chip(plugin, None, ui::Tone::Neutral).flex_none()))
+                .when(!plugin.is_empty(), |el| {
+                    let (machine, open) = (d.machine.clone(), plugin.clone());
+                    let tip = SharedString::from(strings::open_plugin(&plugin));
+                    el.child(
+                        ui::chip(plugin, None, ui::Tone::Neutral)
+                            .id("ws-plugin-chip")
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c("hover")))
+                            .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into())
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(WorkspaceViewEvent::OpenPlugin { machine: machine.clone(), plugin: open.clone() }))),
+                    )
+                })
                 .when_some(machine, |el, m| el.child(ui::chip(m, Some(Icon::Monitor), ui::Tone::Neutral).flex_none()))
                 .child(
                     div()
@@ -1781,6 +1793,23 @@ mod tests {
             [("plugin_job.set".to_owned(), "box".to_owned(), "schedule:ops#fresh=true".to_owned()), ("plugin_job.set".to_owned(), "box".to_owned(), "schedule:ops#mine=false".to_owned()),]
         );
         assert_eq!(listed.lock().unwrap().len(), 3, "the list reloads after each switch");
+    }
+
+    #[gpui::test]
+    fn the_switch_row_says_why_a_schedule_is_off_on_its_machine(cx: &mut TestAppContext) {
+        let mut fresh = schedule("box/workspace/ops", "fresh", "Fresh");
+        (fresh.on, fresh.new, fresh.stopped) = (false, true, Some("it is new on this machine and not switched on here".into()));
+        let mut stopped = schedule("local/workspace/ops", "mine", "Mine");
+        stopped.on = false;
+        let reason = |s: &Schedule| crate::sidebar_list::off_reason(super::machine_of(&s.workspace), s.on, s.new, s.stopped.as_deref());
+        assert_eq!(reason(&fresh).as_deref(), Some("New: off until you turn it on"));
+        assert_eq!(reason(&stopped).as_deref(), Some("Off on this computer"));
+        assert_eq!(reason(&schedule("box/workspace/ops", "on", "On")), None);
+        assert_eq!(super::strings::run_on("box"), "Run on box");
+        assert_eq!(super::strings::open_plugin("ops"), "Open ops in Settings");
+        let backend = Fake { schedules: vec![fresh], ..Fake::default() };
+        let (view, cx) = open(cx, backend, edit("box/workspace/ops"));
+        cx.read(|cx| assert!(view.read(cx).schedule_switchable(&view.read(cx).schedules[0]), "the switch takes clicks for a saved job"));
     }
 
     #[gpui::test]

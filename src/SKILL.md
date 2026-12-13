@@ -126,7 +126,7 @@ flags are kept per layout.
 chats, name, agent, command, MCP servers, skills, context, schedules, Delete; Save
 and Discard in the header send only what changed; external is read-only; schedules
 show timing in words and an on switch, open in place with a time picker checked by
-`schedule.preview`, and Run here makes the workspace's machine the owner; `schedule` unfolds that one). A click on a workspace row's name in
+`schedule.preview`, and a switch row turns the schedule on or off on the workspace's machine; the plugin chip in the header opens the plugin's Settings page; `schedule` unfolds that one). A click on a workspace row's name in
 the Chats section opens it too. `workspace.new {machine?, plugin?, existing?}` opens the
 form that makes a workspace, or with `existing: true` lists a folder by its
 path as a plugin (`plugin.add`) and opens the workspace at its top. `workspace.delete {id, confirmed?}` deletes one: a person is asked first,

@@ -35,6 +35,8 @@ pub struct WorkflowEntry {
     /// The `chat` and `session` nodes a cron feeds, which Run now starts.
     pub run_nodes: Vec<String>,
     pub tags: Vec<String>,
+    /// Why it starts nothing on its machine (off, new there, or its plugin stopped). None while it runs.
+    pub off: Option<String>,
 }
 
 impl WorkflowEntry {
@@ -54,10 +56,10 @@ impl WorkflowEntry {
         })
     }
 
-    /// The row's tooltip: the problem, else when it last polled and when a cron is next due. None before any poll of a workflow
-    /// without a cron, so a new workflow's row has no tooltip.
+    /// The row's tooltip: why it is off, then the problem, else when it last polled and when a cron is next due. None for a running
+    /// workflow that never polled and has no cron, so a new workflow's row has no tooltip.
     pub fn note(&self, now_ms: i64) -> Option<String> {
-        self.problem().or_else(|| {
+        let note = self.problem().or_else(|| {
             let polled = self.last_poll_at.map(|polled| match time::ago_at(polled.div_euclid(1000), now_ms.div_euclid(1000)).as_str() {
                 "now" => "Last polled just now".to_owned(),
                 ago => format!("Last polled {ago} ago"),
@@ -65,7 +67,12 @@ impl WorkflowEntry {
             let next = self.next_due.as_deref().map(|at| format!("Next due {}", time::local_date_time(at)));
             let lines: Vec<String> = polled.into_iter().chain(next).collect();
             (!lines.is_empty()).then(|| lines.join("\n"))
-        })
+        });
+        match (&self.off, note) {
+            (Some(off), Some(note)) => Some(format!("{off}\n{note}")),
+            (Some(off), None) => Some(off.clone()),
+            (None, note) => note,
+        }
     }
 }
 
@@ -99,6 +106,7 @@ impl Listing {
                         next_due: mine.iter().filter_map(|s| s["next"][0].as_str()).min().map(str::to_owned),
                         run_nodes: mine.iter().filter(|s| s["runs_now"].as_bool() == Some(true)).map(|s| text(s, "node").to_owned()).collect(),
                         tags: crate::session_tags::tags_of(&w["tags"]),
+                        off: crate::sidebar_list::off_reason_of(&machine, w),
                         id: if id.contains('/') { id } else { format!("{machine}/{id}") },
                         machine,
                     }
@@ -318,6 +326,7 @@ impl WorkflowsPanel {
                     .debug_selector(move || selector.clone())
                     .group(ROW)
                     .cursor_pointer()
+                    .when(workflow.off.is_some(), |d| d.opacity(tokens::fade::INACTIVE))
                     .when_some(note, |d, note| d.tooltip(move |_, cx| cx.new(|_| ui::Tip(note.clone().into())).into()));
                 let el = if selected { ui::quiet_selection(el) } else { el.hover(|s| s.bg(c("hover"))) };
                 let (open, menu, button) = (id.clone(), id.clone(), id.clone());
@@ -501,8 +510,27 @@ mod tests {
             next_due: None,
             run_nodes: vec![],
             tags: vec![],
+            off: None,
         };
         assert_eq!(fresh.note(now), None, "a workflow that never polled has no tooltip");
+    }
+
+    #[test]
+    fn a_workflow_that_is_off_on_its_machine_says_why_first_in_its_tooltip() {
+        let listing = Listing::from_reply(&serde_json::json!({ "workflows": [
+            {"id": "local/wf-on", "machine": "local", "title": "On", "on": true, "new": false},
+            {"id": "local/wf-off", "machine": "local", "title": "Off", "on": false, "new": false, "stopped": "it is switched off on this machine"},
+            {"id": "box/wf-new", "machine": "box", "title": "New", "on": false, "new": true, "stopped": "it is new on this machine and not switched on here"},
+            {"id": "box/wf-plugin", "machine": "box", "title": "Plugin", "on": true, "new": false, "stopped": "plugin ops is disabled on this machine", "error": "bad wire"},
+            {"id": "box/wf-old", "machine": "box", "title": "Old"}] }));
+        let off = |id: &str| entry(&listing, id).off.clone();
+        assert_eq!(off("local/wf-on"), None);
+        assert_eq!(off("local/wf-off").as_deref(), Some("Off on this computer"));
+        assert_eq!(off("box/wf-new").as_deref(), Some("New: off until you turn it on"));
+        assert_eq!(off("box/wf-plugin").as_deref(), Some("Stopped: plugin ops is disabled on this machine"));
+        assert_eq!(off("box/wf-old"), None, "a row with no job state is not dimmed");
+        assert_eq!(entry(&listing, "box/wf-plugin").note(0).as_deref(), Some("Stopped: plugin ops is disabled on this machine\nbad wire"));
+        assert_eq!(entry(&listing, "local/wf-off").note(0).as_deref(), Some("Off on this computer"));
     }
 
     #[test]

@@ -2486,8 +2486,8 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   does (Run it once when back or Skip it), and Advanced with the ID (made from
   the name; fixed once saved). Its footer says whether it runs on the
   workspace's machine, with Pause or Resume (`schedule.pause`,
-  `schedule.resume`), Run here or Stop here (`plugin_job.set`: the schedule's
-  switch on that machine), Run now (`schedule.run`) and Remove; a schedule
+  `schedule.resume`), a switch row for this machine (`plugin_job.set`: the
+  schedule's switch on that machine, with the reason it is off as its tooltip), Run now (`schedule.run`) and Remove; a schedule
   disabled in the manifest keeps Pause and Run now faded. The list refetches on
   `schedule.changed`. Save writes the whole list to agent-workspace.yaml
   (`workspace.update` `schedules`) and stays faded while a schedule shows a

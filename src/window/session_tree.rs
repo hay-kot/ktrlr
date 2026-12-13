@@ -690,6 +690,7 @@ impl AppWindow {
             .group(GROUP)
             .cursor_pointer()
             .hover(|s| s.bg(c("hover")))
+            .when_some(entry.tip.clone(), |d, tip| d.tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone().into())).into()))
             .on_click(cx.listener(move |this, _, window, cx| match kind {
                 Section::Schedules => {
                     let workspace = crate::sidebar_list::split_schedule(&open).map_or(open.as_str(), |(w, _)| w).to_owned();

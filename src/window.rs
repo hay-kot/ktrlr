@@ -2181,6 +2181,9 @@ impl AppWindow {
                         this.session_tree_open(Some(crate::sessions::tree::Action::Open(crate::sessions::tree::NodeId::Session(session.clone()))), window, cx)
                     }
                     crate::workspace_view::WorkspaceViewEvent::NewChat(workspace) => this.run("chat.new", json!({ "workspace": workspace }), window, cx),
+                    crate::workspace_view::WorkspaceViewEvent::OpenPlugin { machine, plugin } => {
+                        this.run("app.settings", json!({ "section": format!("plugin:{plugin}"), "machine": machine }), window, cx)
+                    }
                 }
             });
             let mut remembered = self.model.last_plugin.clone();

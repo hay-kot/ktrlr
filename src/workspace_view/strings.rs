@@ -149,8 +149,6 @@ pub const SCHEDULE_OFF: &str = "Off";
 pub const PAUSE: &str = "Pause";
 pub const RESUME: &str = "Resume";
 pub const RUN_NOW: &str = "Run now";
-pub const RUN_HERE: &str = "Run here";
-pub const STOP_HERE: &str = "Stop here";
 pub const STATE_PAUSED: &str = "Paused";
 pub const LAST_FAILED_PREFIX: &str = "Last failed";
 pub const NEEDS_NAME: &str = "Give it a name.";
@@ -168,6 +166,14 @@ pub fn machine_words(machine: &str) -> String {
 
 pub fn if_missed(machine: &str) -> String {
     format!("If it was due while {machine} was off or asleep")
+}
+
+pub fn open_plugin(plugin: &str) -> String {
+    format!("Open {plugin} in Settings")
+}
+
+pub fn run_on(machine: &str) -> String {
+    format!("Run on {machine}")
 }
 
 pub fn off_on(machine: &str) -> String {
