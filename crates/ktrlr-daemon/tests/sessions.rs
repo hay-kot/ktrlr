@@ -993,6 +993,44 @@ fn copy_on_write_checkouts_copy_a_fetched_cache_and_recycling_a_copied_clone_rem
     assert!(!Path::new(next["path"].as_str().unwrap()).exists());
 }
 
+/// A copy on write gets a new random path for every session, so claude would ask whether to trust each one before it
+/// reads its prompt (t-07e5f4uk). The daemon trusts the checkouts it makes; a folder the person gave stays theirs.
+#[test]
+fn a_checkout_the_daemon_makes_is_trusted_for_claude_and_an_adopted_folder_is_not() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let remote = origin(&h);
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"repos": [{"remote": remote, "copy_on_write": {"full": true, "worktree": true}}]}).to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed");
+    let config = h.paths.data_home.join("claude/.claude.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, json!({"numStartups": 3}).to_string()).unwrap();
+    let trusted = |folder: &Path| -> Value {
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        file["projects"][std::fs::canonicalize(folder).unwrap().to_string_lossy().as_ref()]["hasTrustDialogAccepted"].clone()
+    };
+
+    let copy = create(&mut conn, json!({"name": "copy", "remote": remote, "agent": "claude"})).unwrap();
+    let tree = create(&mut conn, json!({"name": "tree", "remote": remote, "agent": "claude", "clone": "worktree"})).unwrap();
+    for made in [&copy, &tree] {
+        assert_eq!(trusted(Path::new(made["path"].as_str().unwrap())), true, "{made}");
+    }
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(file["numStartups"], 3, "the rest of the person's config stays");
+
+    let folder = h.folder("mine");
+    create(&mut conn, json!({"name": "mine", "path": &folder, "agent": "claude"})).unwrap();
+    assert_eq!(trusted(Path::new(&folder)), Value::Null, "a folder the person gave is not trusted for them");
+    create(&mut conn, json!({"name": "pi", "remote": remote, "agent": "pi"})).unwrap();
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    let names = [&copy, &tree].map(|made| Path::new(made["path"].as_str().unwrap()).file_name().unwrap().to_owned());
+    let only_claudes = file["projects"].as_object().unwrap().keys().all(|key| names.iter().any(|name| Path::new(key).file_name() == Some(name.as_os_str())));
+    assert!(only_claudes, "only claude's checkouts are trusted: {file}");
+}
+
 fn terminal_names(h: &Harness) -> Vec<String> {
     let mut names: Vec<String> = h.fake.terminals().iter().map(|t| t.labels["ktrlr.terminal"].clone()).collect();
     names.sort();

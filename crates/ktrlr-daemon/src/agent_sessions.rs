@@ -795,6 +795,7 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
     let mut specs = Vec::new();
     // An agent in the conversation view runs as the daemon's own process (`conversation::resume`), not in a terminal.
     if let Some(agent) = session.launch.agent.as_ref().filter(|_| AgentView::of(&session.props) != AgentView::Conversation) {
+        trust_own_checkout(inner, session, agent);
         let wired = wired_agent(inner, agent, log);
         let (line, id) = main_agent_line(inner, session, &wired, |_| false);
         let argv = agent_terminal_argv(inner, &shell, &crate::conversation::terminal_launch(inner, &line), prompt, AfterAgent::Shell);
@@ -823,6 +824,15 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
         }
     }
     failed
+}
+
+/// Trusts the session's checkout for its agent when the daemon made it (a clone, a copy or a worktree). A copy on write
+/// gets a new random path each time, so without this claude asks whether to trust it and the agent waits before its
+/// prompt (t-07e5f4uk). A folder the person gave is theirs to trust.
+fn trust_own_checkout(inner: &Inner, session: &Session, agent: &str) {
+    if session.owned {
+        crate::claude_trust::trust_for(inner, agent, Path::new(&session.path));
+    }
 }
 
 /// The line the session's main terminal agent starts with, and the conversation id its slot holds after it (rule 1 and 2
@@ -1176,6 +1186,7 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
             }
             "agent" => {
                 let agent = session.launch.agent.as_deref().unwrap_or(DEFAULT_AGENT);
+                trust_own_checkout(inner, &session, agent);
                 let resumed = input
                     .resume
                     .as_deref()

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- A session's claude no longer stops on "Is this a project you trust?" in a new copy-on-write checkout. The daemon marks each clone, copy and worktree it makes trusted for claude before claude starts there. A folder you give a session stays your call.
+
 ### Plugins
 
 #### Improvements

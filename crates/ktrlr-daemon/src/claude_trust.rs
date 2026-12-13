@@ -1,5 +1,7 @@
-//! Marks a chat's workspace folder, and the checkout of an agent that starts in the conversation view, trusted in Claude Code's global config before claude starts there, so a new
-//! workspace's first chat does not stop on "Is this a project you trust?" with its prompt waiting (t-pwsvrgt6).
+//! Marks a chat's workspace folder, the checkout of an agent that starts in the conversation view, and a checkout the
+//! daemon made for a session, trusted in Claude Code's global config before claude starts there, so a new workspace's
+//! first chat or a new copy-on-write checkout does not stop on "Is this a project you trust?" with its prompt waiting
+//! (t-pwsvrgt6, t-07e5f4uk).
 //! Hive does the same for its checkouts. It sets one key, `projects.<folder>.hasTrustDialogAccepted`, and only for
 //! folders the daemon starts claude in; the rest of the person's config is written back as it was read.
 
