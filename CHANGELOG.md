@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- Pick up an old conversation from the + menu: each agent row has a clock that lists that agent's past conversations in this repo, from every checkout on the session's machine, newest first, with search. A pick opens it in a new tab and you keep going. Claude, Codex and pi are listed; a Codex conversation opens beside a Claude session's agent as its own tab.
+
+### CLI
+
+#### Features
+
+- `ktrl conversation history <session> [query] [--agent <program>]` lists an agent's past conversations for a session's repo or a chat's folder, and `ktrl session open <session> agent --agent <program> --resume <id>` continues one, in the terminal or the Conversation View as the agent opens.
+
 ## [0.1.301] - 2026-12-13
 
 ### Drive

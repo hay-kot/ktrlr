@@ -6,6 +6,7 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Switch, ScrollHandle } from "gpui-base";
 import { notifications, terminals, daemonCall, run, theme, closeOverlay, props, shared, setShared, SwitchFace, shell } from "ktrlr";
+import { relativeTime } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -40,14 +41,6 @@ function dayLabel(d, now) {
   if (dayKey(d) === dayKey(now)) return "Today";
   if (dayKey(d) === dayKey(yesterdayOf(now))) return "Yesterday";
   return `${MONTHS[d.getMonth()]} ${d.getDate()}${d.getFullYear() === now.getFullYear() ? "" : `, ${d.getFullYear()}`}`;
-}
-
-function relativeTime(d, now) {
-  const minutes = Math.floor((now - d) / 60000);
-  if (minutes < 1) return "now";
-  if (dayKey(d) === dayKey(now)) return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h`;
-  if (dayKey(d) === dayKey(yesterdayOf(now))) return "Yesterday";
-  return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
 }
 
 // A bare id on the row's machine, as the commands take it: another machine's prefix.

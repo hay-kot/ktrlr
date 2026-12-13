@@ -282,6 +282,7 @@ impl Catalog {
                 info::<agent::conversation::ConversationModel>(),
                 info::<agent::conversation::ConversationAttach>(),
                 info::<agent::conversation::ConversationFiles>(),
+                info::<agent::conversation::ConversationHistory>(),
                 info::<agent::conversation::ConversationImageShow>(),
                 info::<agent::conversation::ConversationTaskOutputShow>(),
                 info::<agent::conversation::ConversationTaskStop>(),

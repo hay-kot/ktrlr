@@ -3820,6 +3820,12 @@ unavailable (exit 5) with the reason and both paths.
   `ktrl conversation files <session> [query] [--limit N]` finds files and
   folders under the session's folder on its machine for an `@` mention (git's
   tracked and untracked files; changed ones first when the query is empty).
+  `ktrl conversation history <session> [query] [--agent <program>] [--limit N]`
+  lists an agent's past conversations (claude, codex, pi) run in any checkout
+  of the session's repo on its machine, or in a chat's folder, newest first:
+  `id`, `title`, `updated_at`, `turns`, `branch`, `folder` and `held` (the
+  terminal that runs it now). `ktrl session open <session> agent --resume <id>`
+  continues one; the + menu's clock icon on an agent row opens the same list.
   The view's `commands` are the agent's slash commands and skills as its CLI
   lists them (`name`, `description`, `hint`, `kind` command or skill, and
   `insert`, the text that runs it: `/compact`, or `$review` for a codex

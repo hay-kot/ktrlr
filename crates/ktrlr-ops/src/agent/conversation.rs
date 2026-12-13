@@ -929,6 +929,100 @@ impl Op for ConversationFiles {
     type Out = ConversationFilesOut;
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationHistoryIn {
+    /// The session's id, or an active session's name or slug. A chat lists its workspace folder's conversations.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The agent program whose conversations to list (`claude`, `codex`, `pi`, ...). Default: the session's agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// Words that must all appear in a conversation's title, branch or id, any case.
+    #[arg(index = 2, default_value = "")]
+    #[serde(default)]
+    pub query: String,
+    /// The most conversations to answer (0-200). 0 reads no history and answers only `listable`.
+    #[arg(long, default_value_t = default_history_limit())]
+    #[serde(default = "default_history_limit")]
+    pub limit: u32,
+}
+
+fn default_history_limit() -> u32 {
+    50
+}
+
+impl Validate for ConversationHistoryIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.limit > 200 {
+            return Err(RpcError::new(ErrorKind::Invalid, "limit must be 0-200"));
+        }
+        if self.agent.as_deref().is_some_and(|a| a.trim().is_empty()) {
+            return Err(RpcError::new(ErrorKind::Invalid, "agent is empty"));
+        }
+        Ok(())
+    }
+}
+
+/// One past conversation of an agent, as `conversation.history` lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PastConversation {
+    /// The id the agent resumes it by: `session.open <session> agent --resume <id>`.
+    pub id: String,
+    /// The title the person gave it, else its first message on one line; empty when neither is known.
+    pub title: String,
+    /// When the agent last wrote to it, in milliseconds since the epoch.
+    pub updated_at: i64,
+    /// How many messages the person sent, when the agent's record was small enough to count them all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns: Option<u32>,
+    /// The git branch the agent last recorded for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The folder it ran in, on the session's machine.
+    pub folder: String,
+    /// The session's agent terminal that runs it now (`claude`, `claude-2`): opening it again would run it twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationHistoryOut {
+    pub session: String,
+    pub machine: String,
+    /// The agent program listed.
+    pub agent: String,
+    /// The agent programs this machine lists conversations for.
+    pub listable: Vec<String>,
+    /// Newest first.
+    pub conversations: Vec<PastConversation>,
+    /// More conversations matched than `limit`.
+    #[serde(default)]
+    pub truncated: bool,
+    /// Why `agent` has no list here (it keeps no history ktrlr can read). Absent when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported: Option<String>,
+}
+
+pub struct ConversationHistory;
+
+impl Op for ConversationHistory {
+    const SPEC: Spec = Spec {
+        name: "conversation.history",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List an agent's past conversations for a session's repo or chat folder (experimental)",
+        guidance: "List the conversations an agent program keeps on the machine that runs the session, newest first, from the agent's own records: claude's projects folder, codex's rollouts, pi's sessions. \
+                   For a coding session they are the ones run in any checkout of the same repository on that machine: the session's folder, the folders of its other sessions with the same remote, and every clone, copy or worktree ktrlr made of it (also ones already deleted). For a chat, its workspace folder. \
+                   A row has the id, a title (the name the person gave it, else the first message), the last write time, the branch and the count of the person's messages when cheap, and held when an agent terminal of this session runs it now. \
+                   Resume one with session.open <session> agent --resume <id> --agent <program>. \
+                   An agent whose records ktrlr cannot read answers no rows and says why in unsupported; listable names the programs that work, and limit 0 answers only that.",
+    };
+    type In = ConversationHistoryIn;
+    type Out = ConversationHistoryOut;
+}
+
 pub struct ConversationInterrupt;
 
 impl Op for ConversationInterrupt {

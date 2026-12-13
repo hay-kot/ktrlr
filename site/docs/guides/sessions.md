@@ -112,6 +112,17 @@ After `/clear` or `/resume` in a Claude terminal, the next Start continues the c
 
 Claude and pi continue from their first start: ktrlr gives each session's agent a conversation id. Codex and agents such as OpenCode pick their own id, so ktrlr can continue them once they have reported it.
 
+## Resume a past conversation
+
+Click **+** on a session's tab bar or its row. Each agent in the menu has a clock icon: click it, or press → on the agent's row, to list that agent's past conversations in this repo. The list shows Claude, Codex and pi conversations from every checkout of the repo on the session's machine, newest first, also ones from sessions you already recycled. Each row shows the title or first message, the branch, how many messages you sent and when it was last used. Type to search. Click a row, or press Enter, to open it in a new tab, in the view the agent opens in, and keep going.
+
+A conversation that an agent of the session runs now is faded, with the tab that has it. An agent whose history ktrlr can't read, such as Gemini, shows its clock faded with the reason.
+
+```sh
+ktrl conversation history login-limit --agent codex
+ktrl session open login-limit agent --agent codex --resume <id>
+```
+
 A session whose last tab you close stops, and shows **Start agent**, **New terminal**, **Tasks** and **Recycle**.
 
 ```sh
@@ -174,6 +185,7 @@ Agents in a session use the same commands, also as MCP tools:
 | `ktrl session send <session> "text"` | Type into its agent. `--if idle` waits for idle. |
 | `ktrl session wait <session> --until done,blocked` | Wait for an agent status. |
 | `ktrl session open <session> shell` | Start one more terminal. |
+| `ktrl conversation history <session>` | List an agent's past conversations in the repo. `--agent codex` picks the agent. |
 | `ktrl session stop <session>` / `start` | Stop or start it. |
 | `ktrl session risk <session>` | List work a recycle or delete would lose. |
 | `ktrl session recycle <session>` / `delete` | End it. `--force` drops work at risk. |

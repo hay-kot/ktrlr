@@ -39,6 +39,7 @@ test("a failed agent check keeps cached launchable agents and shows an error ins
       formatShortcut: (await loadUi()).formatShortcut, View: class {}, shell: () => shellStub(), modEnabled: () => true, spaces: () => [], viewKinds: () => [], commands: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
       knownAgents: async () => { throw Error("shell failed"); },
       theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [],
+      daemonCall: async () => ({ ok: true, result: { listable: ["claude"] } }), openOverlay: () => "o2",
       div: element, svg: element, image: element, h_flex: element, v_flex: element,
     };
     const NewMenu = new Function(...Object.keys(globals), `${menuSource}; return NewMenu;`)(...Object.values(globals));
@@ -67,6 +68,7 @@ test("the agent menu lists only installed agents", async () => {
     View: class {}, shell: () => shellStub(), modEnabled: () => true, spaces: () => [], viewKinds: () => [], commands: () => [], shared: () => ({}), setShared: () => {},
     knownAgents: async () => checked,
     theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [],
+      daemonCall: async () => ({ ok: true, result: { listable: ["claude"] } }), openOverlay: () => "o2",
     div: element, svg: element, image: element, h_flex: element, v_flex: element,
   };
   const NewMenu = new Function(...Object.keys(globals), `${menuSource}; return NewMenu;`)(...Object.values(globals));
@@ -83,12 +85,14 @@ test("the agent menu lists only installed agents", async () => {
 
 const AGENTS = [{ key: "claude", name: "Claude", installed: true, run: ["claude"], icon: "c.svg" }];
 
-async function newMenu(menuProps: Record<string, unknown>, plain = false, own: Record<string, unknown> | null = null, more: { space?: Record<string, unknown>, agents?: unknown[] } = {}) {
+async function newMenu(menuProps: Record<string, unknown>, plain = false, own: Record<string, unknown> | null = null, more: { space?: Record<string, unknown>, agents?: unknown[], history?: unknown } = {}) {
   const menuSource = (await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8"))
     .replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "class NewMenu");
   const runs: unknown[][] = [];
   const closed: unknown[] = [];
   const asked: unknown[] = [];
+  const opened: unknown[] = [];
+  const calls: unknown[] = [];
   const space = { id: "s1", active: true, plain, session: !plain, tabs: [{ id: "tab1" }], new: own, ...more.space };
   const globals = { formatShortcut: (await loadUi()).formatShortcut,
     View: class {}, shell: () => shellStub(), modEnabled: () => true, spaces: () => [space], shared: () => ({}), setShared: () => {},
@@ -97,6 +101,8 @@ async function newMenu(menuProps: Record<string, unknown>, plain = false, own: R
     commands: () => [{ name: "tab.new", args: [], about: "" }, { name: "launcher.open", args: [{ name: "id", required: true }], about: "" }, { name: "launcher.lazygit", title: "Lazygit", args: [], about: "" }],
     knownAgents: async () => more.agents ?? AGENTS,
     run: (...args: unknown[]) => runs.push(args), closeOverlay: (...args: unknown[]) => closed.push(args),
+    openOverlay: (spec: unknown) => { opened.push(spec); return "o2"; },
+    daemonCall: async (method: string, input: unknown) => { calls.push([method, input]); return more.history ?? { ok: true, result: { listable: ["claude"] } }; },
     theme: () => ({ selected: "selected", hover: "hover" }), props: () => ({ overlay: "o1", ...menuProps }), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [{ pane: "p1", tab: "tab1" }],
     div: element, svg: element, image: element, h_flex: element, v_flex: element,
   };
@@ -108,7 +114,7 @@ async function newMenu(menuProps: Record<string, unknown>, plain = false, own: R
   const find = (node: any, id: string): any => node?.id === id ? node : (node?.children ?? []).map((c: any) => find(c, id)).find(Boolean);
   const cx = { notify() {} };
   const self = {
-    tree: menu.render(cx).node, runs, closed, asked,
+    tree: menu.render(cx).node, runs, closed, asked, opened, calls,
     find: (id: string) => find(self.tree, id),
     key: (key: string) => { find(self.tree, "new-menu").key({ key, modifiers: {} }); self.tree = menu.render(cx).node; },
     highlighted: () => { const out: string[] = []; const walk = (n: any) => { if (n?.bg === "selected") out.push(n.id); (n?.children ?? []).forEach(walk); }; walk(self.tree); return out; },
@@ -248,4 +254,36 @@ test("number keys pick the installed agents in order, with no row before them", 
   expect(menu.highlighted()).toEqual(["terminal"]);
   menu.key("enter");
   expect(menu.runs.at(-1)).toEqual(["session.open", { id: "s1", terminal: "shell" }]);
+});
+
+test("in a session each agent row has a clock that opens its past conversations", async () => {
+  const agents = [...AGENTS, { key: "gemini", name: "Gemini", installed: true, run: ["gemini"], icon: "g.svg" }];
+  const menu = await newMenu({}, false, null, { agents });
+  expect(menu.calls).toEqual([["conversation.history", { session: "s1", limit: 0 }]]);
+  expect(menu.find("history-gemini")).toBeTruthy();
+  menu.find("history-gemini").click({}, { stop_propagation() {} });
+  expect(menu.opened).toEqual([]);
+  let stopped = false;
+  menu.find("history-claude").click({}, { stop_propagation() { stopped = true; } });
+  expect(stopped).toBe(true);
+  expect(menu.runs).toEqual([]);
+  expect(menu.closed).toEqual([["o1"]]);
+  expect(menu.opened).toEqual([{ mod: "history-picker", kind: "popup", width: 460, props: { session: "s1", agent: "claude", name: "Claude", machine: null } }]);
+});
+
+test("the right arrow on an agent row opens its history, and the plain terminals space has no clocks", async () => {
+  const menu = await newMenu({});
+  menu.key("down");
+  menu.key("right");
+  expect((menu.opened as any[])[0]?.props?.agent).toBe("claude");
+  const plain = await newMenu({}, true);
+  expect(plain.calls).toEqual([]);
+  expect(plain.find("history-claude")).toBeFalsy();
+});
+
+test("a machine that can't answer leaves every clock faded in place", async () => {
+  const menu = await newMenu({}, false, null, { history: { ok: false, error: { message: "box unreachable" } } });
+  expect(menu.find("history-claude")).toBeTruthy();
+  menu.find("history-claude").click({}, { stop_propagation() {} });
+  expect(menu.opened).toEqual([]);
 });

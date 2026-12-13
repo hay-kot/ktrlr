@@ -3004,6 +3004,34 @@ fn a_stopped_chat_resumes_only_when_the_agent_holds_its_conversation() {
     assert_eq!(argv_flag(&chat_terminals(&h)[0], "--resume"), second);
 }
 
+/// The history picker in a chat (t-ablet9y7): a past conversation opens as an extra agent tab through the workspace's
+/// command, with no shell behind it, and the chat's own agent keeps running.
+#[test]
+fn a_chat_resumes_a_past_conversation_as_an_extra_agent_tab() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let id = create_chat(&mut conn);
+    let folder = chat_folder(&h);
+    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("c-past.jsonl"), format!("{}\n", json!({"type": "user", "message": {"content": "Plan the trip"}}))).unwrap();
+
+    let listed = conn.call("conversation.history", json!({"session": &id})).unwrap();
+    assert_eq!((listed["agent"].as_str(), listed["conversations"][0]["id"].as_str()), (Some("claude"), Some("c-past")), "{listed}");
+
+    conn.call("session.open", json!({"session": &id, "terminal": "agent", "resume": "c-past"})).unwrap();
+    let agents = chat_terminals(&h);
+    assert_eq!(agents.len(), 2, "the chat's own agent keeps running beside the resumed one");
+    let resumed = agents.iter().find(|t| t.labels.get("ktrlr.agent_session").map(String::as_str) == Some("c-past")).expect("a terminal holds c-past");
+    assert_eq!(resumed.labels.get("ktrlr.agent_slot").map(String::as_str), Some("extra"));
+    assert_eq!(argv_flag(resumed, "--resume"), "c-past");
+    assert!(launched_line(resumed).contains("--mcp-config"), "the workspace's command runs it: {}", launched_line(resumed));
+    assert_eq!(h.fake.terminals().len(), 2, "a chat has no shell behind an agent");
+
+    let plain = conn.call("session.open", json!({"session": &id, "terminal": "agent"})).unwrap_err();
+    assert_eq!(kind(&plain), "invalid", "a chat still starts no second agent of its own");
+}
+
 #[test]
 fn a_chat_whose_workspace_is_gone_does_not_start() {
     let h = chat_harness();
@@ -10318,6 +10346,41 @@ fn an_agent_opened_with_resume_continues_its_conversation_when_no_running_agent_
     for params in [json!({"session": id, "terminal": "shell", "resume": "c-old"}), json!({"session": id, "terminal": "agent", "resume": " "})] {
         assert_eq!(kind(&conn.call("session.open", params.clone()).unwrap_err()), "invalid", "{params}");
     }
+}
+
+/// The history picker (t-ablet9y7): a codex conversation listed by conversation.history resumes in a claude session as
+/// an extra codex agent, and the list then marks it held by that terminal.
+#[test]
+fn another_programs_conversation_resumes_as_an_extra_agent_and_shows_held() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let folder = h.folder("mixed");
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
+    let codex = executable(&bin.join("codex"), STUB_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "mixed", "path": folder, "agent": claude.to_string_lossy()}));
+    let day = h.paths.data_home.join("codex/sessions/2026/12/12");
+    std::fs::create_dir_all(&day).unwrap();
+    let rollout = [json!({"type": "session_meta", "payload": {"id": "t-old", "cwd": folder}}), json!({"type": "event_msg", "payload": {"type": "user_message", "message": "Tidy the config"}})];
+    std::fs::write(day.join("rollout-2026-12-12T10-00-00-t-old.jsonl"), rollout.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+
+    let listed = conn.call("conversation.history", json!({"session": id, "agent": "codex"})).unwrap();
+    assert_eq!((listed["conversations"][0]["id"].as_str(), listed["conversations"][0]["title"].as_str()), (Some("t-old"), Some("Tidy the config")), "{listed}");
+    assert!(listed["conversations"][0].get("held").is_none(), "nothing runs it yet: {listed}");
+    assert_eq!(listed["listable"], json!(["claude", "codex", "pi"]), "{listed}");
+
+    let out = conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": codex.to_string_lossy(), "resume": "t-old"})).unwrap();
+    let address = out["terminal"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    let opened = h.fake.terminals().into_iter().find(|t| t.address.ends_with(&address)).unwrap();
+    assert!(opened.argv.join(" ").contains("resume t-old"), "codex continues its thread: {:?}", opened.argv);
+    assert_eq!(opened.labels.get("ktrlr.agent_slot").map(String::as_str), Some("extra"), "another program never takes the main slot");
+    assert_eq!(opened.labels.get("ktrlr.agent_command"), Some(&codex.to_string_lossy().into_owned()), "a revive starts codex again, not the session's claude");
+
+    let listed = conn.call("conversation.history", json!({"session": id, "agent": "codex"})).unwrap();
+    assert_eq!(listed["conversations"][0]["held"], "codex", "{listed}");
+    let none = conn.call("conversation.history", json!({"session": id, "agent": "gemini"})).unwrap();
+    assert!(none["unsupported"].as_str().is_some_and(|why| why.contains("gemini")), "{none}");
 }
 
 /// The resume model (t-c1l39iu1, rules 1 and 2): a terminal agent's slot holds a conversation id from its first start,

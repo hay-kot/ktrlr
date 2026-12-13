@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, ModeRow, clip, describe_mode, settle};
 use super::attachments::Attachments;
+use super::history::{Scope, Summary};
 use super::store::{HistoryMeta, TranscriptStore, find_by_suffix};
 use super::{Agent, Inner, ModelNews, Settings, Signal, Slot, Transcript};
 
@@ -67,6 +68,55 @@ impl TranscriptStore for Store {
         let effort = payload["effort"].as_str().or_else(|| payload["collaboration_mode"]["settings"]["reasoning_effort"].as_str());
         HistoryMeta { mode, model: payload["model"].as_str().map(str::to_owned), effort: effort.map(str::to_owned) }
     }
+
+    fn lists(&self) -> bool {
+        true
+    }
+
+    /// codex files rollouts by day, not by folder: each one's first line names the folder it ran in.
+    fn candidates(&self, scope: &Scope) -> Vec<PathBuf> {
+        rollouts(&self.0).filter(|path| first_record(path).is_some_and(|meta| meta["payload"]["cwd"].as_str().is_some_and(|cwd| scope.matches_path(cwd)))).collect()
+    }
+
+    fn summary(&self, _path: &Path, text: &str, whole: bool) -> Option<Summary> {
+        past_summary(text, whole)
+    }
+}
+
+fn first_record(path: &Path) -> Option<Value> {
+    let mut first = String::new();
+    BufReader::new(std::fs::File::open(path).ok()?).read_line(&mut first).ok()?;
+    serde_json::from_str(&first).ok()
+}
+
+/// A thread's row from its rollout: the id, folder and branch from `session_meta`, and the person's messages from the
+/// `user_message` events, which hold only what they typed (the `response_item` copies carry codex's injected context).
+fn past_summary(text: &str, whole: bool) -> Option<Summary> {
+    let mut summary = Summary::default();
+    let (mut first, mut turns) = (None, 0u32);
+    for line in text.lines() {
+        let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
+        let payload = &record["payload"];
+        match (record["type"].as_str(), payload["type"].as_str()) {
+            (Some("session_meta"), _) if summary.id.is_empty() => {
+                summary.id = payload["id"].as_str()?.to_owned();
+                summary.folder = payload["cwd"].as_str().map(str::to_owned);
+                summary.branch = payload["git"]["branch"].as_str().map(str::to_owned);
+            }
+            (Some("event_msg"), Some("user_message")) => {
+                let Some(said) = payload["message"].as_str().map(str::trim).filter(|t| !t.is_empty()) else { continue };
+                turns += 1;
+                first.get_or_insert_with(|| said.to_owned());
+            }
+            _ => {}
+        }
+    }
+    if summary.id.is_empty() || turns == 0 {
+        return None;
+    }
+    summary.title = super::history::title_of(&first.unwrap_or_default());
+    summary.turns = whole.then_some(turns);
+    Some(summary)
 }
 
 /// The `turn_context` payloads of a rollout, newest first: codex writes its approval policy, sandbox, model and effort
@@ -979,6 +1029,35 @@ pub(crate) fn page(items: &mut Transcript, result: &Value) -> (Vec<String>, Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_codex_thread_is_titled_by_what_the_person_typed_not_the_injected_context() {
+        let lines = [
+            json!({"type": "session_meta", "payload": {"id": "t-1", "cwd": "/w/app", "git": {"branch": "feat/y"}}}),
+            json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>x</environment_context>"}]}}),
+            json!({"type": "event_msg", "payload": {"type": "user_message", "message": "Add a retry\nto uploads"}}),
+            json!({"type": "event_msg", "payload": {"type": "agent_message", "message": "ok"}}),
+            json!({"type": "event_msg", "payload": {"type": "user_message", "message": "thanks"}}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let row = past_summary(&text, true).unwrap();
+        assert_eq!(row, Summary { id: "t-1".into(), title: "Add a retry".into(), turns: Some(2), branch: Some("feat/y".into()), folder: Some("/w/app".into()) });
+        assert_eq!(past_summary(&format!("{}\n", lines[0]), true), None, "a thread with no turn has nothing to resume");
+    }
+
+    #[test]
+    fn codex_lists_the_rollouts_that_ran_in_scope() {
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/12/12");
+        std::fs::create_dir_all(&day).unwrap();
+        for (id, cwd) in [("a", "/d/repos/app-cow-ab12cd"), ("b", "/elsewhere"), ("c", "/work/app")] {
+            std::fs::write(day.join(format!("rollout-2026-12-12T10-00-00-{id}.jsonl")), format!("{}\n", json!({"type": "session_meta", "payload": {"id": id, "cwd": cwd}}))).unwrap();
+        }
+        let scope = Scope { folders: vec!["/work/app".into()], checkouts: vec!["/d/repos/app-cow-zzzzzz".into()] };
+        let mut found: Vec<String> = Store(home.path().to_owned()).candidates(&scope).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        found.sort();
+        assert_eq!(found, ["rollout-2026-12-12T10-00-00-a.jsonl", "rollout-2026-12-12T10-00-00-c.jsonl"]);
+    }
 
     #[test]
     fn mode_info_describes_each_mode_in_order() {

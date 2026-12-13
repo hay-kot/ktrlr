@@ -7,7 +7,7 @@ const root = new URL("..", import.meta.url).pathname;
 const SHIPPED = ["defaults/mods", "defaults/frame"];
 // Helpers that live in `ktrlr-ui`: a mod that ships its own copy drifts from the others.
 const MOVED_FILES = ["rename.js", "reorder.js", "sidebar.js", "release-notes.js"];
-const MOVED_FUNCTIONS = /^\s*(?:export\s+)?(?:function|const|let|class)\s+(formatShortcut|findNode)\b/m;
+const MOVED_FUNCTIONS = /^\s*(?:export\s+)?(?:function|const|let|class)\s+(formatShortcut|findNode|relativeTime)\b/m;
 
 function files(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>

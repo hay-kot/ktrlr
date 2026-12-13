@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use super::history::{Scope, Summary};
+
 /// What an agent's own record says its conversation was last set to. A terminal's `/model` or Shift+Tab changes these
 /// without telling us.
 #[derive(Debug, Default, PartialEq)]
@@ -71,6 +73,22 @@ pub(crate) trait TranscriptStore {
 
     /// What conversation `id`'s file last set, read in one pass.
     fn history(&self, cwd: &str, id: &str) -> HistoryMeta;
+
+    /// Whether `conversation.history` lists this agent's conversations (`candidates` and `summary`).
+    fn lists(&self) -> bool {
+        false
+    }
+
+    /// The record files of the conversations run in `scope`'s folders, unsorted.
+    fn candidates(&self, _scope: &Scope) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    /// One conversation's row from its record `text` (the whole file when `whole`, else its start). None for a record
+    /// with nothing the person said, which has nothing to resume.
+    fn summary(&self, _path: &Path, _text: &str, _whole: bool) -> Option<Summary> {
+        None
+    }
 }
 
 /// The first of `files` named `<prefix>-<id>.jsonl`.

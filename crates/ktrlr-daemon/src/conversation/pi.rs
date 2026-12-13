@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, clip, item, settle};
 use super::attachments::Attachments;
+use super::history::{Scope, Summary};
 use super::store::{HistoryMeta, TranscriptStore};
 use super::{Agent, Inner, ModelNews, Settings, Signal, Slot, Transcript, skills};
 
@@ -220,6 +221,60 @@ impl TranscriptStore for Store {
         let (model, effort) = session_choice(&text);
         HistoryMeta { mode: None, model, effort }
     }
+
+    fn lists(&self) -> bool {
+        true
+    }
+
+    fn candidates(&self, scope: &Scope) -> Vec<PathBuf> {
+        let Ok(folders) = std::fs::read_dir(&self.0) else { return Vec::new() };
+        folders
+            .flatten()
+            .filter(|folder| scope.matches_encoded(&folder.file_name().to_string_lossy(), cwd_dir_name))
+            .filter_map(|folder| std::fs::read_dir(folder.path()).ok())
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| file_id(path).is_some())
+            .collect()
+    }
+
+    fn summary(&self, _path: &Path, text: &str, whole: bool) -> Option<Summary> {
+        past_summary(text, whole)
+    }
+}
+
+/// A session's row from its file: the id and folder from the header, a name pi's `session_info` gave it, and the
+/// person's messages.
+fn past_summary(text: &str, whole: bool) -> Option<Summary> {
+    let mut summary = Summary::default();
+    let (mut first, mut named, mut turns) = (None, None, 0u32);
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
+        match entry["type"].as_str() {
+            Some("session") if summary.id.is_empty() => {
+                summary.id = entry["id"].as_str()?.to_owned();
+                summary.folder = entry["cwd"].as_str().map(str::to_owned);
+            }
+            Some("session_info") => named = entry["name"].as_str().map(str::to_owned).filter(|n| !n.trim().is_empty()).or(named),
+            Some("message") if entry["message"]["role"] == "user" => {
+                let said = text_of(&entry["message"]["content"]);
+                let said = said.trim();
+                if said.is_empty() {
+                    continue;
+                }
+                turns += 1;
+                first.get_or_insert_with(|| said.to_owned());
+            }
+            _ => {}
+        }
+    }
+    if summary.id.is_empty() || (turns == 0 && named.is_none()) {
+        return None;
+    }
+    summary.title = super::history::title_of(&named.or(first).unwrap_or_default());
+    summary.turns = whole.then_some(turns);
+    Some(summary)
 }
 
 #[cfg(test)]
@@ -913,6 +968,34 @@ fn tool_execution(items: &mut Transcript, record: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pi_session_is_titled_by_its_name_else_the_first_message() {
+        let lines = [
+            json!({"type": "session", "id": "p-1", "cwd": "/w/app", "timestamp": "2026-12-12T10:00:00Z"}),
+            json!({"type": "message", "id": "m1", "message": {"role": "user", "content": [{"type": "text", "text": "Speed up the tests"}]}}),
+            json!({"type": "message", "id": "m2", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let row = past_summary(&text, true).unwrap();
+        assert_eq!(row, Summary { id: "p-1".into(), title: "Speed up the tests".into(), turns: Some(1), branch: None, folder: Some("/w/app".into()) });
+        let named = format!("{text}{}\n", json!({"type": "session_info", "name": "Test speed"}));
+        assert_eq!(past_summary(&named, true).unwrap().title, "Test speed");
+    }
+
+    #[test]
+    fn pi_lists_the_sessions_of_every_folder_in_scope() {
+        let sessions = tempfile::tempdir().unwrap();
+        for (folder, id) in [("--d-repos-app-wt-ab12cd--", "a"), ("--d-repos-other-ab12cd--", "b"), ("--work-app--", "c")] {
+            let dir = sessions.path().join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("2026-12-12T10-00-00-000Z_{id}.jsonl")), "").unwrap();
+        }
+        let scope = Scope { folders: vec!["/work/app".into()], checkouts: vec!["/d/repos/app-wt-zzzzzz".into()] };
+        let mut found: Vec<String> = Store(sessions.path().to_owned()).candidates(&scope).iter().filter_map(|p| file_id(p).map(str::to_owned)).collect();
+        found.sort();
+        assert_eq!(found, ["a", "c"]);
+    }
     use ktrlr_ops::agent::conversation::EventKind;
 
     #[test]

@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
+import { loadUi } from "./ktrlr-ui";
 
 // The bell's filters are segments in the app's segmented box, not filled pills (UI audit item 19).
 class Element {
@@ -36,6 +37,7 @@ const globals = {
   window: { paint_path: (_path: unknown, background: unknown) => Object.assign(element(), { background }) },
   PathBuilder: { fill: () => pathBuilder }, ScrollHandle: { new: () => scrollHandle },
   Background: { linear_gradient: (angle: number, from: string, to: string) => ({ angle, from, to }) },
+  relativeTime: (await loadUi()).relativeTime,
   shell: () => shellStub(), View: class {}, div: element, svg: element, image: element, v_flex: element, h_flex: element,
   InputState: { new: () => ({ on() {}, value: () => "" }) }, Input: { new: element }, Switch: { new: element }, SwitchFace: { new: element },
   notifications: () => ({ changed: 0, unread: 0 }), terminals: () => [], daemonCall: (method: string, params: unknown) => daemonCall(method, params),

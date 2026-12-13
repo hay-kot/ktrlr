@@ -5701,6 +5701,22 @@ fn two_machines_conversation_files() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_conversation_history() {
+    let c = Conversations::new();
+    let folder = common::canonical(c.f.folder.path()).to_string_lossy().into_owned();
+    let project: String = folder.chars().map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' { ch } else { '-' }).collect();
+    let record = json!({"type": "user", "cwd": folder, "gitBranch": "main", "message": {"content": "Only on the box"}});
+    std::fs::create_dir_all(c.f.machines.remote.path(&format!("claude/projects/{project}"))).unwrap();
+    c.f.machines.remote.write_file(&format!("claude/projects/{project}/c-box.jsonl"), &format!("{record}\n"));
+    let listed = c.ktrl("history", &[&Fixture::qualified()]);
+    assert_eq!((listed["session"].as_str(), listed["machine"].as_str(), listed["agent"].as_str()), (Some("box/s-same0001"), Some(REMOTE), Some("claude")), "the box answered: {listed}");
+    assert_eq!((listed["conversations"][0]["id"].as_str(), listed["conversations"][0]["title"].as_str()), (Some("c-box"), Some("Only on the box")), "{listed}");
+    let here = c.ktrl("history", &[SAME_ID]);
+    assert_eq!(here["conversations"], json!([]), "the local machine has no record of it: {here}");
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_conversation_attach() {
     let c = Conversations::new();
     c.switch("conversation");

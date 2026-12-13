@@ -691,12 +691,15 @@ pub struct SessionOpenIn {
     pub role: Option<OpenRole>,
     /// With argv and role agent: the agent's own command line that argv runs (`claude --model opus`, without the
     /// shell around it). Its conversation view runs that agent, not the session's. Without it, the terminal's name
-    /// names the program.
+    /// names the program. With terminal `agent` and no argv: the agent command to start instead of the session's own
+    /// (`codex`, to resume one of its conversations); another program than the session's always opens as an extra agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
-    /// With terminal `agent`: the agent conversation id to continue, as a reopened agent tab does. The agent resumes it
-    /// when its transcript exists and no running agent of the session holds it; otherwise the agent starts a new one.
+    /// With terminal `agent`: the agent conversation id to continue, as a reopened agent tab does or as
+    /// `conversation.history` lists one, in the terminal or the conversation view as `agents.open_in` sets for the
+    /// program. The agent resumes it when its transcript exists and no running agent of the session holds it; otherwise
+    /// the agent starts a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub resume: Option<String>,

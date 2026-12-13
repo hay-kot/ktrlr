@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, ModeRow, clip, describe_mode, item};
 use super::attachments::Attachments;
+use super::history::{Scope, Summary};
 use super::store::{HistoryMeta, TranscriptStore};
 use super::{Agent, Inner, ModelNews, REQUESTS, Refused, Settings, Signal, Slot, Transcript, skills};
 
@@ -276,6 +277,79 @@ impl TranscriptStore for Store {
         let Some(text) = transcript_file(&self.0, cwd, id).and_then(|file| std::fs::read_to_string(file).ok()) else { return HistoryMeta::default() };
         HistoryMeta { mode: transcript_mode(&text), model: transcript_model(&text), effort: None }
     }
+
+    fn lists(&self) -> bool {
+        true
+    }
+
+    fn candidates(&self, scope: &Scope) -> Vec<PathBuf> {
+        let Ok(projects) = std::fs::read_dir(self.0.join("projects")) else { return Vec::new() };
+        projects
+            .flatten()
+            .filter(|project| scope.matches_encoded(&project.file_name().to_string_lossy(), project_dir_name))
+            .filter_map(|project| std::fs::read_dir(project.path()).ok())
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|e| e == "jsonl"))
+            .collect()
+    }
+
+    fn summary(&self, path: &Path, text: &str, whole: bool) -> Option<Summary> {
+        past_summary(path, text, whole)
+    }
+}
+
+/// A conversation's row from its transcript: the title `/rename` gave it, else the person's first message; the
+/// person's messages counted, leaving out claude's own (`isMeta`), a subagent's, tool results and typed commands.
+fn past_summary(path: &Path, text: &str, whole: bool) -> Option<Summary> {
+    let mut summary = Summary { id: path.file_stem()?.to_string_lossy().into_owned(), ..Summary::default() };
+    let (mut first, mut named, mut turns) = (None, None, 0u32);
+    for line in text.lines() {
+        if !line.contains("\"type\"") {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
+        if let Some(branch) = record["gitBranch"].as_str().filter(|b| !b.is_empty()) {
+            summary.branch = Some(branch.to_owned());
+        }
+        if summary.folder.is_none() {
+            summary.folder = record["cwd"].as_str().map(str::to_owned);
+        }
+        match record["type"].as_str() {
+            Some("custom-title") => named = record["customTitle"].as_str().map(str::to_owned).filter(|t| !t.trim().is_empty()),
+            Some("user") if record["isMeta"] != true && record["isSidechain"] != true => {
+                let Some(said) = person_text(&record["message"]["content"]) else { continue };
+                turns += 1;
+                first.get_or_insert(said);
+            }
+            _ => {}
+        }
+    }
+    if turns == 0 && named.is_none() {
+        return None;
+    }
+    summary.title = super::history::title_of(&named.or(first).unwrap_or_default());
+    summary.turns = whole.then_some(turns);
+    Some(summary)
+}
+
+/// What the person typed in a user record, or None for a record that is not their words: a tool result, a command
+/// claude ran for them (`<command-name>`, `<local-command-stdout>`) or an interruption mark.
+fn person_text(content: &Value) -> Option<String> {
+    let text = match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => {
+            if blocks.iter().any(|b| b["type"] == "tool_result") {
+                return None;
+            }
+            blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n")
+        }
+        _ => return None,
+    };
+    let trimmed = text.trim();
+    let harness = trimmed.starts_with("<command-") || trimmed.starts_with("<local-command") || trimmed.starts_with("[Request interrupted");
+    (!trimmed.is_empty() && !harness).then(|| trimmed.to_owned())
 }
 
 /// Whether any project folder holds conversation `id`. True when the folders cannot be listed.
@@ -1538,6 +1612,43 @@ impl FoldApi for Fold {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_past_conversation_is_titled_by_its_rename_else_the_persons_first_message() {
+        let lines = [
+            json!({"type": "user", "isMeta": true, "cwd": "/w/app-cow-ab12cd", "gitBranch": "main", "message": {"content": "harness"}}),
+            json!({"type": "user", "message": {"content": "<command-name>/clear</command-name>"}}),
+            json!({"type": "user", "gitBranch": "feat/x", "message": {"content": [{"type": "text", "text": "Fix the login page\nplease"}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}}),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": "done"}]}}),
+            json!({"type": "user", "isSidechain": true, "message": {"content": "subagent"}}),
+            json!({"type": "user", "message": {"content": "and the logout"}}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let path = Path::new("/c/projects/-w/c-1.jsonl");
+        let row = past_summary(path, &text, true).unwrap();
+        assert_eq!(row, Summary { id: "c-1".into(), title: "Fix the login page".into(), turns: Some(2), branch: Some("feat/x".into()), folder: Some("/w/app-cow-ab12cd".into()) });
+        assert_eq!(past_summary(path, &text, false).unwrap().turns, None, "a record read in part has no count");
+        let renamed = format!("{text}{}\n", json!({"type": "custom-title", "customTitle": "Login work"}));
+        assert_eq!(past_summary(path, &renamed, true).unwrap().title, "Login work");
+        let empty = format!("{}\n", lines[0]);
+        assert_eq!(past_summary(path, &empty, true), None, "nothing the person said: nothing to resume");
+    }
+
+    #[test]
+    fn claude_lists_the_records_of_every_checkout_in_scope() {
+        let config = tempfile::tempdir().unwrap();
+        for (folder, file) in [("-d-repos-app-ab12cd", "a"), ("-d-repos-app-cow-zz99yy", "b"), ("-d-repos-other-ab12cd", "c"), ("-work-app", "d")] {
+            let dir = config.path().join("projects").join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{file}.jsonl")), "").unwrap();
+            std::fs::write(dir.join("notes.txt"), "").unwrap();
+        }
+        let scope = Scope { folders: vec!["/work/app".into()], checkouts: vec!["/d/repos/app-zzzzzz".into(), "/d/repos/app-cow-zzzzzz".into()] };
+        let mut found: Vec<String> = Store(config.path().to_owned()).candidates(&scope).iter().map(|p| p.file_stem().unwrap().to_string_lossy().into_owned()).collect();
+        found.sort();
+        assert_eq!(found, ["a", "b", "d"]);
+    }
 
     #[test]
     fn mode_info_describes_each_mode_in_order() {

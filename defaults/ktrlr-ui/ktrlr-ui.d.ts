@@ -74,6 +74,9 @@ export function rememberWidth(root: unknown, sidebar: unknown): void;
 export function findNode(node: any, id: string): any;
 export function toggleSidebar(): void;
 
+/** How long ago `d` was, as a row's corner shows it: `now`, `5m` and `3h` today, `Yesterday`, then `Oct 26`. */
+export function relativeTime(d: Date, now: Date): string;
+
 /** A release's date as people read it (`Oct 26`), or the text as given when it is not `YYYY-MM-DD`. */
 export function releaseDate(date: string): string;
 /** What a stable release's merged notes cover: the stable before it (none for the first) and the

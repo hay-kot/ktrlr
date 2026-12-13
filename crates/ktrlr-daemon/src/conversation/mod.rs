@@ -18,6 +18,7 @@ pub(crate) mod codex;
 pub(crate) mod files;
 pub(crate) mod group;
 pub(crate) mod handoff;
+pub(crate) mod history;
 pub(crate) mod host;
 pub(crate) mod images;
 pub(crate) mod pi;
@@ -617,7 +618,7 @@ impl ConvKey {
         ConvKey { session: session.to_owned(), terminal: None }
     }
 
-    fn extra(session: &str, terminal: &str) -> ConvKey {
+    pub(crate) fn extra(session: &str, terminal: &str) -> ConvKey {
         ConvKey { session: session.to_owned(), terminal: Some(terminal.to_owned()) }
     }
 
@@ -809,7 +810,7 @@ fn protocol_command(inner: &Arc<Inner>, session: &Session, command: &str) -> Res
 }
 
 /// The agent command a session runs: its launch agent, or a chat's workspace command.
-fn agent_command(inner: &Arc<Inner>, session: &Session) -> Result<String, RpcError> {
+pub(crate) fn agent_command(inner: &Arc<Inner>, session: &Session) -> Result<String, RpcError> {
     match session.kind {
         Kind::Code => Ok(session.launch.agent.clone().unwrap_or_else(|| agent_sessions::DEFAULT_AGENT.to_owned())),
         Kind::Chat => crate::chats::command(inner, session),
@@ -882,7 +883,7 @@ pub(crate) fn start_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str
 
 /// The adapter key of an agent command: its terminal name lowercased, so a session row's `conversation` flag
 /// (`terminal_program`, read from that name) and the adapter always agree, the claude default included.
-fn program(command: &str) -> String {
+pub(crate) fn program(command: &str) -> String {
     agent_name(command).to_lowercase()
 }
 
@@ -2705,6 +2706,7 @@ pub fn conversation_handlers(router: &mut Router) {
     router.bind_free::<ConversationModel>(|inner, _, input| set_model(inner, input));
     router.bind_free::<ConversationAttach>(|inner, _, input| attach(inner, input));
     router.bind_free::<ConversationFiles>(|inner, _, input| list_files(inner, input));
+    router.bind_free::<ktrlr_ops::agent::conversation::ConversationHistory>(|inner, _, input| history::history(inner, input));
     router.bind_free::<ConversationImageShow>(|inner, _, input| image(inner, input));
     router.bind_free::<ConversationTaskOutputShow>(|inner, _, input| task_output(inner, input));
     router.bind_free::<ConversationTaskStop>(|inner, _, input| task_stop(inner, input));

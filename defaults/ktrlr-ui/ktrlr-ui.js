@@ -361,6 +361,16 @@ export function toggleSidebar() {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+const calendarDay = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+
+export function relativeTime(d, now) {
+  const minutes = Math.floor((now - d) / 60000);
+  if (minutes < 1) return "now";
+  if (calendarDay(d) === calendarDay(now)) return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h`;
+  if (calendarDay(d) === calendarDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))) return "Yesterday";
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+}
+
 export function releaseDate(date) {
   const [year, month, day] = String(date ?? "").split("-");
   return year && MONTHS[Number(month) - 1] && Number(day) ? `${MONTHS[Number(month) - 1]} ${Number(day)}` : date;
