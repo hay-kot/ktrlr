@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- Closing the session you are in, its last tab or its last pane shows an empty view instead of another session. A session that ends or is recycled under you, or that another screen closes, does the same. Closing one of several tabs or panes still moves to the one beside it.
+
 ## [0.1.304] - 2026-12-13
 
 ### Settings

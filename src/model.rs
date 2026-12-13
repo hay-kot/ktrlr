@@ -133,10 +133,6 @@ impl Space {
     pub fn holds_plain_terminals(&self) -> bool {
         crate::mirror::local(&self.id, self.machine.as_deref()) == TERMINALS_SPACE
     }
-
-    pub fn is_page_space(&self) -> bool {
-        is_page_space(&self.id)
-    }
 }
 
 /// A closed space, so opening it again doesn't ask for its name.
@@ -649,9 +645,9 @@ impl Model {
             self.recent.insert(0, Recent { name: p.name.clone(), folder: p.folder.clone() });
             self.recent.truncate(20);
         }
-        // A page space's neighbors belong to other pages: its page shows none then.
+        // Never a neighbor: it is another session, or another page's, that the person did not pick (t-939axdb7).
         if was_active {
-            self.active = if p.is_page_space() { None } else { self.spaces.get(pi).or(self.spaces.last()).map(|p| p.id.clone()) };
+            self.active = None;
         }
         p.tabs.iter().flat_map(|c| addresses(&c.root)).collect()
     }
@@ -1087,7 +1083,8 @@ mod tests {
         m.add_space("p2", "web", "/src/web", Tab::new("c3", "deploy", "x3", "t3"));
         assert_eq!(m.active.as_deref(), Some("p2"));
         assert_eq!(m.remove_pane("x3"), (true, true));
-        assert_eq!(m.active.as_deref(), Some("p1"));
+        assert_eq!(m.active, None, "the closed space's neighbor is not shown in its place");
+        m.active = Some("p1".into());
         assert_eq!(m.recent, [Recent { name: "web".into(), folder: "/src/web".into() }]);
         // A tab closes with its last pane; the space stays while it has another.
         assert_eq!(m.remove_pane("x2"), (true, false));
@@ -1095,6 +1092,34 @@ mod tests {
         // Opening it again takes it off the recent list.
         m.add_space("p4", "web", "/src/web", Tab::new("c4", "x", "x4", "t4"));
         assert!(m.recent.is_empty());
+    }
+
+    /// t-939axdb7: what goes away hands over only inside its own space: a pane to the pane focused before it, a tab to
+    /// the tab that slides into its place. A space that goes never hands over to another space.
+    #[test]
+    fn a_close_falls_back_inside_its_space_only() {
+        let mut m = model_with_one();
+        m.add_space("p2", "web", "/src/web", Tab::new("c2", "deploy", "x2", "t2"));
+        m.add_space("p3", "api", "/src/api", Tab::new("c3", "serve", "x3", "t3"));
+        m.split("x3", Axis::Row, "x4", "t4");
+        m.add_tab("p3", Tab::new("c4", "logs", "x5", "t5"));
+        assert_eq!((m.active.as_deref(), m.active_tab().map(|t| t.id.as_str())), (Some("p3"), Some("c4")));
+
+        assert_eq!(m.remove_tab("c4").1, false);
+        assert_eq!((m.active.as_deref(), m.active_tab().map(|t| t.id.as_str())), (Some("p3"), Some("c3")), "a sibling tab");
+        assert!(m.focus_pane("x4"));
+        assert_eq!(m.remove_pane("x4"), (false, false));
+        assert_eq!(m.focused_pane().as_deref(), Some("x3"), "a sibling pane");
+
+        assert_eq!(m.remove_pane("x3"), (true, true));
+        assert_eq!(m.active, None, "the last pane of the shown space leaves nothing shown");
+        assert!(m.space("p1").is_some() && m.space("p2").is_some());
+
+        m.active = Some("p1".into());
+        m.remove_space("p2");
+        assert_eq!(m.active.as_deref(), Some("p1"), "a space closed elsewhere leaves the shown one alone");
+        m.remove_space("p1");
+        assert_eq!(m.active, None);
     }
 
     #[test]

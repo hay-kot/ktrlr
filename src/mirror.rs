@@ -334,7 +334,8 @@ impl View {
                 }
             }
         }
-        model.active = self.active.clone().filter(|id| model.space(id).is_some()).or_else(|| model.spaces.first().map(|s| s.id.clone()));
+        // A shown space that went shows nothing, not the first space: the person did not pick that one (t-939axdb7).
+        model.active = self.active.clone().filter(|id| model.space(id).is_some());
         model.recent = self.recent.clone();
         model.closed = self.closed.clone();
         model.last_plugin = self.last_plugin.clone();
@@ -547,6 +548,25 @@ mod tests {
         other.remove_pane("p");
         Document::capture(&other, None).replace(&mut m, None);
         assert!(m.active_space().is_none());
+    }
+    /// t-939axdb7: another screen's write that drops the shown space, or any write while nothing is shown, never shows the
+    /// first space in its place.
+    #[test]
+    fn a_reload_never_shows_a_space_the_person_did_not_pick() {
+        let mut m = model();
+        m.add_space("s2", "other", "/other", Tab::new("t2", "task", "p2", "t2"));
+        let mut elsewhere = model();
+        elsewhere.add_space("s2", "other", "/other", Tab::new("t2", "task", "p2", "t2"));
+        elsewhere.remove_space("s2");
+        elsewhere.add_space("s3", "third", "/third", Tab::new("t3", "task", "p3", "t3"));
+        assert_eq!(m.active.as_deref(), Some("s2"));
+        Document::capture(&elsewhere, None).replace(&mut m, None);
+        assert_eq!(m.active, None, "the shown space went: nothing shows");
+        Document::capture(&elsewhere, None).replace(&mut m, None);
+        assert_eq!(m.active, None, "nothing shown stays nothing shown");
+        m.active = Some("s".into());
+        Document::capture(&elsewhere, None).replace(&mut m, None);
+        assert_eq!(m.active.as_deref(), Some("s"));
     }
     #[test]
     fn late_remote_load_restores_only_that_machines_view() {

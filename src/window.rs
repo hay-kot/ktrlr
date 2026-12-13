@@ -3761,13 +3761,15 @@ impl AppWindow {
         }
     }
 
-    /// Makes the active space one the shown page tab may show: the one shown now, else the one it showed when it was left,
-    /// else the tab's page space, else none. For a tab that stays shown while its documents or layout reload.
-    fn fit_active_space(&mut self, tabs: &crate::pages::Tabs, layout: &str) {
+    /// Makes the active space one the shown page tab may show: the one shown now, else (`restoring`: at window start, or a
+    /// machine's first document) the one it showed when it was left, else the tab's page space, else none. For a tab that
+    /// stays shown while its documents or layout reload. Past the start the remembered space is stale: once the shown
+    /// space closes, the tab shows nothing rather than a space the person left long ago (t-939axdb7).
+    fn fit_active_space(&mut self, tabs: &crate::pages::Tabs, layout: &str, restoring: bool) {
         let Some(tab) = tabs.active_tab().filter(|t| t.kind == layout) else { return };
         let usable = |id: &String| self.model.space(id).is_some() && !self.space_hidden(id) && self.page_shows(tab, id);
         let kept = self.model.active.clone().filter(usable);
-        let remembered = tab.space.clone().filter(usable);
+        let remembered = tab.space.clone().filter(|_| restoring).filter(usable);
         let own = model::page_space(&tab.id);
         let own = self.model.space(&own).map(|_| own);
         self.model.active = kept.or(remembered).or(own);
@@ -3781,7 +3783,7 @@ impl AppWindow {
         // At window start no tab was shown, and the view state restores what the window showed.
         let switched = self.sidebar_tab.is_some();
         if !switched || self.sidebar_tab.as_deref() == Some(tab.id.as_str()) {
-            return self.fit_active_space(tabs, layout);
+            return self.fit_active_space(tabs, layout, !switched);
         }
         self.empty_session = None;
         self.first_item_for = None;
@@ -5618,9 +5620,9 @@ impl AppWindow {
                 if first && let Some(view) = &self.initial_view {
                     view.apply_machine(&mut self.model, on);
                 }
-                // The view's fallback picks the first space, which another page may not show.
+                // The restored view may name a space this page does not show.
                 let tabs = crate::pages::load(&crate::pages::kinds());
-                self.fit_active_space(&tabs, &self.layout_name.clone());
+                self.fit_active_space(&tabs, &self.layout_name.clone(), first);
                 changed = true;
             }
             if conflict {
@@ -6815,9 +6817,9 @@ impl AppWindow {
         true
     }
 
-    /// The shown session's last pane went because its programs ended (a stop, an agent that exited): the
-    /// session stays shown, as its empty view, instead of the next space by position. That neighbor can be
-    /// another chat of the same workspace, and a close or delete without an id would then end it (t-m6wqm6qi).
+    /// The shown session's space went with its last pane or tab (a close, a stop, an agent that exited): the
+    /// session stays shown, as its empty view, instead of another space. A neighbor can be another chat of the
+    /// same workspace, and a close or delete without an id would then end it (t-m6wqm6qi).
     fn keep_ended_session_shown(&mut self, shown: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = shown.filter(|id| self.model.space(id).is_none()) else { return };
         let opens = crate::daemon::with_sessions(|d| d.items.get(&id).is_some_and(|s| matches!(s["state"].as_str(), Some("active" | "stopped"))));
@@ -8859,9 +8861,11 @@ impl AppWindow {
                 }
                 let extras = self.model.tab(&id).map(|t| extra_conversations(t.root.panes())).unwrap_or_default();
                 self.record_closed_tab(&id);
+                let shown = self.model.active.clone();
                 let (addrs, _) = self.model.remove_tab(&id);
                 self.close_terminals(addrs, cx);
                 self.end_conversations(extras, window, cx);
+                self.keep_ended_session_shown(shown, window, cx);
             }
             "tab.close_others" | "tab.close_right" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab") };
@@ -19346,6 +19350,52 @@ mod tests {
         });
         cx.run_until_parked();
         view.update(cx, |this, _| assert!(this.model.space("p1").is_none(), "Confirm closes it"));
+    }
+
+    #[test]
+    fn a_closed_or_ended_session_shows_the_empty_state_not_another_session() {
+        in_own_process("closed_session_shows_empty");
+    }
+
+    /// t-939axdb7: Hayden closed the session he was in and landed in another, seemingly random one. The last tab of the
+    /// shown session leaves its empty view; a session gone underneath (recycled, deleted elsewhere) leaves the no-session
+    /// view; a tab of several hands over to its sibling.
+    #[gpui::test]
+    fn closed_session_shows_empty(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("closed_session_shows_empty") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let row = |id: &str| json!({"id": id, "name": id, "state": "active", "path": "/r/app", "repo": "a/app", "machine": "local", "terminals": []});
+        crate::daemon::set_sessions_for_test(vec![row("s-1"), row("s-2"), row("s-3")]);
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s-1", "one", "/r/app", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.add_space("s-2", "two", "/r/app", crate::model::Tab::new("b", "b", "pb", "t2"));
+            this.model.space_mut("s-2").unwrap().tabs.push(crate::model::Tab::new("c", "c", "pc", "t3"));
+            this.model.add_space("s-3", "three", "/r/app", crate::model::Tab::new("d", "d", "pd", "t4"));
+            this.model.select_tab("c");
+            this.converge_sessions(window, cx);
+
+            this.run("tab.close", json!({ "id": "c" }), window, cx);
+            assert_eq!((this.model.active.as_deref(), this.model.active_tab().map(|t| t.id.as_str())), (Some("s-2"), Some("b")), "a sibling tab");
+
+            this.run("tab.close", json!({ "id": "b" }), window, cx);
+            assert_eq!(this.model.active, None, "no other session is shown");
+            assert_eq!(this.shown_empty_session().as_deref(), Some("s-2"), "the closed session's empty view");
+            assert!(this.model.space("s-1").is_some() && this.model.space("s-3").is_some());
+
+            this.model.active = Some("s-3".into());
+            this.empty_session = None;
+        });
+        crate::daemon::set_sessions_for_test(vec![row("s-1")]);
+        view.update_in(cx, |this, window, cx| {
+            this.converge_sessions(window, cx);
+            assert!(this.model.space("s-3").is_none(), "the recycled session's space went");
+            assert_eq!((this.model.active.clone(), this.shown_empty_session()), (None, None), "the no-session view, not s-1");
+        });
     }
 
     #[test]
