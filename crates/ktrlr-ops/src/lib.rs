@@ -359,6 +359,7 @@ impl Catalog {
                 info::<agent::plugins::PluginDisable>(),
                 info::<agent::plugins::PluginAdd>(),
                 info::<agent::plugins::PluginNew>(),
+                info::<agent::plugins::PluginSetTitle>(),
                 info::<agent::plugins::PluginMigration>(),
                 info::<agent::plugins::PluginMove>(),
                 info::<agent::plugins::PluginCopy>(),

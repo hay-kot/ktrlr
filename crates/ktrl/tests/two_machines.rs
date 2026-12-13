@@ -3123,6 +3123,21 @@ fn two_machines_plugin_new() {
     assert_eq!(nowhere.status.code(), Some(3), "{}", stderr(&nowhere));
 }
 
+#[test]
+fn two_machines_plugin_set_title() {
+    let f = Workspaces::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    local.json(&["plugin", "new", "lab", "--machine", REMOTE]);
+    let local_index = local.path("config/plugins/personal/ktrlr-plugins.yaml");
+    let local_before = std::fs::read_to_string(&local_index).unwrap_or_default();
+    let titled = local.json(&["plugin", "set_title", "lab", "Lab notes", "--machine", REMOTE]);
+    assert_eq!((titled["machine"].as_str(), titled["name"].as_str(), titled["title"].as_str()), (Some(REMOTE), Some("lab"), Some("Lab notes")), "{titled}");
+    assert!(std::fs::read_to_string(remote.path("config/plugins/personal/ktrlr-plugins.yaml")).unwrap().contains("Lab notes"));
+    assert_eq!(std::fs::read_to_string(&local_index).unwrap_or_default(), local_before, "the local index is untouched");
+    let nowhere = local.run(&["plugin", "set_title", "lab", "Lab notes", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", stderr(&nowhere));
+}
+
 /// t-y1mxjt83: a chat's Tasks pane is its backlog, the tasks assigned to it. A chat on box offers Tasks,
 /// a box task can be assigned to it from this machine, and the hub's list narrowed to it shows only that task.
 #[test]

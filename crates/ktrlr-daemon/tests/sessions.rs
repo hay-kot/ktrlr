@@ -3244,6 +3244,63 @@ fn an_agent_can_make_a_plugin_and_add_an_outside_folder() {
     assert_eq!((made["name"].as_str(), made["enabled"].as_bool()), (Some("mine"), Some(true)), "{made}");
 }
 
+#[test]
+fn plugin_new_takes_a_title_and_set_title_changes_it_live_for_the_own_collection_only() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let collection = h.paths.config_home.join("plugins/personal");
+    let index_path = collection.join("ktrlr-plugins.yaml");
+
+    let made = conn.call("plugin.new", json!({"name": "homelab", "title": "Home Lab"})).unwrap();
+    assert_eq!((made["name"].as_str(), made["title"].as_str()), (Some("homelab"), Some("Home Lab")), "{made}");
+    assert_eq!(plugin_row(&mut conn, "homelab")["title"], "Home Lab");
+    let plain = conn.call("plugin.new", json!({"name": "plain"})).unwrap();
+    assert!(plain["title"].is_null(), "{plain}");
+
+    let changed = conn.call("plugin.set_title", json!({"plugin": "plain", "title": "  Plain Jane "})).unwrap();
+    assert_eq!(changed["title"], "Plain Jane", "{changed}");
+    assert_eq!(plugin_row(&mut conn, "plain")["title"], "Plain Jane", "the running daemon lists the new title with no restart");
+    assert_eq!(plugin_row(&mut conn, "homelab")["title"], "Home Lab", "another entry keeps its title");
+    let cleared = conn.call("plugin.set_title", json!({"plugin": "homelab", "title": ""})).unwrap();
+    assert!(cleared["title"].is_null(), "{cleared}");
+    assert!(plugin_row(&mut conn, "homelab")["title"].is_null());
+    let index = std::fs::read_to_string(&index_path).unwrap();
+    assert!(!index.contains("Home Lab") && index.contains("Plain Jane"), "{index}");
+
+    let untouched = std::fs::read_to_string(&index_path).unwrap();
+    let built_in = conn.call("plugin.set_title", json!({"plugin": "ktrlr", "title": "Mine"})).unwrap_err();
+    assert_eq!(kind(&built_in), "invalid", "{built_in}");
+    let missing = conn.call("plugin.set_title", json!({"plugin": "nope", "title": "x"})).unwrap_err();
+    assert_eq!(kind(&missing), "not_found", "{missing}");
+
+    let team = team_collection(&h, &mut conn, &["crew"]);
+    let team_index = std::fs::read_to_string(team.join("ktrlr-plugins.yaml")).unwrap();
+    let other = conn.call("plugin.set_title", json!({"plugin": "crew", "title": "Crew"})).unwrap_err();
+    assert!(kind(&other) == "invalid" && message(&other).contains("read-only"), "{other}");
+    assert_eq!(std::fs::read_to_string(team.join("ktrlr-plugins.yaml")).unwrap(), team_index, "another collection's index stays as it was");
+
+    let repo = graveyard_repo(h.dir.path());
+    let url = format!("file://{}", repo.display());
+    conn.call("plugin.install", json!({"spec": format!("graveyard@{url}:0.1.0"), "trust": true})).unwrap();
+    let installed = conn.call("plugin.set_title", json!({"plugin": "graveyard", "title": "Grave"})).unwrap_err();
+    assert!(message(&installed).contains("installed copy"), "{installed}");
+    assert!(plugin_row(&mut conn, "graveyard")["title"].is_null());
+    assert_eq!(std::fs::read_to_string(&index_path).unwrap(), untouched, "the own index is the same after the refusals");
+}
+
+#[test]
+fn an_agent_can_set_a_plugin_title() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    let token = token_of(&h, &id);
+    let mut agent = conn_as(&h, Some(&h.caller_token(&id)), Some(&token));
+    agent.call("plugin.new", json!({"name": "mine"})).unwrap();
+    let row = agent.call("plugin.set_title", json!({"plugin": "mine", "title": "Mine"})).unwrap();
+    assert_eq!(row["title"], "Mine", "{row}");
+}
+
 /// A connection whose `hello` names `session` and sends `token`.
 fn conn_as(h: &Harness, session: Option<&str>, token: Option<&str>) -> Conn {
     let mut conn = Conn::connect(&h.paths.socket);

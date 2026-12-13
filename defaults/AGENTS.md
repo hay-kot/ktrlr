@@ -5460,9 +5460,14 @@ use as a release.
   `ktrl plugin add <path> [--name N] [--description D] [--machine box]` lists a folder
   outside the collection as a plugin of that machine's own collection (an entry with
   `path:`, written `~/...` under the home folder) and switches it on there; the id
-  defaults to the folder's name. `ktrl plugin new <name> [--description D] [--machine box]`
-  makes `<name>/workspaces/` in the own collection, adds its entry and switches it on.
-  Both refuse a taken, reserved (`ktrlr`) or malformed id. `workspace create` and
+  defaults to the folder's name. `ktrl plugin new <name> [--title T] [--description D] [--machine box]`
+  makes `<name>/workspaces/` in the own collection, adds its entry (with `title` when
+  given) and switches it on. Both refuse a taken, reserved (`ktrlr`) or malformed id.
+  `ktrl plugin set_title <id> <title> [--machine box]` sets the name a plugin shows: it
+  writes `title` on the plugin's entry in the machine's own collection index and keeps
+  the rest of the file; an empty title removes it, so the id shows again. Only plugins
+  of the own collection take one: an installed copy, another collection's plugin and
+  the built-in `ktrlr` are refused. `workspace create` and
   `workflow create` need `--plugin`, an own plugin of that machine; without it they
   are refused, and the hint lists the machine's own plugins. Deleting the workspace at the top of an
   outside path removes its plugin's entry; the folder stays. The root's old

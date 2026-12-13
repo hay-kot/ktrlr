@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use ::plugins::edit::{self, NewEntry, Place};
 use ::plugins::index::{self, BUILT_IN, valid_name};
 use ::plugins::{INDEX_FILE, Registry};
-use ktrlr_ops::agent::plugins::{PluginAdd, PluginAddIn, PluginNew, PluginNewIn, PluginRow};
+use ktrlr_ops::agent::plugins::{PluginAdd, PluginAddIn, PluginNew, PluginNewIn, PluginRow, PluginSetTitle, PluginSetTitleIn};
 use ktrlr_proto::{ErrorKind, RpcError};
 
 use crate::paths::expand_home;
@@ -21,6 +21,7 @@ static EDITING: Mutex<()> = Mutex::new(());
 pub fn plugin_index_handlers(router: &mut Router) {
     router.bind_free::<PluginAdd>(|inner, _, input| add(inner, &input));
     router.bind_free::<PluginNew>(|inner, _, input| new_plugin(inner, &input));
+    router.bind_free::<PluginSetTitle>(|inner, _, input| set_title(inner, &input));
 }
 
 pub(crate) fn canonical(path: &Path) -> PathBuf {
@@ -105,7 +106,7 @@ pub(crate) fn add_outside(inner: &Arc<Inner>, dir: &Path, name: Option<&str>, de
     };
     usable_name(&registry, &name)?;
     let description = description.map(str::trim).filter(|d| !d.is_empty()).map(str::to_owned).or_else(|| top_workspace_name(&dir)).unwrap_or_else(|| format!("The folder {}.", written_path(&dir)));
-    let entry = NewEntry { name: name.clone(), place: Place::Path(written_path(&dir)), description };
+    let entry = NewEntry { name: name.clone(), title: None, place: Place::Path(written_path(&dir)), description };
     edit_index(&collection, |text| edit::append_entry(text, &entry))?;
     switch_on(inner, &name)?;
     Ok(name)
@@ -137,13 +138,34 @@ pub(crate) fn new_plugin(inner: &Arc<Inner>, input: &PluginNewIn) -> Result<Plug
     }
     std::fs::create_dir_all(folder.join(::workspaces::store::PLUGIN_WORKSPACES)).map_err(|e| invalid(format!("cannot create {}: {e}", folder.display())))?;
     let description = input.description.as_deref().map(str::trim).filter(|d| !d.is_empty()).unwrap_or("New plugin.").to_owned();
-    let entry = NewEntry { name: name.clone(), place: Place::Folder(name.clone()), description };
+    let title = input.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+    let entry = NewEntry { name: name.clone(), title, place: Place::Folder(name.clone()), description };
     if let Err(e) = edit_index(&collection, |text| edit::append_entry(text, &entry)) {
         let _ = std::fs::remove_dir_all(&folder);
         return Err(e);
     }
     switch_on(inner, &name)?;
     row_of(inner, &name)
+}
+
+fn set_title(inner: &Arc<Inner>, input: &PluginSetTitleIn) -> Result<PluginRow, RpcError> {
+    check_this_machine(&input.machine)?;
+    let name = input.plugin.trim();
+    if name == BUILT_IN {
+        return Err(RpcError::new(ErrorKind::Invalid, "ktrlr is the built-in plugin and its title is fixed").hint("only plugins of the machine's own collection can be titled"));
+    }
+    let registry = with_registry(inner, Clone::clone);
+    let plugin = registry.plugin(name).ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("no plugin {name:?} on this machine")).hint("ktrl plugin list shows the plugins"))?;
+    if plugin.origin != ::plugins::Origin::Mine {
+        let why =
+            if plugin.origin == ::plugins::Origin::Installed { "an installed copy is read-only: an update replaces it" } else { "its collection is not this machine's own, so it is read-only here" };
+        return Err(RpcError::new(ErrorKind::Invalid, format!("plugin {name:?} cannot be titled: {why}; nothing changed"))
+            .hint("copy it into your own collection with plugin.copy, or edit the title in that collection's ktrlr-plugins.yaml"));
+    }
+    let collection = plugin.collection_path.clone();
+    edit_index(&collection, |text| edit::set_title(text, name, &input.title))?;
+    reload(inner);
+    row_of(inner, name)
 }
 
 /// Removes the outside-path entry `plugin` from the own collection's index. Its folder stays.

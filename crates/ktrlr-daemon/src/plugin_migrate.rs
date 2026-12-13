@@ -121,7 +121,8 @@ fn move_registered_folders(inner: &Arc<Inner>, run: &mut Run) -> Result<(), Stri
     }
     let taken: BTreeSet<String> = registry.plugins.iter().map(|plugin| plugin.name.clone()).collect();
     let names = names_for(&fresh, &taken);
-    let entries: Vec<NewEntry> = fresh.iter().zip(&names).map(|(path, name)| NewEntry { name: name.clone(), place: Place::Path(written_path(path)), description: description_of(path) }).collect();
+    let entries: Vec<NewEntry> =
+        fresh.iter().zip(&names).map(|(path, name)| NewEntry { name: name.clone(), title: None, place: Place::Path(written_path(path)), description: description_of(path) }).collect();
     run.back_up(Some(&own))?;
     if !entries.is_empty() {
         edit_index(&own, |text| entries.iter().try_fold(text.to_owned(), |text, entry| edit::append_entry(&text, entry))).map_err(|e| e.message)?;

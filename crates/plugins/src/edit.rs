@@ -14,6 +14,7 @@ pub enum Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewEntry {
     pub name: String,
+    pub title: Option<String>,
     pub place: Place,
     pub description: String,
 }
@@ -22,6 +23,9 @@ impl NewEntry {
     fn to_yaml(&self) -> Yaml {
         let mut entry = Mapping::new();
         entry.insert("name".into(), self.name.clone().into());
+        if let Some(title) = &self.title {
+            entry.insert("title".into(), title.clone().into());
+        }
         match &self.place {
             Place::Folder(folder) => entry.insert("folder".into(), folder.clone().into()),
             Place::Path(path) => entry.insert("path".into(), path.clone().into()),
@@ -37,7 +41,8 @@ impl NewEntry {
             Place::Folder(folder) => ("folder", folder),
             Place::Path(path) => ("path", path),
         };
-        format!("{indent}- name: {}\n{indent}  {key}: {}\n{indent}  description: {}\n", quote(&self.name), quote(value), quote(&self.description))
+        let title = self.title.as_ref().map(|title| format!("{indent}  title: {}\n", quote(title))).unwrap_or_default();
+        format!("{indent}- name: {}\n{title}{indent}  {key}: {}\n{indent}  description: {}\n", quote(&self.name), quote(value), quote(&self.description))
     }
 }
 
@@ -134,6 +139,73 @@ pub fn remove_entry(text: &str, name: &str) -> Result<String, String> {
     Err(missing())
 }
 
+/// The index with the `title` of plugin `name` set, or removed when `title` is empty. A block entry keeps its comments and layout; an
+/// entry in flow style (`- { name: x, ... }`) is written again with the whole list. `Err` when no entry has that name.
+pub fn set_title(text: &str, name: &str, title: &str) -> Result<String, String> {
+    let title = title.trim();
+    reparse(text)?;
+    let missing = || format!("the index has no entry {name:?}");
+    let lines: Vec<&str> = text.lines().collect();
+    let flow = |list: &mut Vec<Yaml>| {
+        let entry = list.iter_mut().find(|item| item.get("name").and_then(Yaml::as_str) == Some(name)).ok_or_else(missing)?;
+        let map = entry.as_mapping_mut().ok_or_else(missing)?;
+        if title.is_empty() {
+            map.remove("title")
+        } else {
+            map.insert("title".into(), title.to_owned().into())
+        };
+        Ok(())
+    };
+    let Some((start, end)) = block(&lines) else { return rewrite(text, flow) };
+    let body = &lines[start + 1..end];
+    let indent = item_indent(body).ok_or_else(missing)?;
+    let dash = format!("{indent}-");
+    let starts: Vec<usize> = body.iter().enumerate().filter(|(_, line)| line.starts_with(&dash)).map(|(at, _)| at).collect();
+    for (n, &from) in starts.iter().enumerate() {
+        let to = starts.get(n + 1).copied().unwrap_or(body.len());
+        let item = body[from..to].iter().map(|line| line.strip_prefix(indent.as_str()).unwrap_or(line)).collect::<Vec<_>>().join("\n");
+        let named = serde_yaml::from_str::<Yaml>(&item).ok().and_then(|parsed| parsed.as_sequence()?.first()?.get("name")?.as_str().map(str::to_owned));
+        if named.as_deref() != Some(name) {
+            continue;
+        }
+        let first = body[from][indent.len() + 1..].trim_start();
+        if first.starts_with('{') {
+            return rewrite(text, flow);
+        }
+        let key_column = body[from].len() - first.len();
+        let pad = " ".repeat(key_column);
+        let key_of = |at: usize| -> Option<&str> {
+            let line = if at == from { first } else { body[at].strip_prefix(pad.as_str())? };
+            let key = line.split_once(':')?.0;
+            (!key.is_empty() && !key.starts_with([' ', '#', '-'])).then_some(key)
+        };
+        let quoted = serde_json::to_string(title).expect("a string is JSON");
+        let at_key = |wanted: &str| (from..to).find(|&at| key_of(at) == Some(wanted));
+        let mut out: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+        let abs = |at: usize| start + 1 + at;
+        match (at_key("title"), title.is_empty()) {
+            (Some(at), false) => out[abs(at)] = if at == from { format!("{indent}- title: {quoted}") } else { format!("{pad}title: {quoted}") },
+            (Some(at), true) => {
+                if at == from {
+                    return rewrite(text, flow);
+                }
+                let after = (at + 1..to).find(|&next| key_of(next).is_some() || !body[next].starts_with(&format!("{pad} "))).unwrap_or(to);
+                out.drain(abs(at)..abs(after));
+            }
+            (None, true) => return Ok(text.to_owned()),
+            (None, false) => {
+                let name_at = at_key("name").ok_or_else(missing)?;
+                let after = (name_at + 1..to).find(|&next| key_of(next).is_some() || !body[next].starts_with(&format!("{pad} "))).unwrap_or(to);
+                out.insert(abs(after), format!("{pad}title: {quoted}"));
+            }
+        }
+        let mut written = out.join("\n");
+        written.push('\n');
+        return Ok(written);
+    }
+    Err(missing())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -156,7 +228,7 @@ mod tests {
     }
 
     fn gtm() -> NewEntry {
-        NewEntry { name: "recipinned-gtm".into(), place: Place::Path("~/code/repos/recipinned/workspaces/gtm".into()), description: "Recipinned GTM: \"go\"".into() }
+        NewEntry { name: "recipinned-gtm".into(), title: None, place: Place::Path("~/code/repos/recipinned/workspaces/gtm".into()), description: "Recipinned GTM: \"go\"".into() }
     }
 
     #[test]
@@ -183,6 +255,52 @@ mod tests {
             assert_eq!(names(&written).last().map(String::as_str), Some("recipinned-gtm"), "{empty} -> {written}");
         }
         assert!(append_entry("schema: [1\n", &gtm()).is_err());
+    }
+
+    fn title_of(text: &str, name: &str) -> Option<String> {
+        match parse(text, Path::new(TEST_HOME)).unwrap().entries.iter().find_map(|entry| match entry {
+            Parsed::Good(entry) if entry.name == name => Some(entry.title.clone()),
+            _ => None,
+        }) {
+            Some(title) => title,
+            None => panic!("no entry {name}"),
+        }
+    }
+
+    #[test]
+    fn a_title_is_set_changed_and_removed_in_place() {
+        let titled = set_title(HAND_WRITTEN, "lab", "Home Lab").unwrap();
+        assert_eq!(title_of(&titled, "lab").as_deref(), Some("Home Lab"));
+        assert!(titled.contains("  - name: lab\n    title: \"Home Lab\"\n    folder: lab   # the lab\n") && titled.contains("  # loose pieces\n") && titled.ends_with("\n# the end\n"), "{titled}");
+        let changed = set_title(&titled, "lab", "Lab").unwrap();
+        assert_eq!(title_of(&changed, "lab").as_deref(), Some("Lab"));
+        assert_eq!(set_title(&changed, "lab", "  ").unwrap(), HAND_WRITTEN);
+        assert_eq!(set_title(HAND_WRITTEN, "lab", "").unwrap(), HAND_WRITTEN, "no title to remove");
+        assert!(set_title(HAND_WRITTEN, "nope", "x").unwrap_err().contains("no entry"));
+    }
+
+    #[test]
+    fn a_title_is_set_on_flow_entries_and_first_line_keys() {
+        let titled = set_title(HAND_WRITTEN, "scratch", "Loose").unwrap();
+        assert_eq!((title_of(&titled, "scratch").as_deref(), title_of(&titled, "lab")), (Some("Loose"), None));
+        assert_eq!(title_of(&set_title(&titled, "scratch", "").unwrap(), "scratch"), None);
+        let flow = "schema: 1\nname: c\nplugins: [{name: a, folder: a, description: A.}]\n";
+        assert_eq!(title_of(&set_title(flow, "a", "Aye").unwrap(), "a").as_deref(), Some("Aye"));
+        let first = "schema: 1\nname: c\nplugins:\n  - title: Old\n    name: a\n    folder: a\n    description: A.\n  - name: b\n    folder: b\n    description: B.\n";
+        let moved = set_title(first, "a", "New").unwrap();
+        assert_eq!((title_of(&moved, "a").as_deref(), title_of(&moved, "b")), (Some("New"), None), "{moved}");
+        let cleared = set_title(first, "a", "").unwrap();
+        assert_eq!(title_of(&cleared, "a"), None, "{cleared}");
+        assert!(title_of(&cleared, "b").is_none());
+    }
+
+    #[test]
+    fn a_new_entry_can_carry_a_title() {
+        let titled = NewEntry { title: Some("GTM \"go\"".into()), ..gtm() };
+        let written = append_entry(HAND_WRITTEN, &titled).unwrap();
+        assert_eq!(title_of(&written, "recipinned-gtm").as_deref(), Some("GTM \"go\""));
+        let flow = append_entry("schema: 1\nname: c\nplugins: []\n", &titled).unwrap();
+        assert_eq!(title_of(&flow, "recipinned-gtm").as_deref(), Some("GTM \"go\""));
     }
 
     #[test]

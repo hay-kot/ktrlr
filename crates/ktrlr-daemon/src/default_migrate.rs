@@ -679,7 +679,10 @@ fn ensure_target(inner: &Arc<Inner>, target: &Target) -> Result<Taker, RpcError>
     match target {
         Target::Existing { name, folder } => Ok(Taker { name: name.clone(), folder: folder.clone() }),
         Target::New(name) => {
-            let row = crate::plugin_index::new_plugin(inner, &PluginNewIn { machine: LOCAL.to_owned(), name: name.clone(), description: Some("Your own workspaces and workflows.".to_owned()) })?;
+            let row = crate::plugin_index::new_plugin(
+                inner,
+                &PluginNewIn { machine: LOCAL.to_owned(), name: name.clone(), title: None, description: Some("Your own workspaces and workflows.".to_owned()) },
+            )?;
             Ok(Taker { name: row.name, folder: PathBuf::from(row.path) })
         }
     }

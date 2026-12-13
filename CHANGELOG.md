@@ -6,6 +6,7 @@
 
 #### Improvements
 
+- [UI coming] Your own plugins can have a name to show. `ktrl plugin new <id> --title "Lab notes"` writes it, and `ktrl plugin set_title <id> <title>` changes it in place (an empty title goes back to the id). Only plugins in the machine's own collection take one. Try it: `ktrl plugin set_title lab "Lab notes"`
 - The workspace editor switches a schedule with the same switch row as a plugin's page: a switch for the workspace's machine, the cron under the name and why it is off in the tooltip, instead of Run here and Stop here. Its plugin chip opens the plugin's page in Settings. In the sidebar, a workflow that is off on its machine fades, with the reason first in its tooltip.
 
 ## [0.1.297] - 2026-12-13

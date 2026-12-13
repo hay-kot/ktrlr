@@ -427,6 +427,10 @@ pub struct PluginNewIn {
     /// The plugin's id and folder name: `[a-z0-9-]`, no `--`.
     #[arg(index = 1)]
     pub name: String,
+    /// The name to show; written as the index entry's title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub title: Option<String>,
     /// One line for lists. Default: "New plugin."
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -452,11 +456,52 @@ impl Op for PluginNew {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Make an empty plugin in the machine's own collection",
-        guidance: "Makes the folder `<name>/` with an empty `workspaces/` in the machine's own collection, adds its entry to ktrlr-plugins.yaml and switches it on there. \
+        guidance: "Makes the folder `<name>/` with an empty `workspaces/` in the machine's own collection, adds its entry (with `title`, when given) to ktrlr-plugins.yaml and switches it on there. \
                    Refused when the id is taken, reserved (scratch, ktrlr) or not `[a-z0-9-]`, or when the folder exists. \
                    Open to agents: an agent makes the plugin itself and says which one it made.",
     };
     type In = PluginNewIn;
+    type Out = PluginRow;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct PluginSetTitleIn {
+    /// The machine that holds the plugin. Default: local, the daemon's own machine.
+    #[serde(default = "crate::core::machines::local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The plugin's id, as plugin.list shows it.
+    #[arg(index = 1)]
+    pub plugin: String,
+    /// The name to show. Empty removes the title, so lists show the id again.
+    #[arg(index = 2)]
+    pub title: String,
+}
+
+impl Validate for PluginSetTitleIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.plugin.trim().is_empty() {
+            return Err(invalid("give the plugin's id"));
+        }
+        Ok(())
+    }
+}
+
+pub struct PluginSetTitle;
+
+impl Op for PluginSetTitle {
+    const SPEC: Spec = Spec {
+        name: "plugin.set_title",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Set the name a plugin shows",
+        guidance: "Writes `title` on the plugin's entry in its collection's ktrlr-plugins.yaml on that machine, keeping the rest of the file, and answers the plugin's row. An empty title removes the key. \
+                   Refused for the built-in plugin and for a plugin that is not in the machine's own collection: installed copies and other collections are read-only. \
+                   Open to agents: the title is a label, and an agent could edit the index by hand.",
+    };
+    type In = PluginSetTitleIn;
     type Out = PluginRow;
 }
 
