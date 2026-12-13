@@ -964,7 +964,7 @@ test("the Plugins page lists each plugin once with its switch, and its page show
   }
 });
 
-test("the Plugins header shows the machine picker only with more than one machine, and Add plugin... opens Browse sources on the machine picked", async () => {
+test("the Plugins header shows the machine picker only with more than one machine, and Add plugin... opens the dialog on the machine picked", async () => {
   pluginLists([pluginRow({ enabled: true })]);
   record = true;
   try {
@@ -976,7 +976,8 @@ test("the Plugins header shows the machine picker only with more than one machin
     expect(header).toEqual(["Plugins", "Add plugin...", "Plugins from a source you haven't trusted stay off on this computer."]);
     expect(control(tree, "st-plugins-machine"), "no picker for one machine").toBeUndefined();
     control(tree, "st-plugins-add")!.click!(null, plainCx);
-    expect([view.section, view.browseMachine]).toEqual(["plugins:browse", "local"]);
+    expect([view.section, view.addPlugin.step, view.addPlugin.machine]).toEqual(["plugins", "source", "local"]);
+    view.closeAddPlugin();
 
     const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }, { name: "far", state: "offline", error: "ssh timed out" }];
     pluginLists([pluginRow({ enabled: true }), pluginRow({ name: "other", enabled: false }), pluginRow({ machine: "box", enabled: false })], undefined, machines);
@@ -993,7 +994,7 @@ test("the Plugins header shows the machine picker only with more than one machin
     tree = view.pluginsSection({}, plainCx);
     expect(texts(control(tree, "st-plugins-rule")!)).toEqual(["Plugins from a source you haven't trusted stay off on box."]);
     control(tree, "st-plugins-add")!.click!(null, plainCx);
-    expect([view.section, view.browseMachine], "Add plugin... reads sources on the machine shown").toEqual(["plugins:browse", "box"]);
+    expect([view.section, view.addPlugin.machine], "Add plugin... reads sources on the machine shown").toEqual(["plugins", "box"]);
   } finally {
     record = false;
     daemonAnswers = {};
@@ -1051,7 +1052,7 @@ test("machines that did not answer are one footer strip under the page of every 
     const view = pluginsView();
     view.readShownSection(plainCx);
     await drain();
-    for (const section of ["plugins", "plugins:browse", "plugin:standup"]) {
+    for (const section of ["plugins", "plugin:standup"]) {
       view.section = section;
       const strip = view.pageStrip({})!;
       expect(strip.id, section).toBe("st-plugins-down");
@@ -1242,9 +1243,8 @@ const pluginsView = () => {
   const view = new Settings();
   Object.assign(view, {
     section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, pluginsMachine: null, picking: null, jobPending: {}, installBusy: {}, trustOpen: {}, installConfirm: null,
-    inputEdit: null, inputBusy: {}, inboxChoices: {}, versionChoices: {}, handle: { focus: () => {} }, inputField: fakeField(), pieces: {},
-    browseMachine: null, browseSource: null, catalogs: {}, browseField: fakeField(), browseRef: fakeField(), catalogConfirm: null,
-    collectionAdd: null, collectionField: fakeField(),
+    inputEdit: null, inputBusy: {}, inboxChoices: {}, versionChoices: {}, handle: { focus: () => {}, is_focused: () => true }, inputField: fakeField(), pieces: {},
+    addPlugin: null, addToken: 0, addAsk: false, addSourceField: fakeField(), addRefField: fakeField(),
   });
   return view;
 };
@@ -1329,11 +1329,248 @@ test("a one-machine Needs-you line leaves the machine out, and a new plugin and 
   }
 });
 
-test("a source that waits for trust is one Needs-you line, and Review... shows the daemon's summary, folds the commands, and Trust goes to its machine", async () => {
+const dialogText = (view: any) => texts(view.addPluginLayer({}));
+const dialog = (view: any) => view.addPluginLayer({}) as Rendered;
+const key = (view: any, name: string, modifiers: Record<string, boolean> = {}) => view.addPluginKey({ key: name, modifiers }, plainCx);
+const hayKot = { machine: "box", source: "https://github.com/hay-kot/plugins", key: "github.com/hay-kot/plugins", name: "hay-kot", trusted: false, pending: [], waiting: [], installed: [], removed: [] };
+const boxMachines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
+const labAdds = {
+  workspaces: [{ name: "lab", command: "claude" }], workflows: [{ name: "sweep", nodes: ["chat", "cron"] }], schedules: [], mcps: [], mods: [], skills: [], bin: ["bin/lab"], requires: ["feed@hay-kot"],
+  summary: { lines: ["1 workspace: lab.", "1 workflow: sweep.", "1 command: lab."], risks: ["Workflow sweep starts on its own, on a schedule."], commands: [{ workspace: "lab", command: "claude" }] },
+};
+const catalogOf = (over: any = {}) => ({ machine: "box", source: hayKot.source, name: "hay-kot", kind: "collection", commit: "0123456789abcdef", trusted: false, plugins: [
+  { name: "graveyard", title: "Graveyard", spec: "graveyard@" + hayKot.source, description: "Sweeps old branches.", version: "0.2.0", installed: "graveyard" },
+  { name: "lab", spec: "lab@" + hayKot.source, description: "Runs experiments.", version: "1.0.0", installed: null, adds: labAdds },
+  { name: "feed", spec: "feed@" + hayKot.source, description: "Reads feeds.", version: null, installed: null, adds: { workspaces: [], workflows: [], schedules: [], mcps: [], mods: [], skills: [], bin: [], requires: [], summary: { lines: [], risks: [], commands: [] } } },
+  { name: "elsewhere", spec: "", description: "", version: null, installed: null, problem: "its path is outside the repository" },
+], ...over });
+
+async function addView(machines: any[] = boxMachines, plugins: any[] = [pluginRow({ enabled: true })]) {
   daemonCalls.length = 0;
   resetDisk(null);
-  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
-  pluginLists([], [], machines);
+  pluginLists(plugins, undefined, machines);
+  const view = pluginsView();
+  view.readShownSection(plainCx);
+  await drain();
+  return view;
+}
+
+test("Add plugin... opens the source step on the machine the page shows, with a picker only for several machines and Read off until a source is typed", async () => {
+  record = true;
+  try {
+    const view = await addView();
+    view.pickPluginsMachine("box", plainCx);
+    control(view.pluginsSection({}, plainCx), "st-plugins-add")!.click!(null, plainCx);
+    expect([view.addPlugin.step, view.addPlugin.machine]).toEqual(["source", "box"]);
+    expect(texts(dialog(view))).toEqual(expect.arrayContaining(["Add plugin", "Machine", "box", "Source", "Ref (optional)", "Cancel", "Read"]));
+    expect(texts(control(dialog(view), "st-add-source-hint")!)).toEqual(["A git URL (https or ssh), github.com/owner/repo, or a folder on box."]);
+    expect(control(dialog(view), "st-add-primary")!.click, "nothing typed, nothing to read").toBeUndefined();
+    view.addSourceField.set_value(hayKot.source);
+    expect(control(dialog(view), "st-add-primary")!.click).toBeDefined();
+
+    const single = await addView([{ name: "local", state: "connected" }]);
+    single.openAddPlugin(plainCx);
+    expect(control(dialog(single), "st-add-machine"), "one machine needs no picker").toBeUndefined();
+    expect(texts(dialog(single))).not.toContain("Machine");
+    control(dialog(single), "st-add-cancel")!.click!(null, plainCx);
+    expect(single.addPlugin, "Cancel closes the dialog").toBeNull();
+    expect(single.addPluginLayer({})).toBeNull();
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("the dialog's machine picker moves the read to another machine and known sources of that machine read in one click", async () => {
+  record = true;
+  try {
+    const view = await addView();
+    daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [hayKot, { ...hayKot, machine: "local", source: "/srv/mine", key: "/srv/mine", name: "mine", trusted: true }], machines: boxMachines } };
+    view.loadPlugins(plainCx);
+    await drain();
+    view.openAddPlugin(plainCx);
+    expect(control(dialog(view), "st-add-known-/srv/mine"), "a source of this computer").toBeDefined();
+    expect(control(dialog(view), "st-add-known-github.com/hay-kot/plugins"), "one of box is not offered on this computer").toBeUndefined();
+    control(dialog(view), "st-add-machine")!.click!(null, plainCx);
+    control(dialog(view), "st-add-machine-box")!.click!(null, plainCx);
+    expect(view.addPlugin.machine).toBe("box");
+    daemonAnswers["plugin.catalog"] = { ok: true, result: catalogOf() };
+    control(dialog(view), "st-add-known-github.com/hay-kot/plugins")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.catalog", { machine: "box", source: hayKot.source }]);
+    expect(view.addSourceField.value()).toBe(hayKot.source);
+    expect(view.addPlugin.step).toBe("pick");
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("a read that fails stays on the source step with the error in the band and what was typed", async () => {
+  record = true;
+  try {
+    const view = await addView();
+    view.openAddPlugin(plainCx);
+    daemonAnswers["plugin.catalog"] = { ok: false, error: { kind: "invalid", message: "No plugins here: github.com/acme/notes has no ktrlr-plugins.yaml.", hint: "check the ref" } };
+    view.addSourceField.set_value("github.com/acme/notes");
+    view.addRefField.set_value(" nope ");
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.catalog", { machine: "local", source: "github.com/acme/notes", ref: "nope" }]);
+    expect(view.addPlugin.step).toBe("source");
+    expect(texts(control(dialog(view), "st-add-error")!)).toEqual(["No plugins here: github.com/acme/notes has no ktrlr-plugins.yaml. check the ref."]);
+    expect([view.addSourceField.value(), view.addRefField.value()], "the typed text is kept").toEqual(["github.com/acme/notes", " nope "]);
+    expect(control(dialog(view), "st-add-primary")!.click, "Read works again").toBeDefined();
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("the pick step lists each plugin with its switch and the daemon's summary, counts the picks in the primary, and Trust and install sends trust: true once per plugin", async () => {
+  record = true;
+  try {
+    const view = await addView();
+    view.openAddPlugin(plainCx);
+    daemonAnswers["plugin.catalog"] = { ok: true, result: catalogOf({ ref: "next" }) };
+    view.addSourceField.set_value(hayKot.source);
+    view.addRefField.set_value("next");
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(view.addPlugin.step).toBe("pick");
+    const text = dialogText(view);
+    expect(text).toContain(hayKot.source + "#next @ 0123456789ab · on this computer");
+    expect(text, "the same summary as the trust card").toEqual(expect.arrayContaining(["1 workspace: lab.", "1 command: lab.", "Workflow sweep starts on its own, on a schedule.", "Needs plugin feed@hay-kot.", "Details", "Sweeps old branches.", "its path is outside the repository"]));
+    expect(text).toContain("This computer doesn't trust this source yet. Its workflows, schedules and commands run there once installed.");
+    expect(control(dialog(view), "st-add-installed-graveyard"), "an installed plugin says so").toBeDefined();
+    expect(control(dialog(view), "st-add-sw-graveyard"), "and has no switch").toBeUndefined();
+    expect(control(dialog(view), "st-add-sw-elsewhere"), "neither has one that can't install").toBeUndefined();
+    expect(texts(control(dialog(view), "st-add-footer")!), "Back replaces Cancel").toEqual(["Back", "Trust and install 0"]);
+    expect(control(dialog(view), "st-add-primary")!.click, "no pick, no install").toBeUndefined();
+
+    control(dialog(view), "st-add-sw-lab")!.click!(null, plainCx);
+    control(dialog(view), "st-add-sw-feed")!.click!(null, plainCx);
+    expect(control(dialog(view), "st-add-sw-lab-face")).toMatchObject({ on: true });
+    expect(texts(control(dialog(view), "st-add-primary")!)).toEqual(["Trust and install 2"]);
+    control(dialog(view), "st-add-sw-feed")!.click!(null, plainCx);
+    expect(texts(control(dialog(view), "st-add-primary")!)).toEqual(["Trust and install 1"]);
+    control(dialog(view), "st-add-sw-feed")!.click!(null, plainCx);
+
+    daemonAnswers["plugin.install"] = { ok: true, result: { machine: "local", plugin: "x", row: {} } };
+    daemonCalls.length = 0;
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls.filter(([m]) => m === "plugin.install")).toEqual([
+      ["plugin.install", { machine: "local", spec: "lab@" + hayKot.source, trust: true }],
+      ["plugin.install", { machine: "local", spec: "feed@" + hayKot.source, trust: true }],
+    ]);
+    expect(view.addPlugin, "every call went through: the dialog closes").toBeNull();
+    expect(daemonCalls.some(([m]) => m === "plugin.list"), "and the lists are read again").toBe(true);
+
+    view.openAddPlugin(plainCx);
+    daemonAnswers["plugin.catalog"] = { ok: true, result: catalogOf({ trusted: true, plugins: catalogOf().plugins.slice(1, 2) }) };
+    view.addSourceField.set_value(hayKot.source);
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(texts(control(dialog(view), "st-add-primary")!), "one plugin to pick is on already, and a trusted source says Install").toEqual(["Install 1"]);
+    expect(dialogText(view)).not.toContain("Trust and install 1");
+    daemonCalls.length = 0;
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls.filter(([m]) => m === "plugin.install"), "a trusted source sends no trust").toEqual([["plugin.install", { machine: "local", spec: "lab@" + hayKot.source }]]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("an install that fails goes in the error band, keeps the dialog and the failed pick, and marks what did install", async () => {
+  record = true;
+  try {
+    const view = await addView();
+    view.openAddPlugin(plainCx);
+    daemonAnswers["plugin.catalog"] = { ok: true, result: catalogOf({ trusted: true }) };
+    view.addSourceField.set_value(hayKot.source);
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    control(dialog(view), "st-add-sw-lab")!.click!(null, plainCx);
+    control(dialog(view), "st-add-sw-feed")!.click!(null, plainCx);
+    daemonAnswers["plugin.install"] = (input: any) => input.spec.startsWith("lab@")
+      ? { ok: false, error: { message: "id taken by mine/lab", hint: "install it with --as" } }
+      : { ok: true, result: { machine: "local", plugin: "feed", row: {} } };
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(view.addPlugin, "the dialog stays").not.toBeNull();
+    expect(texts(control(dialog(view), "st-add-error")!)).toEqual(["lab: id taken by mine/lab. install it with --as."]);
+    expect([...view.addPlugin.chosen], "only the failed one stays picked").toEqual(["lab"]);
+    expect(control(dialog(view), "st-add-installed-feed"), "the one that installed shows as installed").toBeDefined();
+    expect(texts(control(dialog(view), "st-add-primary")!)).toEqual(["Install 1"]);
+
+    daemonAnswers["plugin.install"] = { ok: true, result: { machine: "local", plugin: "lab", needs_trust: { source: hayKot.source, source_key: hayKot.key, collection: "hay-kot", adds: {} } } };
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(texts(control(dialog(view), "st-add-error")!), "a daemon that still wants trust is an error, not a success").toEqual(["lab: " + hayKot.source + " is not trusted on this computer yet."]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("a folder source offers Follow edits: on adds the folder as a collection on that machine, off installs copies", async () => {
+  record = true;
+  try {
+    const view = await addView();
+    view.openAddPlugin(plainCx);
+    view.pickAddMachine("box", plainCx);
+    daemonAnswers["plugin.catalog"] = { ok: true, result: catalogOf({ source: "/srv/team", commit: null, trusted: true, plugins: catalogOf().plugins.slice(1, 3) }) };
+    view.addSourceField.set_value("/srv/team");
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.catalog", { machine: "box", source: "/srv/team" }]);
+    expect(texts(control(dialog(view), "st-add-follow-row")!)).toEqual(["Follow edits in this folder", "Off: each plugin you pick is installed as a copy."]);
+    expect(control(dialog(view), "st-add-sw-lab"), "copies are picked one by one").toBeDefined();
+
+    control(dialog(view), "st-add-follow")!.click!(null, plainCx);
+    expect(control(dialog(view), "st-add-sw-lab"), "a followed folder adds every plugin: no picks").toBeUndefined();
+    expect(texts(control(dialog(view), "st-add-primary")!)).toEqual(["Add folder"]);
+    daemonAnswers["plugin_collection.add"] = { ok: false, error: { message: "/srv/team has no ktrlr-plugins.yaml", hint: "create the index first" } };
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_collection.add", { machine: "box", path: "/srv/team" }]);
+    expect(texts(control(dialog(view), "st-add-error")!)).toEqual(["/srv/team has no ktrlr-plugins.yaml. create the index first."]);
+    daemonAnswers["plugin_collection.add"] = { ok: true, result: {} };
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(view.addPlugin, "an added folder closes the dialog").toBeNull();
+    expect(daemonCalls.some(([m]) => m === "plugin.install")).toBe(false);
+
+    const copies = await addView();
+    copies.openAddPlugin(plainCx);
+    copies.addSourceField.set_value("/srv/team");
+    control(dialog(copies), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    control(dialog(copies), "st-add-sw-lab")!.click!(null, plainCx);
+    control(dialog(copies), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls.filter(([m]) => m === "plugin.install")).toEqual([["plugin.install", { machine: "local", spec: "lab@" + hayKot.source }]]);
+
+    const url = await addView();
+    url.openAddPlugin(plainCx);
+    url.addSourceField.set_value(hayKot.source);
+    daemonAnswers["plugin.catalog"] = { ok: true, result: catalogOf() };
+    control(dialog(url), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(control(dialog(url), "st-add-follow"), "a git URL has nothing to follow").toBeUndefined();
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("a source that waits for trust is one Needs-you line, and Review... opens the dialog at the pick step with the daemon's summary, Trust and install and Dismiss", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  pluginLists([], [], boxMachines);
   const raw = "claude --dangerously-skip-permissions {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
   const summary = {
     lines: ["1 workspace: graveyard.", "1 workflow: sweep.", "1 command: reap."],
@@ -1341,11 +1578,8 @@ test("a source that waits for trust is one Needs-you line, and Review... shows t
     commands: [{ workspace: "graveyard", command: "claude --dangerously-skip-permissions -- <prompt>" }],
   };
   const adds = { workspaces: [{ name: "graveyard", command: raw }], workflows: [{ name: "sweep", nodes: ["chat", "cron"] }], schedules: [], mcps: [], mods: [], skills: [], bin: ["bin/reap"], requires: ["feed@hay-kot"], summary };
-  daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [
-    { machine: "box", source: "https://github.com/hay-kot/plugins", key: "github.com/hay-kot/plugins", name: "hay-kot", trusted: false, pending: ["graveyard"], waiting: [{ plugin: "graveyard", spec: "graveyard@https://github.com/hay-kot/plugins", adds }], installed: [], removed: [] },
-    { machine: "local", source: "/srv/mine", key: "/srv/mine", name: "mine", trusted: true, pending: [], waiting: [], installed: ["x"], removed: [] },
-  ], machines } };
-  daemonAnswers["plugin.catalog"] = { ok: true, result: { machine: "box", source: "https://github.com/hay-kot/plugins", name: "hay-kot", commit: "0123456789abcdef", trusted: false, plugins: [] } };
+  const waiting = { ...hayKot, pending: ["graveyard"], waiting: [{ plugin: "graveyard", spec: "graveyard@" + hayKot.source, adds }] };
+  daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [waiting, { machine: "local", source: "/srv/mine", key: "/srv/mine", name: "mine", trusted: true, pending: [], waiting: [], installed: ["x"], removed: [] }], machines: boxMachines } };
   record = true;
   try {
     const view = pluginsView();
@@ -1354,210 +1588,103 @@ test("a source that waits for trust is one Needs-you line, and Review... shows t
     const overview = view.pluginsSection({}, plainCx);
     expect(texts(control(overview, "st-pblock-needs")!), "one line and one button; the summary waits behind Review...").toEqual(["Needs you", "1", "hay-kot wants to add a plugin on box.", "Review..."]);
     control(overview, "st-need-review-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
-    await drain();
-    expect([view.section, view.browseMachine]).toEqual(["plugins:browse", "box"]);
-    const tree = pageOf(view.pagePieces({}, plainCx));
-    const needs = texts(control(tree, "st-browse-waiting")!);
-    expect(needs).toEqual(expect.arrayContaining([...summary.lines, ...summary.risks, "graveyard needs plugin feed@hay-kot.", "Details"]));
-    expect(needs, "the source shows as its key").toContain("github.com/hay-kot/plugins");
-    expect(needs).not.toContain("https://github.com/hay-kot/plugins");
-    expect(needs.join(" "), "no template syntax and no command until Details opens").not.toMatch(/\{\{|<prompt>/);
-    control(tree, "st-src-details-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
-    const opened = texts(control(pageOf(view.pagePieces({}, plainCx)), "st-browse-waiting")!);
-    expect(opened).toEqual(expect.arrayContaining(["Hide details", "graveyard runs", "claude --dangerously-skip-permissions -- <prompt>"]));
-    expect(opened.join(" ")).not.toContain("{{");
-    expect(needs, "a trusted source waits for nothing").not.toContain("mine");
+    expect([view.section, view.addPlugin.step, view.addPlugin.machine]).toEqual(["plugins", "pick", "box"]);
+    const text = dialogText(view);
+    expect(text).toEqual(expect.arrayContaining([...summary.lines, ...summary.risks, "Needs plugin feed@hay-kot.", "Details", hayKot.source + " · on box"]));
+    expect(text.join(" "), "no template syntax and no command until Details opens").not.toMatch(/\{\{|<prompt>/);
+    expect(control(dialog(view), "st-add-sw-graveyard"), "a waiting source installs as one unit: no switches").toBeUndefined();
+    expect(texts(control(dialog(view), "st-add-footer")!), "Dismiss sits beside the primary").toEqual(["Cancel", "Dismiss", "Trust and install 1"]);
+    control(dialog(view), "st-src-details-add-graveyard")!.click!(null, plainCx);
+    expect(dialogText(view)).toEqual(expect.arrayContaining(["Hide details", "graveyard runs", "claude --dangerously-skip-permissions -- <prompt>"]));
 
     daemonAnswers["plugin_source.trust"] = { ok: true, result: { source: {}, installed: [], failed: [{ plugin: "graveyard", error: "id taken by mine/graveyard" }] } };
-    control(tree, "st-src-trust-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
     await drain();
     expect(daemonCalls).toContainEqual(["plugin_source.trust", { machine: "box", source: "github.com/hay-kot/plugins" }]);
-    expect(disk.toasts).toEqual([{ title: "Couldn't install graveyard", body: "id taken by mine/graveyard. It still waits; trust the source again to retry.", level: "needs" }]);
-    expect(view.installBusy).toEqual({});
+    expect(texts(control(dialog(view), "st-add-error")!)).toEqual(["Couldn't install graveyard: id taken by mine/graveyard. It still waits; trust the source again to retry."]);
+
+    daemonAnswers["plugin_source.trust"] = { ok: true, result: { source: {}, installed: ["graveyard"], failed: [] } };
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(view.addPlugin, "a trust with no failure closes the dialog").toBeNull();
+
+    control(view.pluginsSection({}, plainCx), "st-need-review-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
+    daemonAnswers["plugin_source.untrust"] = { ok: false, error: { message: "the source did not answer" } };
+    control(dialog(view), "st-add-dismiss")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_source.untrust", { machine: "box", source: "github.com/hay-kot/plugins" }]);
+    expect(texts(control(dialog(view), "st-add-error")!)).toEqual(["Couldn't dismiss the request: the source did not answer. Nothing changed."]);
+    daemonAnswers["plugin_source.untrust"] = { ok: true, result: {} };
+    control(dialog(view), "st-add-dismiss")!.click!(null, plainCx);
+    await drain();
+    expect(view.addPlugin, "Dismiss closes the dialog").toBeNull();
   } finally {
     record = false;
     daemonAnswers = {};
   }
 });
 
-test("Browse sources reads a source on the picked machine, installs from it, and an untrusted source waits there for Trust", async () => {
-  daemonCalls.length = 0;
-  resetDisk(null);
-  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
-  pluginLists([pluginRow({ machine: "box", name: "graveyard", origin: "installed", enabled: true })], [], machines);
-  const known = { machine: "box", source: "https://github.com/hay-kot/plugins", key: "github.com/hay-kot/plugins", name: "hay-kot", trusted: false, pending: [], waiting: [], installed: [], removed: [] };
-  daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [known], machines } };
-  daemonAnswers["plugin.catalog"] = { ok: true, result: { machine: "box", source: "https://github.com/hay-kot/plugins", name: "hay-kot", commit: "0123456789abcdef", trusted: false, plugins: [
-    { name: "graveyard", title: "Graveyard", description: "Sweeps old branches.", version: "0.2.0", installed: "graveyard" },
-    { name: "feed", description: "Reads feeds.", version: "1.0.0", installed: null },
-    { name: "elsewhere", description: "", version: null, installed: null, problem: "its path is outside the repository" },
-  ] } };
+test("Esc goes back from the pick step and closes from the source step, Enter and Cmd+Enter run the primary, and a busy dialog ignores Esc", async () => {
   record = true;
   try {
-    const view = pluginsView();
-    view.readShownSection(plainCx);
-    await drain();
-    view.openBrowse("box", null, plainCx);
-    control(pageOf(view.pagePieces({}, plainCx)), "st-browse-known-github.com/hay-kot/plugins")!.click!(null, plainCx);
-    await drain();
-    expect(view.section).toBe("plugins:browse");
-    expect(view.browseMachine, "a source browses on the machine picked").toBe("box");
-    expect(daemonCalls).toContainEqual(["plugin.catalog", { machine: "box", source: "https://github.com/hay-kot/plugins" }]);
-
-    let tree = pageOf(view.pagePieces({}, plainCx));
-    const text = texts(tree);
-    expect(text).toContain("Install on box");
-    expect(text).toContain("https://github.com/hay-kot/plugins @ 0123456789ab");
-    expect(text).toContain("Not trusted on box yet: Install asks you to trust the source first.");
-    expect(text).toContain("its path is outside the repository");
-    expect(control(tree, "st-cat-open-box/https://github.com/hay-kot/plugins/graveyard"), "an installed plugin opens its page").toBeDefined();
-    expect(control(tree, "st-cat-install-box/https://github.com/hay-kot/plugins/elsewhere"), "one that can't install has no Install").toBeUndefined();
-
-    daemonAnswers["plugin.install"] = { ok: true, result: { machine: "box", plugin: "feed", row: null, needs_trust: { source: known.source, source_key: known.key, collection: "hay-kot", adds: {} } } };
-    daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [{ ...known, pending: ["feed"], waiting: [{ plugin: "feed", spec: `feed@${known.source}`, adds: { bin: ["bin/feed"], summary: { lines: ["1 command: feed."], risks: ["Puts feed on PATH for its chats and workflows, which can run it."], commands: [] } } }] }], machines } };
-    daemonAnswers["plugin_source.trust"] = { ok: false, error: { message: "the source did not answer" } };
-    control(tree, "st-cat-install-box/https://github.com/hay-kot/plugins/feed")!.click!(null, plainCx);
-    await drain();
-    expect(daemonCalls.some(([m]) => m === "plugin.install"), "an untrusted source asks before anything is fetched").toBe(false);
-    tree = pageOf(view.pagePieces({}, plainCx));
-    expect(texts(control(tree, "st-cat-ask-box/https://github.com/hay-kot/plugins/feed")!).join(" ")).toContain("Installing trusts https://github.com/hay-kot/plugins on box");
-    control(tree, "st-cat-trust-box/https://github.com/hay-kot/plugins/feed")!.click!(null, plainCx);
-    await drain();
-    expect(daemonCalls).toContainEqual(["plugin.install", { machine: "box", spec: "feed@https://github.com/hay-kot/plugins" }]);
-    expect(daemonCalls, "the answer trusts the source the install named").toContainEqual(["plugin_source.trust", { machine: "box", source: "github.com/hay-kot/plugins" }]);
-    expect(disk.toasts.at(-1)?.title).toBe("Couldn't trust the source");
-    daemonCalls.length = 0;
-    tree = pageOf(view.pagePieces({}, plainCx));
-    expect(texts(control(tree, "st-browse-waiting")!)).toEqual(expect.arrayContaining(["1 command: feed.", "Puts feed on PATH for its chats and workflows, which can run it."]));
-    expect(texts(tree)).toContain("Waiting for trust");
-
-    daemonAnswers["plugin_source.trust"] = { ok: true, result: { source: {}, installed: ["feed"], failed: [] } };
-    control(tree, "st-src-trust-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
-    await drain();
-    expect(daemonCalls).toContainEqual(["plugin_source.trust", { machine: "box", source: "github.com/hay-kot/plugins" }]);
-
-    control(tree, "st-cat-open-box/https://github.com/hay-kot/plugins/graveyard")!.click!(null, plainCx);
-    expect([view.section, view.pluginMachine.graveyard]).toEqual(["plugin:graveyard", "box"]);
-  } finally {
-    record = false;
-    daemonAnswers = {};
-  }
-});
-
-test("A pasted git URL with a ref reads that ref, shows what the plugin adds, and installs it at once from a trusted source", async () => {
-  daemonCalls.length = 0;
-  resetDisk(null);
-  pluginLists([], []);
-  const url = "git@github.com:demo/lab-tools.git";
-  daemonAnswers["plugin.catalog"] = { ok: true, result: { machine: "local", source: url, name: "lab-tools", kind: "plugin", ref: "next", commit: "fedcba9876543210", trusted: true, plugins: [
-    { name: "lab-tools", spec: `lab-tools@${url}#next`, description: "The plugin in github.com/demo/lab-tools", version: null, installed: null,
-      adds: { workspaces: [{ name: "lab", command: "claude" }], workflows: [{ name: "sweep", nodes: ["chat", "cron"] }], schedules: [], mcps: [], mods: [], skills: [], bin: ["bin/lab"], requires: [],
-        summary: { lines: ["1 workspace: lab.", "1 workflow: sweep.", "1 command: lab."], risks: ["Workflow sweep starts on its own, on a schedule."], commands: [{ workspace: "lab", command: "claude" }] } } },
-  ] } };
-  daemonAnswers["plugin.install"] = { ok: true, result: { machine: "local", plugin: "lab-tools", row: {} } };
-  record = true;
-  try {
-    const view = pluginsView();
-    view.readShownSection(plainCx);
-    await drain();
-    view.openBrowse(null, null, plainCx);
-    view.browseField.set_value(url);
-    view.browseRef.set_value(" next ");
-    control(pageOf(view.pagePieces({}, plainCx)), "st-browse-read")!.click!(null, plainCx);
-    await drain();
-    expect(daemonCalls).toContainEqual(["plugin.catalog", { machine: "local", source: url, ref: "next" }]);
-    let tree = pageOf(view.pagePieces({}, plainCx));
-    const key = `local/${url}/lab-tools`;
-    expect(texts(tree)).toContain(`${url}#next @ fedcba987654`);
-    expect(texts(tree)).toContain("One plugin");
-    expect(texts(tree), "Browse shows the same summary as the trust card").toEqual(expect.arrayContaining(["1 workspace: lab.", "1 command: lab.", "Workflow sweep starts on its own, on a schedule.", "Details"]));
-    control(tree, `st-cat-install-${key}`)!.click!(null, plainCx);
-    await drain();
-    expect(daemonCalls).toContainEqual(["plugin.install", { machine: "local", spec: `lab-tools@${url}#next` }]);
-    expect(daemonCalls.some(([m]) => m === "plugin_source.trust"), "a trusted source needs no second answer").toBe(false);
-  } finally {
-    record = false;
-    daemonAnswers = {};
-  }
-});
-
-test("Add collection, on the Browse sources page, adds a folder on the picked machine, keeps a refusal in the form, and picks folders only on this computer", async () => {
-  daemonCalls.length = 0;
-  resetDisk(null);
-  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
-  pluginLists([pluginRow({ enabled: true })], undefined, machines);
-  record = true;
-  try {
-    const view = pluginsView();
-    view.readShownSection(plainCx);
-    await drain();
-    expect(control(view.pluginsSection({}, plainCx), "st-psrc-add"), "the Plugins page has no Add collection...").toBeUndefined();
-    view.openBrowse(null, null, plainCx);
-    const browse = () => pageOf(view.pagePieces({}, plainCx));
-    let block = browse();
-    expect(control(block, "st-pcoll-form"), "the form opens on a click").toBeUndefined();
-    control(block, "st-psrc-add")!.click!(null, plainCx);
-
-    picked.folder = "/Users/demo/plugins";
-    block = browse();
-    expect(texts(control(block, "st-pcoll-machine")!)).toContain("On this computer");
-    control(block, "st-pcoll-choose")!.click!(null, plainCx);
-    await drain();
-    expect(view.collectionField.value(), "the folder picker fills the field for this computer").toBe("/Users/demo/plugins");
-
-    view.pickCollectionMachine("box", plainCx);
-    block = browse();
-    expect(control(block, "st-pcoll-choose")!.click, "the picker shows this computer's folders, so it is off for box").toBeUndefined();
-    expect(control(block, "st-pcoll-choose-slot"), "and stays in place, faded with the reason").toBeDefined();
-
-    daemonAnswers["plugin_collection.add"] = { ok: false, error: { message: "/srv/team has no ktrlr-plugins.yaml", hint: "create the index first" } };
-    view.collectionField.set_value("/srv/team");
-    control(block, "st-pcoll-add")!.click!(null, plainCx);
-    await drain();
-    expect(daemonCalls).toContainEqual(["plugin_collection.add", { machine: "box", path: "/srv/team" }]);
-    block = browse();
-    expect(texts(control(block, "st-pcoll-error")!)).toEqual(["/srv/team has no ktrlr-plugins.yaml create the index first"]);
-    expect(view.collectionField.value(), "a refusal keeps what was typed").toBe("/srv/team");
-
-    daemonAnswers["plugin_collection.add"] = { ok: true, result: {} };
-    const calls = daemonCalls.length;
-    control(block, "st-pcoll-add")!.click!(null, plainCx);
-    await drain();
-    expect(view.collectionAdd, "an added collection closes the form").toBeNull();
-    expect(daemonCalls.slice(calls).some(([m]) => m === "plugin_collection.list"), "and reads the lists again").toBe(true);
-  } finally {
-    record = false;
-    picked.folder = null;
-    daemonAnswers = {};
-  }
-});
-
-test("Browse sources installs on this computer by default, refuses quietly on an empty source, and says when a read fails", async () => {
-  daemonCalls.length = 0;
-  resetDisk(null);
-  pluginLists([], []);
-  daemonAnswers["plugin.catalog"] = { ok: false, error: { kind: "invalid", message: "no ktrlr-plugins.yaml at /srv/none" } };
-  record = true;
-  try {
-    const view = pluginsView();
-    view.readShownSection(plainCx);
-    await drain();
-    view.openBrowse(null, null, plainCx);
-    view.readCatalog("   ", plainCx);
+    const view = await addView();
+    view.openAddPlugin(plainCx);
+    daemonAnswers["plugin.catalog"] = { ok: true, result: catalogOf({ trusted: true, plugins: catalogOf().plugins.slice(1, 2) }) };
+    expect(key(view, "enter"), "Enter with nothing typed does nothing").toBe(true);
     expect(daemonCalls.filter(([m]) => m === "plugin.catalog")).toEqual([]);
-    view.browseField.set_value("/srv/none");
-    control(pageOf(view.pagePieces({}, plainCx)), "st-browse-read")!.click!(null, plainCx);
+    view.addSourceField.set_value(hayKot.source);
+    key(view, "enter");
     await drain();
-    expect(daemonCalls).toContainEqual(["plugin.catalog", { machine: "local", source: "/srv/none" }]);
-    expect(texts(pageOf(view.pagePieces({}, plainCx)))).toContain("Couldn't read the source: no ktrlr-plugins.yaml at /srv/none");
+    expect(view.addPlugin.step, "Enter runs Read").toBe("pick");
+    expect(key(view, "escape")).toBe(true);
+    expect(view.addPlugin.step, "Esc goes back").toBe("source");
+    expect(view.addSourceField.value(), "with the source still typed").toBe(hayKot.source);
 
-    daemonCalls.length = 0;
-    const linked = pluginsView();
-    Object.assign(linked, { section: "plugins:browse", browseMachine: "local", browseAsk: "/srv/linked" });
-    linked.readShownSection(plainCx);
+    key(view, "enter", { platform: true });
     await drain();
-    expect(daemonCalls, "app.settings' source is read as the page opens").toContainEqual(["plugin.catalog", { machine: "local", source: "/srv/linked" }]);
-    expect(linked.browseField.value()).toBe("/srv/linked");
+    daemonAnswers["plugin.install"] = { ok: true, result: { machine: "local", plugin: "lab", row: {} } };
+    daemonCalls.length = 0;
+    key(view, "enter", { platform: true });
+    await drain();
+    expect(daemonCalls.filter(([m]) => m === "plugin.install"), "Cmd+Enter installs").toHaveLength(1);
+    expect(view.addPlugin).toBeNull();
+
+    view.openAddPlugin(plainCx);
+    key(view, "escape");
+    expect(view.addPlugin, "Esc at the first step closes").toBeNull();
+
+    view.openAddPlugin(plainCx);
+    view.addPlugin = { ...view.addPlugin, busy: true };
+    key(view, "escape");
+    expect(view.addPlugin, "work in flight keeps the dialog").not.toBeNull();
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("app.settings plugins:add opens the dialog over the Plugins page on the machine asked for and reads the source asked for", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  pluginLists([], [], boxMachines);
+  daemonAnswers["plugin.catalog"] = { ok: true, result: catalogOf({ source: "/srv/linked" }) };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.openAddFromProps({ section: "plugins:add", machine: "box", source: " /srv/linked " });
+    expect(view.addPlugin).toMatchObject({ step: "source", machine: "box" });
+    view.readShownSection(plainCx);
+    await drain();
+    expect(daemonCalls, "the source is read on that machine as the page opens").toContainEqual(["plugin.catalog", { machine: "box", source: "/srv/linked" }]);
+    expect(view.addSourceField.value()).toBe("/srv/linked");
+    expect(view.addPlugin.step).toBe("pick");
+
+    const bare = pluginsView();
+    bare.openAddFromProps({ section: "plugins:add" });
+    expect(bare.addPlugin).toMatchObject({ step: "source", machine: null });
+    const other = pluginsView();
+    other.openAddFromProps({ section: "plugins" });
+    expect(other.addPlugin, "any other section opens no dialog").toBeNull();
   } finally {
     record = false;
     daemonAnswers = {};

@@ -12852,6 +12852,37 @@ fn graveyard_repo(dir: &Path) -> PathBuf {
     repo
 }
 
+/// `trust: true` trusts the source and installs in one call, and the machine keeps who called. Without it the install waits as before.
+#[test]
+fn install_with_trust_trusts_the_source_and_installs_in_one_call_and_records_the_caller() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let repo = graveyard_repo(h.dir.path());
+    let url = format!("file://{}", repo.display());
+
+    let waits = conn.call("plugin.install", json!({"spec": format!("graveyard@{url}:0.1.0"), "trust": false})).unwrap();
+    assert!(waits["needs_trust"].is_object() && waits["row"].is_null(), "without trust the install waits: {waits}");
+    let sources = conn.call("plugin_source.list", json!({})).unwrap();
+    assert_eq!((sources["sources"][0]["trusted"].as_bool(), sources["sources"][0]["trusted_by"].clone()), (Some(false), Value::Null), "{sources}");
+
+    let done = conn.call("plugin.install", json!({"spec": format!("graveyard@{url}:0.1.0"), "trust": true})).unwrap();
+    assert!(done["needs_trust"].is_null(), "{done}");
+    assert_eq!((done["plugin"].as_str(), done["row"]["enabled"].as_bool()), (Some("graveyard"), Some(true)), "{done}");
+    let row = plugin_row(&mut conn, "graveyard");
+    assert_eq!((row["origin"].as_str(), row["version"].as_str(), row["enabled"].as_bool()), (Some("installed"), Some("0.1.0"), Some(true)), "{row}");
+    assert!(h.paths.data_home.join("plugins/hay-kot/graveyard/workflows/sweep.yaml").is_file());
+    assert_eq!(job_row(&mut conn, "workflow:graveyard:sweep")["on"], true, "its cron is on, as after plugin_source.trust");
+
+    let sources = conn.call("plugin_source.list", json!({})).unwrap();
+    let source = &sources["sources"][0];
+    assert_eq!((source["trusted"].as_bool(), source["pending"].clone(), source["name"].as_str()), (Some(true), json!([]), Some("hay-kot")), "{sources}");
+    let by = &source["trusted_by"];
+    assert!(matches!(by["kind"].as_str(), Some("person" | "agent")) && by["by"].as_str().is_some_and(|by| !by.is_empty()), "the trust records who called: {sources}");
+
+    let second = conn.call("plugin.install", json!({"spec": "graveyard@hay-kot", "trust": true})).unwrap_err();
+    assert!(second["message"].as_str().unwrap().contains("already installed"), "{second}");
+}
+
 fn plugin_row(conn: &mut Conn, name: &str) -> Value {
     let listed = conn.call("plugin.list", json!({})).unwrap();
     listed["plugins"].as_array().unwrap().iter().find(|row| row["name"] == name).unwrap_or_else(|| panic!("no plugin {name} in {listed}")).clone()

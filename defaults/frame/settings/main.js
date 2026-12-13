@@ -111,10 +111,13 @@ const shownGroups = () => {
 };
 
 // A plugin's page is the section `plugin:<id>`; the id is the collection index's name.
-// The page under Plugins that reads a source's index and installs from it.
-const BROWSE = "plugins:browse";
-// Every page that shows plugin data: Plugins, Browse sources and each plugin's page.
-const pluginsShown = (section) => section === "plugins" || section === BROWSE || pluginPageId(section) !== null;
+// app.settings' section for the Add plugin dialog: it opens over the Plugins page.
+const ADD_PLUGIN = "plugins:add";
+const ADD_WIDTH = 520;
+// The column a plugin's switch has in the dialog's list, so names line up whether a row has a switch or not.
+const ADD_SWITCH_SLOT = 40;
+// Every page that shows plugin data: Plugins and each plugin's page.
+const pluginsShown = (section) => section === "plugins" || pluginPageId(section) !== null;
 const pluginPageId = (section) => (typeof section === "string" && /^plugin:[a-z0-9-]+$/.test(section) ? section.slice("plugin:".length) : null);
 
 // settings.json drive.reader: the defaults and ranges match `Reader` in src/settings.rs.
@@ -226,7 +229,7 @@ const DEFAULT_UI_FONT = "Inter";
 export default class Settings extends View {
   init(_props, cx) {
     const asked = props()?.section;
-    this.section = shownSections().some((s) => s.id === asked) || pluginPageId(asked) || asked === BROWSE ? asked : "setup";
+    this.section = shownSections().some((s) => s.id === asked) || pluginPageId(asked) ? asked : asked === ADD_PLUGIN ? "plugins" : "setup";
     this.picking = null; // "font" | "ui_font" | "wsl" while its list is open
     this.filter = "";
     this.fontInput = InputState.new({ placeholder: "Type to search fonts" });
@@ -283,25 +286,19 @@ export default class Settings extends View {
     this.releasesWidth = 0;
     // app.whats_new opens Updates at its release notes.
     this.revealNotes = this.section === "updates" && props()?.anchor === "notes";
-    this.browseMachine = this.section === BROWSE ? props()?.machine ?? null : null; // the machine installs go to; null: this computer
-    this.catalogs = {}; // "machine\nsource" -> { loading } | { catalog } | { error }, for the source Browse shows on that machine
-    this.browseSource = null; // the source Browse shows, as typed or picked
-    this.browseAsk = this.section === BROWSE ? props()?.source ?? null : null; // app.settings' source, read once the page opens
-    this.browseField = InputState.new({ placeholder: "Git URL (https or ssh), github.com/owner/repo or folder" });
-    this.browseRef = InputState.new({ placeholder: "Branch, tag or commit" });
-    this.browseRef.on("focus", (_e, cx) => { this.browseRefFocused = true; cx.notify(); });
-    this.browseRef.on("blur", (_e, cx) => { this.browseRefFocused = false; cx.notify(); });
-    this.browseRef.on("submit", (_e, cx) => this.readCatalog(this.browseField.value(), cx));
-    this.catalogConfirm = null; // the catalog row whose Install asks to trust its source first
-    this.browseField.on("focus", (_e, cx) => { this.browseFocused = true; cx.notify(); });
-    this.browseField.on("blur", (_e, cx) => { this.browseFocused = false; cx.notify(); });
-    this.browseField.on("submit", (_e, cx) => this.readCatalog(this.browseField.value(), cx));
+    this.addPlugin = null; // the Add plugin dialog while open: { step, machine, source, ref, catalog, chosen, follow, loading, busy, error, review }
+    this.addToken = 0; // a read or install that finishes after the dialog moved on is dropped
+    this.addAsk = false; // app.settings' source, read once the lists land
+    this.addSourceField = InputState.new({ placeholder: "Git URL (https or ssh), github.com/owner/repo or folder" });
+    this.addRefField = InputState.new({ placeholder: "Default branch" });
+    for (const [field, focused] of [[this.addSourceField, "addSourceFocused"], [this.addRefField, "addRefFocused"]]) {
+      field.on("focus", (_e, cx) => { this[focused] = true; cx.notify(); });
+      field.on("blur", (_e, cx) => { this[focused] = false; cx.notify(); });
+      field.on("change", (_e, cx) => cx.notify());
+      field.on("submit", (_e, cx) => this.runAddPrimary(cx));
+    }
+    this.openAddFromProps(props());
     this.updatesChecking = false; // Check for updates is waiting on the machines
-    this.collectionAdd = null; // the Add collection form while open: { machine, busy, error }
-    this.collectionField = InputState.new({ placeholder: "Folder with a ktrlr-plugins.yaml, such as ~/plugins" });
-    this.collectionField.on("focus", (_e, cx) => { this.collectionFocused = true; cx.notify(); });
-    this.collectionField.on("blur", (_e, cx) => { this.collectionFocused = false; cx.notify(); });
-    this.collectionField.on("submit", (_e, cx) => this.addCollection(cx));
     const linked = pluginPageId(this.section);
     if (linked) {
       const { anchor, machine } = props() ?? {};
@@ -986,9 +983,9 @@ export default class Settings extends View {
     if (this.section === "updates") this.loadReleaseNotes(cx);
     // The nav lists plugins on every page, so they are read whatever page Settings opened on.
     this.loadPlugins(cx);
-    if (this.browseAsk) {
-      this.readCatalog(this.browseAsk, cx);
-      this.browseAsk = null;
+    if (this.addAsk) {
+      this.addAsk = false;
+      this.readCatalog(cx);
     }
   }
 
@@ -1786,54 +1783,6 @@ export default class Settings extends View {
     return (data.sources ?? []).filter((s) => !s.trusted && (s.waiting?.length || s.pending?.length));
   }
 
-  sourceAction(s, op, cx) {
-    const key = `${s.machine}/${s.key}`;
-    if (key in this.installBusy) return;
-    this.installBusy[key] = op;
-    cx.notify();
-    cx.spawn(async (cx) => {
-      const answer = await daemonCall(op === "trust" ? "plugin_source.trust" : "plugin_source.untrust", { machine: s.machine, source: s.key });
-      await this.refreshPlugins();
-      delete this.installBusy[key];
-      if (!answer.ok) {
-        const message = answer.error?.message || "The daemon refused.";
-        notify({ title: op === "trust" ? "Couldn't trust the source" : "Couldn't dismiss the request", body: `${/[.!?]$/.test(message) ? message : `${message}.`} Nothing changed.`, level: "needs" });
-      } else {
-        for (const f of answer.result?.failed ?? []) notify({ title: `Couldn't install ${f.plugin}`, body: `${f.error}. It still waits; trust the source again to retry.`, level: "needs" });
-      }
-      cx.notify();
-    });
-  }
-
-  waitingRow(t, s, down) {
-    const key = `${s.machine}/${s.key}`;
-    const busy = this.installBusy[key];
-    const waiting = s.waiting?.length ? s.waiting : (s.pending ?? []).map((plugin) => ({ plugin, adds: {} }));
-    const title = this.needTitle(t, t[LEVEL.needs.token], s.name || s.source, `st-src-m-${key}`, s.machine);
-    const several = waiting.length > 1;
-    const details = this.trustDetails(t, key, waiting);
-    const off = down || Boolean(busy);
-    const control = h_flex().flex_none().gap(8).items_center()
-      .when(down, (el) => el.tooltip("This machine isn't reachable now"))
-      .child(this.button(t, `st-src-dismiss-${key}`, "Dismiss", (_e, cx) => this.sourceAction(s, "untrust", cx), off))
-      .child(this.button(t, `st-src-trust-${key}`, busy === "trust" ? "Installing..." : "Trust and install", (_e, cx) => this.sourceAction(s, "trust", cx), off, true));
-    // One column: the title and its buttons share the top line, and what the plugin adds runs the card's full width under them, so
-    // the summary never wraps in a narrow column beside the buttons (Hayden, t-g8hj4swm) and opening Details only grows the card down.
-    const head = h_flex().w_full().gap(SETTING.gap).items_center()
-      .child(v_flex().flex_grow(1).min_w(0).gap(2)
-        .child(div().text_size(TEXT.field).text_color(t.foreground).child(title))
-        .child(div().id(`st-src-from-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.dim).font_family(mono()).tooltip(s.source).child(s.key)))
-      .child(control);
-    const adds = waiting.map((w, i) => v_flex().gap(4).when(several && i > 0, (el) => el.mt(6))
-      .when(several, (el) => el.child(div().text_size(TEXT.detail).font_weight(600).text_color(t.muted).child(w.plugin)))
-      .children(this.trustLines(t, `st-src-adds-${key}-${i}`, w.adds ?? {}))
-      .when(Boolean(w.adds?.requires?.length), (el) => el.child(div().id(`st-src-needs-${key}-${i}`).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`${w.plugin} needs ${this.listOf("plugin", "plugins", w.adds.requires)}.`))));
-    return v_flex().id(`st-src-row-${key}`).w_full().px(SETTING.padX).py(SETTING.padY).gap(10)
-      .when(down, (el) => el.opacity(FADE.inactive))
-      .child(head)
-      .child(v_flex().w_full().gap(4).children(adds).when(Boolean(details), (el) => el.child(details)));
-  }
-
   // Where a plugin is on and off, in words: "On this computer and box. Off on work-mac."
   pluginWhere(rows, down) {
     const on = rows.filter((r) => r.enabled).map((r) => this.machineInText(r.machine));
@@ -2083,91 +2032,6 @@ export default class Settings extends View {
         : div().px(2).text_size(TEXT.body).text_color(t.dim).child("No plugins yet. Add plugin... installs one."));
   }
 
-  openCollectionAdd(cx) {
-    this.collectionAdd = { machine: "local", busy: false, error: null };
-    this.collectionField.set_value("");
-    this.collectionField.focus();
-    cx.notify();
-  }
-
-  closeCollectionAdd() {
-    this.collectionAdd = null;
-    this.collectionFocused = false;
-    this.handle.focus();
-  }
-
-  pickCollectionMachine(machine, cx) {
-    this.collectionAdd = { ...this.collectionAdd, machine, error: null };
-    this.picking = null;
-    this.collectionField.focus();
-    cx.notify();
-  }
-
-  // The system's folder picker shows this computer's folders, so it fills the field only for the local machine.
-  chooseCollectionFolder(cx) {
-    cx.spawn(async (cx) => {
-      const folder = await pickFolder({ prompt: "Add" });
-      if (!folder || !this.collectionAdd) return;
-      this.collectionField.set_value(folder);
-      this.collectionAdd = { ...this.collectionAdd, error: null };
-      cx.notify();
-    });
-  }
-
-  // plugin_collection.add checks the path on the chosen machine; its refusal stays in the form with what was typed.
-  addCollection(cx) {
-    const form = this.collectionAdd;
-    const path = this.collectionField.value().trim();
-    if (!form || form.busy || !path) return;
-    this.collectionAdd = { ...form, busy: true, error: null };
-    cx.notify();
-    cx.spawn(async (cx) => {
-      const answer = await daemonCall("plugin_collection.add", { machine: form.machine, path });
-      if (!this.collectionAdd) return;
-      if (answer.ok) {
-        this.closeCollectionAdd();
-        this.loadPlugins(cx);
-      } else {
-        const { message = "The daemon refused.", hint = "" } = answer.error ?? {};
-        this.collectionAdd = { ...this.collectionAdd, busy: false, error: [message, hint].filter(Boolean).join(" ") };
-      }
-      cx.notify();
-    });
-  }
-
-  collectionAddForm(t, data, down) {
-    const form = this.collectionAdd;
-    if (!form) return null;
-    const { machine, busy, error } = form;
-    const isDown = down.has(machine);
-    const typed = this.collectionField.value().trim().length > 0;
-    const pick = "st-pcoll-machine";
-    const label = `On ${this.machineInText(machine)}`;
-    const machinePicker = data.machines.length < 2 ? null : (() => {
-      const { open, trigger } = this.pickerButton(t, pick, label, busy);
-      const choices = data.machines.map((m) => [m.name, down.has(m.name) ? `${this.machineLabel(m.name)} · unreachable` : this.machineLabel(m.name), (cx) => this.pickCollectionMachine(m.name, cx), m.name === machine]);
-      return Popup.new(`${pick}-popover`, trigger).when(open, (el) => el.content(this.pickerList(t, pick, choices, null)));
-    })();
-    const here = machine === "local";
-    const choose = div().id("st-pcoll-choose-slot").flex_none()
-      .when(!here, (el) => el.tooltip(`The folder picker shows this computer's folders. Type a path on ${this.machineInText(machine)}.`))
-      .child(this.button(t, "st-pcoll-choose", "Choose...", (_e, cx) => this.chooseCollectionFolder(cx), busy || !here));
-    const field = h_flex().w_full().gap(6).items_center()
-      .child(Input.new(this.collectionField).flex_1().min_w(0).h(32).px(10).rounded(RADIUS.control).border_1().border_color(this.collectionFocused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
-      .child(choose);
-    const actions = h_flex().w_full().gap(6).justify_end()
-      .child(this.button(t, "st-pcoll-cancel", "Cancel", (_e, cx) => { this.closeCollectionAdd(); cx.notify(); }, busy))
-      .child(this.button(t, "st-pcoll-add", busy ? "Adding..." : "Add collection", (_e, cx) => this.addCollection(cx), busy || !typed || isDown, true));
-    return v_flex().id("st-pcoll-form").w_full().gap(8).p(SETTING.padX).rounded(RADIUS.lg).border_1().border_color(t.border).mb(8)
-      .child(h_flex().w_full().gap(8).items_center()
-        .child(div().flex_1().min_w(0).text_size(TEXT.body).line_height("17px").text_color(t.muted)
-          .child("A folder that holds a ktrlr-plugins.yaml. The machine loads the plugins it lists. A path with ~ starts at that machine's home."))
-        .when(machinePicker !== null, (el) => el.child(machinePicker)))
-      .child(field)
-      .when(Boolean(error), (el) => el.child(div().id("st-pcoll-error").text_size(TEXT.body).line_height("17px").text_color(t.danger).child(error)))
-      .child(actions);
-  }
-
   // The strip under the page for the machines that didn't answer, outside the scroll as Drive's is, the errors on hover.
   unreachableStrip(t, id, data) {
     const lines = data.machines.filter((m) => m.state !== "connected").map((m) => ({ name: m.name, error: m.error || "Not connected." }));
@@ -2196,210 +2060,383 @@ export default class Settings extends View {
       .when(Boolean(data.error), (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(data.error)));
   }
 
-  // Browse sources -------------------------------------------------------------
+  // Add plugin -----------------------------------------------------------------
 
-  // Add plugin... reads a source on the machine the Plugins page shows.
+  freshAdd(machine, over = {}) {
+    return { step: "source", machine, source: "", ref: "", catalog: null, chosen: new Set(), follow: false, loading: false, busy: false, error: null, review: null, ...over };
+  }
+
+  // app.settings {section: "plugins:add", machine?, source?}: the dialog opens over the Plugins page, and a source is read once the lists land.
+  openAddFromProps(p) {
+    if (p?.section !== ADD_PLUGIN) return;
+    this.addPlugin = this.freshAdd(typeof p.machine === "string" ? p.machine : null);
+    if (typeof p.source === "string" && p.source.trim()) {
+      this.addSourceField.set_value(p.source.trim());
+      this.addAsk = true;
+    }
+  }
+
+  // Add plugin... starts at the source step on the machine the Plugins page shows.
   openAddPlugin(cx) {
-    this.openBrowse(this.pluginData ? this.pluginsOn(this.pluginData) : null, null, cx);
+    this.addToken++;
+    this.addPlugin = this.freshAdd(this.pluginData ? this.pluginsOn(this.pluginData) : null);
+    this.addSourceField.set_value("");
+    this.addRefField.set_value("");
+    this.picking = null;
+    this.addSourceField.focus();
+    cx.notify();
   }
 
-  // Review... shows what a waiting source would add, with its Trust and install.
+  // Review... starts at the pick step with what the waiting source would add. Its installs wait as one unit on the daemon, so
+  // every one is listed with no switch and Trust and install takes them together.
   reviewSource(s, cx) {
-    this.openBrowse(s.machine, s.source, cx);
+    const waiting = s.waiting?.length ? s.waiting : (s.pending ?? []).map((plugin) => ({ plugin, adds: {} }));
+    const plugins = waiting.map((w) => ({ name: w.plugin, spec: w.spec, adds: w.adds, description: "", version: null, installed: null }));
+    this.addToken++;
+    this.addPlugin = this.freshAdd(s.machine, {
+      step: "pick", source: s.source, review: s, chosen: new Set(plugins.map((p) => p.name)),
+      catalog: { source: s.source, name: s.name || s.key, trusted: false, commit: null, plugins },
+    });
+    this.picking = null;
+    this.handle.focus();
+    cx.notify();
   }
 
-  openBrowse(machine, source, cx) {
-    this.browseMachine = machine;
-    this.open(BROWSE, cx);
-    if (source) this.readCatalog(source, cx);
+  closeAddPlugin() {
+    this.addToken++;
+    this.addPlugin = null;
+    this.addSourceFocused = false;
+    this.addRefFocused = false;
+    this.picking = null;
+    this.handle.focus();
   }
 
-  // The machine Browse installs on: the one picked while it answers, else this computer, else the first that answers.
-  browseOn(data) {
+  // The machine the dialog reads and installs on: the one asked for while it is listed, else this computer, else the first that answers.
+  addOn(data) {
+    const names = data.machines.map((m) => m.name);
+    const asked = this.addPlugin?.machine;
+    if (asked && (!names.length || names.includes(asked))) return asked;
     const up = data.machines.filter((m) => m.state === "connected").map((m) => m.name);
-    if (this.browseMachine && data.machines.some((m) => m.name === this.browseMachine)) return this.browseMachine;
-    return up.includes("local") || !up.length ? "local" : up[0];
+    return names.includes("local") || !up.length ? "local" : up[0];
   }
 
-  catalogKey(machine, source, ref) {
-    return ref ? `${machine}\n${source}#${ref}` : `${machine}\n${source}`;
+  pickAddMachine(machine, cx) {
+    this.addPlugin = { ...this.addPlugin, machine, error: null };
+    this.picking = null;
+    this.addSourceField.focus();
+    cx.notify();
   }
 
-  // The branch, tag or commit typed beside the source; empty reads the default branch.
-  browseRefText() {
-    return String(this.browseRef?.value() ?? "").trim();
+  // A path on the machine, not a git URL: only a folder can be followed. Pass the catalog's resolved source, so a known source's name counts too.
+  isFolderSource(text) {
+    return /^(\/|~|\.{1,2}[\\/]|[A-Za-z]:[\\/])/.test(String(text ?? "").trim());
   }
 
-  // Reads a source's index on the machine Browse installs on; the last good list stays while a new read runs.
-  readCatalog(source, cx) {
-    const text = String(source ?? "").trim();
+  addErrorText(error) {
+    const { message = "The daemon didn't answer.", hint = "" } = error ?? {};
+    return [message, hint].filter(Boolean).map((line) => (/[.!?]$/.test(line) ? line : `${line}.`)).join(" ");
+  }
+
+  // Reads the typed source's index on the dialog's machine. A refusal stays in the error band and keeps what was typed.
+  readCatalog(cx, source = null) {
+    const d = this.addPlugin;
+    if (!d || d.loading || d.busy) return;
+    if (source !== null) this.addSourceField.set_value(source);
+    const text = this.addSourceField.value().trim();
     if (!text) return;
-    const machine = this.browseOn(this.pluginData ?? { machines: [] });
-    const ref = this.browseRefText();
-    this.browseSource = text;
-    this.browseReadRef = ref;
-    this.catalogConfirm = null;
-    if (this.browseField.value() !== text) this.browseField.set_value(text);
-    const key = this.catalogKey(machine, text, ref);
-    this.catalogs[key] = { ...this.catalogs[key], loading: true, error: null };
+    const ref = this.addRefField.value().trim();
+    const machine = this.addOn(this.pluginData ?? { machines: [] });
+    const token = ++this.addToken;
+    this.addPlugin = { ...d, machine, source: text, ref, loading: true, error: null };
     cx.notify();
     cx.spawn(async (cx) => {
       const answer = await daemonCall("plugin.catalog", ref ? { machine, source: text, ref } : { machine, source: text });
-      this.catalogs[key] = answer.ok
-        ? { catalog: answer.result, loading: false, error: null }
-        : { ...this.catalogs[key], loading: false, error: answer.error?.message || "The daemon didn't answer." };
+      if (token !== this.addToken || !this.addPlugin) return;
+      if (answer.ok) {
+        const catalog = answer.result;
+        const installable = catalog.plugins.filter((p) => !p.installed && !p.problem);
+        // One plugin to pick is the answer already; with several, the person chooses, since each one runs code.
+        this.addPlugin = { ...this.addPlugin, step: "pick", catalog, chosen: new Set(installable.length === 1 ? [installable[0].name] : []), loading: false };
+        this.handle.focus();
+      } else {
+        this.addPlugin = { ...this.addPlugin, loading: false, error: this.addErrorText(answer.error) };
+      }
       cx.notify();
     });
   }
 
-  pickBrowseMachine(machine, cx) {
-    this.browseMachine = machine;
-    this.picking = null;
-    this.handle.focus();
-    if (this.browseSource) this.readCatalog(this.browseSource, cx);
+  addBack(cx) {
+    this.addPlugin = { ...this.addPlugin, step: "source", error: null, follow: false };
+    this.addSourceField.focus();
     cx.notify();
   }
 
-  // Installs one plugin of the catalog at the ref it was read at. From a source the machine doesn't trust, Install first asks on the
-  // row (catalogConfirm), since the plugin's workflows, schedules and commands run code; the answer installs and trusts in one go.
-  // An install that still waits (an agent's, or a trust that failed) shows under "Waiting for trust".
-  installFromCatalog(machine, catalog, entry, cx, trust = false) {
-    const key = `install:${machine}/${catalog.source}/${entry.name}`;
-    if (key in this.installBusy) return;
-    this.installBusy[key] = "install";
-    this.catalogConfirm = null;
+  toggleChosen(name, cx) {
+    const chosen = new Set(this.addPlugin.chosen);
+    if (!chosen.delete(name)) chosen.add(name);
+    this.addPlugin = { ...this.addPlugin, chosen, error: null };
     cx.notify();
-    const shout = (title, error) => {
-      const { message = "The daemon refused.", hint = "" } = error ?? {};
-      notify({ title, body: [message, hint].filter(Boolean).map((line) => (/[.!?]$/.test(line) ? line : `${line}.`)).join(" "), level: "needs" });
-    };
+  }
+
+  toggleFollow(cx) {
+    this.addPlugin = { ...this.addPlugin, follow: !this.addPlugin.follow, error: null };
+    cx.notify();
+  }
+
+  // What the primary says and does at this step; the footer and the keys read it, so they never differ.
+  addPrimary(down) {
+    const d = this.addPlugin;
+    const gone = down.has(this.addOn(this.pluginData ?? { machines: [] }));
+    if (d.step === "source") {
+      return { label: d.loading ? "Reading..." : "Read", disabled: d.loading || gone || !this.addSourceField.value().trim(), run: (cx) => this.readCatalog(cx) };
+    }
+    if (d.review) {
+      const n = d.catalog.plugins.length;
+      return { label: d.busy ? "Installing..." : `Trust and install ${n}`, disabled: d.busy || gone || n === 0, run: (cx) => this.trustReview(cx) };
+    }
+    if (d.follow) return { label: d.busy ? "Adding..." : "Add folder", disabled: d.busy || gone, run: (cx) => this.followFolder(cx) };
+    const n = d.chosen.size;
+    const verb = d.catalog.trusted ? "Install" : "Trust and install";
+    return { label: d.busy ? "Installing..." : `${verb} ${n}`, disabled: d.busy || gone || n === 0, run: (cx) => this.installChosen(cx) };
+  }
+
+  runAddPrimary(cx) {
+    const primary = this.addPrimary(this.pluginData ? this.downMachines(this.pluginData) : new Set());
+    if (!primary.disabled) primary.run(cx);
+  }
+
+  // The dialog's keys: Esc goes back from the pick step and closes at the first, Enter runs the primary unless a switch has the keyboard
+  // (it takes Enter itself), Cmd+Enter runs it from anywhere. Returns whether the key was used.
+  addPluginKey(e, cx) {
+    const d = this.addPlugin;
+    const m = e.modifiers ?? {};
+    if (e.key === "escape") {
+      if (d.busy) return true;
+      if (d.step === "pick" && !d.review) this.addBack(cx);
+      else this.closeAddPlugin();
+      return true;
+    }
+    if (e.key === "enter" || e.key === "return") {
+      if (m.platform || m.control || d.step === "source" || this.handle.is_focused()) this.runAddPrimary(cx);
+      return true;
+    }
+    return false;
+  }
+
+  async installOne(machine, catalog, entry, trust) {
+    const label = entry.title || entry.name;
+    const answer = await daemonCall("plugin.install", { machine, spec: entry.spec || `${entry.name}@${catalog.source}`, ...(trust ? { trust: true } : {}) });
+    if (!answer.ok) return `${label}: ${this.addErrorText(answer.error)}`;
+    if (answer.result?.needs_trust) return `${label}: ${catalog.source} is not trusted on ${this.machineInText(machine)} yet.`;
+    return null;
+  }
+
+  // One plugin.install per chosen plugin, one after the other so the first trusts the source for the rest. What failed stays chosen
+  // in the error band; what installed is marked, and the dialog closes only when every call went through.
+  installChosen(cx) {
+    const d = this.addPlugin;
+    const { machine, catalog } = d;
+    const picks = catalog.plugins.filter((p) => d.chosen.has(p.name));
+    const trust = !catalog.trusted;
+    const token = ++this.addToken;
+    this.addPlugin = { ...d, busy: true, error: null };
+    cx.notify();
     cx.spawn(async (cx) => {
-      const answer = await daemonCall("plugin.install", { machine, spec: entry.spec || `${entry.name}@${catalog.source}` });
-      const asked = answer.ok ? answer.result?.needs_trust : null;
-      if (!answer.ok) shout(`Couldn't install ${entry.title || entry.name}`, answer.error);
-      else if (asked && trust) {
-        const trusted = await daemonCall("plugin_source.trust", { machine, source: asked.source_key });
-        if (!trusted.ok) shout("Couldn't trust the source", trusted.error);
-        for (const f of trusted.result?.failed ?? []) notify({ title: `Couldn't install ${f.plugin}`, body: `${f.error}. It still waits; trust the source again to retry.`, level: "needs" });
+      const failures = [];
+      const installed = new Set();
+      for (const entry of picks) {
+        const failure = await this.installOne(machine, catalog, entry, trust);
+        if (failure) failures.push(failure);
+        else installed.add(entry.name);
       }
-      delete this.installBusy[key];
-      this.loadPlugins(cx);
-      this.readCatalog(catalog.source, cx);
+      await this.refreshPlugins();
+      if (token === this.addToken && this.addPlugin) {
+        if (!failures.length) this.closeAddPlugin();
+        else {
+          const chosen = new Set([...this.addPlugin.chosen].filter((name) => !installed.has(name)));
+          const plugins = catalog.plugins.map((p) => (installed.has(p.name) ? { ...p, installed: p.name } : p));
+          this.addPlugin = { ...this.addPlugin, busy: false, chosen, catalog: { ...catalog, plugins, trusted: catalog.trusted || installed.size > 0 }, error: failures.join("\n") };
+        }
+      }
+      cx.notify();
     });
   }
 
-  askCatalogInstall(key, cx) {
-    this.catalogConfirm = key;
+  // A folder followed in place is a collection: the machine loads what its index lists and edits apply at once.
+  followFolder(cx) {
+    const d = this.addPlugin;
+    const token = ++this.addToken;
+    this.addPlugin = { ...d, busy: true, error: null };
     cx.notify();
+    cx.spawn(async (cx) => {
+      const answer = await daemonCall("plugin_collection.add", { machine: d.machine, path: d.catalog.source });
+      await this.refreshPlugins();
+      if (token === this.addToken && this.addPlugin) {
+        if (answer.ok) this.closeAddPlugin();
+        else this.addPlugin = { ...this.addPlugin, busy: false, error: this.addErrorText(answer.error) };
+      }
+      cx.notify();
+    });
   }
 
-  browseMachinePicker(t, data, machine, down) {
-    const label = `Install on ${this.machineInText(machine)}`;
-    if (data.machines.length < 2) return div().id("st-browse-machine").flex_none().text_size(TEXT.body).text_color(t.dim).child(label);
-    const pick = "st-browse-machine";
-    const { open, trigger } = this.pickerButton(t, pick, label, false);
-    const choices = data.machines.map((m) => [m.name, down.has(m.name) ? `${this.machineLabel(m.name)} · unreachable` : this.machineLabel(m.name), (cx) => this.pickBrowseMachine(m.name, cx), m.name === machine]);
+  // A waiting source's installs are the daemon's to run once it trusts the source (plugin_source.trust), so they go together.
+  trustReview(cx) {
+    const d = this.addPlugin;
+    const s = d.review;
+    const token = ++this.addToken;
+    this.addPlugin = { ...d, busy: true, error: null };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const answer = await daemonCall("plugin_source.trust", { machine: s.machine, source: s.key });
+      await this.refreshPlugins();
+      if (token === this.addToken && this.addPlugin) {
+        const failed = answer.ok ? answer.result?.failed ?? [] : [];
+        if (!answer.ok) this.addPlugin = { ...this.addPlugin, busy: false, error: `Couldn't trust the source: ${this.addErrorText(answer.error)}` };
+        else if (failed.length) this.addPlugin = { ...this.addPlugin, busy: false, error: failed.map((f) => `Couldn't install ${f.plugin}: ${f.error}. It still waits; trust the source again to retry.`).join("\n") };
+        else this.closeAddPlugin();
+      }
+      cx.notify();
+    });
+  }
+
+  dismissReview(cx) {
+    const d = this.addPlugin;
+    const s = d.review;
+    if (!s || d.busy) return;
+    const token = ++this.addToken;
+    this.addPlugin = { ...d, busy: true, error: null };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const answer = await daemonCall("plugin_source.untrust", { machine: s.machine, source: s.key });
+      await this.refreshPlugins();
+      if (token === this.addToken && this.addPlugin) {
+        if (answer.ok) this.closeAddPlugin();
+        else this.addPlugin = { ...this.addPlugin, busy: false, error: `Couldn't dismiss the request: ${this.addErrorText(answer.error)} Nothing changed.` };
+      }
+      cx.notify();
+    });
+  }
+
+  addField(t, id, input, focused, tip = null) {
+    return div().id(id).w_full().when(Boolean(tip), (el) => el.tooltip(tip))
+      .child(Input.new(input).w_full().h(32).px(10).rounded(RADIUS.control).border_1().border_color(focused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground));
+  }
+
+  addLabel(t, text) {
+    return div().text_size(TEXT.detail).text_color(t.dim).child(text);
+  }
+
+  addMachinePicker(t, data, machine, down, disabled) {
+    const pick = "st-add-machine";
+    const { open, trigger } = this.pickerButton(t, pick, this.machineLabel(machine), disabled);
+    const choices = data.machines.map((m) => [m.name, down.has(m.name) ? `${this.machineLabel(m.name)} · unreachable` : this.machineLabel(m.name), (cx) => this.pickAddMachine(m.name, cx), m.name === machine]);
     return Popup.new(`${pick}-popover`, trigger).when(open, (el) => el.content(this.pickerList(t, pick, choices, null)));
   }
 
-  // The source field, with the sources the machine knows as one-click picks.
-  browseSourceBlock(t, data, machine, down) {
+  // Step 1: where the plugin comes from.
+  addSourceBody(t, data, machine, down) {
+    const d = this.addPlugin;
     const known = (data.sources ?? []).filter((s) => s.machine === machine);
-    const field = h_flex().w_full().gap(6).items_center()
-      .child(Input.new(this.browseField).flex_1().min_w(0).h(32).px(10).rounded(RADIUS.control).border_1().border_color(this.browseFocused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
-      .child(div().id("st-browse-ref").w(170).flex_none().tooltip("Read a branch, tag or commit instead of the default branch. Updates follow it.")
-        .child(Input.new(this.browseRef).w_full().h(32).px(10).rounded(RADIUS.control).border_1().border_color(this.browseRefFocused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground)))
-      .child(this.button(t, "st-browse-read", "Read", (_e, cx) => this.readCatalog(this.browseField.value(), cx), down.has(machine), true));
-    return v_flex().id("st-browse-source").w_full().gap(8)
-      .child(this.heading(t, "Source"))
-      .child(div().w_full().px(2).child(field))
-      .when(known.length > 0, (el) => el.child(h_flex().w_full().px(2).gap(6).flex_wrap()
-        .children(known.map((s) => this.button(t, `st-browse-known-${s.key}`, s.name || s.source, (_e, cx) => this.readCatalog(s.source, cx), down.has(machine))))));
+    return v_flex().id("st-add-source").w_full().gap(12)
+      .when(data.machines.length > 1, (el) => el.child(v_flex().gap(6).child(this.addLabel(t, "Machine")).child(h_flex().child(this.addMachinePicker(t, data, machine, down, d.loading)))))
+      .child(v_flex().gap(6)
+        .child(this.addLabel(t, "Source"))
+        .child(this.addField(t, "st-add-source-field", this.addSourceField, this.addSourceFocused))
+        .child(div().id("st-add-source-hint").text_size(TEXT.detail).line_height("17px").text_color(t.dim)
+          .child(`A git URL (https or ssh), github.com/owner/repo, or a folder on ${this.machineInText(machine)}.`)))
+      .child(v_flex().gap(6)
+        .child(this.addLabel(t, "Ref (optional)"))
+        .child(this.addField(t, "st-add-ref-field", this.addRefField, this.addRefFocused, "A branch, tag or commit instead of the default branch. Updates follow it.")))
+      .when(known.length > 0, (el) => el.child(v_flex().gap(6).child(this.addLabel(t, "Known sources"))
+        .child(h_flex().w_full().gap(6).flex_wrap()
+          .children(known.map((s) => this.button(t, `st-add-known-${s.key}`, s.name || s.source, (_e, cx) => this.readCatalog(cx, s.source), d.loading || down.has(machine)))))));
   }
 
-  // One plugin the source offers: installed (open its page), waiting for trust, not installable (why), or Install.
-  catalogRow(t, machine, catalog, entry, waiting, down) {
-    const key = `${machine}/${catalog.source}/${entry.name}`;
-    const busy = `install:${key}` in this.installBusy;
+  // One plugin the source offers: a switch level with its name, then its version and description, and under them what it adds, as
+  // the daemon words it for the trust card. Installed ones, and ones that can't install, have no switch.
+  addPluginRow(t, d, entry, down) {
+    const key = entry.name;
+    const picking = !d.review && !d.follow && !entry.installed && !entry.problem;
     const title = h_flex().gap(8).items_center().flex_wrap()
-      .child(entry.title || entry.name)
+      .child(div().text_size(TEXT.field).text_color(t.foreground).child(entry.title || entry.name))
       .when(Boolean(entry.title) && entry.title !== entry.name, (el) => el.child(div().font_family(mono()).text_size(TEXT.body).text_color(t.dim).child(entry.name)))
-      .when(Boolean(entry.version), (el) => el.child(Chip.new(`st-cat-ver-${key}`, { label: entry.version })));
-    const asking = this.catalogConfirm === key;
+      .when(Boolean(entry.version), (el) => el.child(div().id(`st-add-ver-${key}`).text_size(TEXT.body).text_color(t.dim).child(entry.version)))
+      .when(Boolean(entry.installed), (el) => el.child(div().id(`st-add-installed-${key}`).text_size(TEXT.body).text_color(t.dim).child("Installed")));
     const about = v_flex().gap(2)
       .when(Boolean(entry.description), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(entry.description)))
-      .when(Boolean(entry.adds), (el) => el.children(this.trustLines(t, `st-cat-adds-${key}`, entry.adds)))
-      .when(Boolean(entry.adds?.requires?.length), (el) => el.child(div().id(`st-cat-needs-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`Needs ${this.listOf("plugin", "plugins", entry.adds.requires)}.`)))
-      .when(Boolean(entry.adds?.summary?.commands?.length), (el) => el.child(this.trustDetails(t, `cat-${key}`, [{ plugin: entry.name, adds: entry.adds }])))
-      .when(Boolean(entry.problem), (el) => el.child(div().id(`st-cat-p-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(entry.problem)))
-      .when(asking, (el) => el.child(div().id(`st-cat-ask-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.foreground)
-        .child(`Installing trusts ${catalog.source} on ${this.machineInText(machine)}, so its plugins install there without asking again. ${entry.title || entry.name} switches on at once, and its workflows, schedules and commands can run code.`)));
-    const control = entry.installed
-      ? this.button(t, `st-cat-open-${key}`, "Open", (_e, cx) => this.openPluginOn(entry.installed, machine, cx))
-      : waiting ? div().id(`st-cat-wait-${key}`).flex_none().text_size(TEXT.body).text_color(t[LEVEL.needs.token]).child("Waiting for trust")
-      : entry.problem ? div()
-      : asking ? h_flex().flex_none().gap(8).items_center()
-        .child(this.button(t, `st-cat-cancel-${key}`, "Cancel", (_e, cx) => { this.catalogConfirm = null; cx.notify(); }, busy))
-        .child(this.button(t, `st-cat-trust-${key}`, busy ? "Installing..." : "Trust and install", (_e, cx) => this.installFromCatalog(machine, catalog, entry, cx, true), busy || down.has(machine), true))
-      : this.button(t, `st-cat-install-${key}`, busy ? "Installing..." : "Install",
-        (_e, cx) => (catalog.trusted ? this.installFromCatalog(machine, catalog, entry, cx) : this.askCatalogInstall(key, cx)), busy || down.has(machine), true);
-    return div().id(`st-cat-row-${key}`).w_full().child(this.row(t, title, about, control));
+      .when(Boolean(entry.adds) && !entry.installed, (el) => el.children(this.trustLines(t, `st-add-adds-${key}`, entry.adds)))
+      .when(Boolean(entry.adds?.requires?.length) && !entry.installed, (el) => el.child(div().id(`st-add-needs-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`Needs ${this.listOf("plugin", "plugins", entry.adds.requires)}.`)))
+      .when(Boolean(entry.adds?.summary?.commands?.length) && !entry.installed, (el) => el.child(this.trustDetails(t, `add-${key}`, [{ plugin: entry.name, adds: entry.adds }])))
+      .when(Boolean(entry.problem), (el) => el.child(div().id(`st-add-problem-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(entry.problem)));
+    return h_flex().id(`st-add-row-${key}`).w_full().py(10).gap(12).items_start()
+      .child(div().flex_none().w(ADD_SWITCH_SLOT).when(picking, (el) => el.child(this.toggle(t, `st-add-sw-${key}`, d.chosen.has(entry.name), (_e, cx) => this.toggleChosen(entry.name, cx), d.busy || down.has(d.machine)))))
+      .child(v_flex().flex_1().min_w(0).gap(2).child(title).child(about));
   }
 
-  catalogBlock(t, data, machine, down) {
-    if (!this.browseSource) return null;
-    const read = this.catalogs[this.catalogKey(machine, this.browseSource, this.browseReadRef)] ?? { loading: true };
-    const catalog = read.catalog;
-    const block = v_flex().id("st-browse-catalog").w_full();
-    if (!catalog) {
-      return block.child(this.heading(t, "Plugins"))
-        .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(read.error ? t.danger : t.dim).child(read.error ? `Couldn't read the source: ${read.error}` : "Reading..."));
-    }
-    const pending = new Set((data.sources ?? []).filter((s) => s.machine === machine && !s.trusted).flatMap((s) => s.pending ?? []));
-    const trust = catalog.trusted ? `Trusted on ${this.machineInText(machine)}.` : `Not trusted on ${this.machineInText(machine)} yet: Install asks you to trust the source first.`;
-    return block
-      .child(h_flex().w_full().gap(8).items_center()
-        .child(this.heading(t, catalog.name || catalog.source, catalog.plugins.length))
-        .child(div().pb(8).child(Chip.new("st-browse-trust", { label: catalog.trusted ? "Trusted" : "Not trusted", tone: catalog.trusted ? "success" : "neutral" })))
-        .when(catalog.kind === "plugin", (el) => el.child(div().pb(8).child(Chip.new("st-browse-kind", { label: "One plugin" })))))
-      .child(div().px(2).pb(2).text_size(TEXT.body).line_height("17px").text_color(t.dim).font_family(mono())
-        .child(`${catalog.source}${catalog.ref ? `#${catalog.ref}` : ""}${catalog.commit ? ` @ ${catalog.commit.slice(0, 12)}` : ""}`))
-      .child(div().px(2).pb(8).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(trust))
+  // Step 2: what the source offers and what each plugin adds.
+  addPickBody(t, down) {
+    const d = this.addPlugin;
+    const { catalog, machine } = d;
+    const where = `on ${this.machineInText(machine)}`;
+    const line = d.review ? `${catalog.source} · ${where}`
+      : `${catalog.source}${d.ref ? `#${d.ref}` : ""}${catalog.commit ? ` @ ${catalog.commit.slice(0, 12)}` : ""} · ${where}`;
+    const folder = !d.review && this.isFolderSource(catalog.source);
+    return v_flex().id("st-add-pick").w_full().gap(12)
+      .child(div().id("st-add-from").text_size(TEXT.body).line_height("17px").text_color(t.dim).font_family(mono()).child(line))
+      .when(folder, (el) => el.child(h_flex().id("st-add-follow-row").w_full().gap(12).items_start()
+        .child(div().flex_none().w(ADD_SWITCH_SLOT).child(this.toggle(t, "st-add-follow", d.follow, (_e, cx) => this.toggleFollow(cx), d.busy)))
+        .child(v_flex().flex_1().min_w(0).gap(2)
+          .child(div().text_size(TEXT.field).text_color(t.foreground).child("Follow edits in this folder"))
+          .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(d.follow
+            ? "The folder is added as a collection: every plugin in it starts on and edits apply at once."
+            : "Off: each plugin you pick is installed as a copy.")))))
       .child(catalog.plugins.length
-        ? this.card(t, catalog.plugins.map((entry) => this.catalogRow(t, machine, catalog, entry, pending.has(entry.name), down)))
-        : div().px(2).text_size(TEXT.body).text_color(t.dim).child("The source's index lists no plugins."))
-      .when(Boolean(read.error), (el) => el.child(this.caption(t, `Couldn't read it again: ${read.error}`)))
-      .when(Boolean(read.loading), (el) => el.child(this.caption(t, "Reading...")));
+        ? v_flex().id("st-add-list").w_full().max_h(320).overflow_y_scroll().child(this.rows(t, catalog.plugins.map((entry) => this.addPluginRow(t, d, entry, down))))
+        : div().id("st-add-none").text_size(TEXT.body).text_color(t.dim).child("The source's index lists no plugins."))
+      .when(!catalog.trusted && !d.follow, (el) => el.child(div().id("st-add-trust-note").text_size(TEXT.body).line_height("17px").text_color(t.muted)
+        .child(`${this.machineLabel(machine)} doesn't trust this source yet. Its workflows, schedules and commands run there once installed.`)));
   }
 
-  browsePage(t, cx) {
-    this.keepPluginsFresh(cx);
+  // The layer over the settings frame: a scrim, and the 520 px panel with a header, the body of the step, an error band and a footer.
+  // Cancel (Back at the pick step) is on the left and the primary on the right; a Dismiss for a reviewed source sits beside the primary.
+  addPluginLayer(t) {
+    const d = this.addPlugin;
     const data = this.pluginData;
-    if (!data) return [div().px(2).text_size(TEXT.body).text_color(t.dim).child("Reading...")];
+    if (!d) return null;
+    if (!data) return null;
     const down = this.downMachines(data);
-    const machine = this.browseOn(data);
-    const waiting = this.waitingSources(data).filter((s) => s.machine === machine);
-    const crumb = h_flex().gap(6).items_center().text_size(TEXT.body).text_color(t.dim)
-      .child(div().id("st-browse-back").cursor_pointer().text_color(t.muted).hover((st) => st.text_color(t.foreground))
-        .on_click((_e, cx) => this.open("plugins", cx)).child("Plugins"))
-      .child("/")
-      .child("Browse sources");
-    const header = v_flex().id("st-browse-header").w_full().gap(8)
-      .child(crumb)
-      .child(h_flex().w_full().gap(12).items_center().justify_between()
-        .child(div().text_size(TEXT.heading).font_semibold().text_color(t.foreground).child("Browse sources"))
-        .child(h_flex().flex_none().gap(8).items_center()
-          .children([this.browseMachinePicker(t, data, machine, down)].filter(Boolean))
-          .child(this.button(t, "st-psrc-add", "Add collection...", (_e, cx) => this.openCollectionAdd(cx), Boolean(this.collectionAdd)))))
-      .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted)
-        .child("Paste a git URL (https or ssh) or pick a source to see what it offers: a repo that is one plugin, or a collection. Each plugin lists what it adds before you install it, and a source the machine doesn't trust asks first."));
-    return [
-      header,
-      this.collectionAddForm(t, data, down),
-      this.browseSourceBlock(t, data, machine, down),
-      waiting.length ? v_flex().id("st-browse-waiting").w_full().child(this.heading(t, "Waiting for trust")).child(this.card(t, waiting.map((s) => this.waitingRow(t, s, down.has(machine))))) : null,
-      this.catalogBlock(t, data, machine, down),
-    ].filter(Boolean);
+    const machine = this.addOn(data);
+    const primary = this.addPrimary(down);
+    const left = d.step === "pick" && !d.review
+      ? this.button(t, "st-add-back", "Back", (_e, cx) => this.addBack(cx), d.busy)
+      : this.button(t, "st-add-cancel", "Cancel", (_e, cx) => { this.closeAddPlugin(); cx.notify(); }, d.busy);
+    const header = h_flex().id("st-add-header").w_full().px(20).py(16).gap(12).items_center()
+      .child(div().flex_1().min_w(0).text_size(TEXT.heading).font_semibold().text_color(t.foreground).child("Add plugin"))
+      .child(div().id("st-add-x").flex_none().size(24).flex().items_center().justify_center().rounded(RADIUS.md).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { if (!d.busy) { this.closeAddPlugin(); cx.notify(); } })
+        .child(svg("icons/ui/x.svg").size(ICON.header).text_color(t.dim)));
+    const band = d.error
+      ? v_flex().id("st-add-error").w_full().px(20).py(10).gap(2).bg(tint(t[LEVEL.error.token], "wash"))
+        .children(String(d.error).split("\n").map((text, i) => div().id(`st-add-error-${i}`).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(text)))
+      : null;
+    const footer = h_flex().id("st-add-footer").w_full().px(20).py(16).gap(8).items_center().border_t(1).border_color(t.border)
+      .child(left)
+      .child(div().flex_1())
+      .when(Boolean(d.review), (el) => el.child(this.button(t, "st-add-dismiss", "Dismiss", (_e, cx) => this.dismissReview(cx), d.busy || down.has(d.review.machine))))
+      .child(this.button(t, "st-add-primary", primary.label, (_e, cx) => primary.run(cx), primary.disabled, true));
+    const panel = v_flex().id("st-add-panel").w(ADD_WIDTH).max_w_full().rounded(RADIUS.dialog).border_1().border_color(t.border).bg(t.popover).shadow_lg()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(header)
+      .child(div().id("st-add-body").w_full().px(20).pb(16).child(d.step === "pick" ? this.addPickBody(t, down) : this.addSourceBody(t, data, machine, down)))
+      .children([band].filter(Boolean))
+      .child(footer);
+    return div().id("st-add").absolute().inset_0().flex().items_center().justify_center().bg(t.scrim)
+      .on_mouse_down("left", (_e, cx) => {
+        if (!d.busy) this.closeAddPlugin();
+        cx.stop_propagation();
+        cx.notify();
+      })
+      .child(panel);
   }
 
   // A plugin's page ------------------------------------------------------------
@@ -2625,7 +2662,6 @@ export default class Settings extends View {
   pagePieces(t, cx) {
     const id = pluginPageId(this.section);
     if (id) return this.pluginPage(t, id, cx);
-    if (this.section === BROWSE) return this.browsePage(t, cx);
     return [
       this.section === "setup" ? this.setupSection(t, cx)
       : this.section === "look" ? this.look(t, cx)
@@ -3707,8 +3743,8 @@ export default class Settings extends View {
               .when(e.faded, (el) => el.opacity(FADE.inactive).tooltip(`Off on ${this.machineInText(this.pluginsOn(this.pluginData))}`));
           }
           const s = item.section;
-          // Browse sources, and a plugin page with no entry of its own, keep Plugins selected.
-          const on = s.id === this.section || (s.id === "plugins" && ((Boolean(page) && !listed) || this.section === BROWSE));
+          // A plugin page with no entry of its own keeps Plugins selected.
+          const on = s.id === this.section || (s.id === "plugins" && Boolean(page) && !listed);
           return this.navRow(t, s.id, on, s.title, s.icon)
             .when(s.id === "updates" && (waiting || pulled), (el) => el.child(div().id("st-nav-updates-dot").w(7).h(7).rounded(RADIUS.sm).bg(pulled ? t[LEVEL.error.token] : t.accent)));
         }))));
@@ -3718,7 +3754,6 @@ export default class Settings extends View {
   sectionTitle() {
     const page = pluginPageId(this.section);
     if (page && this.pluginEntries().some((e) => e.id === page)) return this.pluginLabel(page);
-    if (this.section === BROWSE) return "Browse sources";
     return SECTIONS.find((s) => s.id === this.section)?.title ?? SECTIONS.find((s) => s.id === "plugins").title;
   }
 
@@ -3766,6 +3801,13 @@ export default class Settings extends View {
       .items_start()
       .on_key_down((e, cx) => {
         const k = e.key;
+        if (this.addPlugin && !this.picking) {
+          if (this.addPluginKey(e, cx)) {
+            cx.stop_propagation();
+            cx.notify();
+          }
+          return;
+        }
         if (this.machineEdit || this.inputEdit) {
           if (k === "escape") { this.machineEdit = null; this.inputEdit = null; }
           else return;
@@ -3778,8 +3820,6 @@ export default class Settings extends View {
         if (k === "escape") {
           if (this.picking) this.picking = null;
           else if (this.navText() || this.navFilterFocused) this.clearNavFilter(cx);
-          else if (this.browseFocused) this.browseFocused = false;
-          else if (this.collectionAdd) this.closeCollectionAdd();
           else return this.close();
           this.handle.focus();
         } else if ((k === "up" || k === "down") && navKeys) {
@@ -3836,6 +3876,7 @@ export default class Settings extends View {
           .child(Scrollbar.vertical("st-body").mode("always").absolute().inset_0()))
           .children([this.pageStrip(t)].filter(Boolean)),
       )
-      .child(this.nav.edge("st-nav-edge"));
+      .child(this.nav.edge("st-nav-edge"))
+      .children([this.addPluginLayer(t)].filter(Boolean));
   }
 }

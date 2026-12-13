@@ -43,3 +43,8 @@ CREATE TABLE tombstones (
 ALTER TABLE pending_installs ADD COLUMN collection TEXT NOT NULL DEFAULT '';
 ALTER TABLE pending_installs ADD COLUMN adds TEXT NOT NULL DEFAULT '{}';
 
+-- ktrlr migration 6
+
+ALTER TABLE trusted_sources ADD COLUMN trusted_by_kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE trusted_sources ADD COLUMN trusted_by TEXT NOT NULL DEFAULT '';
+

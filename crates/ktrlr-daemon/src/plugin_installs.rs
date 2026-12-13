@@ -15,30 +15,30 @@ use ::plugins::{Parsed, Registry};
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::plugin_installs::{
     AddedWorkflow, AddedWorkspace, CatalogIn, CatalogOut, CatalogRow, FailedInstall, InstallIn, InstallOut, PinIn, PluginAdds, PluginCatalog, PluginInstall, PluginPin, PluginRemove, PluginSourceList,
-    PluginSourceTrust, PluginSourceUntrust, PluginUpdate, PluginVersions, RemoveIn, RemoveOut, SourceListIn, SourceListOut, SourceRef, SourceRow, TrustOut, TrustRequest, UpdateIn, UpdateOut,
-    VersionsIn, VersionsOut, WaitingInstall,
+    PluginSourceTrust, PluginSourceUntrust, PluginUpdate, PluginVersions, RemoveIn, RemoveOut, SourceListIn, SourceListOut, SourceRef, SourceRow, TrustOut, TrustRequest, TrustedBy, UpdateIn,
+    UpdateOut, VersionsIn, VersionsOut, WaitingInstall,
 };
 use ktrlr_ops::agent::plugins::PluginRow;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 
-use crate::plugin_db::{Install, Pending};
+use crate::plugin_db::{Install, Pending, Truster};
 use crate::plugins::{check_this_machine, home, installed_dir, reload, row_of, with_db, with_registry};
-use crate::{Inner, Router, lock};
+use crate::{Caller, Inner, Router, lock};
 
 /// Makes installs, updates and removals run one after the other, so two never fetch into or swap the same folder.
 static INSTALLING: Mutex<()> = Mutex::new(());
 
 pub fn handlers(router: &mut Router) {
-    router.bind_free::<PluginInstall>(|inner, _, input| install(inner, &input));
+    router.bind_free::<PluginInstall>(|inner, caller, input| install(inner, caller, &input));
     router.bind_free::<PluginUpdate>(|inner, _, input| update(inner, &input));
     router.bind_free::<PluginPin>(|inner, _, input| pin(inner, &input));
     router.bind_free::<PluginRemove>(|inner, _, input| remove(inner, &input));
     router.bind_free::<PluginCatalog>(|inner, _, input| catalog(inner, &input));
     router.bind_free::<PluginVersions>(|inner, _, input| versions(inner, &input));
     router.bind_free::<PluginSourceList>(|inner, _, input| source_list(inner, &input));
-    router.bind_free::<PluginSourceTrust>(|inner, _, input| trust(inner, &input));
+    router.bind_free::<PluginSourceTrust>(|inner, caller, input| trust(inner, caller, &input));
     router.bind_free::<PluginSourceUntrust>(|inner, _, input| untrust(inner, &input));
 }
 
@@ -187,12 +187,16 @@ fn source_rows(inner: &Inner) -> Result<Vec<SourceRow>, RpcError> {
             waiting: Vec::new(),
             installed: Vec::new(),
             removed: Vec::new(),
+            trusted_by: None,
         });
         rows.len() - 1
     }
     for t in &trusted {
         let at = row_for(&mut rows, &t.source_key, &t.source);
         rows[at].trusted = true;
+        if !t.trusted_by_kind.is_empty() {
+            rows[at].trusted_by = Some(TrustedBy { kind: t.trusted_by_kind.clone(), by: t.trusted_by.clone() });
+        }
         if !t.name.is_empty() {
             rows[at].name = Some(t.name.clone());
         }
@@ -232,6 +236,7 @@ fn source_row(inner: &Inner, resolved: &Resolved) -> Result<SourceRow, RpcError>
         waiting: Vec::new(),
         installed: Vec::new(),
         removed: Vec::new(),
+        trusted_by: None,
     }))
 }
 
@@ -242,28 +247,47 @@ fn source_list(inner: &Arc<Inner>, input: &SourceListIn) -> Result<SourceListOut
     Ok(SourceListOut { sources: source_rows(inner)?, machines: Vec::new() })
 }
 
-fn trust(inner: &Arc<Inner>, input: &SourceRef) -> Result<TrustOut, RpcError> {
-    check_this_machine(&input.machine)?;
-    let resolved = resolve(inner, &input.source)?;
-    let name = source_row(inner, &resolved)?.name.unwrap_or_default();
-    with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &name)).map_err(db_error)?;
+/// Who the machine records for a trust: the person at a terminal or the app by name, an agent session (or a session another machine
+/// relayed) by its label, the way `memory.approve` records an approver.
+fn truster(inner: &Inner, caller: Option<&Caller>) -> (&'static str, String) {
+    let author = crate::memories::caller_author(&inner.state(), caller);
+    let relayed = caller.is_some_and(|caller| caller.foreign_machine.is_some());
+    if author.kind == ::memories::AuthorKind::Human && !relayed {
+        ("person", if author.user.is_empty() { crate::memories::label(&author) } else { author.user })
+    } else {
+        ("agent", crate::memories::label(&author))
+    }
+}
+
+/// Installs every request that waited on the source, now that it is trusted. The caller holds `INSTALLING`.
+fn release_waiting(inner: &Arc<Inner>, resolved: &Resolved) -> Result<(Vec<PluginRow>, Vec<FailedInstall>), RpcError> {
     let waiting: Vec<Pending> = with_db(inner, |db| db.pending()).map_err(db_error)?.into_iter().filter(|p| p.source_key == resolved.key).collect();
     let (mut installed, mut failed) = (Vec::new(), Vec::new());
-    let _one = lock(&INSTALLING);
     for pending in waiting {
         let done = fetch::parse_spec(&pending.spec).map_err(invalid).and_then(|spec| {
             usable_id(inner, &pending.id)?;
-            install_now(inner, &spec, &pending.id, &resolved)
+            install_now(inner, &spec, &pending.id, resolved)
         });
         match done {
             Ok(row) => installed.push(row),
             Err(e) => failed.push(FailedInstall { plugin: pending.id, error: e.message }),
         }
     }
+    Ok((installed, failed))
+}
+
+fn trust(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SourceRef) -> Result<TrustOut, RpcError> {
+    check_this_machine(&input.machine)?;
+    let resolved = resolve(inner, &input.source)?;
+    let name = source_row(inner, &resolved)?.name.unwrap_or_default();
+    let (kind, by) = truster(inner, caller);
+    with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &name, Truster { kind, by: &by })).map_err(db_error)?;
+    let _one = lock(&INSTALLING);
+    let (installed, failed) = release_waiting(inner, &resolved)?;
     if name.is_empty()
         && let Some(collection) = with_db(inner, |db| db.installs()).map_err(db_error)?.into_iter().find(|i| i.source_key == resolved.key).map(|i| i.collection)
     {
-        with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &collection)).map_err(db_error)?;
+        with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &collection, Truster { kind, by: &by })).map_err(db_error)?;
     }
     Ok(TrustOut { source: source_row(inner, &resolved)?, installed, failed })
 }
@@ -418,7 +442,7 @@ fn repo_spec(inner: &Inner, resolved: &Resolved, want: Want) -> Result<Spec, Rpc
     }
 }
 
-fn install(inner: &Arc<Inner>, input: &InstallIn) -> Result<InstallOut, RpcError> {
+fn install(inner: &Arc<Inner>, caller: Option<&Caller>, input: &InstallIn) -> Result<InstallOut, RpcError> {
     check_this_machine(&input.machine)?;
     let asked_ref = ref_want(input.git_ref.as_deref())?;
     let (spec, resolved) = match fetch::parse_target(input.spec.trim()).map_err(invalid)? {
@@ -447,6 +471,19 @@ fn install(inner: &Arc<Inner>, input: &InstallIn) -> Result<InstallOut, RpcError
     usable_id(inner, &id)?;
     if with_db(inner, |db| db.is_trusted(&resolved.key)).map_err(db_error)? {
         let row = install_now(inner, &spec, &id, &resolved)?;
+        return Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: Some(row), needs_trust: None });
+    }
+    if input.trust {
+        let row = install_now(inner, &spec, &id, &resolved)?;
+        let collection = with_db(inner, |db| db.install(&id)).map_err(db_error)?.map(|install| install.collection).unwrap_or_default();
+        let (kind, by) = truster(inner, caller);
+        with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &collection, Truster { kind, by: &by })).map_err(db_error)?;
+        tracing::info!(plugin = %id, source = %resolved.key, kind, by = %by, "plugin install trusted its source");
+        // Installs that waited on this source are released as plugin_source.trust would. A failure of one of them is not this call's.
+        match release_waiting(inner, &resolved) {
+            Ok((_, failed)) => failed.iter().for_each(|f| tracing::warn!(plugin = %f.plugin, error = %f.error, "a waiting install failed after its source was trusted")),
+            Err(e) => tracing::warn!(error = %e.message, "waiting installs of a trusted source could not be read"),
+        }
         return Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: Some(row), needs_trust: None });
     }
     let trail = Trail { plugin: &id, source: &resolved.source, key: &resolved.key };

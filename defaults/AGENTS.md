@@ -1637,7 +1637,7 @@ The main ones:
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette {scope?}` (again: closes it; `scope`: `all`, `goto`, `actions`, `mods` or `keys`), `app.settings {section?, anchor?, machine?, source?}`
-  (sections: `setup` (the default), `look`, `features`, `drive`, `plugins`, `plugins:browse`, `plugin:<id>`, `machines`, `alerts` (titled Notifications), `agents`, `updates`, `config`, and `keyboard` on macOS; on a plugin page `anchor` scrolls to a section and `machine` picks the machine shown, and on `plugins:browse` `source` reads that source; Setup runs the daemon's `setup.check` for this computer and each connected machine, shows every check with a fix button where one applies, and can show the welcome again (a `daemon.json` edit the daemon refuses raises one toast that opens Setup); Machines lists the daemon's ssh machines with the state of its link to each, and retries, updates, renames and removes them; Config (`config`, titled Paths) lists, for this computer or a connected machine, every file, folder, binary and database its daemon uses (`daemon.paths`), with size or Missing, Copy path and, for this computer, Reveal; settings edit the same files you do).
+  (sections: `setup` (the default), `look`, `features`, `drive`, `plugins`, `plugins:add`, `plugin:<id>`, `machines`, `alerts` (titled Notifications), `agents`, `updates`, `config`, and `keyboard` on macOS; on a plugin page `anchor` scrolls to a section and `machine` picks the machine shown, and on `plugins:add` `machine` and `source` open the Add plugin dialog there and read that source; Setup runs the daemon's `setup.check` for this computer and each connected machine, shows every check with a fix button where one applies, and can show the welcome again (a `daemon.json` edit the daemon refuses raises one toast that opens Setup); Machines lists the daemon's ssh machines with the state of its link to each, and retries, updates, renames and removes them; Config (`config`, titled Paths) lists, for this computer or a connected machine, every file, folder, binary and database its daemon uses (`daemon.paths`), with size or Missing, Copy path and, for this computer, Reveal; settings edit the same files you do).
   `machine.remove {machine, confirmed?}` removes a machine the daemon links to: it closes the link and herdr-core forgets the machine, and its terminals and data stay there. A person confirms first unless `confirmed` is true. Adding, retrying, updating and renaming are the daemon's `machine.add|connect|update|rename` ops (`ktrl machine ...`).
 - Tasks (the tasks feature): `tasks.open {id?, view?, query?, group?, show_empty?}` shows the tasks view, switching to the `tasks` layout when no block shows it, selects the task, picks `list` or `board`, and puts `query` in the search box. `group` (`none`, `status`, `epic`, `repo`, `machine`, `session` or `tag:<namespace>`) and `show_empty` (true or false) set how the list is sectioned and each changes only what it names. The Display button beside Filter (or `tasks.display {open?, list?}`, `list: true` with its Group by list open) opens the same two settings (Group by, Show empty groups); its Group by list also names every tag namespace the tasks use, with how many values it has. A band per section has its count, a fold and a + that starts a task in it. `status`: In Progress, Open, Done, Cancelled; the + sets the status. `tag:<namespace>` (`tag:stage`): a namespace is the part of a tag before its first `/` and the value is the rest, compared without case (`stage/review` is the value `review` of `stage`); one section per value, by name (or in the order and with the labels a machine declared with `ktrl task group set`, empty declared values kept as faded sections), and tasks with no tag in the namespace in a last section `No stage`; a task with two values of the namespace shows in both sections, as the same row (one selection); the + adds that tag. `repo`: by name, `No repo` last, the + sets the repo. `machine`: this computer first, then by name, the + makes the task on that machine. `session`: the assigned session's name, `Unassigned` last, the + assigns the new task to the session. `epic`: each epic is a band over the tasks under it (the epic itself is the band, not a row), newest first, tasks outside any epic in `No epic` last, the + adds a task under the epic. The Open, Active, Done and All segments and the query still filter first; `show_empty` shows the status bands with no tasks and changes no other group. Only Done and Cancelled start folded, and a tab keeps its folds. A task nests under its parent only when the parent is in the same section; otherwise it is a top row with its parent as an outline chip. In the list, Up and Down walk bands and rows, Left folds a band and Right opens it, and Enter or a click toggles it. The board's columns follow the same group: with no group or `status` it has a column per status (the segment control rests, as the columns already split by status), and with any other group it has one column per section, built the same way as the list's (same order and labels, the `No ...` column last, a declared tag value with no task as an empty column), and the segments and the query filter first. A column with cards is 248 to 360 px wide and the board scrolls sideways past that; an empty column is only its header with a faded 0, still takes a drop and says on hover what a drop gives ("Drop a card here to tag it stage/review"). A card shows its status and title (three lines at most), then one meta line: the id, an epic's progress, Blocked, the parent and the session, the full parent and session names on hover. A task with two values is a card in both columns. Dragging a card to another column changes the task through `task.update`: with `status` (or no group) it sets that status; with `tag:<namespace>` it removes the dragged column's tag and adds `<namespace>/<value>` (lowercase), leaving the task's other tags and its other value of the namespace alone, and a drop on `No <namespace>` removes every tag of the namespace; with `epic` it moves the task under that epic (`parent_id`), except that an epic cannot move and a task stays on its machine. `repo`, `machine` and `session` columns take no drop (the faded column says why on hover; assign a session from the task's menu), and neither does `No epic`. A layout shows the view anywhere with a block `{ "view": "tasks" }`. The view has a list (a table with ID, Title, Status, Tags, Parent, Session and Updated columns, epics with their tasks under them; each column but Title resizes from its header's edge toward the title, double-click resets it, and the Tasks page and a Tasks pane keep their widths apart in shared.json (`tasks.column.page.<column>`, `tasks.column.pane.<column>`); a narrower list drops Tags, then Parent, Session, ID and Status, and the Tags column leaves out the namespace the list is grouped by; a click on a header sorts the siblings at every level by that column, text A to Z and Updated newest first, a second click reverses it and a third goes back to the work order, and a tab keeps the sort) and a board (a column per status, or per section of the group); its search box takes `repo:owner/name` (`repo:a/b,c/d` for any of several), `status:open,in_progress`, `machine:box,local` (`local` is this computer), `type:epic|task`, `tag:a,b` (any) or `tag:a+b` (all), `is:blocked`, `is:assigned|unassigned`, `session:<id>` (tasks assigned to that session, `box/<id>` for another machine's), `is:archived` (archived tasks are left out of the list, the board and the counts unless the query asks for them; the Filter menu's Archived field adds it), a leading `-` to negate, and plain words for the title or id. The Filter button (or `F` in the view) opens a two-level menu that edits the same text: pick a field, tick values, and the query text changes with it (the text is the only place filters show; the X in the box clears it). The box colors known keys and underlines unknown ones, and completes keys and values as you type (Tab or Enter takes one, Esc closes the list). `tasks.open` with a query leaves the caret after it. `tasks.filter {field?, open?}` opens that menu (at `status`, `type`, `assignee`, `blocked`, `repo`, `machine` or `tag` when given; `open: false` closes it). With more than one machine known (a linked machine, or a task from another), the Filter menu gets a Machine field and the detail header names the task's machine ("This computer" for local); rows and cards name it only when the tasks shown come from more than one machine. With one machine none of that shows. Tasks of another machine have ids like `box/t-1a2b`, and a task of an offline machine shows dimmed from the hub's copy, with its status, done, assign, comment and create-child controls faded and the reason as the tooltip. The new-task field gets a machine select beside it (default this computer; a machine that is not connected is listed but cannot be picked); a task selected makes the new one its child and the select shows the parent's machine, which it cannot change. `N` in the view puts the keyboard in the new-task field. The field reads `repo:owner/name` and `tag:a,b` anywhere in the text (`Fix login repo:acme/app tag:ui`); without a typed repo the task takes its parent's repo, else the one repo the search narrows to (`repo:acme/app`), else none. The Assign menu lists only sessions on the task's machine. A task with a session shows a chip with the session's name and what its agent does (working, needs you, done, idle, or the session's state when it is not active), live from the daemon; a click shows the session (`nav.go`, in the page tab that lists it). A session the app cannot see (its machine offline, a deleted session) shows its id, outlined. `tasks.delete {id, confirmed?}` deletes a task with its comments and blocker links; a person confirms first unless `confirmed` is true, and a task with tasks under it is refused. `tasks.detail {open?}` closes the detail panel or reopens it on the task it closed on (no `open` flips it); in the view, Esc, the panel's X, a second click on the selected task or a click on empty list space close it too.
 - Features: `feature.set {id, enabled}` turns a feature on or off in `features.json`. `feature.used {id}` says you used a feature: when it is off, the person is asked once per run whether to turn it on. Use it after you use a feature the person may not see, never to turn one on yourself.
@@ -5524,17 +5524,16 @@ use as a release.
   typing while the list has the keyboard goes there, Esc clears it, and Up and Down walk
   only the pages it shows.
   Plugins has a header: a machine picker (only with more than one machine; every switch
-  on the page speaks for the picked machine), and Add plugin..., which opens Browse
-  sources. A line under it says that plugins from a source you haven't trusted stay off
+  on the page speaks for the picked machine), and Add plugin..., which opens the Add
+  plugin dialog. A line under it says that plugins from a source you haven't trusted stay off
   on that machine. Needs you lists one line per item that waits, each with one button:
-  Open or Show goes to the plugin's page on that machine, and Review... opens Browse
-  sources for that source. The block goes away when nothing waits. Installed is one card
+  Open or Show goes to the plugin's page on that machine, and Review... opens the Add
+  plugin dialog at its second step for that source. The block goes away when nothing waits. Installed is one card
   with a row per plugin: a gear opens its page, and a switch turns it on or off on the
   picked machine. A plugin that machine lacks stays in the list, faded, with "Not on
   <machine>". There is no jobs list across plugins: a job's switch is on its plugin's
   page. A machine that doesn't answer shows in a strip at the bottom of the page,
-  "Couldn't connect to <machine>", with the error on hover. Add collection... is on
-  Browse sources.
+  "Couldn't connect to <machine>", with the error on hover.
   A plugin's page shows one
   machine at a time (a picker of the machines that have it; it opens on the first one
   with a problem, else this computer): its problems, its switch there and where it is
@@ -5551,18 +5550,25 @@ use as a release.
   the app runs raises one toast whose Open goes there; what was wrong at start, or when
   a machine connects, shows only in Settings. A plugin no machine has opens Plugins, an
   anchor the page lacks opens its top, and a machine without the plugin gets the usual
-  pick. The Browse sources page (Add plugin... opens it too) opens
-  `app.settings {"section": "plugins:browse"}` (`machine` picks where installs go,
-  `source` reads that source at once; short form `app.settings:plugins:browse@box`): type a git URL,
-  `github.com/<owner>/<repo>` or folder (https and ssh URLs, `git@host:owner/repo`
-  too), optionally a branch, tag or commit in the field beside it, or pick a source the
-  machine knows, and it lists what the source offers (`plugin.catalog`, with `ref`)
-  with what each plugin adds, Install, Open for one already installed, or why one
-  can't install. Install from a source the machine doesn't trust asks on the row first;
-  its Trust and install installs and trusts the source. An install that still waits
-  (an agent's) shows under Waiting for trust, with what it adds, until Trust and install. Add collection... on Browse sources takes a machine (default this computer)
-  and a folder on it that holds a `ktrlr-plugins.yaml` (Choose... opens the folder picker,
-  this computer only), and calls `plugin_collection.add`; a refusal stays in the form.
+  pick. The Add plugin dialog is a layer over the Plugins page, drawn by the settings frame, 520 px wide, with an error band and a footer
+  (Cancel or Back on the left, the primary on the right). Add plugin... opens it, and
+  `app.settings {"section": "plugins:add"}` does too (`machine` picks where the plugin goes,
+  `source` reads that source at once; short form `app.settings:plugins:add@box`). Step one: a machine
+  picker (only with more than one machine), a Source field that takes a git URL (https and ssh,
+  `git@host:owner/repo` too), `github.com/<owner>/<repo>` or a folder on that machine, an optional Ref
+  (branch, tag or commit), the sources the machine knows as buttons, and Read (`plugin.catalog`, with
+  `ref`). A refusal (no index, a bad ref, no login) goes in the error band and keeps what was typed.
+  Step two lists what the source offers, each plugin with a switch level with its name and what it adds
+  under it (the daemon's `summary`, as the trust card words it); one already installed shows
+  "Installed" with no switch, and a source with one installable plugin starts with it on. A folder source
+  has a switch, Follow edits in this folder: on calls `plugin_collection.add` for the folder on that
+  machine, off installs copies. The primary is "Install N", or "Trust and install N" when the machine does
+  not trust the source: it calls `plugin.install {spec, trust: true}` once per plugin, one after the other
+  (an agent's call is never refused; the daemon records who made it). A failure goes in the error band and
+  the plugin stays picked; the dialog closes when every call went through. Esc goes back from step two and
+  closes from step one; Enter and Cmd+Enter (Ctrl+Enter off macOS) run the primary. Review... on a source
+  that waits for trust (an agent's install) opens step two with its waiting plugins, Trust and install
+  (`plugin_source.trust`) and Dismiss (`plugin_source.untrust`) beside it.
   Each problem on the page links to its section, and Needs you's Open or Show goes
   there. `ktrl plugin install` does the same from the shell. `plugin.changed {machine}` on the `plugins` topic says a list
   changed; read it again. A page mod gets the same news as the `plugins().changed`
@@ -5613,12 +5619,16 @@ use as a release.
   that has not trusted the source installs nothing: `plugin install` answers
   `needs_trust` with what the plugin adds (workspaces and their commands, workflows and
   their node types, schedules, MCP servers, mods, skills, bin, and the plugins it
-  `requires`) and keeps a pending row.
+  `requires`) and keeps a pending row. `plugin install --trust` (`trust: true`)
+  trusts the source and installs in the same call, so nothing waits; any other installs
+  that waited on that source run too.
   `ktrl plugin source trust <source> [--machine box]` trusts the source and runs the
   pending installs (`failed` lists any that did not go through, and they stay pending).
+  Either way the machine records who trusted it, the person or the agent session, as
+  `trusted_by: {kind, by}` on the `plugin source list` row.
   `ktrl plugin source untrust <source>` drops the trust and the pending installs;
   installed plugins stay. `ktrl plugin source list [--machine box]` shows each source
-  with `trusted`, `pending`, `installed` and `removed` ids, and `waiting`: each pending
+  with `trusted`, `trusted_by`, `pending`, `installed` and `removed` ids, and `waiting`: each pending
   install with its `spec` and the `adds` of its trust prompt. An installed row's
   `installed.live_chats` lists its chats that are live on the machine.
   `ktrl plugin update <id> [--version X] [--force] [--stop] [--machine box]` fetches

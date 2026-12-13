@@ -50,6 +50,10 @@ CREATE TABLE tombstones (
 ALTER TABLE pending_installs ADD COLUMN collection TEXT NOT NULL DEFAULT '';
 ALTER TABLE pending_installs ADD COLUMN adds TEXT NOT NULL DEFAULT '{}';
 ",
+    "
+ALTER TABLE trusted_sources ADD COLUMN trusted_by_kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE trusted_sources ADD COLUMN trusted_by TEXT NOT NULL DEFAULT '';
+",
 ];
 
 /// One plugin this machine installed from a source.
@@ -92,6 +96,16 @@ pub struct Trusted {
     /// The source's collection name, which an install spec may use in place of the source.
     pub name: String,
     pub trusted_at: i64,
+    /// `person` or `agent`; empty for trust recorded before callers were kept.
+    pub trusted_by_kind: String,
+    pub trusted_by: String,
+}
+
+/// Who trusts a source, as `memory.approve` records an approver.
+#[derive(Debug, Clone, Copy)]
+pub struct Truster<'a> {
+    pub kind: &'a str,
+    pub by: &'a str,
 }
 
 /// An install that waits for the person to trust its source on this machine.
@@ -322,8 +336,10 @@ impl PluginDb {
     }
 
     pub fn trusted(&self) -> rusqlite::Result<Vec<Trusted>> {
-        let mut statement = self.conn.prepare("SELECT source_key, source, name, trusted_at FROM trusted_sources WHERE machine = ? ORDER BY source_key")?;
-        let rows = statement.query_map(params![LOCAL], |row| Ok(Trusted { source_key: row.get(0)?, source: row.get(1)?, name: row.get(2)?, trusted_at: row.get(3)? }))?;
+        let mut statement = self.conn.prepare("SELECT source_key, source, name, trusted_at, trusted_by_kind, trusted_by FROM trusted_sources WHERE machine = ? ORDER BY source_key")?;
+        let rows = statement.query_map(params![LOCAL], |row| {
+            Ok(Trusted { source_key: row.get(0)?, source: row.get(1)?, name: row.get(2)?, trusted_at: row.get(3)?, trusted_by_kind: row.get(4)?, trusted_by: row.get(5)? })
+        })?;
         rows.collect()
     }
 
@@ -331,12 +347,13 @@ impl PluginDb {
         self.conn.query_row("SELECT COUNT(*) FROM trusted_sources WHERE machine = ? AND source_key = ?", params![LOCAL, source_key], |row| row.get::<_, i64>(0)).map(|n| n > 0)
     }
 
-    /// Trusts a source. Trusting it again keeps the first time and takes the newer name.
-    pub fn trust(&self, source_key: &str, source: &str, name: &str) -> rusqlite::Result<()> {
+    /// Trusts a source. Trusting it again keeps the first time and who did it, and takes the newer name.
+    pub fn trust(&self, source_key: &str, source: &str, name: &str, by: Truster) -> rusqlite::Result<()> {
         self.conn
             .execute(
-                "INSERT INTO trusted_sources (machine, source_key, source, name, trusted_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (machine, source_key) DO UPDATE SET name = excluded.name",
-                params![LOCAL, source_key, source, name, Timestamp::now().0],
+                "INSERT INTO trusted_sources (machine, source_key, source, name, trusted_at, trusted_by_kind, trusted_by) VALUES (?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (machine, source_key) DO UPDATE SET name = excluded.name",
+                params![LOCAL, source_key, source, name, Timestamp::now().0, by.kind, by.by],
             )
             .map(drop)
     }
@@ -484,9 +501,11 @@ mod tests {
     #[test]
     fn a_source_is_trusted_once_and_untrusting_says_whether_it_was() {
         let db = PluginDb::open_in_memory().unwrap();
-        db.trust("github.com/o/r", "https://github.com/o/r", "o").unwrap();
-        db.trust("github.com/o/r", "git@github.com:o/r.git", "o").unwrap();
-        assert_eq!(db.trusted().unwrap().len(), 1);
+        db.trust("github.com/o/r", "https://github.com/o/r", "o", Truster { kind: "person", by: "hay" }).unwrap();
+        db.trust("github.com/o/r", "git@github.com:o/r.git", "o", Truster { kind: "agent", by: "s1" }).unwrap();
+        let trusted = db.trusted().unwrap();
+        assert_eq!(trusted.len(), 1);
+        assert_eq!((trusted[0].trusted_by_kind.as_str(), trusted[0].trusted_by.as_str()), ("person", "hay"), "the first trust keeps who did it");
         assert!(db.is_trusted("github.com/o/r").unwrap());
         assert!(db.untrust("github.com/o/r").unwrap());
         assert!(!db.untrust("github.com/o/r").unwrap());

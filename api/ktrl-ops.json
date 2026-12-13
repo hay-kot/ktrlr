@@ -31449,7 +31449,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Fetches only the plugin's folder at the tag `<plugin>-v<version>` (`:<version>`), a ref (`#<ref>` or ref) or the default branch into the machine's `plugins.installed` folder, as a read-only copy, and switches it and its jobs on there. A git URL alone installs the repo when it is one plugin (no ktrlr-plugins.yaml, but plugin.yaml, workspaces/, workflows/, skills/, mods/ or layouts/ at its top), or the only plugin its collection lists; a collection of several is refused with the specs to use (plugin.catalog lists them), and a repo that is neither is refused. Its workspaces run in `plugin-state/<id>/workspaces/<name>` on that machine; the copy is never written. A machine that does not trust the source yet installs nothing: the answer has needs_trust with what the plugin adds (workspaces and their commands, workflows and their exec and chat nodes, schedules, MCP servers, mods, skills, bin), and the request waits until the person runs plugin_source.trust there. Refused when the id is taken (pass as), already installed (use plugin.update), reserved, or when the source's entry is an outside path.",
+      "guidance": "Fetches only the plugin's folder at the tag `<plugin>-v<version>` (`:<version>`), a ref (`#<ref>` or ref) or the default branch into the machine's `plugins.installed` folder, as a read-only copy, and switches it and its jobs on there. A git URL alone installs the repo when it is one plugin (no ktrlr-plugins.yaml, but plugin.yaml, workspaces/, workflows/, skills/, mods/ or layouts/ at its top), or the only plugin its collection lists; a collection of several is refused with the specs to use (plugin.catalog lists them), and a repo that is neither is refused. Its workspaces run in `plugin-state/<id>/workspaces/<name>` on that machine; the copy is never written. A machine that does not trust the source yet installs nothing: the answer has needs_trust with what the plugin adds (workspaces and their commands, workflows and their exec and chat nodes, schedules, MCP servers, mods, skills, bin), and the request waits until the person runs plugin_source.trust there. With `trust: true` (`--trust`) the machine trusts the source and installs in the same call, never waiting; the trust is recorded with who called (plugin_source.list shows trusted_by). Refused when the id is taken (pass as), already installed (use plugin.update), reserved, or when the source's entry is an outside path.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -31475,6 +31475,10 @@
           "spec": {
             "description": "`<plugin>@<source>`, then `:<version>` for that version's tag or `#<ref>` for a branch or commit; none follows the default branch.\nThe source is a git URL, `github.com/<owner>/<repo>`, a folder on that machine, or the name of a source it trusts. A git URL alone\n(https, ssh or `git@host:owner/repo`, optionally with `#<ref>`) installs the plugin the repo is, or the one plugin its collection\nlists.",
             "type": "string"
+          },
+          "trust": {
+            "description": "Trust the source on the machine in the same call, then install: the install never waits for trust. The machine records who\ncalled with the trust (the person, or the agent session). Without it, a source the machine does not trust yet waits as before.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -35812,6 +35816,17 @@
               "trusted": {
                 "type": "boolean"
               },
+              "trusted_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TrustedBy"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who trusted the source on the machine, when it is trusted and the trust was recorded."
+              },
               "waiting": {
                 "default": [],
                 "description": "The same installs with what each adds, for the person to read before they trust the source.",
@@ -35864,6 +35879,24 @@
               "lines",
               "risks",
               "commands"
+            ],
+            "type": "object"
+          },
+          "TrustedBy": {
+            "description": "Who trusted a source: the person at the machine or an agent session, the way memory.approve records an approver.",
+            "properties": {
+              "by": {
+                "description": "The person's name, or the agent's session.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`person` or `agent`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "by"
             ],
             "type": "object"
           },
@@ -36376,6 +36409,17 @@
               "trusted": {
                 "type": "boolean"
               },
+              "trusted_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TrustedBy"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who trusted the source on the machine, when it is trusted and the trust was recorded."
+              },
               "waiting": {
                 "default": [],
                 "description": "The same installs with what each adds, for the person to read before they trust the source.",
@@ -36424,6 +36468,24 @@
               "lines",
               "risks",
               "commands"
+            ],
+            "type": "object"
+          },
+          "TrustedBy": {
+            "description": "Who trusted a source: the person at the machine or an agent session, the way memory.approve records an approver.",
+            "properties": {
+              "by": {
+                "description": "The person's name, or the agent's session.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`person` or `agent`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "by"
             ],
             "type": "object"
           },
@@ -36666,6 +36728,24 @@
             ],
             "type": "object"
           },
+          "TrustedBy": {
+            "description": "Who trusted a source: the person at the machine or an agent session, the way memory.approve records an approver.",
+            "properties": {
+              "by": {
+                "description": "The person's name, or the agent's session.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`person` or `agent`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "by"
+            ],
+            "type": "object"
+          },
           "WaitingInstall": {
             "description": "An install that waits for the person to trust its source.",
             "properties": {
@@ -36735,6 +36815,17 @@
           },
           "trusted": {
             "type": "boolean"
+          },
+          "trusted_by": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TrustedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who trusted the source on the machine, when it is trusted and the trust was recorded."
           },
           "waiting": {
             "default": [],

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Plugins
+
+#### Features
+
+- Add plugin... opens one dialog for every way in: pick the machine, paste a git URL, `github.com/<owner>/<repo>` or a folder, and Read. The next step lists the source's plugins with a switch each and what each adds, then installs them in one click: Install N, or Trust and install N when the machine doesn't trust the source yet. A folder can be followed as a collection instead of copied. Review... on a source that waits for trust opens the same step. It replaces the Browse sources page and the Add collection form. `ktrl plugin install --trust` (`plugin.install {trust: true}`) trusts the source and installs in one call, and `plugin source list` rows say who trusted each source (`trusted_by`).
+
 ## [0.1.295] - 2026-12-13
 
 ### Plugins

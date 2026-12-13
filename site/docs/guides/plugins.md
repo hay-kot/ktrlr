@@ -33,9 +33,9 @@ A collection is a folder with a `ktrlr-plugins.yaml` that lists its plugins. Eac
 
 ## See your plugins
 
-Open **Settings > Plugins**. With more than one machine, a picker in the header sets the machine the switches speak for. **Add plugin...** opens Browse sources.
+Open **Settings > Plugins**. With more than one machine, a picker in the header sets the machine the switches speak for. **Add plugin...** opens the Add plugin dialog.
 
-- **Needs you**: problems, sources that wait for trust, and new plugins and jobs that stay off. Each item has one button: **Open** or **Show** goes to its plugin's page on that machine, and **Review...** shows the source's waiting plugins. The list is gone when nothing waits.
+- **Needs you**: problems, sources that wait for trust, and new plugins and jobs that stay off. Each item has one button: **Open** or **Show** goes to its plugin's page on that machine, and **Review...** opens the Add plugin dialog with the source's waiting plugins. The list is gone when nothing waits.
 - **Installed**: every installed plugin, with a switch for the picked machine. A plugin that machine lacks stays in the list, faded. The gear opens its page.
 
 A machine that does not answer shows in a line at the bottom of the page, with the error on hover.
@@ -52,11 +52,14 @@ Each row of `ktrl plugin list` has `origin`, `enabled`, `state` (`ok`, `disabled
 ## Install a plugin
 
 1. In **Settings > Plugins**, click **Add plugin...**.
-2. Paste a git URL (https or ssh), `github.com/<owner>/<repo>` or a folder.
-3. Optional: type a branch, tag or commit in the field beside it.
-4. Click **Read**. Each plugin shows what it adds: workspaces and their agent, workflows, schedules, MCP servers, mods, skills and commands.
-5. Click **Install** beside the plugin.
-6. For a source the machine does not trust, read the question on the row, then click **Trust and install**. The card counts what the plugin adds and warns about what matters for trust: an agent that runs without asking, a job that starts on its own, a workflow that runs commands, a command put on PATH. **Details** shows each workspace's launch command.
+2. With more than one machine, pick the machine.
+3. Paste a git URL (https or ssh), `github.com/<owner>/<repo>` or a folder on that machine.
+4. Optional: type a branch, tag or commit in **Ref**.
+5. Click **Read**. If the source has no index or the ref does not exist, the error shows in the dialog and what you typed stays.
+6. Switch on each plugin you want. Each one lists what it adds: workspaces and their agent, workflows, schedules, MCP servers, mods, skills and commands, and warns about what matters for trust: an agent that runs without asking, a job that starts on its own, a workflow that runs commands, a command put on PATH. **Details** shows each workspace's launch command.
+7. Click **Install**. For a source the machine does not trust, the button reads **Trust and install**: one click trusts the source and installs the plugins you switched on.
+
+For a folder, **Follow edits in this folder** adds it as a collection instead of installing copies (see [Add a collection](#add-a-collection)).
 
 The install switches the plugin and its jobs on for that machine. Nothing from the source runs before you trust it. To install on another machine, pick it in the machine picker. Private repositories use your own git and ssh login on that machine.
 
@@ -108,10 +111,10 @@ ktrl plugin update acme-release-notes --version 0.1.0
 
 ## Add a collection
 
-1. In **Settings > Plugins**, click **Add plugin...**. On Browse sources, click **Add collection...**.
-2. Pick the machine.
-3. Type the folder that holds `ktrlr-plugins.yaml`, or click **Choose...**.
-4. Click **Add collection**.
+1. In **Settings > Plugins**, click **Add plugin...**.
+2. Pick the machine, then type the folder that holds `ktrlr-plugins.yaml`.
+3. Click **Read**, then switch on **Follow edits in this folder**.
+4. Click **Add folder**.
 
 ```sh
 ktrl plugin collection add ~/code/acme-plugins --machine box

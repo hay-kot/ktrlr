@@ -98,6 +98,11 @@ pub struct InstallIn {
     #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
     #[arg(long = "as")]
     pub as_id: Option<String>,
+    /// Trust the source on the machine in the same call, then install: the install never waits for trust. The machine records who
+    /// called with the trust (the person, or the agent session). Without it, a source the machine does not trust yet waits as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[arg(long)]
+    pub trust: bool,
 }
 
 impl Validate for InstallIn {
@@ -145,6 +150,7 @@ impl Op for PluginInstall {
                    A git URL alone installs the repo when it is one plugin (no ktrlr-plugins.yaml, but plugin.yaml, workspaces/, workflows/, skills/, mods/ or layouts/ at its top), or the only plugin its collection lists; a collection of several is refused with the specs to use (plugin.catalog lists them), and a repo that is neither is refused. \
                    Its workspaces run in `plugin-state/<id>/workspaces/<name>` on that machine; the copy is never written. \
                    A machine that does not trust the source yet installs nothing: the answer has needs_trust with what the plugin adds (workspaces and their commands, workflows and their exec and chat nodes, schedules, MCP servers, mods, skills, bin), and the request waits until the person runs plugin_source.trust there. \
+                   With `trust: true` (`--trust`) the machine trusts the source and installs in the same call, never waiting; the trust is recorded with who called (plugin_source.list shows trusted_by). \
                    Refused when the id is taken (pass as), already installed (use plugin.update), reserved, or when the source's entry is an outside path.",
     };
     type In = InstallIn;
@@ -173,6 +179,18 @@ pub struct SourceRow {
     /// Ids removed from the machine on purpose with plugin.remove and not installed since.
     #[serde(default)]
     pub removed: Vec<String>,
+    /// Who trusted the source on the machine, when it is trusted and the trust was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_by: Option<TrustedBy>,
+}
+
+/// Who trusted a source: the person at the machine or an agent session, the way memory.approve records an approver.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TrustedBy {
+    /// `person` or `agent`.
+    pub kind: String,
+    /// The person's name, or the agent's session.
+    pub by: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
