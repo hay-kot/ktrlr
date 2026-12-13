@@ -62,6 +62,7 @@ mod mods;
 mod nav;
 mod new_session;
 mod pages;
+mod pair_phone;
 mod persist;
 mod place;
 mod plugin_picker;

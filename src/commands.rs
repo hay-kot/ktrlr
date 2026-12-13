@@ -701,7 +701,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "overlay.close",
         &[opt("id")],
-        "Close an overlay or dialog: id is an overlay id, a name from `ktrlr status` overlays (the newest by that name) or dialogs (new_session, session_risk, session_edit, name, question). Default: the top dialog or popup, else the open dialog, else the newest window such as Welcome or What's new.",
+        "Close an overlay or dialog: id is an overlay id, a name from `ktrlr status` overlays (the newest by that name) or dialogs (new_session, session_risk, session_edit, pair_phone, name, question). Default: the top dialog or popup, else the open dialog, else the newest window such as Welcome or What's new.",
     ),
     // The app.
     cmd("app.help", &[], "Toggle the keys dialog."),
@@ -726,6 +726,11 @@ pub const COMMANDS: &[Command] = &[
         "page.filter",
         &[opt("id"), opt("filter")],
         "Set what a page tab's sidebar lists (default: the shown tab), in the tasks search grammar: machine: (local: this computer), repo:, tag:, status: (a session's active, stopped, creating, failed; a run's running, failed), kind: (session, chat, terminal, inbox, workflow, task, schedule, run, drive), - to negate, other words match an item's name. A qualifier an item's kind lacks (a chat's repo:, an inbox's status:) lets it through. Empty: everything. On a Tasks tab it sets the tab's search instead (is:, tag:, status: and the rest of the tasks grammar). The tab keeps it across restarts. Without filter, the sidebar's filter field takes the keyboard.",
+    ),
+    cmd(
+        "phone.pair",
+        &[opt("machine")],
+        "Open Pair a phone: a QR code and a ktrlr://pair link with a machine's ssh user, host, port and host key (default machine: local, this computer), read through its daemon. The Ktrlr iPhone app scans it in Add a device and pins the host key. An address such as a Tailscale name shows only when the machine has one. The code holds no secret: the phone's public key still goes into ~/.ssh/authorized_keys by hand. Settings > Machines has the button. Dialog name: pair_phone.",
     ),
     cmd("machine.menu", &[], "Open the machine picker: All machines, this computer or one machine, with each machine's link state."),
     cmd("machine.toggle", &[], "Switch the window's machine scope between All machines and the one machine picked last."),

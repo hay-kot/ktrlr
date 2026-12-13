@@ -2643,6 +2643,15 @@ when the feature is on again; only closing a tab removes it.
   hidden, folded or moved, and widths), in `layouts/.state/code@<tab id>.json`,
   and the session or terminals it last showed. A new tab starts from the
   layout's clicks, a duplicate from its source's, and closing a tab drops them.
+- `phone.pair {"machine"?: "box"}` opens Pair a phone (also Settings >
+  Machines > Pair a phone, for this computer): a QR code and a `ktrlr://pair`
+  link with the machine's ssh user, host, port and host key, which the
+  experimental Ktrlr iPhone app scans in Add a device. It pins the host key
+  from the code. Another address (a Tailscale name) is in the code only when
+  the machine has one. The code holds no secret: the phone's public key
+  still goes into `~/.ssh/authorized_keys` on the machine by hand. The
+  dialog reads the machine through `terminal.hc`; `ktrlr status` lists it as
+  `pair_phone` (`pair_phone:loading` until the machine answers).
 - Each page's sidebar is its own: drag its edge to resize it, Cmd+B
   (Ctrl+Shift+B) hides it, and right-click the sidebar button (or
   `layout.flip {"id": "sidebar"}`) to move it to the other side. Each page

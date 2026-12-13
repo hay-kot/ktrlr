@@ -61,6 +61,28 @@ For bash, add this near the top of `~/.bashrc`, before any early return for a no
 if [ -n "$SSH_CONNECTION" ] && [ -z "$HC_SESSION" ]; then export HC_SESSION=ktrlr; fi
 ```
 
+## Pair the iPhone app
+
+The Ktrlr iPhone app is experimental. A pairing code gives it the computer's address and ssh host key, so you do not type them.
+
+1. In ktrlr on the computer, open **Settings > Machines** and click **Pair a phone**.
+2. In the iPhone app, open **Add a device** and tap **Scan a code**. Point the camera at the code.
+3. Copy the key that the iPhone app shows.
+4. On the computer, add that key line to `~/.ssh/authorized_keys`.
+5. In the iPhone app, tap **Connect**.
+
+The code holds the ssh user, host name, port and host key. It holds no secret. The iPhone app trusts only the host key from the code.
+
+When the computer runs Tailscale, the code also holds its Tailscale name. The iPhone app then keeps two addresses.
+
+To send the code without a camera, click **Copy link** and open the link on the iPhone, or use **Paste a link** in **Add a device**.
+
+To show the code of another machine, run `phone.pair` with the machine's name. This example uses the machine `box`:
+
+```sh
+ktrlr do phone.pair '{"machine": "box"}'
+```
+
 ## Troubleshoot
 
 - An empty list means the wrong session. Run `echo $HC_SESSION` over ssh.

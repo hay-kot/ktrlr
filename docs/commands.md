@@ -1799,7 +1799,7 @@ Toggle a mod as the overlay its mod.json describes; calling again closes it. A p
 
 ## `overlay.close`
 
-Close an overlay or dialog: id is an overlay id, a name from `ktrlr status` overlays (the newest by that name) or dialogs (new_session, session_risk, session_edit, name, question). Default: the top dialog or popup, else the open dialog, else the newest window such as Welcome or What's new.
+Close an overlay or dialog: id is an overlay id, a name from `ktrlr status` overlays (the newest by that name) or dialogs (new_session, session_risk, session_edit, pair_phone, name, question). Default: the top dialog or popup, else the open dialog, else the newest window such as Welcome or What's new.
 
 | Argument | Required |
 |---|---|
@@ -1895,6 +1895,14 @@ Set what a page tab's sidebar lists (default: the shown tab), in the tasks searc
 |---|---|
 | `id` | no |
 | `filter` | no |
+
+## `phone.pair`
+
+Open Pair a phone: a QR code and a ktrlr://pair link with a machine's ssh user, host, port and host key (default machine: local, this computer), read through its daemon. The Ktrlr iPhone app scans it in Add a device and pins the host key. An address such as a Tailscale name shows only when the machine has one. The code holds no secret: the phone's public key still goes into ~/.ssh/authorized_keys by hand. Settings > Machines has the button. Dialog name: pair_phone.
+
+| Argument | Required |
+|---|---|
+| `machine` | no |
 
 ## `machine.menu`
 

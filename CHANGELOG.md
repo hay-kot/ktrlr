@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Machines
+
+#### Features
+
+- Settings > Machines has Pair a phone: a QR code with this computer's ssh user, host name, port and host key, for the experimental iPhone app. Add a device on the phone scans it, or takes the copied link, fills the form and trusts only that host key. The code also holds the computer's Tailscale name when Tailscale runs there, and says nothing of it otherwise. The phone's key still goes into `~/.ssh/authorized_keys` by hand. Try it: `ktrlr do phone.pair`
+
 ## [0.1.305] - 2026-12-13
 
 ### Sessions

@@ -911,6 +911,8 @@ pub struct AppWindow {
     risk_waiting: Option<gpui::EntityId>,
     /// The tag editor of a session (`session.tags` with no tags) with the subscription that answers it.
     item_edit: Option<(Entity<crate::item_edit::ItemEdit>, Subscription)>,
+    /// The pairing code of a machine (`phone.pair`) with the subscription that closes it.
+    pair_phone: Option<(Entity<crate::pair_phone::PairPhone>, Subscription)>,
     /// The checkout settings of a repository group (`repo.checkout_settings`) with the subscription that closes them.
     repo_checkout: Option<(Entity<crate::repo_checkout::RepoCheckout>, Subscription)>,
     /// The inputs of an `actions.yml` action that asks before it runs.
@@ -1181,6 +1183,7 @@ impl AppWindow {
             session_risk: None,
             risk_waiting: None,
             item_edit: None,
+            pair_phone: None,
             repo_checkout: None,
             action_dialog: None,
             inbox_send: None,
@@ -8069,6 +8072,31 @@ impl AppWindow {
         }
     }
 
+    /// `phone.pair`: the dialog opens at once and shows the code when the machine has answered.
+    fn open_pair_phone(&mut self, machine: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_pair_phone(window, cx);
+        let dialog = cx.new(|cx| crate::pair_phone::PairPhone::loading(machine.clone(), cx));
+        let subscription = cx.subscribe_in(&dialog, window, |this, _, _: &crate::pair_phone::PairPhoneEvent, window, cx| this.close_pair_phone(window, cx));
+        // The answer goes to this dialog alone: one closed or opened again meanwhile drops it.
+        let asked = dialog.downgrade();
+        let params = json!({ "machine": machine, "args": crate::pair_phone::probe_args() });
+        cx.spawn(async move |_, cx| {
+            let reply = cx.background_executor().spawn(async move { crate::daemon::call("terminal.hc", params) }).await;
+            let answer = crate::pair_phone::probe_answer(reply.map_err(|e| e.message));
+            let _ = asked.update(cx, |dialog, cx| dialog.set_probe(answer, cx));
+        })
+        .detach();
+        self.pair_phone = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    fn close_pair_phone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pair_phone.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
     fn close_session_risk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.risk_waiting = None;
         if self.session_risk.take().is_some() {
@@ -9654,6 +9682,10 @@ impl AppWindow {
                 self.run_as("machine.scope", to.map_or_else(|| json!({}), |m| json!({ "machine": m })), person, window, cx);
                 return;
             }
+            "phone.pair" => {
+                self.open_pair_phone(Self::owned(a, "machine").unwrap_or_else(|| "local".to_owned()), window, cx);
+                return;
+            }
             "machine.scope" => {
                 crate::machine_scope::set(Self::arg(a, "machine"));
                 // spaces()[].listed and every sidebar list follow the scope, and so does the bell.
@@ -10918,6 +10950,7 @@ impl AppWindow {
                 "new_session" => self.close_new_session(window, cx),
                 "session_risk" => self.close_session_risk(window, cx),
                 "session_edit" => self.close_item_edit(window, cx),
+                "pair_phone" => self.close_pair_phone(window, cx),
                 "repo_checkout" => self.close_repo_checkout(window, cx),
                 "action" => self.close_action_dialog(window, cx),
                 "send" => self.close_inbox_send(window, cx),
@@ -10955,6 +10988,9 @@ impl AppWindow {
         }
         if self.item_edit.is_some() {
             open.push("session_edit");
+        }
+        if let Some((pair, _)) = &self.pair_phone {
+            open.push(if pair.read(cx).is_loading() { "pair_phone:loading" } else { "pair_phone" });
         }
         if self.repo_checkout.is_some() {
             open.push("repo_checkout");
@@ -13805,6 +13841,7 @@ impl Render for AppWindow {
             .children(self.new_session.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.session_risk.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.item_edit.as_ref().map(|(dialog, _)| dialog.clone()))
+            .children(self.pair_phone.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.repo_checkout.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.action_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.inbox_send.as_ref().map(|(dialog, _)| dialog.clone()))

@@ -3386,7 +3386,10 @@ export default class Settings extends View {
       .when(Boolean(daemonState) && daemonState !== "connected", (el) => el.child(h_flex().gap(8).items_center().child(svg("icons/ui/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(TEXT.body).text_color(t.muted).child("Waiting for the ktrl daemon..."))))
       .when(machines.length === 0 && (!daemonState || daemonState === "connected"), (el) => el.child(div().text_size(TEXT.body).text_color(t.muted).child("No other machines yet.")))
       .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(TEXT.body).text_color(t.ansi2).child(this.machineNotice)))
-      .child(h_flex().child(this.button(t, "st-m-add", "Add a machine", () => run("mod.open", { name: "machine-add" }))));
+      .child(h_flex().gap(8)
+        .child(this.button(t, "st-m-add", "Add a machine", () => run("mod.open", { name: "machine-add" })))
+        .child(this.button(t, "st-m-pair-phone", "Pair a phone", () => { run("phone.pair", { machine: "local" }); this.close(); })
+          .tooltip("A code the Ktrlr iPhone app scans to add this computer")));
     return this.group(t, "Machines", [...rows, footer], "Your computers, reached over ssh. Their terminals keep running when you disconnect.");
   }
 

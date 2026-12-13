@@ -33,6 +33,8 @@ async-channel = "2"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "tiff", "bmp", "jpeg", "gif", "webp"] }
 png = "0.17"
+# Pair a phone draws the code from its modules; the image feature would only add a second way to render it.
+qrcode = { version = "0.14", default-features = false }
 ttf-parser = "0.25"
 smallvec = "1"
 serde = { version = "1", features = ["derive"] }

@@ -183,6 +183,16 @@ mod tests {
         }
     }
 
+    /// The desktop app has its own encoder (src/pair_phone.rs in the root workspace, which cannot link this crate). Both are
+    /// held to this one file, so a change to the format on either side fails a test.
+    #[test]
+    fn the_desktop_and_the_phone_agree_on_the_format() {
+        let fixture = include_str!("../tests/fixtures/pairing-v1.link").trim();
+        let sample = pairing(vec![extra("Tailscale", "studio.tail1234.ts.net", None)]);
+        assert_eq!(encode_pairing(sample.clone()), fixture);
+        assert_eq!(decode_pairing(fixture.into()), Ok(sample));
+    }
+
     #[test]
     fn the_code_stays_small_enough_for_an_easy_scan() {
         let code = encode_pairing(pairing(vec![extra("Tailscale", "studio.tail1234.ts.net", None)]));
