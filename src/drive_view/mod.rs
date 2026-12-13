@@ -47,7 +47,7 @@ use crate::daemon::Move;
 use crate::settings::{color as c, z};
 use crate::ui::list_nav::{self, ByKeyboard, Nav, nav_key};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
-use crate::ui::{self, Icon, MenuEntry, Select, SelectEvent, SelectItem, file_tree, sidebar_icons};
+use crate::ui::{self, Icon, MenuEntry, Select, SelectEvent, SelectItem, file_tree, row_window, sidebar_icons};
 use actions::{Action, Facts, Target};
 pub use data::{Backend, DaemonBackend, NoDaemon};
 use data::{Document, Entry, Kind, Moved, Project, Projects, ReadError, WriteError};
@@ -117,6 +117,22 @@ pub enum DriveEvent {
 pub type Reply = Box<dyn FnOnce(Result<Value, String>)>;
 
 impl EventEmitter<DriveEvent> for DriveView {}
+
+/// The tree's rows by place in the listing. A large project lists tens of thousands of files, too many to walk on
+/// every scroll frame (t-oz7opq7f), so the view keeps them until the listing or the folds change.
+#[derive(Clone, Default)]
+struct TreeIndex {
+    key: Option<(u64, u64)>,
+    rows: Rc<Vec<usize>>,
+    recent: Rc<Vec<usize>>,
+}
+
+/// The same for the same folded folders in any order.
+fn folds_key(folded: &HashSet<String>) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    folded.iter().map(|path| hasher.hash_one(path)).fold(folded.len() as u64, u64::wrapping_add)
+}
 
 pub struct DriveView {
     /// The window's machine scope the picker was last filled for: a change refills it and leaves a project out of scope.
@@ -196,6 +212,12 @@ pub struct DriveView {
     recent_folded: bool,
     files_folded: bool,
     scroll: ScrollHandle,
+    /// A Files row to scroll into view on the next frame, by its place in the rows: only the rows near the scroll are
+    /// built, so the frame builds the ones around it first.
+    reveal_row: Cell<Option<usize>>,
+    /// Counts the listings read into `entries`, which keys `tree_index`.
+    listing: u64,
+    tree_index: std::cell::RefCell<TreeIndex>,
     /// Takes the tree's keys: focused only while the tree has the keyboard, so the reader, the
     /// search field and the dialogs keep their own arrows.
     tree_focus: FocusHandle,
@@ -399,6 +421,9 @@ impl DriveView {
             recent_folded: false,
             files_folded: false,
             scroll: ScrollHandle::new(),
+            reveal_row: Cell::new(None),
+            listing: 0,
+            tree_index: Default::default(),
             web: None,
             web_bounds: Rc::default(),
             web_factory: web::create,
@@ -572,7 +597,11 @@ impl DriveView {
                 }
                 let first = !matches!(this.entries, Load::Ready(_));
                 this.entries = match result {
-                    Ok(entries) => Load::Ready(entries),
+                    Ok(mut entries) => {
+                        data::sort_tree(&mut entries);
+                        this.listing += 1;
+                        Load::Ready(entries)
+                    }
                     Err(e) => Load::Failed(e.into()),
                 };
                 // A pane restored with a document, or one opened before the list came, shows it once the tree is there.
@@ -1884,7 +1913,7 @@ impl DriveView {
         match nav {
             Nav::Move(at) => {
                 self.cursor = Some(paths[at].0.clone());
-                self.scroll.scroll_to_item(self.tree_row_child(at));
+                self.reveal_row.set(Some(at));
             }
             Nav::Fold(at, open) => {
                 self.cursor = Some(paths[at].0.clone());
@@ -1909,12 +1938,44 @@ impl DriveView {
         true
     }
 
-    /// The index of tree row `at` among the children of the scrolling tree: the Recent heading and
-    /// its rows, the Files heading and a spacer come first (see `render_tree`).
-    fn tree_row_child(&self, at: usize) -> usize {
+    /// The Files rows and the Recent files of `entries`, kept until the listing or the folds change.
+    fn tree_index(&self, entries: &[Entry]) -> TreeIndex {
+        let key = (self.listing, folds_key(&self.folded));
+        let mut index = self.tree_index.borrow_mut();
+        if index.key != Some(key) {
+            *index = TreeIndex { key: Some(key), rows: Rc::new(data::tree_row_places(entries, &self.folded)), recent: Rc::new(data::recent_places(entries, RECENT)) };
+        }
+        index.clone()
+    }
+
+    /// The index of the spacer above the built Files rows among the children of the scrolling tree: the Memories row,
+    /// the Recent heading and its rows, the Files heading and a gap come first (see `render_tree`). The built rows
+    /// follow it.
+    fn rows_spacer_child(&self) -> usize {
         let memories = 1 + usize::from(self.shows_name_hint());
-        let before = memories + 1 + usize::from(!self.recent_folded) + 1 + 1;
-        before + at
+        memories + 1 + usize::from(!self.recent_folded) + 1 + 1
+    }
+
+    /// The Files rows to build (`ui::row_window`): those near the tree's scroll position, or near a row waiting to scroll
+    /// into view, which then scrolls there. A project can hold tens of thousands of files, and building every row on
+    /// each scroll frame took a second a frame (t-oz7opq7f).
+    fn rows_in_view(&self, count: usize) -> row_window::InView {
+        let row = f32::from(z(ROW_HEIGHT));
+        let heights = vec![row; count];
+        let viewport = f32::from(self.scroll.bounds().size.height);
+        let viewport = if viewport > 0.0 { viewport } else { row_window::FIRST_VIEWPORT * crate::settings::zoom() };
+        let spacer = self.rows_spacer_child();
+        if let Some(at) = self.reveal_row.take().filter(|at| *at < count) {
+            // Built around the row, so it is a child the scroll can reach; the scroll moves only as far as it must.
+            let span = row_window::in_view(&heights, at as f32 * row - viewport / 2.0, viewport);
+            if span.rows.contains(&at) {
+                self.scroll.scroll_to_item(spacer + 1 + at - span.rows.start);
+            }
+            return span;
+        }
+        // Where the last frame laid the rows out, under the rows above them, in the scrolled content.
+        let rows_top = self.scroll.bounds_for_item(spacer).map_or(0.0, |b| f32::from(b.top() - self.scroll.bounds().top()));
+        row_window::in_view(&heights, -f32::from(self.scroll.offset().y) - rows_top, viewport)
     }
 
     /// Folds every folder. A keyboard cursor inside one moves up to its top-level folder, so it stays on a row.
@@ -1959,7 +2020,7 @@ impl DriveView {
             self.clear_search(window, cx);
         }
         if let Some(at) = at {
-            self.scroll.scroll_to_item(self.tree_row_child(at));
+            self.reveal_row.set(Some(at));
         }
         self.cursor = Some(path.clone());
         cx.notify();
@@ -1973,7 +2034,7 @@ impl DriveView {
         let at = data::tree_rows(entries, &folded).iter().position(|e| e.path == path);
         self.folded = folded;
         if let Some(at) = at {
-            self.scroll.scroll_to_item(self.tree_row_child(at));
+            self.reveal_row.set(Some(at));
         }
     }
 
@@ -2063,8 +2124,10 @@ impl DriveView {
         if entries.is_empty() {
             return self.memories_head(cx).id("drive-tree").child(files).child(ui::empty_hint(words::empty_tree())).into_any_element();
         }
-        let recent = data::recent(entries, RECENT);
-        let rows = if self.files_folded { Vec::new() } else { data::tree_rows(entries, &self.folded) };
+        let index = self.tree_index(entries);
+        let recent = index.recent.iter().map(|&i| &entries[i]);
+        let rows: &[usize] = if self.files_folded { &[] } else { &index.rows };
+        let span = self.rows_in_view(rows.len());
         div()
             .id("drive-tree")
             .track_focus(&self.tree_focus)
@@ -2091,10 +2154,16 @@ impl DriveView {
                     cx.notify();
                 }),
             ))
-            .when(!self.recent_folded, |d| d.child(div().py(z(4.0)).children(recent.into_iter().map(|entry| self.render_recent(entry, cx)))))
+            .when(!self.recent_folded, |d| d.child(div().py(z(4.0)).children(recent.map(|entry| self.render_recent(entry, cx)))))
             .child(files)
             // The rows are children of the scrolling div itself, so the cursor can scroll to one.
-            .when(!self.files_folded, |d| d.child(div().h(z(4.0))).children(rows.into_iter().map(|entry| self.render_row(entry, cx))).child(div().h(z(4.0))))
+            .when(!self.files_folded, |d| {
+                d.child(div().h(z(4.0)))
+                    .child(div().flex_none().h(px(span.above)))
+                    .children(rows[span.rows.clone()].iter().map(|&i| self.render_row(&entries[i], cx)))
+                    .child(div().flex_none().h(px(span.below)))
+                    .child(div().h(z(4.0)))
+            })
             .into_any_element()
     }
 
@@ -6443,5 +6512,122 @@ mod tests {
         let calls = shelf.comment_calls.lock().unwrap().clone();
         let sends: Vec<&String> = calls.iter().filter(|c| c.starts_with("send_comments")).collect();
         assert_eq!(sends, [&format!("send_comments {LOCAL} plans/a.md s-1 note=Some(\"First\")"), &format!("send_comments {LOCAL} plans/a.md s-1 note=None")]);
+    }
+
+    /// A Drive shaped like the ktrlr repo's (Hayden, t-oz7opq7f: 460 files, 52 folders, most of them in two big folders),
+    /// `scale` times over.
+    fn large_tree(scale: usize) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        for s in 0..scale {
+            for (folder, subfolders, files) in [("design-docs", 10, 30), ("research", 8, 30), ("plans", 4, 10), ("workflows", 2, 6), ("screenshots", 3, 10), ("mockups", 2, 6), ("notes", 1, 4)] {
+                let top = format!("{folder}-{s}");
+                entries.push(entry(&top, Kind::Dir));
+                for f in 0..files {
+                    entries.push(entry(&format!("{top}/doc-{f:02}.md"), Kind::Markdown));
+                }
+                for sub in 0..subfolders {
+                    entries.push(entry(&format!("{top}/topic-{sub}"), Kind::Dir));
+                    for f in 0..files / 2 {
+                        let kind = if f % 3 == 0 { Kind::Other } else { Kind::Markdown };
+                        entries.push(entry(&format!("{top}/topic-{sub}/note-{f:02}.{}", if kind == Kind::Other { "png" } else { "md" }), kind));
+                    }
+                }
+            }
+        }
+        entries
+    }
+
+    /// A Drive shaped like the recipinned repo's (Hayden, t-oz7opq7f: 31,099 files in 3,345 folders, nearly all of
+    /// them a research folder nested eight to twelve levels deep): 3,279 folders and 30,618 files.
+    fn deep_tree() -> Vec<Entry> {
+        fn grow(entries: &mut Vec<Entry>, at: &str, depth: usize) {
+            entries.push(entry(at, Kind::Dir));
+            if depth == 7 {
+                for f in 0..14 {
+                    entries.push(entry(&format!("{at}/module_{f:02}.py"), Kind::Other));
+                }
+                return;
+            }
+            for b in 0..3 {
+                grow(entries, &format!("{at}/pkg{depth}_{b}"), depth + 1);
+            }
+        }
+        let mut entries = Vec::new();
+        for b in 0..3 {
+            grow(&mut entries, &format!("research/env/lib/site-{b}"), 1);
+        }
+        for top in ["research", "research/env", "research/env/lib"] {
+            entries.push(entry(top, Kind::Dir));
+        }
+        entries
+    }
+
+    /// t-oz7opq7f: a large project's tree builds only the rows near its scroll, keeps its whole scroll range, and still
+    /// scrolls a far row into view when it is shown in the tree.
+    #[gpui::test]
+    fn a_large_tree_builds_only_the_rows_in_view_and_still_reveals_a_far_one(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let mut entries = large_tree(5);
+        let fake = Arc::new(Fake { entries: Mutex::new(entries.clone()), body: Mutex::new(String::new()), modified: Mutex::new(String::new()) });
+        let backend: Arc<dyn Backend> = fake;
+        let props = json!({ "project": "local/drive/hay-kot/ktrlr" });
+        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &props, window, cx));
+        cx.run_until_parked();
+        let draw = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        let row = |cx: &mut gpui::VisualTestContext, path: &str| cx.debug_bounds(Box::leak(format!("drive-row-{path}").into_boxed_str()));
+        super::data::sort_tree(&mut entries);
+        let (first, last) = (entries[0].path.clone(), entries[entries.len() - 1].path.clone());
+        draw(cx);
+        draw(cx);
+        assert!(row(cx, &first).is_some(), "the top row is built");
+        assert!(row(cx, &last).is_none(), "the last of {} rows is not built while it is far out of view", entries.len());
+        let (range, viewport) = view.read_with(cx, |v, _| (v.scroll.max_offset().y, v.scroll.bounds()));
+        let rows_height = entries.len() as f32 * f32::from(crate::settings::z(super::ROW_HEIGHT));
+        assert!(f32::from(range) >= rows_height - f32::from(viewport.size.height), "spacers keep the scroll range of every row: {range:?} for {rows_height} px of rows");
+
+        view.update_in(cx, |v, window, cx| v.locate(Some(last.clone()), false, window, cx)).expect("the tree lists it");
+        draw(cx);
+        let shown = row(cx, &last).expect("the far row is built once it is shown in the tree");
+        assert!(shown.top() >= viewport.top() && shown.bottom() <= viewport.bottom() + gpui::px(1.0), "and it is scrolled into view: {shown:?} in {viewport:?}");
+        assert!(row(cx, &first).is_none(), "the top row is no longer built");
+
+        view.update_in(cx, |v, window, cx| v.locate(Some(first.clone()), false, window, cx)).expect("the tree lists it");
+        draw(cx);
+        let shown = row(cx, &first).expect("back at the top");
+        assert!(shown.top() >= viewport.top(), "the top row is in view again: {shown:?} in {viewport:?}");
+    }
+
+    /// Frame times while the Files tree of a large project scrolls: `mise run cargo test -p ktrlr --bin ktrlr -- --ignored large_tree_scroll_frames --nocapture`.
+    #[gpui::test]
+    #[ignore = "a benchmark: prints frame times"]
+    fn large_tree_scroll_frames(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        for (name, entries, frames) in [("ktrlr-sized", large_tree(1), 120), ("5x ktrlr", large_tree(5), 120), ("recipinned-sized", deep_tree(), 20)] {
+            scroll_frames(cx, name, entries, frames);
+        }
+    }
+
+    fn scroll_frames(cx: &mut gpui::TestAppContext, name: &str, entries: Vec<Entry>, scrolls: usize) {
+        use gpui::{ScrollDelta, ScrollEvent, point, px};
+        let count = entries.len();
+        let fake = Arc::new(Fake { entries: Mutex::new(entries), body: Mutex::new("# Notes\n\nSome text about the plan.\n\n".repeat(40)), modified: Mutex::new(String::new()) });
+        let backend: Arc<dyn Backend> = fake;
+        let props = json!({ "project": "local/drive/hay-kot/ktrlr", "path": "design-docs-0/doc-03.md" });
+        let (_view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &props, window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let files = cx.debug_bounds("drive-files").expect("the tree shows its Files section");
+        let at = point(files.center().x, files.bottom() + px(60.0));
+        let mut frames = Vec::new();
+        for i in 0..scrolls {
+            let down = if i < scrolls / 2 { -90.0 } else { 90.0 };
+            cx.simulate_event(ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(px(0.0), px(down))), ..Default::default() });
+            let start = std::time::Instant::now();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            frames.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        frames.sort_by(f64::total_cmp);
+        let at = |q: f64| frames[((frames.len() - 1) as f64 * q).round() as usize];
+        println!("{name} ({count} entries): frame p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms", at(0.5), at(0.99), at(1.0));
     }
 }

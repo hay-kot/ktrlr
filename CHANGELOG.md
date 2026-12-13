@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Fixes
+
+- The Files tree scrolls smoothly on a large project. It builds only the rows near the scroll and sorts a listing once, not on every frame: a tree of 34,000 files and folders took over a second a frame to scroll and now takes about 3 ms, the same as a small one.
+
 ### Sessions
 
 #### Fixes

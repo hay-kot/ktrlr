@@ -442,12 +442,12 @@ impl AppWindow {
     }
 
     /// The rows of a scrolled tree to build now, from where the last frame left its scroll.
-    fn rows_in_view(&self, rows: &[Row], spaced: &[bool], scroll: &ScrollHandle) -> row_window::InView {
+    fn rows_in_view(&self, rows: &[Row], spaced: &[bool], scroll: &ScrollHandle) -> ui::row_window::InView {
         let zoom = settings::zoom();
         let heights: Vec<f32> = rows.iter().zip(spaced).map(|(r, spaced)| row_window::row_height(r, *spaced) * zoom).collect();
         let viewport = f32::from(scroll.bounds().size.height);
-        let viewport = if viewport > 0.0 { viewport } else { row_window::FIRST_VIEWPORT * zoom };
-        row_window::in_view(&heights, -f32::from(scroll.offset().y), viewport)
+        let viewport = if viewport > 0.0 { viewport } else { ui::row_window::FIRST_VIEWPORT * zoom };
+        ui::row_window::in_view(&heights, -f32::from(scroll.offset().y), viewport)
     }
 
     /// The pins, every session and the Pinned rows. None until the daemon has sent its pins and its sessions: a pin is not "missing" while its target is still loading.

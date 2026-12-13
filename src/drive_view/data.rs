@@ -973,20 +973,38 @@ impl Backend for NoDaemon {
 
 /// The project's files that changed last, newest first: what the tree's Recent section lists.
 pub fn recent(entries: &[Entry], n: usize) -> Vec<&Entry> {
-    let mut files: Vec<&Entry> = entries.iter().filter(|e| e.kind != Kind::Dir).collect();
+    recent_places(entries, n).into_iter().map(|i| &entries[i]).collect()
+}
+
+/// `recent`, by place in `entries`.
+pub fn recent_places(entries: &[Entry], n: usize) -> Vec<usize> {
+    let mut files: Vec<usize> = (0..entries.len()).filter(|&i| entries[i].kind != Kind::Dir).collect();
     // RFC 3339 in UTC sorts as text; the path breaks ties so the order holds still.
-    files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
-    files.truncate(n);
+    let newest = |a: &usize, b: &usize| entries[*b].modified.cmp(&entries[*a].modified).then_with(|| entries[*a].path.cmp(&entries[*b].path));
+    // A project can hold tens of thousands of files: only the newest n are sorted.
+    if files.len() > n {
+        files.select_nth_unstable_by(n, newest);
+        files.truncate(n);
+    }
+    files.sort_by(newest);
     files
 }
 
-/// The rows the tree shows: folders first at each level, then files, by name; nothing under a
-/// folder that is folded. The daemon lists folders first by path, which puts `a/b/c.md` after
-/// `z/`, so the order is rebuilt here.
+/// Puts a listing in the tree's order: folders first at each level, then files, by name. The daemon lists folders
+/// first by path, which puts `a/b/c.md` after `z/`, so the order is rebuilt here, once per listing: a sort on every
+/// frame made a large project's tree crawl (t-oz7opq7f).
+pub fn sort_tree(entries: &mut [Entry]) {
+    entries.sort_by_cached_key(sort_key);
+}
+
+/// The rows the tree shows, from entries in `sort_tree`'s order: nothing under a folder that is folded.
 pub fn tree_rows<'a>(entries: &'a [Entry], folded: &HashSet<String>) -> Vec<&'a Entry> {
-    let mut sorted: Vec<&Entry> = entries.iter().collect();
-    sorted.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
-    sorted.into_iter().filter(|e| !ancestors(&e.path).any(|dir| folded.contains(dir))).collect()
+    tree_row_places(entries, folded).into_iter().map(|i| &entries[i]).collect()
+}
+
+/// `tree_rows`, by place in `entries`.
+pub fn tree_row_places(entries: &[Entry], folded: &HashSet<String>) -> Vec<usize> {
+    (0..entries.len()).filter(|&i| !ancestors(&entries[i].path).any(|dir| folded.contains(dir))).collect()
 }
 
 /// Every folder of the project: what Collapse all folds.
@@ -1101,7 +1119,7 @@ mod tests {
 
     #[test]
     fn the_tree_puts_folders_first_under_their_parent_and_hides_folded_ones() {
-        let entries = vec![
+        let mut entries = vec![
             entry("plans", Kind::Dir),
             entry("research", Kind::Dir),
             entry("README.md", Kind::Markdown),
@@ -1110,6 +1128,7 @@ mod tests {
             entry("plans/old/a.md", Kind::Markdown),
             entry("research/x.md", Kind::Markdown),
         ];
+        sort_tree(&mut entries);
         let paths = |folded: &[&str]| tree_rows(&entries, &folded.iter().map(|s| s.to_string()).collect()).iter().map(|e| e.path.clone()).collect::<Vec<_>>();
         assert_eq!(paths(&[]), ["plans", "plans/old", "plans/old/a.md", "plans/b.md", "research", "research/x.md", "README.md"]);
         assert_eq!(paths(&["plans"]), ["plans", "research", "research/x.md", "README.md"]);

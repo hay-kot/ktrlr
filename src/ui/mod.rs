@@ -18,6 +18,7 @@ pub mod load;
 pub mod menu;
 pub mod popover;
 pub mod query_field;
+pub mod row_window;
 pub mod select;
 pub mod setting;
 pub mod shell;

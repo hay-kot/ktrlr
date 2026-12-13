@@ -410,7 +410,8 @@ pub struct FolderChoice {
 }
 
 /// The folders Move to offers, project folder first and then the tree's own order. A folder that moves cannot go
-/// into itself, so its subtree is left out; the op enforces that too, this only keeps the list honest.
+/// into itself, so its subtree is left out; the op enforces that too, this only keeps the list honest. `entries` are in
+/// `sort_tree`'s order, as the view keeps them.
 pub fn move_choices(entries: &[Entry], moving: &Target, current_parent: &str, project_name: &str) -> Vec<FolderChoice> {
     let inside_moving = |path: &str| matches!(moving, Target::Folder(m) if path == m || path.strip_prefix(m.as_str()).is_some_and(|rest| rest.starts_with('/')));
     let root = FolderChoice { path: String::new(), label: project_name.to_owned(), depth: 0, current: current_parent.is_empty() };
@@ -740,14 +741,16 @@ mod tests {
     }
 
     fn dirs(paths: &[&str]) -> Vec<Entry> {
-        paths
+        let mut entries: Vec<Entry> = paths
             .iter()
             .map(|p| Entry { path: (*p).into(), kind: if p.ends_with('/') { Kind::Dir } else { Kind::Markdown }, title: None, modified: String::new(), tags: Vec::new() })
             .map(|mut e| {
                 e.path = e.path.trim_end_matches('/').to_owned();
                 e
             })
-            .collect()
+            .collect();
+        crate::drive_view::data::sort_tree(&mut entries);
+        entries
     }
 
     fn shown(choices: &[FolderChoice]) -> Vec<String> {
