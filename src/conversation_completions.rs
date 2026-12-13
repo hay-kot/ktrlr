@@ -63,18 +63,12 @@ pub fn trigger(text: &str, cursor: usize) -> Option<Trigger> {
 
 /// The commands of a conversation view (`commands`) that run with `mark` and match `query`, best first.
 pub fn command_rows(commands: &Value, mark: char, query: &str) -> Vec<Row> {
-    let mut scored: Vec<(f32, usize, Row)> = commands
-        .as_array()
+    let marked: Vec<&Value> = commands.as_array().into_iter().flatten().filter(|c| c["insert"].as_str().is_some_and(|i| i.starts_with(mark))).collect();
+    ktrlr_proto::fuzzy::rank(marked, query, |c| c["name"].as_str().unwrap_or_default())
         .into_iter()
-        .flatten()
-        .enumerate()
-        .filter_map(|(order, c)| {
-            let insert = c["insert"].as_str()?;
-            if !insert.starts_with(mark) {
-                return None;
-            }
-            let name = c["name"].as_str().unwrap_or_default();
-            let score = if query.is_empty() { 0.0 } else { crate::ui::select::fuzzy_score(query, name)? };
+        .take(MAX_ROWS)
+        .map(|c| {
+            let insert = c["insert"].as_str().unwrap_or_default();
             let description = c["description"].as_str().unwrap_or_default();
             let detail = match c["hint"].as_str() {
                 Some(hint) if description.is_empty() => hint.to_owned(),
@@ -88,11 +82,9 @@ pub fn command_rows(commands: &Value, mark: char, query: &str) -> Vec<Row> {
                 Some("terminal") => "Terminal",
                 _ => "Command",
             };
-            Some((score, order, Row { label: insert.to_owned(), detail, tag, insert: insert.to_owned(), open: false }))
+            Row { label: insert.to_owned(), detail, tag, insert: insert.to_owned(), open: false }
         })
-        .collect();
-    scored.sort_by(|(a, x, _), (b, y, _)| b.total_cmp(a).then(x.cmp(y)));
-    scored.into_iter().take(MAX_ROWS).map(|(_, _, row)| row).collect()
+        .collect()
 }
 
 /// The command `message` runs when it is one only the agent's terminal runs (kind `terminal`), as the view lists it.

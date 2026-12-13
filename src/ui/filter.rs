@@ -11,6 +11,7 @@
 
 use crate::ui::list_nav::{self, Edge, Nav, NavKey};
 use crate::ui::tokens;
+use ktrlr_proto::fuzzy;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -19,7 +20,7 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
 
 use super::mono;
-use super::select::{fuzzy_score, popover_chrome, row, search_row};
+use super::select::{popover_chrome, row, search_row};
 use super::{Icon, MenuAt, icon, input_style, popover, warm};
 use crate::settings::{color as c, z};
 
@@ -98,17 +99,17 @@ fn best_first<T>(mut scored: Vec<(f32, T)>) -> Vec<T> {
 fn rows(fields: &[FilterField], level: Option<&str>, query: &str, pinned: &Pinned) -> Vec<Row> {
     if let Some(f) = level.and_then(|key| fields.iter().position(|f| f.key == key)) {
         let flags = pinned_flags(&fields[f], pinned);
-        let found = order(&fields[f].values, &flags).into_iter().filter_map(|v| if query.is_empty() { Some((0.0, v)) } else { fuzzy_score(query, &fields[f].values[v].label).map(|s| (s, v)) });
+        let found = order(&fields[f].values, &flags).into_iter().filter_map(|v| if query.is_empty() { Some((0.0, v)) } else { fuzzy::score(query, &fields[f].values[v].label).map(|s| (s, v)) });
         return best_first(found.collect()).into_iter().map(|value| Row::Value { field: f, value, qualified: false }).collect();
     }
     if query.is_empty() {
         return (0..fields.len()).map(Row::Field).collect();
     }
-    let matching_fields = best_first(fields.iter().enumerate().filter_map(|(i, f)| fuzzy_score(query, &f.label).map(|s| (s, Row::Field(i)))).collect());
+    let matching_fields = best_first(fields.iter().enumerate().filter_map(|(i, f)| fuzzy::score(query, &f.label).map(|s| (s, Row::Field(i)))).collect());
     let mut matching_values = Vec::new();
     for (f, field) in fields.iter().enumerate() {
         for value in order(&field.values, &pinned_flags(field, pinned)) {
-            if let Some(score) = fuzzy_score(query, &field.values[value].label) {
+            if let Some(score) = fuzzy::score(query, &field.values[value].label) {
                 matching_values.push((score, Row::Value { field: f, value, qualified: true }));
             }
         }

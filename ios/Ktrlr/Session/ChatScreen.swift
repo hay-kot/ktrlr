@@ -7,6 +7,8 @@ struct ChatScreen: View {
     @Environment(HubStore.self) private var store
     @Environment(\.theme) private var theme
     let chat: ChatStore
+    /// Shows the session's terminal, after a command that only the terminal runs moved the agent there.
+    var openTerminal: () -> Void = {}
     @State private var draft = ""
 
     var body: some View {
@@ -47,6 +49,21 @@ struct ChatScreen: View {
         }
     }
 
+    /// As on the desktop: a command the terminal runs moves the agent there with it; any other goes into the draft with a space after,
+    /// so what it takes follows and Send runs it.
+    private func pick(_ command: ChatCommand) {
+        guard command.kind == .terminal else {
+            draft = commandDraft(command: command)
+            return
+        }
+        Task {
+            if await chat.runInTerminal(command.insert) {
+                draft = ""
+                openTerminal()
+            }
+        }
+    }
+
     // Over the transcript, not under it: the turns scroll behind a soft fade, so the composer floats with no divider line.
     private func dock(_ view: ChatView) -> some View {
         VStack(spacing: 0) {
@@ -61,6 +78,9 @@ struct ChatScreen: View {
                 }
                 if view.status == .working || view.status == .blocked || view.status == .starting {
                     ActivityLine(view: view)
+                }
+                if store.canWrite, let menu = commandMenu(draft: draft, agent: view.agent, commands: view.commands) {
+                    CommandMenuView(menu: menu, pick: pick)
                 }
                 if let problem = chat.problem ?? chat.tray.problem {
                     Text(problem)
@@ -85,6 +105,8 @@ struct ChatScreen: View {
             } stop: {
                 Task { await chat.stop() }
             }
+            // The command menu above it gives way first when the keyboard leaves little room.
+            .layoutPriority(1)
         }
         .background(alignment: .bottom) {
             LinearGradient(colors: [theme.color("background").opacity(0), theme.color("background")], startPoint: .top, endPoint: .bottom)

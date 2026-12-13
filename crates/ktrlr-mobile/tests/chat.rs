@@ -544,3 +544,26 @@ async fn a_conversation_changed_event_moves_the_pickers() {
     let view = views.until(|v| v.mode.as_deref() == Some("plan")).await;
     assert_eq!(view.mode_label, "Plan");
 }
+
+#[tokio::test]
+async fn the_agents_commands_arrive_once_it_lists_them_and_a_terminal_one_switches_the_session() {
+    let mut rig = Rig::new().await;
+    let (conversation, mut views) = rig.open(show(vec![], "starting")).await;
+    assert!(views.until(|_| true).await.commands.is_empty(), "claude lists its commands only once its process has started");
+    let mut listed = show(vec![], "idle");
+    listed.as_object_mut().unwrap().remove("items");
+    listed["commands"] = json!([
+        {"name": "compact", "description": "Clear history", "kind": "command", "insert": "/compact"},
+        {"name": "login", "description": "Sign in", "kind": "terminal", "insert": "/login"},
+    ]);
+    rig.events.event("conversation.changed", listed).await;
+    let view = views.until(|v| !v.commands.is_empty()).await;
+    assert_eq!(view.commands.iter().map(|c| c.insert.as_str()).collect::<Vec<_>>(), ["/compact", "/login"]);
+
+    let switching = tokio::spawn(async move { conversation.run_in_terminal("/login".into()).await });
+    let request = rig.calls.request().await;
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.switch"), json!({"session": "local/s-1", "view": "terminal", "send": "/login"})));
+    rig.calls.answer(&request, json!({"session": "s-1", "machine": "local", "view": "terminal", "status": "idle", "agent": "claude"})).await;
+    switching.await.unwrap().unwrap();
+    views.until(|v| !v.in_chat_view).await;
+}

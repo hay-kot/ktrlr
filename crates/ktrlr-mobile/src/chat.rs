@@ -186,6 +186,8 @@ pub struct ChatView {
     /// Why the last start or turn failed.
     pub error: Option<String>,
     pub ask: Option<ChatAsk>,
+    /// The agent's commands and skills, as its running process listed them; empty until it has.
+    pub commands: Vec<crate::commands::ChatCommand>,
 }
 
 /// One item as a turn. None for what the main transcript leaves out: a subagent's own records (they belong under its call) and an
@@ -632,6 +634,7 @@ pub fn view_of(session: &str, meta: &Value, turns: &[&ChatTurn], window: usize, 
         turn_started_ms: meta["turn_started_at"].as_i64(),
         error: text("error"),
         ask: ask_of(session, requests),
+        commands: crate::commands::commands_of(meta),
     }
 }
 

@@ -122,7 +122,7 @@ struct SessionScreen: View {
             ViewChips(terminals: session.terminals, chatEnabled: chat.view?.inChatView == true, shown: shown) { choice = $0 }
             switch shown {
             case .chat:
-                ChatScreen(chat: chat)
+                ChatScreen(chat: chat) { choice = nil }
             case .terminal(let index) where session.terminals.indices.contains(index):
                 let terminal = session.terminals[index]
                 TerminalScreen { cols, rows, palette, listener in

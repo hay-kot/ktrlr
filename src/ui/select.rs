@@ -1,5 +1,6 @@
 use crate::ui::list_nav::{self, Edge, Nav, NavKey};
 use crate::ui::tokens;
+use ktrlr_proto::fuzzy;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -568,22 +569,6 @@ pub(crate) fn row(id: impl Into<ElementId>, at: bool, hoverable: bool) -> Statef
         .when(!at && hoverable, |d| d.hover(|s| s.bg(c("hover"))))
 }
 
-/// Scores how well `query` matches `text` as a fuzzy subsequence: word starts
-/// and runs count more, long gaps less. None: no match. The palette's scorer.
-pub fn fuzzy_score(query: &str, text: &str) -> Option<f32> {
-    let text: Vec<char> = text.to_lowercase().chars().collect();
-    let (mut score, mut at, mut run, mut hits) = (0.0_f32, 0_usize, 0_u32, 0_u32);
-    for ch in query.to_lowercase().chars() {
-        let i = at + text.get(at..)?.iter().position(|t| *t == ch)?;
-        let start = i == 0 || matches!(text[i - 1], ' ' | '\t' | ':' | '.' | '-' | '_' | '/');
-        run = if i == at && hits > 0 { run + 1 } else { 0 };
-        score += 1.0 + if start { 6.0 } else { 0.0 } + run as f32 * 3.0 - (i - at).min(6) as f32 * 0.3;
-        hits += 1;
-        at = i + 1;
-    }
-    Some(score - text.len() as f32 * 0.02)
-}
-
 /// The default search: every item for an empty query, else the ones whose
 /// label, detail, hint or keywords match, best first. A match in the label beats one
 /// in the other fields.
@@ -594,8 +579,8 @@ pub fn fuzzy_filter(query: &str, items: &[SelectItem]) -> Vec<SelectItem> {
     let mut scored: Vec<(f32, &SelectItem)> = items
         .iter()
         .filter_map(|item| {
-            let label = fuzzy_score(query, &item.label);
-            let others = item.detail.iter().chain(&item.hint).chain(&item.keywords).filter_map(|text| fuzzy_score(query, text)).map(|s| s - 1000.0).reduce(f32::max);
+            let label = fuzzy::score(query, &item.label);
+            let others = item.detail.iter().chain(&item.hint).chain(&item.keywords).filter_map(|text| fuzzy::score(query, text)).map(|s| s - 1000.0).reduce(f32::max);
             label.into_iter().chain(others).reduce(f32::max).map(|score| (score, item))
         })
         .collect();
@@ -606,18 +591,11 @@ pub fn fuzzy_filter(query: &str, items: &[SelectItem]) -> Vec<SelectItem> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{SelectItem, fuzzy_filter, fuzzy_score, group_headers, scroll_index};
+    use super::{SelectItem, fuzzy_filter, group_headers, scroll_index};
     use gpui::px;
 
     fn item(value: &str, label: &str) -> SelectItem {
         SelectItem::new(value, label)
-    }
-
-    #[test]
-    fn fuzzy_matches_subsequences_and_prefers_word_starts() {
-        assert!(fuzzy_score("ktl", "ktrlr").is_some());
-        assert!(fuzzy_score("zz", "ktrlr").is_none());
-        assert!(fuzzy_score("kt", "ktrlr").unwrap() > fuzzy_score("kt", "work-tool").unwrap());
     }
 
     #[test]

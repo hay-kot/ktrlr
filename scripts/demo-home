@@ -62,6 +62,15 @@ case "\$*" in
 esac
 EOF
 chmod +x "$demo/.local/bin/claude"
+# The conversation view runs codex as its app server: answer it with a made-up one that lists models and skills.
+cat >"$demo/.local/bin/codex" <<EOF
+#!/bin/sh
+case "\$*" in
+  *app-server*) exec python3 "$here/demo/conversation/stream-codex.py" "\$@" ;;
+  *) echo "codex 1.0.0 (demo stub)" ;;
+esac
+EOF
+chmod +x "$demo/.local/bin/codex"
 ln -sfn "$here/../target/debug/ktrl" "$demo/.local/bin/ktrl"
 
 # The app unpacks the pinned herdr-core under HOME; share the real one rather

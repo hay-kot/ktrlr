@@ -2,6 +2,7 @@
 
 pub mod bands;
 pub mod chat;
+pub mod commands;
 pub mod conversation;
 pub mod hub;
 pub mod lifecycle;

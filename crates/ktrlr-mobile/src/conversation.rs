@@ -321,6 +321,12 @@ impl Conversation {
         self.shared.call("conversation.mode", json!({"session": self.shared.session, "mode": mode})).await
     }
 
+    /// Moves the session's agent to its terminal (`conversation.switch`) and sends it `command` there once it is ready:
+    /// a command only the terminal runs, a `ChatCommandKind::Terminal`. A working agent answers `conflict`.
+    pub async fn run_in_terminal(&self, command: String) -> Result<(), HubError> {
+        self.shared.call("conversation.switch", json!({"session": self.shared.session, "view": "terminal", "send": command})).await
+    }
+
     /// Reads the conversation again.
     pub async fn reload(&self) -> Result<(), HubError> {
         self.shared.read().await

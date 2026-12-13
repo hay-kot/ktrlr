@@ -125,6 +125,21 @@ final class ChatStore {
         }
     }
 
+    /// Moves the agent to its terminal and runs `command` there, for a command only the terminal runs. True when the daemon took it.
+    func runInTerminal(_ command: String) async -> Bool {
+        guard let conversation, !changing else { return false }
+        changing = true
+        problem = nil
+        defer { changing = false }
+        do {
+            try await conversation.runInTerminal(command: command)
+            return true
+        } catch {
+            problem = Self.words(error)
+            return false
+        }
+    }
+
     func showEarlier() {
         conversation?.showEarlier()
     }

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Write};
 
+pub mod fuzzy;
 pub mod glob;
 pub mod glossary;
 pub mod icons;
