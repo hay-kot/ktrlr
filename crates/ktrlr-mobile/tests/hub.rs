@@ -670,8 +670,15 @@ async fn creating_a_session_sends_one_create_and_a_form_that_does_not_check_send
 
     let hub = rig.hub.clone();
     let asking = tokio::spawn(async move { hub.create_failure("local/r-9".into()).await });
-    let request = daemon.calls.request().await;
-    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("run.show"), json!({"run": "local/r-9"})));
-    daemon.calls.send(reply(request["id"].clone(), Ok(json!({"run": {"id": "local/r-9", "status": "failed", "error": "git clone: repository not found"}, "steps": []})))).await;
-    assert_eq!(asking.await.unwrap().unwrap().as_deref(), Some("git clone: repository not found"));
+    for _ in 0..2 {
+        let request = daemon.calls.request().await;
+        assert_eq!(request["params"], json!({"run": "local/r-9"}));
+        let result = match request["method"].as_str().unwrap() {
+            "run.show" => json!({"run": {"id": "local/r-9", "status": "failed", "error": "and the repository exists."}, "steps": []}),
+            "run.logs" => json!({"lines": [{"step": 0, "stream": "stderr", "text": "fatal: repository not found"}], "next": 1, "finished": true}),
+            other => panic!("unexpected call {other}"),
+        };
+        daemon.calls.send(reply(request["id"].clone(), Ok(result))).await;
+    }
+    assert_eq!(asking.await.unwrap().unwrap().as_deref(), Some("fatal: repository not found"));
 }

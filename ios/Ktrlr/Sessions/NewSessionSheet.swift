@@ -225,6 +225,7 @@ private struct NewSessionFields: View {
 /// The machine's repositories, most recently used first, with a search box that also takes a remote or a path no row lists.
 private struct RepoPicker: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.theme) private var theme
     @Bindable var model: NewSessionModel
     @State private var query = ""
 
@@ -274,11 +275,11 @@ private struct RepoPicker: View {
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(.primary)
+                    Text(title).foregroundStyle(theme.color("foreground"))
                     if !detail.isEmpty, detail != title {
                         Text(detail)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(theme.color("dim"))
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }

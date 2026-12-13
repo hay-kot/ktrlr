@@ -34,6 +34,7 @@ final class NewSessionUITests: XCTestCase {
         guard let repo = ProcessInfo.processInfo.environment["POKE_NEW_REPO"] else { throw XCTSkip("needs POKE_NEW_REPO") }
         let app = launch(hub)
 
+        try save(app, hub.shots, "new-session-button.png")
         app.buttons["new-session"].tap()
         let repoRow = app.buttons["new-session-repo"]
         XCTAssertTrue(repoRow.waitForExistence(timeout: 30), "the repositories of the hub are read")

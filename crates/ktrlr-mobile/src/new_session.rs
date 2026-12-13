@@ -430,12 +430,32 @@ impl Hub {
         Ok(CreatedSession { id: id.to_owned(), run_id: reply["run_id"].as_str().map(str::to_owned) })
     }
 
-    /// Why a create failed, from its run. None when the run gives no reason.
+    /// Why a create failed, in the words of its run. None when the run gives no reason.
     pub async fn create_failure(&self, run_id: String) -> Result<Option<String>, HubError> {
         let client = self.inner().client().ok_or_else(not_connected)?;
-        let reply = client.call("run.show", json!({"run": run_id})).await?;
-        Ok(reply["run"]["error"].as_str().filter(|e| !e.is_empty()).map(str::to_owned))
+        let (run, logs) = tokio::join!(client.call("run.show", json!({"run": run_id})), client.call("run.logs", json!({"run": run_id})));
+        Ok(failure_reason(&run?, logs.ok().as_ref()))
     }
+}
+
+/// How many lines of a failed step the form shows.
+const REASON_LINES: usize = 4;
+
+/// The last lines the failed step wrote to stderr, else the run's own summary. The summary alone is the last line of the
+/// output, which for a failed clone is git's closing advice and not the error.
+fn failure_reason(run: &Value, logs: Option<&Value>) -> Option<String> {
+    let stderr: Vec<(u64, &str)> = logs
+        .into_iter()
+        .flat_map(|logs| rows(logs, "lines"))
+        .filter(|line| line["stream"] == "stderr")
+        .filter_map(|line| Some((line["step"].as_u64().unwrap_or(0), line["text"].as_str().map(str::trim).filter(|t| !t.is_empty())?)))
+        .collect();
+    let last_step = stderr.iter().map(|(step, _)| *step).max();
+    let said: Vec<&str> = stderr.iter().filter(|(step, _)| Some(*step) == last_step).map(|(_, text)| *text).collect();
+    if !said.is_empty() {
+        return Some(said[said.len().saturating_sub(REASON_LINES)..].join("\n"));
+    }
+    run["run"]["error"].as_str().map(str::trim).filter(|e| !e.is_empty()).map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -604,6 +624,28 @@ mod tests {
     #[test]
     fn the_shipped_table_lists_agents() {
         assert!(known_agents().len() > 3, "defaults/programs.json has the startable agents");
+    }
+
+    #[test]
+    fn a_failed_create_says_what_its_last_step_wrote_else_the_runs_summary() {
+        let run = json!({"run": {"id": "r-1", "status": "failed", "error": "and the repository exists."}, "steps": []});
+        let line = |step: u64, stream: &str, text: &str| json!({"step": step, "stream": stream, "text": text});
+        let logs = json!({"lines": [
+            line(0, "stderr", "an earlier step's warning"),
+            line(1, "system", "$ git clone -- x y"),
+            line(1, "stderr", "Cloning into 'y'..."),
+            line(1, "stderr", "fatal: 'x' does not appear to be a git repository"),
+            line(1, "stderr", "fatal: Could not read from remote repository."),
+            line(1, "stderr", ""),
+            line(1, "stderr", "Please make sure you have the correct access rights"),
+            line(1, "stderr", "and the repository exists."),
+            line(1, "system", "exited with code 128"),
+        ], "finished": true});
+        let want = "fatal: 'x' does not appear to be a git repository\nfatal: Could not read from remote repository.\nPlease make sure you have the correct access rights\nand the repository exists.";
+        assert_eq!(failure_reason(&run, Some(&logs)).as_deref(), Some(want));
+        assert_eq!(failure_reason(&run, None).as_deref(), Some("and the repository exists."), "no logs: the summary");
+        assert_eq!(failure_reason(&run, Some(&json!({"lines": [line(0, "system", "exited with code 1")]}))).as_deref(), Some("and the repository exists."));
+        assert_eq!(failure_reason(&json!({"run": {"status": "failed"}}), None), None);
     }
 
     #[test]

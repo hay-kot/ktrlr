@@ -132,7 +132,8 @@ final class NewSessionModel {
         var reason: String?
         if let run = created.runId { reason = await store.createFailure(runId: run) }
         guard case .creating(created) = phase else { return }
-        phase = .failed("The session did not start: \(reason ?? "the hub gave no reason"). It stays in Sessions as failed and keeps its name.")
+        let why = reason.map { ":\n\($0)\n" } ?? ". "
+        phase = .failed("The session did not start\(why)It stays in Sessions as failed and keeps its name, so the next try needs another name.")
     }
 
     /// A change to the form clears the last failure: it was about what was sent.
