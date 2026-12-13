@@ -66,6 +66,15 @@ pub struct ScheduleRow {
     /// Its own tags (tag.edit kind schedule); its workspace's tags apply to it too on a Code page.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// This machine's switch for the schedule (plugin_job.set). A schedule fires only on the machines where it is on. Absent when the daemon does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<bool>,
+    /// The schedule appeared on this machine by a sync or a hand edit and was never switched here, so it is off.
+    #[serde(default)]
+    pub new: bool,
+    /// Why it does not fire on this machine although it is not paused or disabled: it is switched off here, or its plugin is disabled here. Absent when it can fire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

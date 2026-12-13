@@ -110,8 +110,24 @@ fn schedule_rows(workspace: &::workspaces::manifest::Workspace) -> Vec<ScheduleR
             disabled: s.disabled,
             on_missed: (if s.on_missed == OnMissed::Skip { "skip" } else { "run" }).to_owned(),
             tags: Vec::new(),
+            on: None,
+            new: false,
+            stopped: None,
         })
         .collect()
+}
+
+/// The job state of each schedule, read when the list is asked for, as the Schedules list reads it. The rows are cached, and a
+/// `plugin_job.set` does not re-read them, so a cached switch would stay stale.
+fn set_job_state(inner: &Inner, rows: &mut [WorkspaceRow]) {
+    for row in rows {
+        for schedule in &mut row.schedules {
+            let job = crate::plugins::job_state(inner, Piece::Schedule { workspace: &row.key, id: &schedule.id });
+            schedule.on = Some(job.on);
+            schedule.new = job.new;
+            schedule.stopped = job.stopped();
+        }
+    }
 }
 
 fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings, shipped: &[RenderedSkill]) -> WorkspaceRow {
@@ -1098,6 +1114,7 @@ pub fn workspace_handlers(router: &mut Router) {
     router.bind_free::<WorkspaceDelete>(|inner, _, input| delete(inner, &input));
     router.bind_free::<WorkspaceList>(|inner, _, _| {
         let mut workspaces = lock(&inner.workspaces.service).rows.clone();
+        set_job_state(inner, &mut workspaces);
         let state = inner.state();
         let counts = chat_counts(&state);
         workspaces.iter_mut().for_each(|w| w.chats = counts.get(&w.key).copied().unwrap_or(0));

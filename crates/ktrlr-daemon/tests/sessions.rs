@@ -3875,6 +3875,39 @@ fn a_schedule_the_scheduler_first_sees_does_not_fire_for_times_before_it() {
 }
 
 #[test]
+#[test]
+fn workspace_list_carries_each_schedules_switch_and_why_it_is_off() {
+    let h = Harness::start_seeded(|paths, _| {
+        write_home(&personal(&paths.config_home).join("workspaces"), &format!("{DAILY}  - id: weekly\n    cron: \"0 9 * * 1\"\n    prompt: weekly\n"));
+        switch_jobs(&paths.config_home, &[("schedule:personal:home#daily", true)]);
+    });
+    let mut conn = h.conn();
+    wait_until("the watchers read both schedules", || workspace_schedules(&mut conn).len() == 2);
+
+    let daily = workspace_schedule(&mut conn, "daily");
+    assert_eq!((daily["on"].as_bool(), daily["new"].as_bool(), daily["stopped"].is_null()), (Some(true), Some(false), true), "{daily}");
+    let weekly = workspace_schedule(&mut conn, "weekly");
+    assert_eq!(
+        (weekly["on"].as_bool(), weekly["new"].as_bool(), weekly["stopped"].as_str()),
+        (Some(false), Some(true), Some("it is new on this machine and not switched on here")),
+        "a schedule that arrived without a switch is new and off: {weekly}"
+    );
+
+    conn.call("plugin_job.set", json!({"job": "schedule:personal:home#daily", "on": false})).unwrap();
+    let daily = workspace_schedule(&mut conn, "daily");
+    assert_eq!((daily["on"].as_bool(), daily["stopped"].as_str()), (Some(false), Some("it is switched off on this machine")), "{daily}");
+}
+
+fn workspace_schedules(conn: &mut Conn) -> Vec<Value> {
+    let listed = conn.call("workspace.list", json!({})).unwrap();
+    listed["workspaces"].as_array().unwrap().iter().flat_map(|w| w["schedules"].as_array().cloned().unwrap_or_default()).collect()
+}
+
+fn workspace_schedule(conn: &mut Conn, id: &str) -> Value {
+    workspace_schedules(conn).into_iter().find(|s| s["id"] == id).unwrap_or_else(|| panic!("no schedule {id} in workspace.list"))
+}
+
+#[test]
 fn after_a_long_gap_a_schedule_fires_once_or_not_at_all() {
     let run = schedule_harness(DAILY);
     settle(&run);
