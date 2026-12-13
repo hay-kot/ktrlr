@@ -9504,6 +9504,27 @@ fn agents_learn_their_view_from_ktrlr_view() {
     assert!(!views.is_empty() && views.iter().all(|v| v == "terminal"), "the terminal the switch back starts: {views:?}");
 }
 
+/// The history picker (t-kikioz4v): a pick of the conversation the main agent runs in its conversation view answers
+/// with that view, so the app shows it, and starts nothing.
+#[test]
+fn resuming_the_conversation_a_conversation_view_runs_answers_with_that_view() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE_VIEW);
+    let id = create_id(&mut conn, json!({"name": "viewed", "path": h.folder("viewed"), "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "hi"})).unwrap();
+    wait_until("the agent to start", || bin.join("claude.pid").exists());
+    let held = held_conversation(&mut conn, &id);
+    let terminals = h.fake.terminals().len();
+
+    let out = conn.call("session.open", json!({"session": id, "terminal": "agent", "resume": held})).unwrap();
+    assert_eq!(out["conversation"], json!({}), "the main agent's view holds it (no extra agent named): {out}");
+    assert!(out["terminal"].is_null(), "{out}");
+    assert_eq!(h.fake.terminals().len(), terminals, "nothing new starts");
+}
+
 fn conversation_until(conn: &mut Conn, session: &str, mut pick: impl FnMut(&Value) -> bool) -> Value {
     test_support::wait_for_some("the conversation matches", || {
         let view = conn.call("conversation.show", json!({"session": session})).unwrap();

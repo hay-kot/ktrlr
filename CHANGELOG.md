@@ -6,8 +6,9 @@
 
 #### Improvements
 
-- The conversation history picker groups conversations under Today, Yesterday, This week and Earlier, fits its height to the list, and names the agent and repo at the top. Picking a conversation that is already open switches to its tab.
+- The conversation history picker groups conversations under Today, Yesterday, This week and Earlier, fits its height to the list, and names the agent and repo at the top. Picking a conversation that is already open switches to its tab, also when a Conversation View runs it, and the arrow keys keep the selected row in sight.
 - The clocks in the + menu line up.
+- `ktrlr do session.open` takes `agent` and `resume`, as `ktrl session open` does.
 
 ## [0.1.302] - 2026-12-13
 

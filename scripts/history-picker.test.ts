@@ -37,10 +37,10 @@ async function picker(replies: Record<string, any>) {
     image: element,
     daemonCall: async (method: string, args: unknown) => { calls.push([method, args]); return replies[method]; },
     closeOverlay: (id: unknown) => closed.push(id),
-    InputState: { new: () => input }, Input: { new: () => element() },
+    InputState: { new: () => input }, Input: { new: () => element() }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     div: element, svg: element, h_flex: element, v_flex: element,
   };
-  const Picker = new Function(...Object.keys(globals), `${source}; return { HistoryPicker, detailParts, emptyNote, dayGroup, groupRows, timeLabel };`)(...Object.values(globals));
+  const Picker = new Function(...Object.keys(globals), `${source}; return { HistoryPicker, detailParts, emptyNote, dayGroup, groupRows, timeLabel, scrollTarget };`)(...Object.values(globals));
   const view = new Picker.HistoryPicker();
   const tasks: Promise<void>[] = [];
   const cx = { notify() {}, spawn: (run: (cx: unknown) => Promise<void>) => { tasks.push(run(cx)); } };
@@ -68,8 +68,8 @@ test("the picker lists the session machine's conversations and resumes a pick in
   expect(text).toContain("3 messages");
   expect(text).toContain("09:05");
   find(p.tree(), "history-c-1").click({}, p.cx);
-  await Promise.all(p.tasks);
-  expect(p.calls[1]).toEqual(["session.open", { session: "box/s-1", terminal: "agent", agent: "claude", resume: "c-1" }]);
+  expect(p.calls.length).toBe(1);
+  expect(p.runs).toEqual([["session.open", { id: "box/s-1", terminal: "agent", agent: "claude", resume: "c-1" }]]);
   expect(p.closed).toEqual(["o1"]);
 });
 
@@ -127,13 +127,22 @@ test("a held row looks like any other and a pick shows the terminal that runs it
   expect(p.closed).toEqual(["o1"]);
 });
 
-test("a held row without a terminal address only closes the picker", async () => {
+test("a row a conversation view holds opens through session.open, which shows that view", async () => {
   const list = { ...LIST, conversations: [{ ...LIST.conversations[1], held_terminal: undefined }] };
   const p = await picker({ "conversation.history": { ok: true, result: list } });
   find(p.tree(), "history-c-2").click({}, p.cx);
-  expect(p.runs).toEqual([]);
+  expect(p.runs).toEqual([["session.open", { id: "box/s-1", terminal: "agent", agent: "claude", resume: "c-2" }]]);
   expect(p.calls.length).toBe(1);
   expect(p.closed).toEqual(["o1"]);
+});
+
+test("the scroll target is the cursor row, or its group's heading for a group's first row", async () => {
+  const p = await picker({ "conversation.history": { ok: true, result: LIST } });
+  const rows = LIST.conversations;
+  // Today: heading 0, c-1 at 1, c-2 at 2; Earlier: heading 3, c-3 at 4.
+  expect(p.Picker.scrollTarget(rows, today, 0)).toBe(0);
+  expect(p.Picker.scrollTarget(rows, today, 1)).toBe(2);
+  expect(p.Picker.scrollTarget(rows, today, 2)).toBe(3);
 });
 
 test("a machine that can't answer swaps the key hints for one strip, with the error on hover", async () => {

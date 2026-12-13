@@ -126,20 +126,38 @@ fn held(inner: &Arc<Inner>, session: &Session) -> Vec<(String, String, Option<St
         .filter(|t| t.is_live())
         .filter_map(|t| Some((t.labels.get(sessions::view::AGENT_SESSION_LABEL)?.clone(), t.labels.get(sessions::view::TERMINAL_LABEL)?.clone(), Some(t.address.clone()))))
         .collect();
-    let main_runs = main_agent(&terminals).is_some() || super::main_runs(inner, &session.id);
+    let main_terminal = main_agent(&terminals);
+    let main_runs = main_terminal.is_some() || super::main_runs(inner, &session.id);
     if let (true, Some(id)) = (main_runs, &session.agent_session_id) {
         let command = session.launch.agent.as_deref().unwrap_or(agent_sessions::DEFAULT_AGENT);
-        held.push((id.clone(), agent_name(command), None));
+        held.push((id.clone(), agent_name(command), main_terminal.map(|t| t.address.clone())));
     }
+    held.extend(viewed_extras(inner, session).into_iter().map(|(id, name)| (id, name, None)));
+    held
+}
+
+/// The conversation ids that extra agents running in the conversation view hold, with each agent's name.
+fn viewed_extras(inner: &Inner, session: &Session) -> Vec<(String, String)> {
     let state = inner.state();
     let extras = session.props.get(ktrlr_ops::agent::conversation::CONVERSATIONS_PROP).and_then(|c| c.as_object());
-    for (name, entry) in extras.into_iter().flatten() {
-        let runs = state.conversations.by_key.get(&ConvKey::extra(&session.id, name)).is_some_and(|c| c.status != ktrlr_ops::agent::conversation::ConversationStatus::Stopped);
-        if let (true, Some(id)) = (runs, entry.get("agent_session_id").and_then(|v| v.as_str())) {
-            held.push((id.to_owned(), name.clone(), None));
-        }
+    extras
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| state.conversations.by_key.get(&ConvKey::extra(&session.id, name)).is_some_and(|c| c.status != ktrlr_ops::agent::conversation::ConversationStatus::Stopped))
+        .filter_map(|(name, entry)| Some((entry.get("agent_session_id")?.as_str()?.to_owned(), name.clone())))
+        .collect()
+}
+
+/// The conversation view that runs conversation `id` now: `Some(None)` for the session's own agent, `Some(Some(name))`
+/// for an extra agent. None when no conversation view runs it.
+pub(crate) fn conversation_view_holding(inner: &Inner, session: &Session, id: &str) -> Option<Option<String>> {
+    let main = ktrlr_ops::agent::conversation::AgentView::of(&session.props) == ktrlr_ops::agent::conversation::AgentView::Conversation
+        && super::main_runs(inner, &session.id)
+        && session.agent_session_id.as_deref() == Some(id);
+    if main {
+        return Some(None);
     }
-    held
+    viewed_extras(inner, session).into_iter().find(|(held, _)| held == id).map(|(_, name)| Some(name))
 }
 
 /// The text of a record for a summary, and whether it is the whole record.

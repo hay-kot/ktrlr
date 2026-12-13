@@ -39,9 +39,8 @@ impl AppWindow {
     /// window adopts it by its labels, and `pending_space` shows its space.
     /// An agent that opens in the conversation view has no terminal: its
     /// conversation opens in a tab of the session's space instead.
-    pub(super) fn session_open(&mut self, id: String, terminal: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn session_open(&mut self, id: String, params: Value, window: &mut Window, cx: &mut Context<Self>) {
         let calls = self.session_calls.clone();
-        let params = json!({ "session": id, "terminal": terminal });
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { calls.lifecycle("session.open", params) }).await;
             let _ = this.update_in(cx, |this, window, cx| match result {

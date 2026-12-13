@@ -1,5 +1,5 @@
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, v_flex, InputState, Input } from "gpui-base";
+import { h_flex, v_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { daemonCall, closeOverlay, props, theme, shell, run } from "ktrlr";
 import { relativeTime } from "ktrlr-ui";
 
@@ -45,6 +45,20 @@ export function groupRows(rows, now) {
   return groups;
 }
 
+// The list child to scroll to for row `at`: the row, or its group's heading when it is the group's first row, so the
+// heading stays in sight. Headings and rows are siblings in one column.
+export function scrollTarget(rows, now, at) {
+  let child = 0;
+  for (const group of groupRows(rows, now)) {
+    const heading = child++;
+    for (const [i, { index }] of group.rows.entries()) {
+      if (index === at) return i === 0 ? heading : child;
+      child++;
+    }
+  }
+  return 0;
+}
+
 // Clock time for today and yesterday, where the group heading already says the day; a date for older rows.
 export function timeLabel(updatedAt, now) {
   const d = new Date(updatedAt);
@@ -79,11 +93,10 @@ export default class HistoryPicker extends View {
   init(_props, cx) {
     this.list = null;
     this.failed = null;
-    this.error = null;
-    this.opening = false;
     this.query = "";
     this.at = 0;
     this.asked = 0;
+    this.scroll = ScrollHandle.new();
     this.input = InputState.new({ placeholder: `Search ${props().name ?? props().agent} conversations` });
     this.input.on("change", (_e, cx) => {
       this.query = this.input.value();
@@ -116,23 +129,13 @@ export default class HistoryPicker extends View {
     });
   }
 
-  pick(row, cx) {
-    if (!row || this.opening) return;
-    if (row.held) {
-      closeOverlay(props().overlay);
-      if (row.held_terminal) run("pane.focus", { terminal: row.held_terminal });
-      return;
-    }
-    this.opening = true;
-    this.error = null;
-    cx.notify();
-    cx.spawn(async (cx) => {
-      const reply = await daemonCall("session.open", { session: props().session, terminal: "agent", agent: props().agent, resume: row.id });
-      this.opening = false;
-      if (reply.ok) return closeOverlay(props().overlay);
-      this.error = reply.error.hint ? `${reply.error.message}: ${reply.error.hint}` : reply.error.message;
-      cx.notify();
-    });
+  // Through the app's session.open, not the daemon's: only the app opens the tab of a conversation view, and the
+  // daemon answers a conversation that a conversation view already runs with that view, which the app then shows.
+  pick(row) {
+    if (!row) return;
+    closeOverlay(props().overlay);
+    if (row.held_terminal) return run("pane.focus", { terminal: row.held_terminal });
+    run("session.open", { id: props().session, terminal: "agent", agent: props().agent, resume: row.id });
   }
 
   segment(t, part) {
@@ -202,6 +205,7 @@ export default class HistoryPicker extends View {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
         if ((e.key !== "down" && e.key !== "up") || rows.length === 0) return;
         this.at = (this.at + (e.key === "down" ? 1 : rows.length - 1)) % rows.length;
+        this.scroll.scroll_to_item(scrollTarget(rows, Date.now(), this.at));
         cx.stop_propagation();
         cx.notify();
       })
@@ -209,8 +213,7 @@ export default class HistoryPicker extends View {
       .child(h_flex().h(28).px(9).gap(8).items_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).flex_none()
         .child(svg(icon("search")).size(12).flex_none().text_color(t.dim))
         .child(Input.new(this.input).flex_1().text_color(t.foreground)))
-      .when(Boolean(this.error), (el) => el.child(div().id("history-error").px(9).py(4).text_size(TEXT.caption).text_color(t.danger).child(this.error)))
-      .child(v_flex().id("history-rows").flex_1().min_h(0).overflow_y_scrollbar()
+      .child(v_flex().id("history-rows").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll)
         .when(Boolean(this.failed && this.list), (el) => el.opacity(FADE.inactive))
         .when(!this.list && !this.failed, (el) => el.child(div().id("history-loading").h(ROW).px(9).flex().items_center().text_size(TEXT.body).text_color(t.dim).child("Reading conversations…")))
         .when(Boolean(note), (el) => el.child(div().id("history-empty").h(ROW).px(9).flex().items_center().text_size(TEXT.body).text_color(t.dim).child(note)))

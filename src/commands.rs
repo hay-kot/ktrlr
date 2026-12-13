@@ -90,8 +90,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("session.start", &[opt("id")], "Start a stopped daemon session (default: the shown one) again: its agent and shells run in the same checkout. The first prompt is not kept."),
     cmd(
         "session.open",
-        &[opt("id"), opt("terminal")],
-        "Start one terminal in a daemon session (default: the shown one), in its checkout and with its environment: terminal `agent` (default) is its agent, `shell` a new shell, or the name of a terminal it was created with. A stopped session becomes active. It is how a session with no open tabs gets a terminal again.",
+        &[opt("id"), opt("terminal"), opt("agent"), opt("resume")],
+        "Start one terminal in a daemon session (default: the shown one), in its checkout and with its environment: terminal `agent` (default) is its agent, `shell` a new shell, or the name of a terminal it was created with. A stopped session becomes active. It is how a session with no open tabs gets a terminal again. With terminal `agent`, `agent` names another agent program to open beside the session's, and `resume` a past conversation (`ktrl conversation history`) to continue; one that a conversation view runs already is shown there.",
     ),
     cmd(
         "session.tasks",

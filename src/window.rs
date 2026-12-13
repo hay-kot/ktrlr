@@ -8260,7 +8260,13 @@ impl AppWindow {
                 if let Some(why) = Self::kind_refusal(&id, &format!("session.open:{terminal}")) {
                     return self.fail(why);
                 }
-                self.session_open(id, terminal, window, cx);
+                let mut params = json!({ "session": id, "terminal": terminal });
+                for key in ["agent", "resume"] {
+                    if let Some(value) = Self::owned(a, key) {
+                        params[key] = json!(value);
+                    }
+                }
+                self.session_open(id, params, window, cx);
             }
             "session.tasks" => {
                 let view = crate::tasks_view::VIEW;

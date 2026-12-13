@@ -1165,6 +1165,11 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     }
     let taken = live_terminals(inner, &session);
     let terminal = input.terminal.as_str();
+    // A conversation that a conversation view runs already is shown there, not started a second time.
+    if let Some(slot) = input.resume.as_deref().filter(|_| terminal == "agent" && input.argv.is_empty()).and_then(|id| crate::conversation::history::conversation_view_holding(inner, &session, id)) {
+        let view = publish(&mut inner.state(), &session, "session.updated");
+        return Ok(SessionOpenOut { session: view, terminal: None, conversation: Some(OpenedConversation { terminal: slot }) });
+    }
     // A second agent is an extra only beside a main agent that runs, in its terminal or its conversation. A main agent
     // left in the conversation view with nothing running it (a stop, a daemon restart) opens again, in that view
     // whatever agents.open_in says: otherwise every reopen added a claude-2 (t-l1iw411l).
