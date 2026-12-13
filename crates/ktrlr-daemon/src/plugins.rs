@@ -470,8 +470,18 @@ fn problem_section(problem: &Problem) -> &'static str {
     }
 }
 
+/// The file a plugin_yaml or index problem is fixed in. `folder` is the plugin's folder (none for a collection's problem or an installed copy), `collection`
+/// the collection's folder. A collection entry that is not an absolute path has no index file to name.
+fn problem_file(problem: &Problem, folder: Option<&Path>, collection: &Path) -> Option<String> {
+    match problem.kind.as_str() {
+        kind::PLUGIN_YAML => folder.filter(|folder| !folder.as_os_str().is_empty()).map(|folder| path_text(&folder.join(MANIFEST_FILE))),
+        kind::INDEX => collection.is_absolute().then(|| path_text(&collection.join(INDEX_FILE))),
+        _ => None,
+    }
+}
+
 /// A problem as a row shows it. `plugin` is the plugin whose page fixes it, none for a collection's problem.
-fn to_row_problem(problem: &Problem, plugin: Option<&str>) -> PluginProblem {
+fn to_row_problem(problem: &Problem, plugin: Option<&str>, file: Option<String>) -> PluginProblem {
     let section = problem_section(problem);
     PluginProblem {
         kind: problem.kind.clone(),
@@ -479,6 +489,7 @@ fn to_row_problem(problem: &Problem, plugin: Option<&str>) -> PluginProblem {
         piece: problem.piece.clone(),
         section: section.to_owned(),
         settings: plugin.map(|plugin| settings_target(plugin, section, LOCAL)),
+        file,
     }
 }
 
@@ -500,7 +511,9 @@ fn is_enabled(view: &View, plugin: &Plugin) -> bool {
 
 fn plugin_row(view: &View, plugin: &Plugin) -> PluginRow {
     let enabled = is_enabled(view, plugin);
-    let row_problem = |problem: &Problem| to_row_problem(problem, Some(&plugin.name));
+    // An installed copy is read-only and an update replaces it, so its plugin.yaml is no file to fix.
+    let editable = (plugin.origin != ::plugins::Origin::Installed).then_some(plugin.folder.as_path());
+    let row_problem = |problem: &Problem| to_row_problem(problem, Some(&plugin.name), problem_file(problem, editable, &plugin.collection_path));
     let mut problems: Vec<PluginProblem> = plugin.problems.iter().map(row_problem).collect();
     if plugin.loadable {
         problems.extend(
@@ -582,7 +595,7 @@ fn collection_rows(view: &View) -> Vec<CollectionRow> {
             name: collection.name.clone(),
             path: path_text(&collection.path),
             own: collection.own,
-            problems: collection.problems.iter().map(|problem| to_row_problem(problem, None)).collect(),
+            problems: collection.problems.iter().map(|problem| to_row_problem(problem, None, problem_file(problem, None, &collection.path))).collect(),
             plugins: view.registry.plugins.iter().filter(|plugin| plugin.collection_path == collection.path && plugin.collection == collection.name).count() as u32,
         })
         .collect()
@@ -1550,7 +1563,7 @@ mod tests {
                 assert!(section::ALL.contains(&problem_section(&problem)), "{kind} {piece:?}");
             }
         }
-        let section_of = |kind: &str, piece: Option<&str>| to_row_problem(&Problem { kind: kind.to_owned(), message: String::new(), piece: piece.map(str::to_owned) }, Some("lab")).section;
+        let section_of = |kind: &str, piece: Option<&str>| to_row_problem(&Problem { kind: kind.to_owned(), message: String::new(), piece: piece.map(str::to_owned) }, Some("lab"), None).section;
         assert_eq!(
             [
                 section_of(kind::JOB, Some("workflow:lab:sweep")),
@@ -1563,7 +1576,7 @@ mod tests {
             ],
             ["jobs", "bindings", "adds", "adds", "problems", "source", "source"],
         );
-        let collection = to_row_problem(&Problem::new(kind::INDEX, "bad"), None);
+        let collection = to_row_problem(&Problem::new(kind::INDEX, "bad"), None, None);
         assert_eq!((collection.section.as_str(), collection.settings), ("source", None), "a collection has no plugin page to open");
     }
 

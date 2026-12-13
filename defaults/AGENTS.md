@@ -5508,9 +5508,9 @@ use as a release.
   true } } } }`, under the plugin the job's id names); a hand edit applies live. Deleting a workflow or a
   schedule through an op drops its switch, and `piece rename` moves it. `workflow
   list` and `schedule list` rows carry `job`, `on` and `new` too. A plugin's page in
-  Settings lists its jobs in a table with a switch per machine, "Runs on ...", "Off on
-  <machine>" or "Off everywhere" ("Runs on no linked machine" only when no machine that
-  has it answers), and a Needs you line for a job no one switched yet (Show goes to the
+  Settings lists its jobs one row each, with a switch for the machine the page shows
+  (faded, with "Not on <machine>", for a job that machine lacks), the job's kind under
+  its name, and a Needs you line for a job no one switched yet (Show goes to the
   page), its reason in the tooltip. A job added with `plugin add` (an outside folder) starts off too.
   `ktrl plugin collection list`,
   `ktrl plugin collection add <path>` and `ktrl plugin collection remove <name or path>`
@@ -5535,16 +5535,22 @@ use as a release.
   page. A machine that doesn't answer shows in a strip at the bottom of the page,
   "Couldn't connect to <machine>", with the error on hover.
   A plugin's page shows one
-  machine at a time (a picker of the machines that have it; it opens on the first one
-  with a problem, else this computer): its problems, its switch there and where it is
-  on elsewhere, Inputs (Edit, a switch for a bool, Use default), Inboxes and
+  machine at a time. One header line holds the title, the id, the origin and version chips,
+  a picker of the machines that have it (only when more than one does; it opens on the first
+  one with a problem, else this computer) and the plugin's switch there. A plugin that did
+  not load shows the switch faded, "Not loaded: fix the problem first". While it is off and
+  has jobs, a line under the header says its jobs stop too. The Settings bar reads "Plugins" on
+  a plugin's page. Under the header, in order: its problems (a dot level with each one's first
+  line and the button that fixes it: Open plugin.yaml for a problem with a `file`, which runs
+  `file.edit {file, machine}` on the row's machine, Set input, Pick inbox, or Show), Jobs, Inputs
+  (Edit, a switch for a bool, Use default), Inboxes and
   Drive (each key with what it points at and its problem, with a picker that points an
-  inbox key at another inbox of that machine or a new one), Jobs, and Version and
+  inbox key at another inbox of that machine or a new one), What it adds, and Version and
   source (its folder; an installed plugin's source, Version picker of the source's
   tags, Update and Remove: Remove always asks, Update and a version pick ask when they
   would stop live chats). `app.settings {"section": "plugin:<id>"}` opens a plugin's
-  page; `anchor` (`problems`, `machine`, `inputs`, `bindings`, `jobs`, `adds`, `source`) scrolls
-  that section to the top and marks it for a moment, and `machine` picks the machine
+  page; `anchor` (`problems`, `jobs`, `inputs`, `bindings`, `adds`, `source`) scrolls
+  that section to the top and marks it for a moment (the old `machine` anchor lands at the top of the page), and `machine` picks the machine
   the page shows. The short form `app.settings:plugin:<id>#<anchor>@<machine>` is what
   a problem's `settings` field gives. A plugin problem that appears on any machine while
   the app runs raises one toast whose Open goes there; what was wrong at start, or when

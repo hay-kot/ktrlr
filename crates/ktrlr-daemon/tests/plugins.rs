@@ -161,9 +161,12 @@ fn each_broken_entry_shows_its_problem_on_that_entry_and_the_rest_keep_working()
     assert_eq!(kinds(&yaml), ["plugin_yaml"], "{yaml}");
     assert!(messages(&yaml).contains("belongs in the collection index"), "{yaml}");
     assert_eq!(yaml["state"], "problem");
+    let plugin_yaml = Path::new(yaml["path"].as_str().unwrap()).join("plugin.yaml");
+    assert_eq!(yaml["problems"][0]["file"], json!(plugin_yaml.to_str().unwrap()), "{yaml}");
 
     let gone = row(&mut conn, "first", "gone");
     assert_eq!(kinds(&gone), ["folder_missing"], "{gone}");
+    assert!(gone["problems"][0]["file"].is_null(), "{gone}");
     let far = row(&mut conn, "first", "far");
     assert_eq!(kinds(&far), ["path_missing"], "{far}");
     assert!(messages(&far).contains("path missing"), "{far}");
@@ -225,6 +228,8 @@ fn a_broken_index_keeps_the_last_good_copy_and_leaves_other_collections_alone() 
     wait_for("the broken index to show", || collection_named(&mut conn, "one").is_some_and(|c| c["problems"].as_array().is_some_and(|p| !p.is_empty())));
     let broken = collection_named(&mut conn, "one").unwrap();
     assert_eq!(broken["problems"][0]["kind"], "index");
+    let index_file = Path::new(broken["path"].as_str().unwrap()).join("ktrlr-plugins.yaml");
+    assert_eq!(broken["problems"][0]["file"], json!(index_file.to_str().unwrap()), "{broken}");
     assert_eq!(broken["plugins"], 2, "the last good index still lists its plugins");
     assert_eq!(row(&mut conn, "one", "a")["state"], "ok");
     assert_eq!(row(&mut conn, "two", "c")["state"], "ok");

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Plugins
+
+#### Improvements
+
+- A plugin's page in Settings has one header line: title, id, origin, version, the machine picker and its switch. The On this machine card is gone. A plugin that didn't load shows its switch faded, "Not loaded: fix the problem first". Each problem is one row with a status dot and the button that fixes it: Open plugin.yaml opens the file on its machine, Pick inbox and Set input go to their section. Jobs come first, one row per job with a switch for the picked machine. Plugin problems from `plugin list` carry `file`, the file to edit on that machine, for a broken plugin.yaml or collection index.
+
 ## [0.1.296] - 2026-12-13
 
 ### Plugins

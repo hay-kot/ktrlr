@@ -82,6 +82,9 @@ pub struct PluginProblem {
     /// What `ktrlr do` runs to open that section on this row's machine (`settings_target`). Absent on a collection's problems.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<String>,
+    /// For a plugin_yaml or index problem: the file to edit, a path on the row's machine. None for an installed copy, which an update replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

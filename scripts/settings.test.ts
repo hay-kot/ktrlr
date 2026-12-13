@@ -89,6 +89,7 @@ let record = false;
 let platform = "linux";
 let wslList: { code: number; stdout: string; stderr: string } | Error;
 const commands: string[] = [];
+const commandArgs: any[] = [];
 let otherLayouts: Record<string, { title?: string }> = {};
 let pageList: { layout: string }[] = [];
 const makeElement = () => record ? recordElement() : element;
@@ -154,6 +155,7 @@ const values: Record<string, any> = {
   features: () => featureList,
   run: (cmd: string, args: { name: string }) => {
     commands.push(cmd);
+    commandArgs.push(args);
     if (cmd === "layout.switch") shown.name = args.name;
   },
   layoutOptions: () => ({}),
@@ -1125,11 +1127,13 @@ test("a plugin's jobs show where they run on its page, a new one waits in Needs 
     view.reveal = null;
     const pageTree = pageOf(view.pluginPage({}, "standup", cx));
     const text = [...renderedItems(pageTree)].filter((item): item is string => typeof item === "string");
-    expect(text).toContain("Workflow · Runs on this computer");
-    expect(text).toContain("Schedule · Off on this computer");
-    expect(text).toContain("New on box: off until you turn it on.");
-    expect(control(pageTree, "st-job-local/workflow:digest")).toBeDefined();
-    expect(control(pageTree, "st-job-box/workflow:digest"), "a switch per machine in the table").toBeDefined();
+    expect(text, "the second line says what the job is and, on the picked machine, that it waits").toContain("Workflow · New on box: off until you turn it on");
+    expect(text).toContain("Schedule");
+    expect(control(pageTree, "st-job-box/workflow:digest"), "one switch per job, for the picked machine").toBeDefined();
+    expect(control(pageTree, "st-job-local/workflow:digest"), "none for the other machines").toBeUndefined();
+    expect(text, "no per-machine table head").not.toContain("Job");
+    expect(control(pageTree, "st-job-about-workflow:digest")!.tip, "the daemon's reason waits in the tooltip").toBe("It appeared in standup's folder, by a sync or an edit, and nobody has switched it on box yet.");
+    expect(control(pageTree, "st-job-box/schedule:standup:standup#daily-slot")?.tip, "a job the picked machine lacks keeps its faded switch").toBe("Not on box");
 
     daemonCalls.length = 0;
     view.toggleJob(jobRow({ machine: "box", on: false, new: true }), cx);
@@ -2292,8 +2296,8 @@ test("a link scrolls its section to the top and marks it, and a problem's link g
     view.pluginMachine.standup = "box";
     view.reveal = { id: "standup", anchor: "jobs" };
     let tree = pageOf(view.pluginPage({}, "standup", cx));
-    // header, problems, machine, inputs, jobs, source: jobs is the body's fifth child.
-    expect(scrolls).toEqual([[4, "top"]]);
+    // header, problems, jobs, inputs, source: jobs is the body's third child.
+    expect(scrolls).toEqual([[2, "top"]]);
     expect(view.reveal, "a link is taken once").toBeNull();
     tree = pageOf(view.pluginPage({}, "standup", cx));
     expect(control(tree, "st-flash-jobs"), "the jobs section is marked").toBeDefined();
@@ -2307,10 +2311,10 @@ test("a link scrolls its section to the top and marks it, and a problem's link g
     tree = pageOf(view.pluginPage({}, "standup", cx));
     expect(control(tree, "st-plugin-p-box-standup-1-go"), "a problem the page has no section for stays a line").toBeUndefined();
     const go = control(tree, "st-plugin-p-box-standup-0-go")!;
-    expect(texts(go)).toEqual(["Go to Jobs"]);
+    expect(texts(go)).toEqual(["Show"]);
     go.click!(null, cx);
     pageOf(view.pluginPage({}, "standup", cx));
-    expect(scrolls[1]).toEqual([4, "top"]);
+    expect(scrolls[1]).toEqual([2, "top"]);
 
     view.reveal = { id: "standup", anchor: "bindings" };
     pageOf(view.pluginPage({}, "standup", cx));
@@ -2356,8 +2360,9 @@ test("a plugin page shows one machine, picked from the machines that have it", a
     expect(view.pageMachine("standup", view.pluginRowsOf(view.pluginData, "standup")), "this computer when nothing is wrong").toBe("local");
     expect(view.pageMachine("solo", view.pluginRowsOf(view.pluginData, "solo")), "the only machine that has it").toBe("far");
     let tree = pageOf(view.pluginPage({}, "standup", plainCx));
-    expect(texts(tree)).toContain("On this computer");
-    expect(texts(tree)).toContain("Elsewhere: Off everywhere.");
+    expect(texts(tree), "the picker names the machine the page shows").toContain("This computer");
+    expect(control(tree, "st-plugin-local/standup-slot"), "the plugin's switch for that machine is in the header").toBeDefined();
+    expect(control(tree, "st-ppage-machine"), "no machine card").toBeUndefined();
     control(tree, "st-pmachine-standup")!.click!(null, plainCx);
     tree = pageOf(view.pluginPage({}, "standup", plainCx));
     const list = control(tree, "st-pmachine-standup-list")!;
@@ -2365,10 +2370,148 @@ test("a plugin page shows one machine, picked from the machines that have it", a
     control(tree, "st-pmachine-standup-box")!.click!(null, plainCx);
     expect(view.pluginMachine.standup).toBe("box");
     tree = pageOf(view.pluginPage({}, "standup", plainCx));
-    expect(texts(tree)).toContain("On box");
+    expect(texts(tree)).toContain("box");
     expect(control(tree, "st-plugin-box/standup-slot")).toBeDefined();
-    expect(texts(pageOf(view.pluginPage({}, "solo", plainCx)))).toContain("On far only");
+    expect(control(tree, "st-plugin-local/standup-slot")).toBeUndefined();
+    const solo = pageOf(view.pluginPage({}, "solo", plainCx));
+    expect(control(solo, "st-pmachine-solo"), "no picker with one machine").toBeUndefined();
+    expect(control(solo, "st-plugin-far/solo-slot")).toBeDefined();
     expect(texts(pageOf(view.pluginPage({}, "gone", plainCx)))).toContain("No machine has a plugin called gone now.");
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("a plugin page sits under the Plugins bar and has one header line: title, id, chips, picker and the plugin's switch", async () => {
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
+  pluginLists([
+    pluginRow({ name: "standup", title: "Daily standup", enabled: false }),
+    pluginRow({ name: "standup", machine: "box", title: "Daily standup", enabled: true }),
+    pluginRow({ name: "solo", enabled: true }),
+    pluginRow({ name: "broken", enabled: false, can_toggle: false, state: "problem", problems: [{ kind: "plugin_yaml", message: "bad yaml", section: "source" }] }),
+    pluginRow({ name: "unloaded", enabled: true, can_toggle: true, state: "problem", problems: [{ kind: "plugin_yaml", message: "bad yaml", section: "source" }] }),
+  ], undefined, machines);
+  daemonAnswers["plugin_job.list"] = { ok: true, result: { machines, jobs: [jobRow({ on: false }), jobRow({ plugin: "solo", job: "workflow:solo", on: true })] } };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.section = "plugin:standup";
+    view.readShownSection(plainCx);
+    await drain();
+    expect(texts(view.headerStrip({})), "the bar names the page group, the page keeps its own heading").toEqual(["Plugins"]);
+
+    let tree = pageOf(view.pluginPage({}, "standup", plainCx));
+    const header = control(tree, "st-ppage-header")!;
+    expect(texts(header).slice(0, 4), "title, id, origin, version").toEqual(["Daily standup", "standup", "Collection", "1.2.0"]);
+    expect(texts(header)).toContain("This computer");
+    expect(control(header, "st-pmachine-standup"), "two machines have it, so the picker shows").toBeDefined();
+    expect(control(header, "st-plugin-local/standup"), "the switch of the picked machine").toBeDefined();
+    expect(texts(control(tree, "st-ppage-jobs-stop")!), "off with jobs: they stop too").toEqual(["Its jobs stop too while it's off."]);
+    expect(control(tree, "st-ppage-machine"), "no On this machine card").toBeUndefined();
+    expect(texts(tree)).not.toContain("On this machine");
+
+    view.pluginMachine.standup = "box";
+    tree = pageOf(view.pluginPage({}, "standup", plainCx));
+    expect(control(tree, "st-ppage-jobs-stop"), "nothing under the header while it is on").toBeUndefined();
+
+    const solo = pageOf(view.pluginPage({}, "solo", plainCx));
+    expect(control(solo, "st-pmachine-solo"), "one machine, no picker").toBeUndefined();
+    expect(control(solo, "st-ppage-jobs-stop")).toBeUndefined();
+
+    const broken = pageOf(view.pluginPage({}, "broken", plainCx));
+    expect(control(broken, "st-plugin-local/broken-slot")!.tip, "a plugin that did not load shows its switch faded").toBe("Not loaded: fix the problem first");
+    const unloaded = pageOf(view.pluginPage({}, "unloaded", plainCx));
+    expect(control(unloaded, "st-plugin-local/unloaded-slot")!.tip, "one that could still be switched off fades too while it isn't loaded").toBe("Not loaded: fix the problem first");
+    expect(control(broken, "st-ppage-jobs-stop"), "no jobs, no line about them").toBeUndefined();
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("a problem is a row with a dot level with its first line and the button that fixes it", async () => {
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
+  const problems = [
+    { kind: "plugin_yaml", message: "bad yaml", section: "source", file: "/p/standup/plugin.yaml" },
+    { kind: "piece", message: "no inbox picked", piece: "binding:inbox.alerts", section: "bindings" },
+    { kind: "piece", message: "host is not set", piece: "input:host", section: "inputs" },
+    { kind: "job", message: "panicked", piece: "workflow:digest", section: "jobs" },
+    { kind: "piece", message: "bad mod", piece: "mod:panel", section: "problems" },
+  ];
+  pluginLists([pluginRow({ enabled: true, state: "problem", problems }), pluginRow({ machine: "box", enabled: true, state: "problem", problems: [problems[0]] })], undefined, machines);
+  daemonAnswers["plugin_input.list"] = { ok: true, result: { machines, inputs: [inputRow()] } };
+  daemonAnswers["plugin_binding.list"] = { ok: true, result: { machines, bindings: [bindingRow()] } };
+  daemonAnswers["plugin_job.list"] = { ok: true, result: { machines, jobs: [jobRow()] } };
+  record = true;
+  commands.length = 0;
+  commandArgs.length = 0;
+  const scrolls: [number, string][] = [];
+  const cx = { ...plainCx, timer: { after: () => {} } };
+  try {
+    const view = pluginsView();
+    view.section = "plugin:standup";
+    view.bodyScroll = { scroll_to_item: (index: number, strategy: string) => scrolls.push([index, strategy]) };
+    view.readShownSection(cx);
+    await drain();
+    let tree = pageOf(view.pluginPage({}, "standup", cx));
+    const block = control(tree, "st-ppage-problems")!;
+    const key = (i: number) => `st-plugin-p-local-standup-${i}`;
+    for (let i = 0; i < problems.length; i++) expect(control(block, `${key(i)}-dot`), `problem ${i} has its dot`).toBeDefined();
+    expect(texts(control(block, "st-plugin-p-local-standup-0")!)).toEqual(["bad yaml"]);
+    expect(texts(control(block, key(1))!)).toEqual(["binding:inbox.alerts: no inbox picked"]);
+    expect(texts(control(block, `${key(0)}-file`)!)).toEqual(["Open plugin.yaml"]);
+    expect(texts(control(block, `${key(1)}-go`)!)).toEqual(["Pick inbox"]);
+    expect(texts(control(block, `${key(2)}-go`)!)).toEqual(["Set input"]);
+    expect(texts(control(block, `${key(3)}-go`)!)).toEqual(["Show"]);
+    expect(control(block, `${key(4)}-go`), "a problem with no section on the page has no button").toBeUndefined();
+    expect(control(block, `${key(4)}-file`)).toBeUndefined();
+
+    control(block, `${key(0)}-file`)!.click!(null, cx);
+    expect([commands.at(-1), commandArgs.at(-1)], "the file opens on the row's machine").toEqual(["file.edit", { file: "/p/standup/plugin.yaml", machine: "local" }]);
+
+    control(block, `${key(1)}-go`)!.click!(null, cx);
+    expect(view.reveal).toEqual({ id: "standup", anchor: "bindings" });
+    pageOf(view.pluginPage({}, "standup", cx));
+    // header, problems, jobs, inputs, bindings
+    expect(scrolls.at(-1)).toEqual([4, "top"]);
+    control(block, `${key(2)}-go`)!.click!(null, cx);
+    expect(view.reveal).toEqual({ id: "standup", anchor: "inputs" });
+
+    const order = (items: string[]) => ["Jobs", "Inputs", "Inboxes and Drive", "Version and source"].map((word) => items.indexOf(word));
+    const at = order(texts(tree));
+    expect(at.every((n) => n >= 0) && [...at].sort((a, b) => a - b).join() === at.join(), "Jobs, Inputs, Inboxes and Drive, then Source").toBe(true);
+    expect(JSON.parse(source.match(/^const PLUGIN_ANCHORS = (\[.*\]);$/m)![1])).toEqual(["problems", "jobs", "inputs", "bindings", "adds", "source"]);
+
+    view.pluginMachine.standup = "box";
+    view.pluginData.machines = [{ name: "local", state: "connected" }, { name: "box", state: "offline" }];
+    tree = pageOf(view.pluginPage({}, "standup", cx));
+    const faded = control(tree, "st-plugin-p-box-standup-0-file")!;
+    expect(control(tree, "st-plugin-p-box-standup-0-file-slot")!.tip, "a machine out of reach keeps the button, faded, with the reason").toBe("This machine isn't reachable now");
+    commands.length = 0;
+    faded.click?.(null, cx);
+    expect(commands, "the faded button does nothing").toEqual([]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("an old link to the machine card lands at the top of the page", async () => {
+  pluginLists([pluginRow({ enabled: true })]);
+  record = true;
+  const scrolls: [number, string][] = [];
+  const cx = { ...plainCx, timer: { after: () => {} } };
+  try {
+    const view = pluginsView();
+    view.section = "plugin:standup";
+    view.bodyScroll = { scroll_to_item: (index: number, strategy: string) => scrolls.push([index, strategy]) };
+    view.readShownSection(cx);
+    await drain();
+    view.reveal = { id: "standup", anchor: "machine" };
+    pageOf(view.pluginPage({}, "standup", cx));
+    expect(scrolls).toEqual([[0, "top"]]);
+    expect(view.reveal).toBeNull();
   } finally {
     record = false;
     daemonAnswers = {};

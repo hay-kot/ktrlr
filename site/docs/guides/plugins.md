@@ -124,21 +124,25 @@ The machine runs what the folder holds. Run `git pull` there to get changes. Plu
 
 ## Turn a plugin on or off
 
-Use **On this machine** on the plugin's page, or a terminal:
+Use the switch in the header of the plugin's page, or a terminal. The page shows one machine at a time: pick it next to the switch when more than one machine has the plugin. A plugin that did not load has its switch faded, with "Not loaded: fix the problem first".
 
 ```sh
 ktrl plugin disable acme-release-notes --machine box
 ktrl plugin enable acme-release-notes --machine box
 ```
 
-When a plugin is off, nothing new starts on that machine. Running chats finish.
+When a plugin is off, nothing new starts on that machine, and its jobs stop too. Running chats finish.
 
-A workflow or workspace schedule is a job, with its own switch per machine. A job that arrives by a sync or a pull starts off. Switch jobs in **Jobs** on the plugin's page, or with a command:
+A workflow or workspace schedule is a job, with its own switch per machine. A job that arrives by a sync or a pull starts off. Switch jobs in **Jobs** on the plugin's page: one row per job, with the switch for the machine the page shows. Or use a command:
 
 ```sh
 ktrl plugin job list --plugin acme-release-notes
 ktrl plugin job set workflow:acme-release-notes:merged --on true
 ```
+
+## Fix a problem
+
+A plugin's page lists its problems at the top, each with a dot and the button that fixes it. **Open plugin.yaml** opens the file in your editor on that machine. **Set input** and **Pick inbox** scroll to the input or the inbox key. **Show** scrolls to the section the problem is about.
 
 ## Set inputs
 

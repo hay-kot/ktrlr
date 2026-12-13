@@ -30204,6 +30204,13 @@
           "PluginProblem": {
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
+              "file": {
+                "description": "For a plugin_yaml or index problem: the file to edit, a path on the row's machine. None for an installed copy, which an update replaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
@@ -31027,6 +31034,13 @@
           "PluginProblem": {
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
+              "file": {
+                "description": "For a plugin_yaml or index problem: the file to edit, a path on the row's machine. None for an installed copy, which an update replaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
@@ -31302,6 +31316,13 @@
           "PluginProblem": {
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
+              "file": {
+                "description": "For a plugin_yaml or index problem: the file to edit, a path on the row's machine. None for an installed copy, which an update replaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
@@ -31722,6 +31743,13 @@
           "PluginProblem": {
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
+              "file": {
+                "description": "For a plugin_yaml or index problem: the file to edit, a path on the row's machine. None for an installed copy, which an update replaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
@@ -32174,6 +32202,13 @@
           "PluginProblem": {
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
+              "file": {
+                "description": "For a plugin_yaml or index problem: the file to edit, a path on the row's machine. None for an installed copy, which an update replaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
@@ -32810,6 +32845,13 @@
           "PluginProblem": {
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
+              "file": {
+                "description": "For a plugin_yaml or index problem: the file to edit, a path on the row's machine. None for an installed copy, which an update replaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
@@ -33208,6 +33250,13 @@
           "PluginProblem": {
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
+              "file": {
+                "description": "For a plugin_yaml or index problem: the file to edit, a path on the row's machine. None for an installed copy, which an update replaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
@@ -33551,6 +33600,13 @@
           "PluginProblem": {
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
+              "file": {
+                "description": "For a plugin_yaml or index problem: the file to edit, a path on the row's machine. None for an installed copy, which an update replaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
@@ -33851,6 +33907,13 @@
           "PluginProblem": {
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
+              "file": {
+                "description": "For a plugin_yaml or index problem: the file to edit, a path on the row's machine. None for an installed copy, which an update replaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
@@ -34527,6 +34590,13 @@
           "PluginProblem": {
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
+              "file": {
+                "description": "For a plugin_yaml or index problem: the file to edit, a path on the row's machine. None for an installed copy, which an update replaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
@@ -34753,6 +34823,13 @@
           "PluginProblem": {
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
+              "file": {
+                "description": "For a plugin_yaml or index problem: the file to edit, a path on the row's machine. None for an installed copy, which an update replaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
@@ -36222,6 +36299,13 @@
           "PluginProblem": {
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
+              "file": {
+                "description": "For a plugin_yaml or index problem: the file to edit, a path on the row's machine. None for an installed copy, which an update replaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
