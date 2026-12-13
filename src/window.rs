@@ -268,6 +268,12 @@ fn settings_target(section: Option<String>, anchor: Option<String>, machine: Opt
     (Some(section.to_owned()), anchor.or_else(|| given(short_anchor)), machine.or_else(|| given(short_machine)))
 }
 
+/// Whether an `app.settings` call names where to open, so an open dialog opens again there. An anchor or a machine alone counts:
+/// without a section Settings opens at Setup, and a call must land in the same place whether or not the dialog was open.
+fn settings_asks_for_a_place(section: Option<&str>, anchor: Option<&str>, machine: Option<&str>) -> bool {
+    [section, anchor, machine].into_iter().flatten().any(|part| !part.is_empty())
+}
+
 /// Layout names on disk, in order: main first, then the rest alphabetically.
 /// A layout whose mods are gone (Zen after the update) isn't offered;
 /// `layout.switch {name}` still reaches it.
@@ -9960,10 +9966,11 @@ impl AppWindow {
                 // Once: a second press doesn't stack another; asking for a section opens it there.
                 let (section, anchor, machine) = settings_target(Self::owned(a, "section"), Self::owned(a, "anchor"), Self::owned(a, "machine"));
                 let open = self.overlays.iter().any(|o| o.id == "settings");
-                if open && section.is_some() {
+                let asked = settings_asks_for_a_place(section.as_deref(), anchor.as_deref(), machine.as_deref());
+                if open && asked {
                     self.close_overlay("settings", window, cx);
                 }
-                if !open || section.is_some() {
+                if !open || asked {
                     // A share of the window, so a big window gives the pages room, held between a
                     // size the two columns fit and one past which lines get too long to read. A
                     // fixed height: the dialog keeps its size from section to section.
@@ -24232,6 +24239,16 @@ export default class SystemToast extends View {
         assert_eq!(target(Some("look"), None, None), parts("look", None, None));
         assert_eq!(target(Some("plugin:homelab#jobs@box"), Some("source"), Some("local")), parts("plugin:homelab", Some("source"), Some("local")), "arguments win");
         assert_eq!(target(None, Some("jobs"), None), (None, Some("jobs".to_owned()), None));
+    }
+
+    #[test]
+    fn an_anchor_or_a_machine_alone_opens_settings_again_and_a_bare_call_does_not() {
+        use super::settings_asks_for_a_place as asks;
+        assert!(!asks(None, None, None), "a second press does not stack another dialog");
+        assert!(!asks(None, Some(""), Some("")), "empty parts ask for nothing");
+        assert!(asks(Some("look"), None, None));
+        assert!(asks(None, Some("theme"), None), "an anchor alone opens Setup there, as it does when Settings is closed");
+        assert!(asks(None, None, Some("box")));
     }
 
     #[test]

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Settings
+
+#### Fixes
+
+- A link or command that opens Settings at an anchor alone, such as `app.settings {anchor: "theme"}`, now works while Settings is already open. It used to do nothing until you closed the dialog.
+
 ## [0.1.303] - 2026-12-13
 
 ### Plugins
