@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.306] - 2026-12-13
+
 ### Machines
 
 #### Features
