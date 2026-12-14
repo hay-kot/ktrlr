@@ -33,7 +33,7 @@ final class FakeHub: HubClient, @unchecked Sendable {
     private(set) var connects = 0
     private(set) var disconnects = 0
 
-    func connect() async -> ConnectOutcome {
+    func connectAndRetry() async -> ConnectOutcome {
         connects += 1
         return outcome
     }
@@ -151,6 +151,41 @@ final class HubStoreTests: XCTestCase {
         while hub.connects < 2 { await Task.yield() }
         await flush()
         XCTAssertNil(store.connectIssue)
+    }
+
+    func testAHubThatComesUpOnItsOwnAfterAFailedConnectClearsTheIssue() async {
+        let hub = FakeHub()
+        hub.outcome = .unreachable(step: .tcp, message: "the hub did not answer")
+        let store = HubStore(factory: { _ in nil })
+        store.attach(ssh: true) { listener in
+            hub.listener = listener
+            return hub
+        }
+        store.start()
+        while hub.connects == 0 { await Task.yield() }
+        await flush()
+        XCTAssertNotNil(store.connectIssue)
+        XCTAssertFalse(store.isLive)
+
+        // The core tried again by itself and got through.
+        hub.listener?.onLink(link: .connected(kex: "k", postQuantum: false))
+        await flush()
+        XCTAssertTrue(store.isLive)
+        XCTAssertNil(store.connectIssue)
+        XCTAssertEqual(hub.connects, 1)
+    }
+
+    func testPullToRefreshConnectsAgainAfterAConnectThatFailed() async {
+        let hub = FakeHub()
+        hub.outcome = .keyRefused(publicKeyLine: "x")
+        let store = HubStore(factory: { _ in nil })
+        store.attach(ssh: true) { _ in hub }
+        store.start()
+        while hub.connects == 0 { await Task.yield() }
+        await flush()
+        await store.refresh()
+        while hub.connects < 2 { await Task.yield() }
+        XCTAssertEqual(hub.wakes, 0, "a hub that never connected has no link to wake")
     }
 
     func testAChangedHostKeyStopsEveryRetry() async {

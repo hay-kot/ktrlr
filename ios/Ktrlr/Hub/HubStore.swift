@@ -126,7 +126,8 @@ final class HubStore {
         }
     }
 
-    /// Opens the ssh link. Until it connects there is no hub link to retry, so a failed attempt shows as offline and `wake` tries again.
+    /// Opens the ssh link. A hub that cannot be reached is tried again by the core on its own, and the store hears the link when it
+    /// comes up. Any other failure waits for the person; `wake` tries both again.
     private func connect() async {
         guard let client, viaSsh, !connecting else { return }
         connecting = true
@@ -134,7 +135,7 @@ final class HubStore {
         link = .connecting
         await refreshNetwork()
         guard mine == generation else { return }
-        let outcome = await client.connect()
+        let outcome = await client.connectAndRetry()
         guard mine == generation else { return }
         connecting = false
         if case .connected = outcome {
@@ -174,7 +175,7 @@ final class HubStore {
         if isLive {
             try? await client.refresh()
         } else {
-            client.wake()
+            wake()
         }
     }
 
@@ -284,7 +285,11 @@ final class HubStore {
 
     fileprivate func apply(link: LinkState) {
         self.link = link
-        if case .connected = link { routeInUse = client?.routeInUse().map(Int.init) }
+        if case .connected = link {
+            routeInUse = client?.routeInUse().map(Int.init)
+            // The core's own retry got through after a connect that could not reach the hub.
+            connectIssue = nil
+        }
     }
 
     private static let emptySnapshotValue = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], needsYou: [])

@@ -32,13 +32,18 @@ struct Rig {
     signer: Arc<SoftwareSigner>,
 }
 
-async fn rig_with(kex: Option<Vec<kex::Name>>, exec: Arc<dyn Exec>, authorize_device: bool) -> Rig {
+/// A server's settings and the device key they do, or do not, authorize.
+fn spec(kex: Option<Vec<kex::Name>>, exec: Arc<dyn Exec>, authorize_device: bool) -> (Spec, Arc<SoftwareSigner>) {
     let (signer, _) = SoftwareSigner::generate();
     let signer = Arc::new(signer);
     let device_key = ktrlr_mobile::signer::public_key(signer.as_ref(), "").unwrap();
     let other_key = ktrlr_mobile::signer::public_key(&SoftwareSigner::generate().0, "").unwrap();
     let authorized = vec![if authorize_device { device_key } else { other_key }];
-    let spec = Spec { host_key: ssh_server::host_key(HOST_SEED), authorized, authorized_file: None, kex, exec };
+    (Spec { host_key: ssh_server::host_key(HOST_SEED), authorized, authorized_file: None, kex, exec }, signer)
+}
+
+async fn rig_with(kex: Option<Vec<kex::Name>>, exec: Arc<dyn Exec>, authorize_device: bool) -> Rig {
+    let (spec, signer) = spec(kex, exec, authorize_device);
     Rig { server: ssh_server::start(spec, "127.0.0.1:0").await, signer }
 }
 
@@ -234,6 +239,52 @@ async fn a_closed_port_is_unreachable_at_the_tcp_step() {
     let (hub, _heard) = hub(links);
     let outcome = hub.connect().await;
     assert!(matches!(outcome, ConnectOutcome::Unreachable { step: ConnectStep::Tcp, .. }), "{outcome:?}");
+}
+
+#[tokio::test]
+async fn a_trusted_hub_that_cannot_be_reached_is_tried_again_until_it_answers() {
+    let (spec, signer) = spec(None, Arc::new(ScriptedDaemon), true);
+    let port = {
+        let spare = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        spare.local_addr().unwrap().port()
+    };
+    let pinned = Some(ssh_server::openssh(&ssh_server::host_key(HOST_SEED)));
+    let target = SshTarget { host: "127.0.0.1".into(), port, user: "can".into(), pinned, key_comment: "ktrlr-ios test".into() };
+    let (hub, mut heard) = hub(Arc::new(SshLinks::new(target, signer as Arc<dyn KeySigner>)));
+
+    let outcome = hub.connect_and_retry().await;
+    assert!(matches!(outcome, ConnectOutcome::Unreachable { step: ConnectStep::Tcp, .. }), "{outcome:?}");
+    heard.link(|l| matches!(l, LinkState::Offline { .. })).await;
+
+    // The hub wakes up: nothing calls connect again.
+    let _server = ssh_server::start(spec, &format!("127.0.0.1:{port}")).await;
+    heard.link(|l| matches!(l, LinkState::Connected { .. })).await;
+    assert_eq!(hub.snapshot().sessions.len(), 1);
+    hub.disconnect().await;
+}
+
+#[tokio::test]
+async fn a_hub_that_is_not_trusted_yet_or_was_asked_once_is_not_tried_again() {
+    let port = {
+        let spare = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        spare.local_addr().unwrap().port()
+    };
+    let (_, signer) = spec(None, Arc::new(ScriptedDaemon), true);
+    let target = |pinned| SshTarget { host: "127.0.0.1".into(), port, user: "can".into(), pinned, key_comment: "ktrlr-ios test".into() };
+    let pin = Some(ssh_server::openssh(&ssh_server::host_key(HOST_SEED)));
+
+    // The form's probe: one attempt, whatever it holds.
+    let (once, mut heard_once) = hub(Arc::new(SshLinks::new(target(pin), signer.clone() as Arc<dyn KeySigner>)));
+    assert!(matches!(once.connect().await, ConnectOutcome::Unreachable { .. }));
+    // No pin: the next attempt could only ask the person to trust a key.
+    let (unpinned, mut heard_unpinned) = hub(Arc::new(SshLinks::new(target(None), signer as Arc<dyn KeySigner>)));
+    assert!(matches!(unpinned.connect_and_retry().await, ConnectOutcome::Unreachable { .. }));
+
+    // A stop is the next thing each listener hears: a hub that tried again would have said so first.
+    for (hub, heard) in [(once, &mut heard_once), (unpinned, &mut heard_unpinned)] {
+        hub.stop().await;
+        assert_eq!(heard.link(|_| true).await, LinkState::Offline { reason: "stopped".into() });
+    }
 }
 
 #[tokio::test]

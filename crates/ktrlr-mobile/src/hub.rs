@@ -154,10 +154,7 @@ impl Hub {
 impl Hub {
     /// Starts the link: connect, read, follow events, reconnect. The listener hears every change. Does nothing when already started.
     pub async fn start(&self) {
-        let mut task = self.inner.task.lock().unwrap();
-        if task.is_none() {
-            *task = Some(tokio::spawn(run(self.inner.clone())));
-        }
+        self.inner.begin(None);
     }
 
     /// Ends the link and the terminal channel. `start` begins again.
@@ -228,6 +225,15 @@ impl Drop for Hub {
 impl Inner {
     pub(crate) fn client(&self) -> Option<Arc<RpcClient>> {
         self.state.lock().unwrap().client.clone()
+    }
+
+    /// Starts the link's task unless it runs. With `failed`, an attempt the caller made itself just ended that way: the task
+    /// shows it and waits out the first backoff before its own attempt.
+    pub(crate) fn begin(self: &Arc<Inner>, failed: Option<String>) {
+        let mut task = self.task.lock().unwrap();
+        if task.is_none() {
+            *task = Some(tokio::spawn(run(self.clone(), failed)));
+        }
     }
 
     pub(crate) fn stop(&self, notify: bool) {
@@ -457,17 +463,23 @@ pub fn answer_call(answer: &Answer) -> (&'static str, Value) {
 /// A link that held this long was a working one: its drop is retried at once instead of after the backoff.
 const STABLE: Duration = Duration::from_secs(5);
 
-async fn run(inner: Arc<Inner>) {
+async fn run(inner: Arc<Inner>, mut failed: Option<String>) {
     let mut failures = 0u32;
-    let mut first = true;
+    let mut first = failed.is_none();
     loop {
-        inner.set_link(if first { LinkState::Connecting } else { LinkState::Reconnecting });
-        first = false;
-        let started = Instant::now();
-        let (was_connected, reason) = inner.session().await;
-        inner.state.lock().unwrap().client = None;
+        let (held, reason) = match failed.take() {
+            Some(reason) => (false, reason),
+            None => {
+                inner.set_link(if first { LinkState::Connecting } else { LinkState::Reconnecting });
+                first = false;
+                let started = Instant::now();
+                let (was_connected, reason) = inner.session().await;
+                inner.state.lock().unwrap().client = None;
+                (was_connected && started.elapsed() >= STABLE, reason)
+            }
+        };
         // A hub that connects and drops again at once would otherwise retry without pause.
-        failures = if was_connected && started.elapsed() >= STABLE { 0 } else { failures + 1 };
+        failures = if held { 0 } else { failures + 1 };
         inner.set_link(LinkState::Offline { reason });
         tokio::select! {
             _ = sleep(inner.backoff(failures)) => {}

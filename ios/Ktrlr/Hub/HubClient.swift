@@ -10,7 +10,7 @@ protocol HubClient: AnyObject, Sendable {
     func wake()
     func setNetwork(network: NetworkKind) async
     func routeInUse() -> UInt32?
-    func connect() async -> ConnectOutcome
+    func connectAndRetry() async -> ConnectOutcome
     func disconnect() async
     func answer(answer: Answer) async throws
     func openTerminal(address: String, cols: UInt16, rows: UInt16, palette: TermPalette, listener: TerminalListener) async throws -> Terminal

@@ -625,6 +625,10 @@ impl SshLinks {
         self.target.lock().unwrap().pinned = Some(openssh);
     }
 
+    pub fn has_pin(&self) -> bool {
+        self.target.lock().unwrap().pinned.is_some()
+    }
+
     /// What the live session negotiated.
     pub fn negotiated(&self) -> Option<Negotiated> {
         self.negotiated.lock().unwrap().clone()
@@ -798,6 +802,21 @@ pub async fn connect(links: &SshLinks) -> ConnectOutcome {
 }
 
 impl Hub {
+    async fn connect_with(&self, retry_unreachable: bool) -> ConnectOutcome {
+        let Some(links) = self.ssh.get().cloned() else {
+            return unreachable(ConnectStep::Tcp, "this hub has no ssh link");
+        };
+        self.inner().stop(false);
+        let outcome = connect(&links).await;
+        match &outcome {
+            ConnectOutcome::Connected { .. } => self.inner().begin(None),
+            // Without a pin the next attempt could only end in the trust question, which is the person's to answer.
+            ConnectOutcome::Unreachable { .. } if retry_unreachable && links.has_pin() => self.inner().begin(Some(outcome.describe())),
+            _ => {}
+        }
+        outcome
+    }
+
     /// A hub over ssh links the caller built, with its own timing: the tests use it to retry at once.
     pub fn over_ssh_with(links: Arc<SshLinks>, listener: Arc<dyn HubListener>, cache: Option<PathBuf>, options: HubOptions) -> Arc<Hub> {
         let hub = Hub::new_with(links.clone(), Some(links.clone()), listener, cache, options);
@@ -833,15 +852,14 @@ impl Hub {
     /// Opens the ssh session, checks the host key against the pinned one, authenticates with the device key and checks that the
     /// hub runs a `ktrl` that answers hello. On `Connected` the hub starts following the daemon, as `start` does.
     pub async fn connect(&self) -> ConnectOutcome {
-        let Some(links) = self.ssh.get().cloned() else {
-            return unreachable(ConnectStep::Tcp, "this hub has no ssh link");
-        };
-        self.inner().stop(false);
-        let outcome = connect(&links).await;
-        if matches!(outcome, ConnectOutcome::Connected { .. }) {
-            self.start().await;
-        }
-        outcome
+        self.connect_with(false).await
+    }
+
+    /// As `connect`, for the hub the app lives on. A hub whose host key is pinned and that cannot be reached now (it sleeps, or
+    /// this network has no way to it yet) is tried again with the backoff of a dropped link, and at once on `wake`; the listener
+    /// hears the link when it comes up. Every other outcome waits for the person, as with `connect`.
+    pub async fn connect_and_retry(&self) -> ConnectOutcome {
+        self.connect_with(true).await
     }
 
     /// What network the phone is on now. The next connect dials the routes that fit it, and a live link over a route that does not
