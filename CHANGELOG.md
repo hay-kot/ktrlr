@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- The Conversation View's model chip shows the orange Claude mark for Claude, in light and dark themes. Before, it showed Anthropic's mark in gray.
+
 ## [0.1.307] - 2026-12-14
 
 ### Sessions

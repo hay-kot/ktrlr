@@ -34,8 +34,8 @@ struct Entry {
     /// A one-color glyph, drawn in `color` (or the text color); else a picture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tint: Option<bool>,
-    /// A one-color glyph for the maker of the agent's models, which the conversation's model chip draws in its own
-    /// ink in place of `icon` (claude: Anthropic's mark, not Claude Code's).
+    /// A picture for the agent's family of models, which the conversation's model chip draws in the picture's own
+    /// colours in place of `icon` (claude: the Claude spark in its orange, not Claude Code's mascot).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -387,12 +387,13 @@ mod tests {
         serde_json::from_str(BUILT_IN).unwrap()
     }
 
-    /// t-du0xurze: the model chip shows who makes the model. claude's is Anthropic's mark, and a person's
-    /// `programs.json` can set one for any agent.
+    /// t-sw2c3w6b: the model chip shows the mark of the model's family. claude's is the Claude spark, which keeps
+    /// its brand orange in every theme, and a person's `programs.json` can set one for any agent.
     #[test]
     fn an_entry_can_name_the_mark_of_its_models_maker() {
         let mut table = t();
-        assert_eq!(resolve(&table, Some("claude"), &[])["model_icon"], "icons/anthropic.svg");
+        assert_eq!(resolve(&table, Some("claude"), &[])["model_icon"], "icons/claude-mark.svg");
+        assert!(include_str!("../defaults/icons/claude-mark.svg").contains(r##"fill="#D97757""##));
         assert!(resolve(&table, Some("pi"), &[])["model_icon"].is_null());
         let mine: Entry = serde_json::from_str(r#"{"model_icon": "my-icons/maker.svg"}"#).unwrap();
         table.programs.get_mut("pi").unwrap().over(mine);

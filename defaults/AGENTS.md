@@ -2755,9 +2755,9 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
 
 - `icon`: a path in the home folder. `tint: true` for a one-color glyph
   (drawn in `color` on a tile, or the text color), false for a picture.
-- `model_icon`: a one-color glyph for the maker of an agent's models. The
-  Conversation View's model chip draws it in place of `icon` (claude has
-  Anthropic's mark, `icons/anthropic.svg`).
+- `model_icon`: a picture for an agent's family of models. The Conversation
+  View's model chip draws it in its own colors in place of `icon` (claude
+  has the orange Claude spark, `icons/claude-mark.svg`).
 - `match`: other process names (or agents' `app` names) for the entry.
 - `run`: how to start it (`["agent"]` for Cursor), for agents people start
   from a menu: `knownAgents()` lists the entries with one, and whether this

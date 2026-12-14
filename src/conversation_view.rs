@@ -2658,11 +2658,11 @@ impl ConversationView {
     fn model_chip(&self, view: &Value, can_write: bool, cx: &mut Context<Self>) -> AnyElement {
         let listed = !model_choices(view).is_empty();
         let program = crate::programs::of(view["agent"].as_str().filter(|a| !a.is_empty()), &[]);
-        // The mark of who makes the model, in the chip's ink, where the programs table has one (Hayden, t-du0xurze:
-        // Anthropic's mark, not the Claude Code mascot); else the agent's own.
+        // The mark of the model's family, in its own brand colour, where the programs table has one (Hayden,
+        // t-sw2c3w6b: the orange Claude spark, not Anthropic's wordmark in the chip's ink); else the agent's own.
         let own = |key: &str| program[key].as_str().filter(|i| !i.is_empty());
         let mark = match own("model_icon") {
-            Some(path) => Some(ui::program_mark(path, true, 12.0, c("muted"))),
+            Some(path) => Some(ui::program_mark(path, false, 12.0, c("muted"))),
             None => own("icon").map(|path| ui::program_mark(path, program["tint"].as_bool().unwrap_or(true), 12.0, c("muted"))),
         };
         let label = div().flex().items_center().gap(z(space::TIGHT)).children(mark).child(model_label(view));
