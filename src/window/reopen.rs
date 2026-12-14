@@ -219,7 +219,7 @@ impl AppWindow {
     /// A session's terminal again, by name; a launch terminal the session no longer has starts as a shell.
     /// `resume` is the agent's conversation to continue; the daemon starts a new one when it cannot.
     fn respawn_in_session(&mut self, terminal: &str, resume: Option<&str>, session: &str, tab: &str, on: Option<&str>) -> Result<Spawned, String> {
-        let program = |name: &str| Program { argv: None, env: Default::default(), name: name.to_owned(), role: if name == "agent" { "agent" } else { "shell" }, agent: None };
+        let program = |name: &str| Program { argv: None, env: Default::default(), name: name.to_owned(), role: if name == "agent" { "agent" } else { "shell" }, agent: None, prompted: false };
         match self.spawn_in_session(program(terminal), session, tab, on, None, resume) {
             Err(_) if !matches!(terminal, "agent" | "shell") => self.spawn_in_session(program("shell"), session, tab, on, None, None),
             r => r,

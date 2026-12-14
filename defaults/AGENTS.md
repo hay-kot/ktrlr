@@ -2050,10 +2050,15 @@ Settings and in `agent detect` (`view.unavailable`). The switch moves the sessio
 `ktrlr.agent_slot=main`); another agent opened beside it (`ktrl session open
 <session> agent`) keeps running in its terminal and does not hold the switch.
 An agent tab can run another agent than its session's (a claude tab in a pi
-session: `session.open` with `argv`, `role` agent and `agent`, the agent's own
-command line, which the app sends): its conversation view runs that agent,
-keeps its command in the session, and its terminal comes back with it. Without
-`agent`, the terminal's name names the program.
+session: `ktrl session open <session> agent --agent claude`, which the app
+sends for a new agent tab). The daemon starts it as it starts the session's own
+agent: through the agent's profile, with ktrl's wiring and a conversation id it
+keeps on the tab (`ktrlr.agent_session`). Its conversation view runs that
+agent, keeps its command in the session, and its terminal comes back with it,
+also in a chat, whose workspace command is its own agent's alone. A caller that
+passes its own `argv` with `role` agent starts the tab as given: `agent` then
+names the agent's command line, or without it the terminal's name names the
+program, and the conversation view reads the id the agent picked from its store.
 
 An agent's tab tooltip names its conversation: the first message and when it
 was last used (the session row's `terminals[].about {id, first_prompt?,

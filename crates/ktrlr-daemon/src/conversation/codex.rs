@@ -641,15 +641,15 @@ impl AgentAdapter for Adapter {
     /// replay brings back the requests that daemon sent (`replay_sent`), and a message sent while it runs must not get
     /// one of their ids.
     fn reattach_fold(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
-        let (session, command) = (&slot.session, slot.command.as_str());
-        let command = self.with_settings(&super::protocol_command(inner, session, self.name(), command)?, settings, true);
+        let session = &slot.session;
+        let command = self.with_settings(&super::protocol_command(inner, slot, self.name())?, settings, true);
         let mut fold = Fold::new(session.agent_session_id.clone(), &session.path, &command);
         fold.next = adapter::reattach_ids();
         Ok(Box::new(fold))
     }
 
     fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {
-        super::codex_history(inner, &slot.session, &slot.command)
+        super::codex_history(inner, slot)
     }
 
     fn read_file_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {
@@ -733,9 +733,9 @@ impl AgentAdapter for Adapter {
     }
 
     fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn FoldApi>), RpcError> {
-        let (session, command) = (&slot.session, slot.command.as_str());
+        let session = &slot.session;
         let resume = session.agent_session_id.clone().filter(|id| super::has_transcript(inner, session, Agent::Codex, id));
-        let command = self.with_settings(&super::protocol_command(inner, session, self.name(), command)?, settings, true);
+        let command = self.with_settings(&super::protocol_command(inner, slot, self.name())?, settings, true);
         Ok((line(&command), Box::new(Fold::new(resume, &session.path, &command))))
     }
 }

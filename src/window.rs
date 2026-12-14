@@ -3463,7 +3463,7 @@ impl AppWindow {
         };
         let line_of_shell = crate::editor::shell_line(&crate::editor::terminal_argv(self.person.editor_line, line, &found.path));
         // Unlike an agent's argv, no shell of ours waits after the editor: it ends as an editor's tab would.
-        let program = Program { argv: Some(crate::remote_shell::run_line(&line_of_shell)), env: BTreeMap::new(), name: "editor".into(), role: "shell", agent: None };
+        let program = Program { argv: Some(crate::remote_shell::run_line(&line_of_shell)), env: BTreeMap::new(), name: "editor".into(), role: "shell", agent: None, prompted: false };
         let opened = match &found.owner {
             EditTarget::Session { .. } => self.split_program(target, Axis::Row, program, Some(found.folder), window)?,
             // A workflow's space belongs to no machine: the editor runs where the file is.
@@ -6369,7 +6369,13 @@ impl AppWindow {
         if let Some(id) = resume.filter(|_| Self::can_resume_on(on)) {
             params["resume"] = json!(id);
         }
-        if let Some(argv) = program.argv.filter(|a| !a.is_empty()) {
+        // The daemon starts a session's agent itself, from the agent's name alone: through its profile, with ktrl's
+        // wiring and a conversation id it keeps. Only a first message keeps the argv made here: session.open takes none.
+        let agent = program.agent.as_ref().filter(|_| program.role == "agent" && !program.prompted && program.env.is_empty());
+        if let Some(agent) = agent {
+            params["terminal"] = json!("agent");
+            params["agent"] = json!(agent);
+        } else if let Some(argv) = program.argv.filter(|a| !a.is_empty()) {
             // session.open takes no env: a launcher's goes in front, as env(1) reads it.
             let env = program.env.iter().map(|(k, v)| format!("{k}={v}"));
             let argv: Vec<String> = if program.env.is_empty() { argv } else { ["env".to_owned()].into_iter().chain(env).chain(argv).collect() };
@@ -6644,7 +6650,8 @@ impl AppWindow {
                 return Ok((Program::shell(), folder));
             };
             let agent = argv.as_deref().map(command_line);
-            return Ok((Program { argv: Self::agent_argv(argv.clone(), task, on).or(argv), env: BTreeMap::new(), name: program, role: "agent", agent }, folder));
+            let prompted = task.is_some_and(|t| !t.trim().is_empty());
+            return Ok((Program { argv: Self::agent_argv(argv.clone(), task, on).or(argv), env: BTreeMap::new(), name: program, role: "agent", agent, prompted }, folder));
         };
         if argv.is_some() {
             return Err("give argv or launcher, not both".into());
@@ -6659,7 +6666,7 @@ impl AppWindow {
         };
         let login = cfg!(target_os = "macos") || crate::wsl::active().is_some();
         let argv = Some(crate::launchers::argv(&l.command, &shell(), login, cd.as_deref()));
-        Ok((Program { argv, env: l.env.clone(), name: program_name(id), role: "shell", agent: None }, folder))
+        Ok((Program { argv, env: l.env.clone(), name: program_name(id), role: "shell", agent: None, prompted: false }, folder))
     }
 
     /// A mod as a pane beside the target (a viewer next to the shell).
@@ -13102,11 +13109,13 @@ struct Program {
     /// An agent's own command line, without the shell `argv` wraps it in: `session.open` keeps it, so the pane's
     /// conversation view runs this agent and not the session's.
     agent: Option<String>,
+    /// `argv` ends with a first message for the agent.
+    prompted: bool,
 }
 
 impl Program {
     fn shell() -> Program {
-        Program { argv: None, env: BTreeMap::new(), name: "shell".into(), role: "shell", agent: None }
+        Program { argv: None, env: BTreeMap::new(), name: "shell".into(), role: "shell", agent: None, prompted: false }
     }
 }
 
@@ -15443,8 +15452,8 @@ mod tests {
             let answered: Vec<String> = (1..=asked.len()).map(|n| format!("st{n}")).collect();
             assert_eq!(shown.iter().filter(|a| *a != "t1").cloned().collect::<Vec<_>>().len(), answered.len());
             assert!(answered.iter().all(|a| shown.contains(a)), "the tab bar shows what the daemon started: {shown:?}");
-            let names: Vec<(&str, &str)> = asked.iter().map(|p| (p["terminal"].as_str().unwrap(), p["role"].as_str().unwrap_or("-"))).collect();
-            assert_eq!(names, [("shell", "-"), ("claude", "agent"), ("shell", "-"), ("codex", "agent")]);
+            let names: Vec<(&str, bool)> = asked.iter().map(|p| (p["terminal"].as_str().unwrap(), p.get("argv").is_some())).collect();
+            assert_eq!(names, [("shell", false), ("agent", false), ("shell", false), ("agent", false)], "the daemon builds an agent's launch, so no argv goes with it");
             let agents: Vec<Option<&str>> = asked.iter().map(|p| p["agent"].as_str()).collect();
             assert_eq!(agents, [None, Some("/usr/local/bin/claude"), None, Some("codex")], "an agent tab names its own agent, so its conversation view runs it");
             assert!(asked.iter().all(|p| p["session"] == "s-1"));

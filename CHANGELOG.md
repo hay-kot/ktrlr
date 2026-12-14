@@ -8,6 +8,11 @@
 
 - A session remembers which agent its command runs. An agent profile named `claude`, `codex` or `pi` whose command is another binary, such as a nightly build or a script around it, keeps that agent's Conversation View, resume and ktrl wiring.
 
+#### Fixes
+
+- A new agent tab beside a session's agent starts through its agent profile, with ktrl's tools and skills and a conversation id Ktrlr keeps. Before, the tab ran the bare program, so its profile flags were missing and its conversation could not be resumed.
+- An agent tab opened in a chat keeps its own agent when you switch it between the terminal and the Conversation View. Before, the switch started the workspace's agent on the tab's conversation, and it exited.
+
 ## [0.1.308] - 2026-12-14
 
 ### Sessions

@@ -1237,21 +1237,23 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
             "agent" => {
                 trust_own_checkout(inner, &session, identity);
                 labeled = identity.cloned();
+                // A chat's agent takes its tools from its workspace; a session's takes ktrl's wiring at each start.
+                let wired = if session.kind == Kind::Code { wired(inner, identity, agent) } else { agent.to_owned() };
                 let resumed = input.resume.as_deref().filter(|id| !holds_conversation(&session, &taken, extra_agent, id)).and_then(|id| {
-                    let line = crate::conversation::resume_line(inner, &session, identity, agent, id)?;
+                    let line = crate::conversation::resume_line(inner, &session, identity, &wired, id)?;
                     // The chat's own program resumes through the workspace's command, which carries its MCP config.
                     let own = (chat_resume && !other_program).then(|| chats::agent_line(inner, &session, id, true).ok()).flatten().filter(|(_, named)| *named);
                     Some((own.map_or(line, |(line, _)| line), id.to_owned()))
                 });
                 // Beside a running agent it is a new extra; otherwise it is the main agent, which continues its slot.
-                let line = match resumed.or_else(|| extra_agent.then(|| crate::conversation::launch_line(identity, agent)).flatten()) {
+                let line = match resumed.or_else(|| extra_agent.then(|| crate::conversation::launch_line(identity, &wired)).flatten()) {
                     Some((line, id)) => {
                         launch_id = Some(id);
                         line
                     }
-                    None if extra_agent => agent.to_owned(),
+                    None if extra_agent => wired,
                     None => {
-                        let (line, id) = main_agent_line(inner, &session, identity, agent, |id| holds_conversation(&session, &taken, false, id));
+                        let (line, id) = main_agent_line(inner, &session, identity, &wired, |id| holds_conversation(&session, &taken, false, id));
                         launch_id = id;
                         line
                     }

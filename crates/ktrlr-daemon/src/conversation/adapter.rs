@@ -326,6 +326,7 @@ pub(super) fn structured_line(
     let (session, command) = (&slot.session, slot.command.as_str());
     Ok(match session.kind {
         sessions::Kind::Code => build(&adapter.with_settings(&crate::agent_sessions::wired(inner, slot.identity.as_ref(), command), settings, true), id, resume),
+        sessions::Kind::Chat if !slot.runs_workspace_command() => build(&adapter.with_settings(command, settings, true), id, resume),
         sessions::Kind::Chat => match crate::chats::agent_line(inner, session, id, resume)? {
             (line, true) => super::built_line(adapter.driver().unwrap_or_else(driver::plain), &adapter.with_settings(&line, settings, true), Conversation::Unset, &super::words(flags)),
             (line, false) => build(&adapter.with_settings(&line, settings, true), id, resume),

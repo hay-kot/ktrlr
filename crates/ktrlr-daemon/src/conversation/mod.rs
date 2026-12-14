@@ -703,6 +703,12 @@ impl Slot {
         Agent::stored(self.identity.as_ref())
     }
 
+    /// Whether this is a chat's own agent, which runs its workspace's command. An agent tab opened beside it (a pi tab
+    /// in a claude chat) runs its own command, as in any session (t-rnsmjq9c).
+    pub(crate) fn runs_workspace_command(&self) -> bool {
+        self.session.kind == Kind::Chat && self.key.terminal.is_none()
+    }
+
     /// The agent's name for a message: its driver's, else its command's program.
     fn program(&self) -> String {
         self.identity.as_ref().map_or_else(|| program(&self.command), |identity| identity.driver.clone())
@@ -825,10 +831,15 @@ static REQUESTS: AtomicU64 = AtomicU64::new(1);
 /// The command an agent that takes its conversation over its protocol (codex's app-server, ACP) starts from: a code
 /// session's agent with ktrlr's MCP wiring, or a chat's workspace command rendered fresh, since the conversation id
 /// goes over the protocol, not the line.
-fn protocol_command(inner: &Arc<Inner>, session: &Session, agent: &str, command: &str) -> Result<String, RpcError> {
+fn protocol_command(inner: &Arc<Inner>, slot: &Slot, agent: &str) -> Result<String, RpcError> {
+    protocol_line(inner, &slot.session, agent, &slot.command, slot.runs_workspace_command())
+}
+
+fn protocol_line(inner: &Arc<Inner>, session: &Session, agent: &str, command: &str, workspace_command: bool) -> Result<String, RpcError> {
     match session.kind {
+        _ if workspace_command => Ok(crate::chats::agent_line(inner, session, session.agent_session_id.as_deref().unwrap_or_default(), false)?.0),
         Kind::Code => Ok(agent_sessions::wired(inner, Some(&Identity::of(agent)), command)),
-        Kind::Chat => Ok(crate::chats::agent_line(inner, session, session.agent_session_id.as_deref().unwrap_or_default(), false)?.0),
+        Kind::Chat => Ok(command.to_owned()),
     }
 }
 
@@ -1066,10 +1077,11 @@ const HISTORY_DEADLINE: Duration = Duration::from_secs(15);
 /// same command, flags and login as the session's agent, with no turn and no model call. It pages `thread/turns/list`,
 /// and asks `thread/read` for the whole thread when codex has no such method. A session with no thread on disk yet
 /// has no history.
-fn codex_history(inner: &Arc<Inner>, session: &Session, command: &str) -> Result<Transcript, String> {
+fn codex_history(inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {
+    let session = &slot.session;
     let mut transcript = Transcript::default();
     let Some(thread) = session.agent_session_id.as_deref().filter(|id| has_transcript(inner, session, Agent::Codex, id)) else { return Ok(transcript) };
-    let command = Agent::Codex.adapter().with_settings(&protocol_command(inner, session, Agent::Codex.as_str(), command).map_err(|e| e.message)?, &settings_of(session), true);
+    let command = Agent::Codex.adapter().with_settings(&protocol_command(inner, slot, Agent::Codex.as_str()).map_err(|e| e.message)?, &settings_of(session), true);
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &codex::line(&command));
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -1397,12 +1409,15 @@ fn terminal_started(terminal: &Terminal) -> Option<std::time::SystemTime> {
     terminal.extra.get("created_ms").and_then(Value::as_u64).map(|ms| std::time::UNIX_EPOCH + Duration::from_millis(ms))
 }
 
-/// The thread a terminal codex took: codex picks its own id and tells a terminal launch nothing, so this is the
-/// newest thread in the folder since its terminal started, leaving out the conversations the session's other agents
-/// hold. No other agent guesses (resume model rule 4, t-c1l39iu1): claude and pi start on the id their slot holds, and
-/// an agent with no id starts a new conversation rather than take one that may be another agent's.
+/// The conversation an agent took in a terminal that ktrlr gave no id: the newest one in the folder since the terminal
+/// started, leaving out the conversations the session's other agents hold. That is codex always, which picks its own
+/// thread and tells a terminal launch nothing, and any agent in a terminal that carries no `ktrlr.agent_session`
+/// (started from a caller's own argv), which filed its conversation under an id of its own (t-hd9vrzjw). No other
+/// agent guesses (resume model rule 4, t-c1l39iu1): claude and pi start on the id their slot holds, and an agent with
+/// no id starts a new conversation rather than take one that may be another agent's.
 fn guess_id(inner: &Arc<Inner>, slot: &Slot, agent: Agent, terminal: Option<&Terminal>) -> Option<String> {
-    if !agent.adapter().names_own_thread() {
+    let own_id = terminal.is_some_and(|t| !t.labels.contains_key(AGENT_SESSION_LABEL));
+    if !agent.adapter().names_own_thread() && !own_id {
         return None;
     }
     let session = &slot.session;
@@ -1494,30 +1509,43 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     let record = resolve(&inner.state(), &session.id)?;
     let session = as_slot(&record, &key);
     let settings = settings_of(&session);
-    let line = match (&session.agent_session_id, session.kind) {
-        (Some(id), Kind::Code) if has_transcript(inner, &session, agent, id) => {
-            let command = agent.adapter().with_settings(&command, &settings, false);
+    // The workspace's command is the chat's own agent's alone: an agent tab beside it runs its own command (t-rnsmjq9c).
+    let workspace_command = session.kind == Kind::Chat && key.terminal.is_none();
+    // A chat's agents take their tools from the workspace; a session's take ktrl's wiring at each start.
+    let own = if session.kind == Kind::Code { agent_sessions::wired(inner, identity.as_ref(), &command) } else { command.clone() };
+    let line = match (&session.agent_session_id, workspace_command) {
+        (Some(id), false) if has_transcript(inner, &session, agent, id) => {
+            let command = agent.adapter().with_settings(&own, &settings, false);
             agent.adapter().terminal_line(&command, id)
         }
         // An agent that has not written its conversation yet starts it under the id it holds.
-        (Some(id), Kind::Code) => {
-            let command = agent.adapter().with_settings(&command, &settings, false);
+        (Some(id), false) => {
+            let command = agent.adapter().with_settings(&own, &settings, false);
             agent.adapter().fresh_line(&command, id).unwrap_or(command)
         }
         // codex names its own thread, so a chat's id is codex's only once codex wrote that thread.
-        (Some(id), Kind::Chat) if agent.adapter().names_own_thread() => {
+        (Some(id), true) if agent.adapter().names_own_thread() => {
             let resume = has_transcript(inner, &session, agent, id);
             match crate::chats::agent_line(inner, &session, id, resume)? {
                 (line, false) if resume => agent.adapter().terminal_line(&agent.adapter().with_settings(&line, &settings, false), id),
                 (line, _) => agent.adapter().with_settings(&line, &settings, false),
             }
         }
-        (Some(id), Kind::Chat) => match crate::chats::agent_line(inner, &session, id, true)? {
+        (Some(id), true) => match crate::chats::agent_line(inner, &session, id, true)? {
             (line, true) => agent.adapter().with_settings(&line, &settings, false),
             (line, false) => agent.adapter().terminal_line(&agent.adapter().with_settings(&line, &settings, false), id),
         },
-        _ => agent.adapter().with_settings(&command, &settings, false),
+        _ => agent.adapter().with_settings(&own, &settings, false),
     };
+    // The line must run the slot's own agent: another agent given this slot's conversation id cannot resume it.
+    if let (Some(runs), Some(slot_agent)) = (identity_of(&line), &identity)
+        && runs.driver != slot_agent.driver
+    {
+        update_slot(inner, &key, |props, _| drop(props.insert(VIEW_PROP.to_owned(), Value::String(AgentView::Conversation.as_str().to_owned()))))?;
+        let shown = key.terminal.as_deref().unwrap_or(&slot_agent.driver);
+        return Err(RpcError::new(ErrorKind::Conflict, format!("agent {shown} of session {} runs {}, and its start line would run {}: {line}", record.id, slot_agent.driver, runs.driver))
+            .hint("nothing was started; the agent stays in the conversation view"));
+    }
     let line = terminal_launch(inner, identity.as_ref(), &line);
     let after = if session.kind == Kind::Chat { agent_sessions::AfterAgent::Close } else { agent_sessions::AfterAgent::Shell };
     let argv = agent_sessions::agent_terminal_argv(inner, &agent_sessions::login_shell(), &line, None, after);

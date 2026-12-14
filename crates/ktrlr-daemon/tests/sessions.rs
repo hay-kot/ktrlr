@@ -9562,6 +9562,93 @@ fn conversation_until(conn: &mut Conn, session: &str, mut pick: impl FnMut(&Valu
     })
 }
 
+/// t-hd9vrzjw: an agent tab opened beside the session's agent starts as the session's own agent does: through its
+/// profile, with ktrl's wiring and a conversation id ktrlr gives it, which its label and its slot both hold. Before,
+/// the app started it from an argv of its own, so a bare `pi` ran and filed its conversation under another id.
+#[test]
+fn an_extra_agent_tab_starts_through_its_profile_with_wiring_and_an_id_ktrlr_gives() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    let (claude, pi) = (executable(&bin.join("claude"), STUB_CLAUDE), executable(&bin.join("pi"), STUB_PI));
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    let config = json!({"agents": {"profiles": {"pi": {"command": pi.to_string_lossy(), "flags": ["--fast"]}}}, "agent_wiring": {"pi": {"skills": true}}});
+    std::fs::write(h.paths.config_home.join("daemon.json"), config.to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed");
+
+    let id = create_id(&mut conn, json!({"name": "beside", "path": h.folder("beside"), "agent": claude.to_string_lossy()}));
+    let opened = conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": "pi"})).unwrap();
+    let tab = h.fake.terminals().into_iter().find(|t| opened["terminal"].as_str().unwrap().ends_with(&t.address)).unwrap();
+    let label = |key: &str| tab.labels.get(key).map(String::as_str);
+    assert_eq!((label("ktrlr.terminal"), label("ktrlr.agent_slot"), label("ktrlr.agent_driver")), (Some("pi"), Some("extra"), Some("pi")));
+    let held = label("ktrlr.agent_session").expect("the tab names the conversation ktrlr gave it").to_owned();
+    let line = launched_line(&tab);
+    assert!(line.contains(&*pi.to_string_lossy()) && line.contains("--fast"), "the profile's command and flags: {line}");
+    assert!(line.contains("--skill ") && line.contains("wiring/pi/skills"), "ktrl's wiring: {line}");
+    assert!(line.contains(&format!("--session-id {held}")), "the id ktrlr holds is the one pi files under: {line}");
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(shown["props"]["conversations"]["pi"]["agent_session_id"], held.as_str(), "{shown}");
+}
+
+/// t-rnsmjq9c: an agent tab opened beside a chat's agent (a pi conversation resumed in a claude chat) keeps running
+/// its own command when its view changes. Before, the switch rendered the workspace's command for it, so claude
+/// started on pi's conversation id in the tab named pi, and died.
+#[test]
+fn an_extra_agent_tab_in_a_chat_keeps_its_own_command_when_its_view_changes() {
+    let h = Harness::start_seeded(|paths, _| {
+        let claude = executable(&paths.config_home.join("bin/claude"), STUB_CLAUDE);
+        let dir = paths.config_home.join("workspaces/cv");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Cv\ncommand: {}\n", json!(claude.to_string_lossy()))).unwrap();
+    });
+    let mut conn = h.conn();
+    let (claude, pi) = (h.paths.config_home.join("bin/claude"), executable(&h.paths.config_home.join("bin/pi"), STUB_PI));
+    let created = conn.call("session.create", json!({"name": "Cv mixed", "workspace": "local/workspace/personal:cv"})).unwrap();
+    let id = bare(created["id"].as_str().unwrap()).to_owned();
+    conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": pi.to_string_lossy(), "resume": "p-old"})).unwrap();
+    let tab = live_agents(&h, "pi").pop().expect("the pi tab runs beside the chat's claude");
+    let held = tab.labels["ktrlr.agent_session"].clone();
+    let claude_text = claude.to_string_lossy().into_owned();
+    let args_of = |program: &Path| std::fs::read_to_string(format!("{}.args", program.display())).unwrap_or_default();
+
+    conn.call("conversation.switch", json!({"session": id, "terminal": "pi", "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "terminal": "pi", "text": "hello"})).unwrap();
+    wait_until("pi to start for the conversation view", || args_of(&pi).contains(&held));
+    assert!(!args_of(&claude).contains(&held), "the workspace's claude never gets pi's conversation: {}", args_of(&claude));
+
+    conn.call("conversation.switch", json!({"session": id, "terminal": "pi", "view": "terminal", "force": true})).unwrap();
+    let back = live_agents(&h, "pi").pop().expect("the pi tab is back in its terminal");
+    let line = launched_line(&back);
+    assert!(line.contains(&*pi.to_string_lossy()) && line.contains(&format!("--session-id {held}")), "pi starts again on its own conversation: {line}");
+    assert!(!line.contains(&claude_text), "not the workspace's command: {line}");
+    assert_eq!(back.labels.get("ktrlr.agent_driver").map(String::as_str), Some("pi"));
+}
+
+/// The backup of t-hd9vrzjw: an agent tab a caller started from its own argv got no id from ktrlr, so the agent filed
+/// its conversation under an id of its own. Its conversation view reads that id back from the agent's store and does
+/// not start a new conversation.
+#[test]
+fn an_agent_tab_started_from_a_callers_argv_gives_its_own_conversation_id_back() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("own");
+    let claude = executable(&h.dir.path().join("bin/claude"), STUB_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "own", "path": folder, "agent": claude.to_string_lossy()}));
+    let own = json!({"session": id, "terminal": "helper", "argv": [claude.to_string_lossy()], "role": "agent", "agent": claude.to_string_lossy()});
+    conn.call("session.open", own).unwrap();
+    let tab = live_agents(&h, "helper").pop().expect("the tab runs");
+    assert!(!tab.labels.contains_key("ktrlr.agent_session"), "ktrlr gave it no id: {:?}", tab.labels);
+
+    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("c-own.jsonl"), "").unwrap();
+    conn.call("conversation.switch", json!({"session": id, "terminal": "helper", "view": "conversation"})).unwrap();
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(shown["props"]["conversations"]["helper"]["agent_session_id"], "c-own", "{shown}");
+}
+
 /// A profile named after an agent keeps that agent's behaviour when its command is another binary (a nightly build, a
 /// wrapper script). The session stores what it runs when it starts, and nothing reads the command line for it again.
 #[test]

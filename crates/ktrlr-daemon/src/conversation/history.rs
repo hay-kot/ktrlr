@@ -337,7 +337,11 @@ fn acp_history(inner: &Arc<Inner>, session: &Session, acp: &'static super::acp::
         Some(given) if !own => super::resolve_agent(&crate::lock(&inner.config).agents, given.trim()).0,
         _ => session_command.clone(),
     };
-    let base = if command == session_command { super::protocol_command(inner, session, acp.name, &command)? } else { agent_sessions::wired(inner, Some(&sessions::Identity::of(acp.name)), &command) };
+    let base = if command == session_command {
+        super::protocol_line(inner, session, acp.name, &command, session.kind == sessions::Kind::Chat)?
+    } else {
+        agent_sessions::wired(inner, Some(&sessions::Identity::of(acp.name)), &command)
+    };
     let line = acp.acp_line(&acp.without_resume_flags(&base));
     let known = inner.acp_capabilities.get(acp.name, &line);
     if let Some(missing) = known.and_then(|c| c.missing(acp.name)) {

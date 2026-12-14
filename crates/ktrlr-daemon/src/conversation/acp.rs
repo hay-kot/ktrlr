@@ -174,8 +174,8 @@ impl AgentAdapter for Program {
     }
 
     fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn FoldApi>), RpcError> {
-        let (session, command) = (&slot.session, slot.command.as_str());
-        let command = self.with_settings(&super::protocol_command(inner, session, self.name, command)?, settings, true);
+        let session = &slot.session;
+        let command = self.with_settings(&super::protocol_command(inner, slot, self.name)?, settings, true);
         let command = self.without_resume_flags(&command);
         let mut fold = Fold::new(self.name, session.agent_session_id.clone(), &session.path);
         fold.wanted = Wanted { mode: settings.mode.map(str::to_owned), model: settings.model.map(str::to_owned), effort: settings.effort.map(str::to_owned) };
