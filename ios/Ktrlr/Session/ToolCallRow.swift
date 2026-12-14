@@ -22,7 +22,7 @@ struct ToolCallRow: View {
                         .font(.footnote)
                         .foregroundStyle(theme.color("muted"))
                         .lineLimit(1)
-                        .truncationMode(.middle)
+                        .truncationMode(cut)
                     Spacer(minLength: 4)
                     if !tool.badge.isEmpty {
                         Text(tool.badge).font(.caption.monospacedDigit()).foregroundStyle(theme.color("dim"))
@@ -72,6 +72,15 @@ struct ToolCallRow: View {
             }
         }
         .padding(.leading, 6)
+    }
+
+    /// Where a summary too long for the row is cut: a path keeps its file name, anything else keeps its start. A cut in the middle
+    /// joined the two ends of a command into words that were never typed.
+    private var cut: Text.TruncationMode {
+        switch tool.kind {
+        case "read", "write", "edit": .head
+        default: .tail
+        }
     }
 
     @ViewBuilder

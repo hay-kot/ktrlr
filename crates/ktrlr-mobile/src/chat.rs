@@ -316,10 +316,10 @@ pub fn tool_of(tool: &Value) -> ChatTool {
     let (name, summary, badge, body_input) = match kind {
         Kind::Shell => {
             let (command, description) = (s("command"), s("description").trim());
-            let summary = if description.is_empty() { first_line(command) } else { description };
+            let summary = short_home(if description.is_empty() { first_line(command) } else { description });
             let name = if raw_name == "!" { "! Shell" } else { "Shell" };
             let full = if command.lines().count() > 1 || command != summary { command.trim().to_owned() } else { String::new() };
-            (name.to_owned(), summary.to_owned(), String::new(), full)
+            (name.to_owned(), summary, String::new(), full)
         }
         Kind::Read => {
             let range = match (input["offset"].as_u64(), input["limit"].as_u64()) {
@@ -328,15 +328,15 @@ pub fn tool_of(tool: &Value) -> ChatTool {
                 (None, Some(l)) => format!("L1-{l}"),
                 (None, None) => String::new(),
             };
-            ("Read".to_owned(), path.to_owned(), range, String::new())
+            ("Read".to_owned(), short_home(path), range, String::new())
         }
-        Kind::Write => ("Write".to_owned(), path.to_owned(), String::new(), String::new()),
+        Kind::Write => ("Write".to_owned(), short_home(path), String::new(), String::new()),
         Kind::Edit => {
             let (added, removed) = diffs.iter().fold((0, 0), |(a, r), d| (a + d.added, r + d.removed));
             let summary = if path.is_empty() { diffs.first().map(|d| d.path.clone()).unwrap_or_default() } else { path.to_owned() };
-            ("Edit".to_owned(), summary, format!("+{added} -{removed}"), String::new())
+            ("Edit".to_owned(), short_home(&summary), format!("+{added} -{removed}"), String::new())
         }
-        Kind::Grep => ("Grep".to_owned(), format!("{} in {}", s("pattern"), Some(s("path")).filter(|p| !p.is_empty()).unwrap_or(".")), String::new(), String::new()),
+        Kind::Grep => ("Grep".to_owned(), format!("{} in {}", s("pattern"), short_home(Some(s("path")).filter(|p| !p.is_empty()).unwrap_or("."))), String::new(), String::new()),
         Kind::Glob => ("Glob".to_owned(), s("pattern").to_owned(), String::new(), String::new()),
         Kind::Web => {
             (if raw_name.is_empty() { "Web" } else { raw_name }.to_owned(), [s("url"), s("query")].into_iter().find(|v| !v.is_empty()).unwrap_or_default().to_owned(), String::new(), String::new())
@@ -382,10 +382,37 @@ pub fn tool_of(tool: &Value) -> ChatTool {
 fn summary_of(input: &Value) -> String {
     for key in ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt"] {
         if let Some(value) = input[key].as_str().filter(|v| !v.trim().is_empty()) {
-            return first_line(value).to_owned();
+            return short_home(first_line(value));
         }
     }
     String::new()
+}
+
+/// `text` with each path under a home folder written from `~`. A phone row is one short line, and `/Users/<login>/` at the front
+/// of a path costs it the part that says what ran. The row's opened body keeps the command as it was given.
+fn short_home(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut path_may_start = true;
+    while let Some(c) = rest.chars().next() {
+        if let Some(after) = Some(rest).filter(|_| path_may_start).and_then(under_home) {
+            out.push('~');
+            rest = after;
+            path_may_start = false;
+            continue;
+        }
+        path_may_start = !(c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '~'));
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// What follows `/Users/<login>` or `/home/<login>` at the start of `text`.
+fn under_home(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("/Users/").or_else(|| text.strip_prefix("/home/"))?;
+    let login = rest.find(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))).unwrap_or(rest.len());
+    (login > 0).then(|| &rest[login..])
 }
 
 /// A diff line of one kind, before the cut.
@@ -704,6 +731,27 @@ mod tests {
             let t = the_tool(item.clone());
             assert_eq!((t.name.as_str(), t.summary.as_str(), t.badge.as_str(), t.state), (name, summary, badge, state), "{item}");
         }
+    }
+
+    #[test]
+    fn a_row_writes_paths_under_a_home_folder_from_the_tilde() {
+        let cases = [
+            (r#"cd "/Users/can/Library/Mobile Documents/holder.3mf" && echo ok"#, r#"cd "~/Library/Mobile Documents/holder.3mf" && echo ok"#),
+            ("cat /Users/can/a.txt /home/can/b.txt", "cat ~/a.txt ~/b.txt"),
+            ("ls /home/can", "ls ~"),
+            ("OUT=/Users/can.t/out make -C '/Users/can.t/src'", "OUT=~/out make -C '~/src'"),
+            ("ls /var/Users/can/x /Users/ /home", "ls /var/Users/can/x /Users/ /home"),
+            ("echo ~/a /tmp/Users/x", "echo ~/a /tmp/Users/x"),
+        ];
+        for (given, shown) in cases {
+            assert_eq!(short_home(given), shown);
+        }
+        let shell = the_tool(tool("Bash", None, json!({"command": "ls /Users/can/code"}), "done", ""));
+        assert_eq!((shell.summary.as_str(), shell.input.as_str()), ("ls ~/code", "ls /Users/can/code"), "the opened row has the command as given");
+        let read = the_tool(tool("Read", Some("read"), json!({"file_path": "/Users/can/code/api/src/lib.rs"}), "done", ""));
+        assert_eq!(read.summary, "~/code/api/src/lib.rs");
+        let grep = the_tool(tool("Grep", Some("grep"), json!({"pattern": "retry", "path": "/home/can/code/api"}), "done", ""));
+        assert_eq!(grep.summary, "retry in ~/code/api");
     }
 
     #[test]
