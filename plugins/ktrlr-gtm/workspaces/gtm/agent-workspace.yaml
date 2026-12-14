@@ -1,6 +1,6 @@
 version: 6
 name: Ktrlr GTM
-command: claude --dangerously-skip-permissions --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}
+command: claude --dangerously-skip-permissions --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}
 mcps:
   - ktrl
   - playwright

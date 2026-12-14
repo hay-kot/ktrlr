@@ -226,10 +226,7 @@ mod tests {
             ..Launch::default()
         };
         let built = launch.build(built_in("claude").unwrap()).unwrap();
-        assert_eq!(
-            built.line(quote),
-            "A='x y' claude --model opus --permission-mode acceptEdits --strict-mcp-config --mcp-config /w/.mcp.json --plugin-dir /d/claude --settings hooks.json --resume c-1 -p -- 'fix it'"
-        );
+        assert_eq!(built.line(quote), "A='x y' claude --model opus --permission-mode acceptEdits --mcp-config /w/.mcp.json --plugin-dir /d/claude --settings hooks.json --resume c-1 -p -- 'fix it'");
         assert_eq!(built.argv().last().map(String::as_str), Some("fix it"));
     }
 

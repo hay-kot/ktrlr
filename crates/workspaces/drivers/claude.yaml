@@ -22,7 +22,8 @@ mcp:
   format: claude-json
   file: .mcp.json
   env_refs: native
-  args: ["--strict-mcp-config", "--mcp-config", "{mcp_file}"]
+  # Never --strict-mcp-config: a workspace's servers add to the ones the person set up for claude (Hayden, approval #313).
+  args: ["--mcp-config", "{mcp_file}"]
   # One plugin folder carries both the ktrl server and the session skills.
   session_args: ["--plugin-dir", "{plugin_dir}"]
 

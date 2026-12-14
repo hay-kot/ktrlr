@@ -97,7 +97,7 @@ A workspace is a folder under `workspaces/` with an `agent-workspace.yaml` and a
 ```yaml
 version: 6
 name: Release notes
-command: "claude --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}"
+command: "claude --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}"
 mcps: [ktrl, changelog]
 skills: [release-notes]
 context: You draft release notes for $KTRLR_INPUT_REPO from the Merged PRs inbox.

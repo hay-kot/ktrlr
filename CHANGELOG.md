@@ -15,6 +15,10 @@
 
 ### Chats
 
+#### Improvements
+
+- The Claude presets for a workspace no longer pass `--strict-mcp-config`, so a workspace's MCP servers add to the ones you set up for Claude yourself. A workspace whose command still carries the flag keeps it until you remove it.
+
 #### Fixes
 
 - A chat whose workspace changed to another agent starts that agent on its own conversation. The chat keeps the last conversation of each agent, so a change back to the first agent resumes where it stopped. An agent with no conversation in the chat takes its newest one in the workspace folder that no chat or session holds, else it starts a new one. Before, the new agent got the old agent's conversation id: pi made an empty session under Claude's id and its own conversation was left behind.

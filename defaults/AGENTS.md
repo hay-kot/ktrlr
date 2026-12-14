@@ -5375,7 +5375,7 @@ that does not exist): the daemon's problems in step 8 have the last word.
    version: 6
    name: Ops
    # the claude-ask preset's command, as `ktrl workspace library` prints it
-   command: "claude --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}"
+   command: "claude --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}"
    mcps: [ktrl, grafana]      # grafana: this plugin's server
    skills: [lab-runbooks, ktrlr:ktrlr-mcp-only]
    context: You look after the homelab. Ask before you restart anything.

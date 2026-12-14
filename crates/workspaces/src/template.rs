@@ -433,15 +433,18 @@ mod tests {
         assert_eq!(presets().len(), 7);
     }
 
-    /// The texts Hive ships, which manifests hold copies of: the drivers must keep producing them.
+    /// The texts Hive ships, which manifests hold copies of. The drivers produce them, but for claude's
+    /// `--strict-mcp-config`, which ktrlr never passes.
     #[test]
     fn presets_match_hives_text() {
         const PROMPT: &str = "{{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
+        // Hive's claude text loads only the workspace's servers. ktrlr's adds them to the person's own.
+        let full = HAYDEN.replace(" --strict-mcp-config", "");
         let got: Vec<(&str, &str, &str)> = presets().iter().map(|p| (p.id.as_str(), p.label.as_str(), p.command.as_str())).collect();
         let want = [
-            ("claude-ask", "Ask", HAYDEN.replace(" --dangerously-skip-permissions", "")),
-            ("claude-auto", "Auto", HAYDEN.replace("--dangerously-skip-permissions", "--permission-mode acceptEdits")),
-            ("claude-full", "Full", HAYDEN.to_owned()),
+            ("claude-ask", "Ask", full.replace(" --dangerously-skip-permissions", "")),
+            ("claude-auto", "Auto", full.replace("--dangerously-skip-permissions", "--permission-mode acceptEdits")),
+            ("claude-full", "Full", full.clone()),
             ("codex-ask", "Ask", format!("codex {PROMPT}")),
             ("codex-auto", "Auto", format!("codex --ask-for-approval on-request --sandbox workspace-write {PROMPT}")),
             ("codex-full", "Full", format!("codex --dangerously-bypass-approvals-and-sandbox {PROMPT}")),
