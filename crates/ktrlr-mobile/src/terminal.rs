@@ -20,6 +20,35 @@ pub trait TerminalListener: Send + Sync {
     fn on_closed(&self, reason: String);
 }
 
+/// What a terminal screen does while its terminal is not open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum TerminalReopen {
+    /// The terminal ended on purpose (its program exited, the core closed the viewer): opening again would find nothing.
+    Never,
+    /// Open again after this long.
+    After { ms: u32 },
+    /// Wait for the hub link to come up, or for the person's tap.
+    WhenLinked,
+}
+
+/// The pause before each try at opening a terminal again. A herdr-core that restarts answers within these; a terminal that is
+/// gone for good stops the tries after about 15 s.
+const REOPEN_DELAYS_MS: [u32; 5] = [0, 1_000, 2_000, 4_000, 8_000];
+
+/// What to do after a terminal closed with `reason` (as [`TerminalListener::on_closed`] gave it) or failed to open (`None`).
+/// `attempts` counts the tries since a terminal last stayed open, and `hub_live` says whether the hub link is up: with the link
+/// down a try can only fail, so the screen waits for the link instead.
+#[uniffi::export]
+pub fn terminal_reopen(reason: Option<String>, attempts: u32, hub_live: bool) -> TerminalReopen {
+    if reason.as_deref().is_some_and(|reason| reason != "lost") {
+        return TerminalReopen::Never;
+    }
+    if !hub_live {
+        return TerminalReopen::WhenLinked;
+    }
+    REOPEN_DELAYS_MS.get(attempts as usize).map_or(TerminalReopen::WhenLinked, |ms| TerminalReopen::After { ms: *ms })
+}
+
 #[derive(uniffi::Enum)]
 pub enum TermKeyCode {
     Enter,
@@ -780,6 +809,27 @@ fn encode_key(vt: &mut Vt, key: &TermKey) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_terminal_is_opened_again_and_one_that_ended_is_not() {
+        use TerminalReopen::*;
+        let cases: &[(Option<&str>, u32, bool, TerminalReopen)] = &[
+            (Some("lost"), 0, true, After { ms: 0 }),
+            (Some("lost"), 1, true, After { ms: 1_000 }),
+            (None, 2, true, After { ms: 2_000 }),
+            (None, 4, true, After { ms: 8_000 }),
+            // Five tries failed: the next one is the person's, or the link's when it comes back.
+            (None, 5, true, WhenLinked),
+            (Some("lost"), 9, true, WhenLinked),
+            (Some("lost"), 0, false, WhenLinked),
+            (None, 0, false, WhenLinked),
+            (Some("exited"), 0, true, Never),
+            (Some("ended"), 0, false, Never),
+        ];
+        for (reason, attempts, hub_live, want) in cases {
+            assert_eq!(terminal_reopen(reason.map(str::to_owned), *attempts, *hub_live), *want, "{reason:?} after {attempts} tries, hub live: {hub_live}");
+        }
+    }
 
     fn palette(bg: u32, ansi0: u32) -> TermPalette {
         TermPalette { fg: 0xc9ccd1, bg, cursor: 0xe5a33a, selection: 0x614b26, ansi: (0..16).map(|i| if i == 0 { ansi0 } else { HIVE_ANSI[i as usize] }).collect() }

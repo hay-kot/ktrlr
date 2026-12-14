@@ -125,9 +125,11 @@ struct SessionScreen: View {
                 ChatScreen(chat: chat) { choice = nil }
             case .terminal(let index) where session.terminals.indices.contains(index):
                 let terminal = session.terminals[index]
-                TerminalScreen { cols, rows, palette, listener in
-                    try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, palette: palette, listener: listener)
-                }
+                TerminalScreen(
+                    open: { cols, rows, palette, listener in
+                        try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, palette: palette, listener: listener)
+                    }, hubLive: store.isLive
+                )
                 .id(terminal.address)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     SessionNeedsDock(session: session.id)

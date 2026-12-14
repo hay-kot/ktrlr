@@ -82,6 +82,7 @@ extension TerminalView: UIGestureRecognizerDelegate, @preconcurrency UIEditMenuI
     // MARK: Selection
 
     @objc func tapped() {
+        if reopenByHand() { return }
         if selection != nil { terminal?.clearSelection() }
         setKeyboardShown(true)
     }

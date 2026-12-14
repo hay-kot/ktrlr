@@ -20,6 +20,17 @@ final class TerminalView: UIView {
     private(set) var palette: TermPalette
     var terminal: Terminal?
     var opening = false
+    /// Whether the hub link is up. A terminal that lost its connection opens again when the link comes back.
+    var hubLive = true {
+        didSet { if hubLive && !oldValue { linkReturned() } }
+    }
+    /// The listener of the open in flight or of the open terminal. A callback from any other one is from a terminal this view let go of.
+    private var events: TerminalEvents?
+    private var reopenAttempts = 0
+    private var reopenTask: Task<Void, Never>?
+    private var openedAt: Date?
+    /// Not open, and the link's return or a tap opens it again.
+    private(set) var awaitsReopen = false
     var displayLink: CADisplayLink?
     var momentumLink: CADisplayLink?
 
@@ -140,6 +151,10 @@ final class TerminalView: UIView {
         announceTask?.cancel()
         heldKeys.values.forEach { $0.cancel() }
         heldKeys = [:]
+        reopenTask?.cancel()
+        reopenTask = nil
+        awaitsReopen = false
+        events = nil
         terminal?.close()
         terminal = nil
     }
@@ -152,6 +167,7 @@ final class TerminalView: UIView {
         defer { UIApplication.shared.endBackgroundTask(task) }
         teardown()
         opening = false
+        reopenAttempts = 0
         fitted = Fit()
         show("Paused in the background.")
     }
@@ -212,18 +228,70 @@ final class TerminalView: UIView {
 
     @MainActor
     private func openTerminal() async {
+        reopenTask?.cancel()
+        reopenTask = nil
+        let events = TerminalEvents(view: self)
+        self.events = events
         do {
             let opened = palette
-            let terminal = try await open(fitted.cols, fitted.rows, opened, TerminalEvents(view: self))
+            let terminal = try await open(fitted.cols, fitted.rows, opened, events)
+            // The view was torn down or sent to the background while this open was on its way.
+            guard self.events === events else { return terminal.close() }
             self.terminal = terminal
+            openedAt = Date()
+            awaitsReopen = false
             if palette != opened { terminal.setPalette(palette: palette) }
             show(nil)
             sendSize(terminal)
             startDisplayLink()
         } catch {
-            opening = false
-            show("Could not open the terminal: \(error.plainText)")
+            guard self.events === events else { return }
+            self.events = nil
+            notOpen(reason: nil, saying: "Could not open the terminal: \(error.plainText)")
         }
+    }
+
+    /// The terminal closed or did not open: the core says whether to try again now, later, or when the link is back.
+    private func notOpen(reason: String?, saying message: String) {
+        opening = false
+        switch terminalReopen(reason: reason, attempts: UInt32(reopenAttempts), hubLive: hubLive) {
+        case .never:
+            awaitsReopen = false
+            show(message)
+        case .whenLinked:
+            awaitsReopen = true
+            show(hubLive ? "\(message)\nTap to try again." : "\(message)\nIt opens again when the hub is back.")
+        case .after(let ms):
+            awaitsReopen = true
+            reopenAttempts += 1
+            show("\(message)\nTrying again...")
+            reopenTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(Int(ms)))
+                guard !Task.isCancelled else { return }
+                self?.reopen()
+            }
+        }
+    }
+
+    private func reopen() {
+        guard terminal == nil, !opening, window != nil, fitted.cols > 0 else { return }
+        opening = true
+        Task { @MainActor in await self.openTerminal() }
+    }
+
+    private func linkReturned() {
+        guard awaitsReopen else { return }
+        reopenAttempts = 0
+        reopen()
+    }
+
+    /// The person's tap on a terminal that is not open. False when there is nothing to try.
+    func reopenByHand() -> Bool {
+        guard awaitsReopen, terminal == nil, !opening else { return false }
+        reopenAttempts = 0
+        show("Connecting...")
+        reopen()
+        return true
     }
 
     private func sendSize(_ terminal: Terminal) {
@@ -284,8 +352,19 @@ final class TerminalView: UIView {
         displayLink?.isPaused = false
     }
 
-    func closed(_ reason: String) {
-        show("The terminal ended (\(reason)).")
+    /// A terminal that stayed open this long worked: its loss starts the tries over.
+    private static let heldAfter: TimeInterval = 5
+
+    fileprivate func closed(_ reason: String, from source: TerminalEvents) {
+        guard source === events else { return }
+        if let openedAt, Date().timeIntervalSince(openedAt) >= Self.heldAfter { reopenAttempts = 0 }
+        displayLink?.invalidate()
+        displayLink = nil
+        stopMomentum()
+        events = nil
+        terminal?.close()
+        terminal = nil
+        notOpen(reason: reason, saying: reason == "lost" ? "The connection to the terminal was lost." : "The terminal ended (\(reason)).")
     }
 
     /// One frame at a time is fetched, off the main thread: the core answers after the output it already holds, and a burst
@@ -448,7 +527,7 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
     }
 
     func onClosed(reason: String) {
-        DispatchQueue.main.async { self.view?.closed(reason) }
+        DispatchQueue.main.async { self.view?.closed(reason, from: self) }
     }
 }
 

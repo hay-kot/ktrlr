@@ -6,11 +6,14 @@ import SwiftUI
 struct TerminalScreen: UIViewRepresentable {
     @Environment(\.theme) private var theme
     let open: TerminalView.Open
+    /// Whether the hub link is up, so a terminal that lost its connection opens again when the link returns.
+    let hubLive: Bool
     var handle: TerminalHandle?
     var onCompose: () -> Void = {}
 
     func makeUIView(context: Context) -> TerminalView {
         let view = TerminalView(open: open, palette: TermPalette(theme: theme))
+        view.hubLive = hubLive
         handle?.view = view
         view.apply(theme: theme)
         return view
@@ -20,6 +23,7 @@ struct TerminalScreen: UIViewRepresentable {
         view.apply(palette: TermPalette(theme: theme))
         view.apply(theme: theme)
         view.onCompose = onCompose
+        view.hubLive = hubLive
     }
 
     static func dismantleUIView(_ view: TerminalView, coordinator: ()) {
@@ -29,6 +33,7 @@ struct TerminalScreen: UIViewRepresentable {
 
 /// The screen with its title, the theme's ground and no tab bar.
 struct TerminalPage: View {
+    @Environment(HubStore.self) private var store
     @Environment(AppNavigation.self) private var nav
     @Environment(\.theme) private var theme
     let title: String
@@ -39,7 +44,7 @@ struct TerminalPage: View {
     @State private var composing = false
 
     var body: some View {
-        TerminalScreen(open: open, handle: handle, onCompose: { composing = true })
+        TerminalScreen(open: open, hubLive: store.isLive, handle: handle, onCompose: { composing = true })
             .background(theme.color("background"))
             .sheet(isPresented: $composing, onDismiss: { handle.view?.focusInput() }) {
                 ComposeSheet { text, enter in handle.view?.sendComposed(text, enter: enter) }
