@@ -74,6 +74,11 @@ pub enum Icon {
     Crosshair,
     Bell,
     ListPlus,
+    Paperclip,
+    /// A permission mode that asks.
+    Shield,
+    /// A permission mode that never asks: the shield struck through.
+    ShieldOff,
 }
 
 const HEAD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">"##;
@@ -125,6 +130,9 @@ fn body(icon: Icon) -> &'static str {
         Icon::ExternalLink => r#"<path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5"/><path d="M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/>"#,
         Icon::Archive => r#"<rect x="2" y="3" width="12" height="3" rx=".8"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 9h3"/>"#,
         Icon::Stop => r#"<rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/>"#,
+        Icon::Paperclip => r#"<path d="M13 7.4 8 12.4a3 3 0 0 1-4.3-4.2l5.4-5.4a2 2 0 0 1 2.9 2.8L6.7 10.9a1 1 0 0 1-1.4-1.4l4.7-4.7"/>"#,
+        Icon::Shield => r#"<path d="M8 2 13 3.8v4c0 3-2.1 5.2-5 6.2-2.9-1-5-3.2-5-6.2v-4Z"/>"#,
+        Icon::ShieldOff => r#"<path d="M8 2 13 3.8v4c0 3-2.1 5.2-5 6.2-2.9-1-5-3.2-5-6.2v-4Z"/><path d="M2.5 2.5l11 11"/>"#,
         Icon::ArrowDown => r#"<path d="M8 3v10M4 9l4 4 4-4"/>"#,
         Icon::ArrowUp => r#"<path d="M8 13V3M4 7l4-4 4 4"/>"#,
         Icon::Monitor => r#"<rect x="2" y="2.8" width="12" height="8.4" rx="1.2"/><path d="M6 14h4M8 11.2V14"/>"#,
@@ -152,7 +160,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 61] = [
+const ALL: [Icon; 64] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -214,6 +222,9 @@ const ALL: [Icon; 61] = [
     Icon::Crosshair,
     Icon::Bell,
     Icon::ListPlus,
+    Icon::Paperclip,
+    Icon::Shield,
+    Icon::ShieldOff,
 ];
 
 /// `svg().data` keeps a `&'static [u8]`: each source is built and leaked once.

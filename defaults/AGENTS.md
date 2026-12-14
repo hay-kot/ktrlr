@@ -2160,8 +2160,8 @@ doesn't show.
   --permission-mode <mode>`, codex `--ask-for-approval` and `--sandbox`). The
   composer's mode chip shows it and opens the agent's modes: claude `default`,
   `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`; codex
-  `read-only`, `auto`, `full-access`. Bypass and full access show in the
-  warning tone. Shift+Tab in the composer steps through the everyday modes
+  `read-only`, `auto`, `full-access`. Bypass and full access show a struck
+  shield in the warning tone and sit last in the menu. Shift+Tab in the composer steps through the everyday modes
   (claude default, accept edits, plan; codex read only, auto), never into a
   risky one. claude changes mode at once, also mid-turn; codex takes the new
   preset when its process starts again, so an idle one restarts on the next
@@ -2754,6 +2754,9 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
 
 - `icon`: a path in the home folder. `tint: true` for a one-color glyph
   (drawn in `color` on a tile, or the text color), false for a picture.
+- `model_icon`: a one-color glyph for the maker of an agent's models. The
+  Conversation View's model chip draws it in place of `icon` (claude has
+  Anthropic's mark, `icons/anthropic.svg`).
 - `match`: other process names (or agents' `app` names) for the entry.
 - `run`: how to start it (`["agent"]` for Cursor), for agents people start
   from a menu: `knownAgents()` lists the entries with one, and whether this

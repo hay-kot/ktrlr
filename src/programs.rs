@@ -34,6 +34,10 @@ struct Entry {
     /// A one-color glyph, drawn in `color` (or the text color); else a picture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tint: Option<bool>,
+    /// A one-color glyph for the maker of the agent's models, which the conversation's model chip draws in its own
+    /// ink in place of `icon` (claude: Anthropic's mark, not Claude Code's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,6 +55,7 @@ impl Entry {
         self.name = mine.name.or(self.name.take());
         self.icon = mine.icon.or(self.icon.take());
         self.tint = mine.tint.or(self.tint);
+        self.model_icon = mine.model_icon.or(self.model_icon.take());
         self.tile = mine.tile.or(self.tile.take());
         self.color = mine.color.or(self.color.take());
         if !mine.also.is_empty() {
@@ -359,6 +364,7 @@ fn shown(key: &str, e: &Entry, name: Option<&str>, shell: bool, agent: bool) -> 
         "name": name.map(str::to_owned).or_else(|| e.name.clone()).unwrap_or_else(|| key.to_owned()),
         "icon": e.icon,
         "tint": e.tint.unwrap_or(true),
+        "model_icon": e.model_icon,
         "tile": e.tile,
         "color": e.color,
         "shell": shell,
@@ -379,6 +385,19 @@ mod tests {
 
     fn t() -> Table {
         serde_json::from_str(BUILT_IN).unwrap()
+    }
+
+    /// t-du0xurze: the model chip shows who makes the model. claude's is Anthropic's mark, and a person's
+    /// `programs.json` can set one for any agent.
+    #[test]
+    fn an_entry_can_name_the_mark_of_its_models_maker() {
+        let mut table = t();
+        assert_eq!(resolve(&table, Some("claude"), &[])["model_icon"], "icons/anthropic.svg");
+        assert!(resolve(&table, Some("pi"), &[])["model_icon"].is_null());
+        let mine: Entry = serde_json::from_str(r#"{"model_icon": "my-icons/maker.svg"}"#).unwrap();
+        table.programs.get_mut("pi").unwrap().over(mine);
+        let pi = resolve(&table, Some("pi"), &[]);
+        assert_eq!((pi["model_icon"].as_str(), pi["icon"].as_str()), (Some("my-icons/maker.svg"), Some("icons/pi.svg")));
     }
     fn key(app: Option<&str>, argv: &[&str]) -> String {
         let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();

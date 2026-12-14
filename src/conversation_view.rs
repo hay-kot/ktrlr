@@ -91,10 +91,40 @@ const DIM_ROW: f32 = 22.0;
 /// The send button: a 28 px control, as `radius::CONTROL` is drawn for.
 const SEND: f32 = 28.0;
 
-/// The composer's bottom row: its controls (+, model, mode) at the left, the send button at the right. The controls
-/// are shorter than the send button and sit on its bottom edge (Hayden, t-tnp26qrl).
-fn control_row(controls: impl IntoIterator<Item = AnyElement>, meter: Option<AnyElement>, send: AnyElement) -> gpui::Div {
-    div().flex().items_end().gap(z(space::HAIR)).children(controls).child(div().flex_1()).children(meter).child(send)
+/// The composer's bottom row holds what acts on the next message (Hayden, t-du0xurze): attach at the left, the model
+/// and the send button at the right. The controls are shorter than the send button and sit on its bottom edge
+/// (Hayden, t-tnp26qrl).
+fn control_row(attach: AnyElement, model: Option<AnyElement>, send: AnyElement) -> gpui::Div {
+    div().flex().items_end().gap(z(space::TIGHT)).child(attach).child(div().flex_1()).children(model).child(send)
+}
+
+/// What the send button is right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SendLook {
+    /// Nothing to send: a neutral square that does nothing.
+    Rest,
+    Ready,
+    /// The agent works and the composer is empty, so the button interrupts the turn.
+    Stop,
+}
+
+/// A message to send always wins, so a person can queue one while the agent works; the button stops the turn only
+/// when Enter would send nothing.
+fn send_look(can_write: bool, has_message: bool, turn_runs: bool) -> SendLook {
+    match (can_write, has_message, turn_runs) {
+        (true, true, _) => SendLook::Ready,
+        (true, false, true) => SendLook::Stop,
+        _ => SendLook::Rest,
+    }
+}
+
+/// The composer's placeholder: who the message goes to and the marks that open a completion. `$` shows only for an
+/// agent that lists a `$` command (codex's skills).
+fn placeholder_words(view: &Value) -> String {
+    let Some(agent) = view["agent"].as_str().filter(|a| !a.is_empty()) else { return "Message".to_owned() };
+    let dollar = view["commands"].as_array().into_iter().flatten().any(|c| c["insert"].as_str().is_some_and(|i| i.starts_with('$')));
+    let skills = if dollar { ", $ skills" } else { "" };
+    format!("Message {}. @ files, / commands{skills}, ! shell", crate::programs::name(agent))
 }
 
 /// The one inset of a run (Hayden on t-x3z7psac: one inset for the whole run): its cards, their bodies and a
@@ -136,6 +166,8 @@ pub struct ConversationView {
     pending_send: bool,
     /// Whether the composer was empty when the pane last drew its send button.
     composer_empty: bool,
+    /// The placeholder the composer shows now, set again only when the view's agent or commands change it.
+    placeholder: String,
     /// Whether the composer's text is a `!` shell command, as the pane last drew it.
     shell_mode: bool,
     /// The `@` or `/` completions open at the composer's cursor.
@@ -692,7 +724,7 @@ impl ConversationView {
         let terminal = props["terminal"].as_str().map(str::to_owned);
         // Enter sends and Shift+Enter is a new line. While an input method composes, the platform gives it Enter
         // first, so Enter commits the composition and never sends.
-        let composer = cx.new(|cx| TextareaState::new(window, cx).placeholder("Reply").auto_grow(1, 10).submit_on_enter(true));
+        let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true));
         let subscription = cx.subscribe(&composer, |this, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { secondary: false, shift: false } => {
                 this.pending_send = true;
@@ -796,6 +828,7 @@ impl ConversationView {
             history: history::History::default(),
             pending_send: false,
             composer_empty: true,
+            placeholder: String::new(),
             shell_mode: false,
             completion: None,
             completion_closed: None,
@@ -2235,14 +2268,21 @@ impl ConversationView {
         daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.is_some_and(|c| shell_runs(&c.items)))
     }
 
-    /// The context line's place while the composer holds a `!` command: where it runs and when the agent sees it.
-    fn shell_hint(&self) -> Stateful<Div> {
+    /// Nothing was said yet and nothing waits: the feed's room names the agent and the composer's marks.
+    fn is_new_chat(&self, view: &Value, cx: &App) -> bool {
+        let empty = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.is_some_and(|c| c.items.is_empty()));
+        empty && !live(view) && self.asks.read(cx).is_empty()
+    }
+
+    /// The left of the line under the composer while it holds a `!` command: where it runs and when the agent sees it.
+    pub(super) fn shell_hint(&self) -> Stateful<Div> {
         let session = daemon::with_sessions(|d| d.items.get(&self.session).cloned()).unwrap_or_default();
         div()
             .id("conversation-shell-hint")
             .debug_selector(|| "conversation-shell-hint".into())
+            .flex_1()
             .min_w_0()
-            .px(z(6.0))
+            .px(z(2.0))
             .truncate()
             .text_size(z(tokens::text::DETAIL))
             .text_color(c("dim"))
@@ -2426,7 +2466,8 @@ impl ConversationView {
     /// The input: one line that grows as the person writes, with the send button inside its right edge and the
     /// attached files' chips above the text.
     /// One raised box (Hayden's composer reference, t-8v2ss51p): attachment chips, the text, then a row inside the box
-    /// with +, the model and mode chips and the send button.
+    /// with attach, the model chip and the send button. The permission mode and the context meter are the session's,
+    /// so they sit in the line under the box.
     fn composer_box(&self, view: &Value, can_write: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let agent = view["agent"].as_str().unwrap_or_default();
         div()
@@ -2445,20 +2486,22 @@ impl ConversationView {
             .when(!can_write, |d| d.opacity(tokens::fade::DISABLED))
             .children(self.file_chips(cx))
             .child(div().min_w_0().px(z(4.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(&self.composer)))
-            .child(control_row(
-                std::iter::once(self.attach_button(can_write, cx)).chain((!agent.is_empty()).then(|| self.model_chip(view, can_write, cx))).chain(self.mode_chip(view, can_write, cx)),
-                context_meter::meter(view),
-                self.send_button(can_write, cx).into_any_element(),
-            ))
+            .child(control_row(self.attach_button(can_write, cx), (!agent.is_empty()).then(|| self.model_chip(view, can_write, cx)), self.send_button(view, can_write, cx).into_any_element()))
     }
 
-    /// A filled square with an up arrow, in the ink's colour so it stands out on either theme; faded until there is
-    /// something to send.
-    fn send_button(&self, can_write: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let ready = can_write && (!self.composer_empty || !self.files.is_empty());
-        let fill = c("foreground");
+    /// One square in one place for send and stop. It takes the ink's fill, which stands out on either theme, only
+    /// when Enter would send; at rest and as the stop button it is a neutral step, so the box stays quiet.
+    fn send_button(&self, view: &Value, can_write: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = send_look(can_write, !self.composer_empty || !self.files.is_empty(), interruptible(view) || self.shell_running());
+        let ink = c("foreground");
+        let (fill, mark, glyph, tip) = match look {
+            SendLook::Rest => (c("selected"), c("dim"), Icon::ArrowUp, "Send: write a message first"),
+            SendLook::Ready => (ink, ui::button::ink_on(ink), Icon::ArrowUp, "Send (Enter) \u{b7} Shift+Enter for a new line"),
+            SendLook::Stop => (c("selected"), ink, Icon::Stop, "Interrupt (Esc)"),
+        };
         div()
             .id("conversation-send")
+            .debug_selector(move || format!("conversation-send-{look:?}").to_lowercase())
             .flex_none()
             .size(z(SEND))
             .flex()
@@ -2466,14 +2509,15 @@ impl ConversationView {
             .justify_center()
             .rounded(z(tokens::radius::CONTROL))
             .bg(fill)
-            .child(ui::icon(Icon::ArrowUp, sidebar_icons::HEADER_ICON, ui::button::ink_on(fill)))
-            .tooltip(ui::tip(if ready { "Send (Enter) \u{b7} Shift+Enter for a new line" } else { "Send: write a message first" }))
-            .when(!ready, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
-            .when(ready, |d| {
-                d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+            .child(ui::icon(glyph, sidebar_icons::HEADER_ICON, mark))
+            .tooltip(ui::tip(tip))
+            .map(|d| match look {
+                SendLook::Rest => d.cursor_default(),
+                SendLook::Ready => d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                     this.pending_send = true;
                     cx.notify();
-                }))
+                })),
+                SendLook::Stop => d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.interrupt(cx))),
             })
     }
 
@@ -2515,12 +2559,11 @@ impl ConversationView {
     }
 
     /// A composer chip: its label and a chevron, which open `menu`. A chip that is not `interactive` is a faded label.
-    /// `warn` puts it in the warning tone.
     fn chip(&self, menu: ChipMenu, label: impl IntoElement, tip: String, look: ChipLook, interactive: bool, cx: &mut Context<Self>) -> AnyElement {
         let name = menu.anchor();
         let ink = match look {
-            ChipLook::Quiet => c("dim"),
-            ChipLook::Warn => c("warning"),
+            ChipLook::Quiet | ChipLook::Mode { risky: false } => c("dim"),
+            ChipLook::Model | ChipLook::Mode { risky: true } => c("muted"),
             ChipLook::Status(status) => c(status.token()),
         };
         let tinted = matches!(look, ChipLook::Status(_));
@@ -2539,7 +2582,9 @@ impl ConversationView {
             .when(tinted, |d| d.bg(tokens::tint(ink, tokens::Tint::Wash)))
             .when(self.chip_menu == Some(menu), |d| d.bg(c("hover")))
             .tooltip(ui::tip(tip))
-            .when(look == ChipLook::Warn, |d| d.child(ui::icon(Icon::Alert, 12.0, ink)))
+            .when_some(if let ChipLook::Mode { risky } = look { Some(risky) } else { None }, |d, risky| {
+                d.child(if risky { ui::icon(Icon::ShieldOff, 12.0, c("warning")) } else { ui::icon(Icon::Shield, 12.0, ink) })
+            })
             .when_some(if let ChipLook::Status(status) = look { Some(status) } else { None }, |d, status| d.child(ui::status_mark::run_mark(status, 12.0)))
             .child(label)
             .child(ui::icon(Icon::ChevronDown, 12.0, ink))
@@ -2561,9 +2606,9 @@ impl ConversationView {
         }
     }
 
-    /// The `+` button: a file picker for files and images. It takes focus, so Tab reaches it and Enter or Space opens it.
+    /// The paperclip: a file picker for files and images. It takes focus, so Tab reaches it and Enter or Space opens it.
     fn attach_button(&self, can_write: bool, cx: &mut Context<Self>) -> AnyElement {
-        let button = ui::icon_button("conversation-attach", Icon::Plus, false).size(z(20.0)).tooltip(ui::tip("Attach files or images"));
+        let button = ui::icon_button("conversation-attach", Icon::Paperclip, false).size(z(20.0)).tooltip(ui::tip("Attach files or images"));
         if !can_write {
             return button.opacity(tokens::fade::DISABLED).cursor_default().into_any_element();
         }
@@ -2588,9 +2633,11 @@ impl ConversationView {
         file_badge(ix, chip, picture, cx.listener(move |this, _, _, cx| this.remove_file(ix, cx))).into_any_element()
     }
 
-    /// The composer's mode chip: the agent's permission mode, which opens the menu of its modes. An agent with no
-    /// modes (pi) has no chip, since there is nothing it could ever pick.
-    fn mode_chip(&self, view: &Value, can_write: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The mode chip under the composer: the agent's permission mode, which opens the menu of its modes. An agent
+    /// with no modes (pi) has no chip, since there is nothing it could ever pick. A risky mode keeps the agent's own
+    /// word for it and shows in the icon alone, a struck shield in `warning` (Hayden, t-du0xurze: the yellow label
+    /// was the loudest thing in the pane).
+    pub(super) fn mode_chip(&self, view: &Value, can_write: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if view["modes"].as_array().is_none_or(Vec::is_empty) {
             return None;
         }
@@ -2602,7 +2649,7 @@ impl ConversationView {
             (true, None) => "Permission mode: the agent's own setting (Shift+Tab cycles)".to_owned(),
         };
         let label = info.map_or(SharedString::from("Default mode"), |i| i.label);
-        Some(self.chip(ChipMenu::Mode, label, tip, if risky { ChipLook::Warn } else { ChipLook::Quiet }, can_write, cx))
+        Some(self.chip(ChipMenu::Mode, label, tip, ChipLook::Mode { risky }, can_write, cx))
     }
 
     /// The composer's model chip: the agent's model and effort, which opens the menu of its models and the effort
@@ -2610,7 +2657,16 @@ impl ConversationView {
     /// and its tooltip says why.
     fn model_chip(&self, view: &Value, can_write: bool, cx: &mut Context<Self>) -> AnyElement {
         let listed = !model_choices(view).is_empty();
-        self.chip(ChipMenu::Model, model_label(view), model_tip(view, can_write), ChipLook::Quiet, can_write && listed, cx)
+        let program = crate::programs::of(view["agent"].as_str().filter(|a| !a.is_empty()), &[]);
+        // The mark of who makes the model, in the chip's ink, where the programs table has one (Hayden, t-du0xurze:
+        // Anthropic's mark, not the Claude Code mascot); else the agent's own.
+        let own = |key: &str| program[key].as_str().filter(|i| !i.is_empty());
+        let mark = match own("model_icon") {
+            Some(path) => Some(ui::program_mark(path, true, 12.0, c("muted"))),
+            None => own("icon").map(|path| ui::program_mark(path, program["tint"].as_bool().unwrap_or(true), 12.0, c("muted"))),
+        };
+        let label = div().flex().items_center().gap(z(space::TIGHT)).children(mark).child(model_label(view));
+        self.chip(ChipMenu::Model, label, model_tip(view, can_write), ChipLook::Model, can_write && listed, cx)
     }
 
     fn chip_menu(&self, view: &Value, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -3017,12 +3073,13 @@ fn modes_of(view: &Value) -> Vec<&str> {
     view["modes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
 }
 
-/// How a composer chip draws: quiet, the risky mode's warning, or a run's status with its mark on the status's wash
-/// (the subagents chip while one runs or after one failed, t-hzkephj5).
+/// How a composer chip draws: quiet, the model's a step brighter, the permission mode behind its shield, or a run's
+/// status with its mark on the status's wash (the subagents chip while one runs or after one failed, t-hzkephj5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChipLook {
     Quiet,
-    Warn,
+    Model,
+    Mode { risky: bool },
     Status(crate::status::RunStatus),
 }
 
@@ -3141,16 +3198,17 @@ fn model_entries(view: &Value) -> Vec<ui::MenuEntry> {
     entries
 }
 
-/// The mode menu: every mode the agent offers, the current one checked.
+/// The mode menu: every mode the agent offers, the current one checked. The risky ones come last, under a divider
+/// and behind the struck shield the chip wears for them.
 fn mode_entries(view: &Value) -> Vec<ui::MenuEntry> {
     let current = view["mode"].as_str();
-    modes_of(view)
-        .into_iter()
-        .map(|mode| {
-            let info = mode_info(view, mode);
-            ui::MenuEntry::item(mode.to_owned(), info.label, info.risky.then_some(Icon::Alert), current == Some(mode)).hint(info.hint)
-        })
-        .collect()
+    let (risky, safe): (Vec<_>, Vec<_>) = modes_of(view).into_iter().map(|mode| (mode, mode_info(view, mode))).partition(|(_, info)| info.risky);
+    let divider = (!risky.is_empty() && !safe.is_empty()).then_some(ui::MenuEntry::Separator);
+    let entry = |(mode, info): (&str, ModeInfo)| {
+        let icon = if info.risky { Icon::ShieldOff } else { Icon::Shield };
+        ui::MenuEntry::item(mode.to_owned(), info.label, Some(icon), current == Some(mode)).hint(info.hint)
+    };
+    safe.into_iter().map(entry).chain(divider).chain(risky.into_iter().map(entry)).collect()
 }
 
 /// The mode Shift+Tab moves to, as claude's own Shift+Tab does: the next of the everyday modes, wrapping. A risky mode
@@ -3239,6 +3297,11 @@ impl Render for ConversationView {
             self.send(window, cx);
         }
         self.composer.update(cx, |s, _| s.set_editor_style(ui::input_style()));
+        let placeholder = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| placeholder_words(&c.view)));
+        if let Some(words) = placeholder.filter(|words| *words != self.placeholder) {
+            self.placeholder.clone_from(&words);
+            self.composer.update(cx, |s, cx| s.set_placeholder(words, window, cx));
+        }
         self.sync_list();
         let padding = self.lane_padding();
         if padding != self.seen_padding {
@@ -3266,6 +3329,15 @@ impl Render for ConversationView {
             ui::empty_state("No conversation view for this agent", Some("Only claude, codex and pi sessions and chats can show their agent as a conversation so far.".into())).into_any_element()
         } else if view["view"] != "conversation" {
             ui::empty_state("The agent is going back to its terminal", Some("This pane shows it as soon as it runs again.".into())).into_any_element()
+        } else if self.is_new_chat(&view, cx) {
+            let hint = "Type @ for a file, / for a command or ! for a shell command.";
+            div()
+                .id("conversation-new")
+                .debug_selector(|| "conversation-new".into())
+                .flex_1()
+                .min_h_0()
+                .child(ui::empty_state(format!("New chat with {}", crate::programs::name(agent)), Some(hint.into())))
+                .into_any_element()
         } else {
             if self.list.is_following_tail() {
                 self.unseen = 0;
@@ -3294,7 +3366,7 @@ impl Render for ConversationView {
             .flex_col()
             .gap(z(space::STACK))
             .child(self.composer_box(&view, can_write, cx))
-            .child(if self.shell_mode { self.shell_hint() } else { self.context_line(cx) });
+            .child(self.context_line(&view, can_write, cx));
         let root = div().id("conversation-view").group(DROP_GROUP).relative().size_full().flex().flex_col().bg(c("surface")).child(measure).child(self.header(&view, cx));
         let root = root.child(body).children(error).child(composer_area);
         root.children(self.chip_menu(&view, cx))
@@ -3414,14 +3486,24 @@ mod tests {
     #[test]
     fn the_mode_menu_lists_the_agents_modes_and_checks_the_current_one() {
         let view = json!({"view": "conversation", "agent": "claude", "mode": "plan", "modes": ["default", "acceptEdits", "plan", "bypassPermissions"]});
-        let checked: Vec<(String, bool)> = mode_entries(&view)
+        let rows: Vec<String> = mode_entries(&view)
             .into_iter()
             .map(|e| match e {
-                crate::ui::MenuEntry::Item { label, checked, .. } => (label.to_string(), checked),
-                other => panic!("only items: {other:?}"),
+                crate::ui::MenuEntry::Item { label, checked, icon, .. } => format!("{label}{} {icon:?}", if checked { "*" } else { "" }),
+                crate::ui::MenuEntry::Separator => "-".to_owned(),
+                other => panic!("only items and the divider: {other:?}"),
             })
             .collect();
-        assert_eq!(checked, [("Default".into(), false), ("Accept edits".into(), false), ("Plan".into(), true), ("Bypass permissions".into(), false)]);
+        assert_eq!(
+            rows,
+            ["Default Some(Shield)", "Accept edits Some(Shield)", "Plan* Some(Shield)", "-", "Bypass permissions Some(ShieldOff)"],
+            "the risky mode sits under a divider, behind the struck shield"
+        );
+        let codex = json!({"view": "conversation", "agent": "codex", "mode": "auto", "modes": ["full-access", "read-only", "auto"]});
+        let ids: Vec<String> = mode_entries(&codex).into_iter().filter_map(|e| if let crate::ui::MenuEntry::Item { id, .. } = e { Some(id.to_string()) } else { None }).collect();
+        assert_eq!(ids, ["read-only", "auto", "full-access"], "a risky mode goes last wherever the agent lists it");
+        let safe = json!({"view": "conversation", "agent": "claude", "modes": ["default", "plan"]});
+        assert!(mode_entries(&safe).iter().all(|e| matches!(e, crate::ui::MenuEntry::Item { .. })), "no divider without a risky mode");
         assert!(known_mode_info("claude", "bypassPermissions").risky && known_mode_info("codex", "full-access").risky && !known_mode_info("claude", "plan").risky);
         assert_eq!(known_mode_info("claude", "someNewMode").label, "someNewMode", "a mode the app does not know shows as its word");
         assert!(mode_entries(&json!({"view": "conversation"})).is_empty(), "pi offers no modes");
@@ -3789,7 +3871,7 @@ mod tests {
             use gpui::{InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div, px};
             let control = |name: &'static str| div().debug_selector(move || name.into()).w(px(40.0)).h(px(20.0)).into_any_element();
             let send = div().debug_selector(|| "send".into()).size(px(super::SEND)).into_any_element();
-            div().w(px(480.0)).child(super::control_row([control("attach"), control("model")], Some(control("context")), send))
+            div().w(px(480.0)).child(super::control_row(control("attach"), Some(control("model")), send))
         }
     }
 
@@ -3800,7 +3882,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let send = cx.debug_bounds("send").expect("send drawn");
-        for name in ["attach", "model", "context"] {
+        for name in ["attach", "model"] {
             let control = cx.debug_bounds(name).expect("control drawn");
             assert_eq!(control.bottom(), send.bottom(), "{name} shares the send button's bottom edge");
             assert!(control.top() > send.top(), "{name} is shorter than the send button");
@@ -4142,8 +4224,88 @@ mod tests {
         (view, cx)
     }
 
-    /// t-gl6xmkls: a `!` in the composer swaps the context line for where the command runs, in the same place, and
-    /// taking it out brings the line back.
+    /// t-du0xurze: the send button stops the turn only while the agent works and there is nothing to send. A message
+    /// or an attachment always sends, so a person can queue one mid-turn, and a view that can't be written rests.
+    #[test]
+    fn the_send_button_stops_only_a_running_turn_with_an_empty_composer() {
+        use super::{SendLook, send_look};
+        assert_eq!(send_look(true, false, false), SendLook::Rest);
+        assert_eq!(send_look(true, true, false), SendLook::Ready);
+        assert_eq!(send_look(true, false, true), SendLook::Stop);
+        assert_eq!(send_look(true, true, true), SendLook::Ready, "a message typed while the agent works still sends");
+        assert_eq!(send_look(false, true, true), SendLook::Rest);
+        assert_eq!(send_look(false, false, true), SendLook::Rest);
+    }
+
+    /// The button in the pane: stop while the agent works, send as soon as there is text, and a click on stop asks
+    /// the daemon to interrupt.
+    #[gpui::test]
+    fn the_send_button_becomes_stop_while_the_agent_works(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-send-stop-test";
+        let shown = |status: &str| json!({"view": "conversation", "agent": "claude", "status": status, "items": [{"id": "u1", "kind": "user", "text": "Add limits"}]});
+        daemon::set_conversation(session, None, shown("working"));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
+            Pane(view)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        redraw(cx);
+        let stop = cx.debug_bounds("conversation-send-stop").expect("the stop look while the agent works");
+        view.update_in(cx, |view, window, cx| {
+            view.composer.update(cx, |s, cx| s.set_value("and tests", window, cx));
+            view.composer_changed(cx);
+        });
+        redraw(cx);
+        let ready = cx.debug_bounds("conversation-send-ready").expect("text in the composer brings send back");
+        assert_eq!(ready, stop, "one button in one place");
+        view.update_in(cx, |view, window, cx| {
+            view.composer.update(cx, |s, cx| s.set_value("", window, cx));
+            view.composer_changed(cx);
+        });
+        daemon::set_conversation(session, None, shown("idle"));
+        view.update(cx, |_, cx| cx.notify());
+        redraw(cx);
+        assert_eq!(cx.debug_bounds("conversation-send-rest").expect("nothing to send or stop"), stop);
+    }
+
+    #[test]
+    fn the_placeholder_names_the_agent_and_the_marks_it_completes() {
+        use super::placeholder_words;
+        assert_eq!(placeholder_words(&json!({"agent": "claude", "commands": [{"insert": "/clear"}]})), "Message Claude. @ files, / commands, ! shell");
+        assert_eq!(placeholder_words(&json!({"agent": "codex", "commands": [{"insert": "/new"}, {"insert": "$review"}]})), "Message Codex. @ files, / commands, $ skills, ! shell");
+        assert_eq!(placeholder_words(&json!({"agent": ""})), "Message");
+    }
+
+    /// A conversation with nothing said shows the new-chat state in the feed's room, with the composer where it
+    /// always is; the first item brings the feed.
+    #[gpui::test]
+    fn a_conversation_with_nothing_said_shows_the_new_chat_state(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-new-chat-test";
+        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "claude", "status": "idle", "items": []}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
+            Pane(view)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        redraw(cx);
+        assert!(cx.debug_bounds("conversation-new").is_some() && cx.debug_bounds("conversation-items").is_none());
+        let composer = cx.debug_bounds("conversation-composer-area").expect("the composer");
+        assert_eq!(view.read_with(cx, |v, _| v.placeholder.clone()), "Message Claude. @ files, / commands, ! shell");
+        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "claude", "status": "working", "items": [{"id": "u1", "kind": "user", "text": "Add limits"}]}));
+        view.update(cx, |_, cx| cx.notify());
+        redraw(cx);
+        assert!(cx.debug_bounds("conversation-new").is_none() && cx.debug_bounds("conversation-items").is_some());
+        assert_eq!(cx.debug_bounds("conversation-composer-area").expect("the composer"), composer, "the composer does not move");
+    }
+
+    /// t-gl6xmkls: a `!` in the composer puts where the command runs at the left of the line under it, and taking it
+    /// out clears it. The line itself stays, with the session's meter and mode (t-du0xurze).
     #[gpui::test]
     fn a_bang_in_the_composer_shows_where_the_command_runs(cx: &mut gpui::TestAppContext) {
         use crate::daemon;
@@ -4168,10 +4330,11 @@ mod tests {
         };
         typed("!ls", &view, cx);
         let hint = cx.debug_bounds("conversation-shell-hint").expect("the shell hint");
-        assert!(cx.debug_bounds("conversation-context").is_none(), "the hint takes the context line's place");
-        assert_eq!(hint.top(), context.top(), "nothing moves");
+        assert_eq!(cx.debug_bounds("conversation-context").expect("the line stays"), context, "nothing moves");
+        assert!(hint.top() >= context.top() && hint.bottom() <= context.bottom() && hint.left() >= context.left(), "the hint sits in the line: {hint:?} in {context:?}");
         typed("ls", &view, cx);
-        assert!(cx.debug_bounds("conversation-context").is_some() && cx.debug_bounds("conversation-shell-hint").is_none());
+        assert_eq!(cx.debug_bounds("conversation-context"), Some(context));
+        assert!(cx.debug_bounds("conversation-shell-hint").is_none());
     }
 
     fn command_view<'a>(cx: &'a mut gpui::TestAppContext, session: &str) -> (gpui::Entity<super::ConversationView>, &'a mut gpui::VisualTestContext) {

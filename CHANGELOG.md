@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- The Conversation View's message box is quieter. The box holds a paperclip, the model and the send button, and the model chip shows Anthropic's mark for Claude. The context ring and the permission mode moved to the line under it, and the workspace and machine names left that line. A mode that skips approvals, such as Bypass permissions, shows a struck shield in the warning colour, not a yellow label. The send button is neutral until there is something to send, and is a stop button while the agent works and the box is empty. The placeholder names the agent and the marks: @ files, / commands, ! shell. A conversation with nothing said shows a short hint.
+
 ## [0.1.306] - 2026-12-13
 
 ### Machines

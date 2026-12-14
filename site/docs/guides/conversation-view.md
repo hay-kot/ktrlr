@@ -67,16 +67,16 @@ Gemini, Copilot and OpenCode run as `gemini --acp`, `copilot --acp` and `opencod
 
 ## Write a message
 
-Type in the **Reply** box. <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</kbd> starts a new line, and <kbd>Esc</kbd> stops a working turn. Start with `!` to [run a shell command](#run-a-shell-command).
+Type in the box at the bottom. Its placeholder names the agent and the marks below, such as **Message Claude. @ files, / commands, ! shell**. <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</kbd> starts a new line, and <kbd>Esc</kbd> stops a working turn. While the agent works and the box is empty, the send button is a stop button. With text in the box it sends. Start with `!` to [run a shell command](#run-a-shell-command).
 
 - Type `@` to insert the path of a file or folder of the session.
 - Type `/` as the first word to list the agent's commands and skills. Codex skills run as `$name`. A command tagged **Terminal**, such as `/login`, switches the pane to the terminal and runs there.
 - <kbd>Up</kbd> brings back the last message you sent in this conversation, and each press goes one further back. <kbd>Down</kbd> goes forward again, and past the newest you get back what you were typing. The arrows recall only from the first or last line of the box, so they still move the cursor in a message of several lines, and an open list keeps them. Edit a recalled message and send it to send the edited text as a new message.
 - In that list, <kbd>Enter</kbd> sends the highlighted command at once, as in the agent's terminal: `/cle` and <kbd>Enter</kbd> runs `/clear`. <kbd>Tab</kbd> completes it and leaves the cursor after a space, so you can type its arguments. <kbd>Esc</kbd> closes the list.
-- To attach files or images, click **+**, drop them on the conversation, or paste with <kbd>Cmd</kbd>+<kbd>V</kbd>. To remove one, click its x. A folder goes over as a whole, and a large file goes in parts. A session on another machine gets them on that machine. ktrlr refuses files over 1 GiB.
-- The model chip, such as **Opus 5**, picks the model and then the effort level. Claude's default model shows the model it runs, such as **Default (Opus 5.5)**.
-- The ring beside the send button shows how much of the agent's context window the conversation uses. Hover it for the tokens, such as 117k of 1M. It shows once the agent reports its usage, after the first answer for Claude and Codex. It takes the warning colour from 80%.
-- The mode chip, such as **Default**, picks the permission mode. <kbd>Shift</kbd>+<kbd>Tab</kbd> steps through the everyday modes, never into one that skips approvals.
+- To attach files or images, click the paperclip, drop them on the conversation, or paste with <kbd>Cmd</kbd>+<kbd>V</kbd>. To remove one, click its x. A folder goes over as a whole, and a large file goes in parts. A session on another machine gets them on that machine. ktrlr refuses files over 1 GiB.
+- The model chip beside the send button, such as **Opus 5**, picks the model and then the effort level. Claude's default model shows the model it runs, such as **Default (Opus 5.5)**.
+- The ring under the box shows how much of the agent's context window the conversation uses. Hover it for the tokens, such as 117k of 1M. It shows once the agent reports its usage, after the first answer for Claude and Codex. It takes the warning colour from 80%.
+- The mode chip under the box, such as **Default**, picks the permission mode. <kbd>Shift</kbd>+<kbd>Tab</kbd> steps through the everyday modes, never into one that skips approvals. A mode that skips approvals, such as **Bypass permissions**, shows a struck shield in the warning colour and sits last in the menu, under a divider.
 
 ### Run a shell command
 
