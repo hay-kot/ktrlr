@@ -1,8 +1,9 @@
-//! `ktrl session create --input`, `ktrl task create --input` and `ktrl review put --input`: an op's JSON input from a file or stdin.
+//! `ktrl session create --input`, `ktrl task create --input`, `ktrl ask create --input` and `ktrl review put --input`: an op's JSON input from a file or stdin.
 
 use clap::parser::ValueSource;
 use clap::{Arg, ArgMatches, Command};
 use ktrlr_ops::Validate;
+use ktrlr_ops::agent::asks::AskCreateIn;
 use ktrlr_ops::agent::reviews::ReviewPutIn;
 use ktrlr_ops::agent::sessions::{SessionCreateIn, validate_entries};
 use ktrlr_ops::core::tasks::TaskCreateIn;
@@ -38,6 +39,47 @@ pub fn add_task_input_flag(create: Command) -> Command {
                 .help("Read the task as JSON from FILE, or from stdin with `-`: task.create's input, with children (each a title, an optional ref, blockers naming refs, and children of its own) to create a tree in one call"),
         )
         .mut_arg("title", |title| title.required(false).required_unless_present("input"))
+}
+
+/// The flags that describe the one question of an ask. With `--input` the JSON holds the questions.
+const ASK_FLAGS: [&str; 5] = ["question", "header", "options", "multi", "other"];
+/// What the command line still says of an ask from `--input`: who asks and how long the call waits.
+const ASK_CALL_FLAGS: [&str; 4] = ["machine", "session", "wait", "terminal"];
+
+/// Adds `--input` to `ask create`.
+pub fn add_ask_input_flag(create: Command) -> Command {
+    create.arg(Arg::new("input").long("input").value_name("FILE").help(
+        "Read the ask as JSON from FILE, or from stdin with `-`: ask.create's input ({\"questions\": [...]}) or an array of questions, each with a question, 2 to 8 options (label, description) and an optional header, multi and other",
+    ))
+}
+
+/// The `ask.create` input for `--input`, checked as the daemon would check it so a mistake fails before a daemon starts.
+/// Who asks and the wait still come from the command line.
+pub fn ask_create(create: &ArgMatches, source: &str) -> Result<Value, RpcError> {
+    if let Some(flag) = ASK_FLAGS.iter().find(|id| create.value_source(id) == Some(ValueSource::CommandLine)) {
+        return Err(invalid(format!("--input gives the questions: drop the {flag} argument, or put it in the JSON")));
+    }
+    let mut flags = json!({ "wait": create.get_one::<f64>("wait") });
+    for key in ["machine", "session", "terminal"] {
+        flags[key] = json!(create.get_one::<String>(key));
+    }
+    check_ask(&read_source(source)?, &flags)
+}
+
+fn check_ask(text: &str, flags: &Value) -> Result<Value, RpcError> {
+    let mut input = match serde_json::from_str::<Value>(text).map_err(|e| invalid(format!("the input is not JSON: {e}")))? {
+        list @ Value::Array(_) => json!({ "questions": list }),
+        object @ Value::Object(_) => object,
+        _ => return Err(invalid("the input is an object (ask.create's input, with questions) or an array of questions")),
+    };
+    for key in ASK_CALL_FLAGS {
+        if let Some(given) = flags.get(key).filter(|v| !v.is_null()) {
+            input[key] = given.clone();
+        }
+    }
+    let typed: AskCreateIn = serde_json::from_value(input.clone()).map_err(|e| invalid(e.to_string()))?;
+    typed.validate()?;
+    Ok(input)
 }
 
 /// The flags that describe the review. The comments come only from the JSON.
@@ -125,6 +167,21 @@ fn check(input: Value) -> Result<Value, RpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ask_reads_its_questions_from_an_object_or_an_array_and_keeps_who_asks() {
+        let questions = json!([
+            {"question": "Which store?", "header": "Storage", "options": [{"label": "Join table", "description": "easy to filter"}, {"label": "JSON column"}]},
+            {"question": "Add a migration?", "options": [{"label": "Yes"}, {"label": "No"}]}]);
+        let flags = json!({"session": "s-1a2b", "wait": 0.0, "machine": null});
+        let from_array = check_ask(&questions.to_string(), &flags).unwrap();
+        assert_eq!(from_array, json!({"questions": questions, "session": "s-1a2b", "wait": 0.0}));
+        assert_eq!(check_ask(&json!({ "questions": questions }).to_string(), &json!({})).unwrap(), json!({ "questions": questions }));
+        let one = json!({"question": "Go?", "options": [{"label": "Yes"}, {"label": "No"}]});
+        assert_eq!(check_ask(&one.to_string(), &json!({})).unwrap(), one, "the input of one question stays valid");
+        assert!(check_ask(r#"[{"question": "Go?", "options": [{"label": "Yes"}]}]"#, &json!({})).unwrap_err().message.contains("question 1: give 2 to"));
+        assert_eq!(check_ask("7", &json!({})).unwrap_err().kind(), ErrorKind::Invalid);
+    }
 
     #[test]
     fn a_review_is_checked_before_any_daemon_is_asked() {

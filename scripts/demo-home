@@ -71,6 +71,15 @@ case "\$*" in
 esac
 EOF
 chmod +x "$demo/.local/bin/codex"
+# The conversation view runs pi in its rpc mode: answer it with a made-up one that can ask through the real ktrl.
+cat >"$demo/.local/bin/pi" <<EOF
+#!/bin/sh
+case "\$*" in
+  *"--mode rpc"*) exec python3 "$here/demo/conversation/stream-pi.py" "\$@" ;;
+  *) echo "pi 1.0.0 (demo stub)" ;;
+esac
+EOF
+chmod +x "$demo/.local/bin/pi"
 ln -sfn "$here/../target/debug/ktrl" "$demo/.local/bin/ktrl"
 
 # The app unpacks the pinned herdr-core under HOME; share the real one rather

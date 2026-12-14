@@ -17,7 +17,7 @@ Nothing touches your real home, daemon or core session. The scratch app gets its
 - `seed` makes three repos (`acme/api`, `acme/web`, `acme/infra`), a session on each and an epic with three tasks.
 - `fake-agent` stands in for an agent. It prints a transcript from `transcripts/` and reports a status over OSC 7501, so the sidebar shows real states. `run up` links it as `claude`, `codex` and `pi`, so the sidebar shows those names.
 
-Conversation view captures use `scripts/capture` and the demo home (`scripts/demo-home`) instead. `conversation/make-transcript.py` writes a made-up claude transcript to load, and the demo home's `claude` runs `conversation/stream-claude.py` when the view starts it in stream-json mode: every message gets the same made-up turn, streamed with claude's delays (a thought, a Bash call written in pieces, its result, a Markdown answer). `DEMO_STREAM_SPEED` scales the delays.
+Conversation view captures use `scripts/capture` and the demo home (`scripts/demo-home`) instead. `conversation/make-transcript.py` writes a made-up claude transcript to load, and the demo home's `claude` runs `conversation/stream-claude.py` when the view starts it in stream-json mode: every message gets the same made-up turn, streamed with claude's delays (a thought, a Bash call written in pieces, its result, a Markdown answer). `DEMO_STREAM_SPEED` scales the delays. The demo home's `pi` runs `conversation/stream-pi.py` in rpc mode: a message that contains "questions" asks three questions in one `ktrl ask`, and one that contains "stack" asks them as three asks at once.
 
 ## Real input
 

@@ -21,6 +21,8 @@ pub const MAX_WAIT_S: f64 = 3600.0;
 pub const MAX_OPTIONS: usize = 8;
 /// The longest question, in characters.
 pub const MAX_QUESTION: usize = 2000;
+/// The most questions one ask may carry.
+pub const MAX_QUESTIONS: usize = 8;
 /// The longest option label, header and typed answer, in characters.
 pub const MAX_LABEL: usize = 200;
 pub const MAX_HEADER: usize = 24;
@@ -35,6 +37,58 @@ pub struct AskOption {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+}
+
+/// One question of an ask, as `ask.create` takes it in `questions`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AskQuestionIn {
+    /// The question, one or two sentences.
+    pub question: String,
+    /// A short tag shown before the question, such as `Storage`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    /// The options to pick from, 2 to 8.
+    pub options: Vec<AskOption>,
+    /// Let the person pick several options.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub multi: bool,
+    /// Whether the person may type an answer of their own. Default: true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<bool>,
+}
+
+/// One question of an ask as the daemon keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AskQuestion {
+    /// `q1`, `q2` and so on, in the order asked. `ask.answer` names a question by it.
+    pub id: String,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub options: Vec<AskOption>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub multi: bool,
+    pub other: bool,
+}
+
+/// What the person answered to one question of an ask.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AskAnswered {
+    /// The question's id, `q1`.
+    pub id: String,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    /// The labels of the picked options. Empty when the person typed an answer or left the question out.
+    pub picked: Vec<String>,
+    /// The text the person typed in place of, or beside, a pick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
+}
+
+/// The id of the question at `index` (from 0) of an ask.
+pub fn question_id(index: usize) -> String {
+    format!("q{}", index + 1)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -62,6 +116,8 @@ pub struct Ask {
     /// only. None for an ask from outside the session's terminals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
+    /// The first question. An ask of several keeps all of them in `questions`; this and `header`, `options`, `multi`
+    /// and `other` repeat the first one for a reader that knows one question.
     pub question: String,
     /// A short tag the card and the strip show before the question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,10 +128,17 @@ pub struct Ask {
     pub multi: bool,
     /// The person may type an answer of their own.
     pub other: bool,
+    /// Every question of the ask, in the order asked: one or more. Empty from a daemon older than this field, whose
+    /// asks hold the one question above.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<AskQuestion>,
     pub status: AskStatus,
-    /// The picked labels and any typed text, in that order. Empty until answered.
+    /// The picked labels and any typed text, in that order, of every question in turn. Empty until answered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answer: Vec<String>,
+    /// The answer to each question, in the order asked. Empty until answered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<AskAnswered>,
     /// Why it was cancelled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -101,9 +164,16 @@ pub struct AskCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub session: Option<String>,
-    /// The question, one or two sentences.
+    /// The question, one or two sentences. Leave it out when `questions` gives several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(index = 1)]
-    pub question: String,
+    pub question: Option<String>,
+    /// Several questions in one ask, 1 to 8, each with its own header, options, multi and other. The person steps
+    /// through them on one card and answers all at once. Give this or `question`, not both. `ktrl ask create --input`
+    /// reads them as JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(skip)]
+    pub questions: Vec<AskQuestionIn>,
     /// A short tag shown before the question, such as `Storage`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -138,26 +208,57 @@ fn check_wait(wait: Option<f64>) -> Result<(), RpcError> {
     }
 }
 
+/// Checks one question. `place` names it in an error of an ask of several: empty, or `question 2: `.
+fn check_question(place: &str, question: &str, header: Option<&str>, options: &[AskOption]) -> Result<(), RpcError> {
+    let question = question.trim();
+    if question.is_empty() || question.chars().count() > MAX_QUESTION {
+        return Err(invalid(format!("{place}question is 1 to {MAX_QUESTION} characters")));
+    }
+    if header.is_some_and(|h| h.chars().count() > MAX_HEADER) {
+        return Err(invalid(format!("{place}header is at most {MAX_HEADER} characters")));
+    }
+    if options.len() < 2 || options.len() > MAX_OPTIONS {
+        return Err(invalid(format!("{place}give 2 to {MAX_OPTIONS} options")).hint("for a yes or no question, give the options Yes and No"));
+    }
+    for (n, option) in options.iter().enumerate() {
+        let label = option.label.trim();
+        if label.is_empty() || label.chars().count() > MAX_LABEL {
+            return Err(invalid(format!("{place}option {} needs a label of 1 to {MAX_LABEL} characters", n + 1)));
+        }
+        if options[..n].iter().any(|o| o.label.trim() == label) {
+            return Err(invalid(format!("{place}option {label:?} is listed twice")));
+        }
+    }
+    Ok(())
+}
+
+impl AskCreateIn {
+    /// The questions of the call, whichever way it gave them: the one of `question` and its flags, or `questions`.
+    pub fn asked(&self) -> Vec<AskQuestionIn> {
+        match &self.question {
+            Some(question) if self.questions.is_empty() => {
+                vec![AskQuestionIn { question: question.clone(), header: self.header.clone(), options: self.options.clone(), multi: self.multi, other: self.other }]
+            }
+            _ => self.questions.clone(),
+        }
+    }
+}
+
 impl Validate for AskCreateIn {
     fn validate(&self) -> Result<(), RpcError> {
-        let question = self.question.trim();
-        if question.is_empty() || question.chars().count() > MAX_QUESTION {
-            return Err(invalid(format!("question is 1 to {MAX_QUESTION} characters")));
+        if self.questions.is_empty() {
+            let Some(question) = &self.question else { return Err(invalid("give a question").hint("one question with its options, or questions with several")) };
+            check_question("", question, self.header.as_deref(), &self.options)?;
+            return check_wait(self.wait);
         }
-        if self.header.as_deref().is_some_and(|h| h.chars().count() > MAX_HEADER) {
-            return Err(invalid(format!("header is at most {MAX_HEADER} characters")));
+        if self.question.is_some() || self.header.is_some() || !self.options.is_empty() || self.multi || self.other.is_some() {
+            return Err(invalid("give question with its options, or questions, not both").hint("with questions, each one carries its own header, options, multi and other"));
         }
-        if self.options.len() < 2 || self.options.len() > MAX_OPTIONS {
-            return Err(invalid(format!("give 2 to {MAX_OPTIONS} options")).hint("for a yes or no question, give the options Yes and No"));
+        if self.questions.len() > MAX_QUESTIONS {
+            return Err(invalid(format!("an ask takes at most {MAX_QUESTIONS} questions")));
         }
-        for (n, option) in self.options.iter().enumerate() {
-            let label = option.label.trim();
-            if label.is_empty() || label.chars().count() > MAX_LABEL {
-                return Err(invalid(format!("option {} needs a label of 1 to {MAX_LABEL} characters", n + 1)));
-            }
-            if self.options[..n].iter().any(|o| o.label.trim() == label) {
-                return Err(invalid(format!("option {label:?} is listed twice")));
-            }
+        for (n, q) in self.questions.iter().enumerate() {
+            check_question(&format!("question {}: ", n + 1), &q.question, q.header.as_deref(), &q.options)?;
         }
         check_wait(self.wait)
     }
@@ -176,8 +277,12 @@ impl Op for AskCreate {
         toolset: TOOLSET,
         summary: "Ask the person a question with options to pick, and wait for the answer",
         guidance: "Use it when you need the person to choose before you go on: a design choice, an approval (options Yes and No), anything you would otherwise stop and ask in text. \
+                   When you have several questions, put them all in one ask: questions takes 1 to 8, each with its question, header, 2 to 8 options, multi and other, \
+                   and the person steps through them on one card and answers all at once. Never make one ask per question: they pile up as separate cards. \
+                   On the command line, `ktrl ask create --input -` reads the JSON from stdin: `{\"questions\": [{\"question\": \"How should tags be stored?\", \"header\": \"Storage\", \"options\": [{\"label\": \"Join table\", \"description\": \"easy to filter\"}, {\"label\": \"JSON column\"}]}, {\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\"}, {\"label\": \"No\"}]}]}`. \
                    The person sees it wherever they are: as a card in the conversation view, as a strip over your terminal, and in the notification bell. \
-                   The reply holds up to wait seconds (default 50) for the answer. Status answered: answer has the picked labels and any text the person typed. \
+                   The reply holds up to wait seconds (default 50) for the answer. Status answered: answers has one entry per question, in the order asked, with its question, the picked labels and other, the text the person typed; \
+                   a question the person left out has no picks and no other. answer has the same labels and text as one flat list. \
                    Status pending: the person has not answered yet; call ask.wait with the id (the ask_wait tool) to keep waiting, and do not ask again. \
                    Status cancelled: the person skipped it; go on without it or ask in text. \
                    ktrl ask create keeps waiting by itself until the person answers.",
@@ -224,14 +329,37 @@ pub struct AskAnswerIn {
     /// The ask's id, `ask-1a2b3c4d`, or with its machine, `box/ask-1a2b3c4d`.
     #[arg(index = 1)]
     pub id: String,
-    /// The picked option labels, and typed text when the ask takes other answers.
-    #[arg(index = 2, required = true)]
+    /// The picked option labels, and typed text when the ask takes other answers. For an ask of one question.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(index = 2)]
     pub answer: Vec<String>,
+    /// The answer to each question of an ask of several, by the question's id. On the command line
+    /// `--to q1="Join table" --to q2=Yes`, once per label or typed text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "to", value_name = "QUESTION=ANSWER", value_parser = parse_answer_to)]
+    pub answers: Vec<AskAnswerTo>,
+}
+
+/// The answer to one question in `ask.answer`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AskAnswerTo {
+    /// The question's id, `q1`.
+    pub id: String,
+    /// The picked option labels, and typed text when the question takes other answers.
+    pub answer: Vec<String>,
+}
+
+fn parse_answer_to(text: &str) -> Result<AskAnswerTo, String> {
+    let (id, answer) = text.split_once('=').ok_or("write it as QUESTION=ANSWER, such as q1=Yes")?;
+    Ok(AskAnswerTo { id: id.trim().to_owned(), answer: vec![answer.trim().to_owned()] })
 }
 
 impl Validate for AskAnswerIn {
     fn validate(&self) -> Result<(), RpcError> {
-        let answer: Vec<&str> = self.answer.iter().map(|a| a.trim()).filter(|a| !a.is_empty()).collect();
+        if !self.answer.is_empty() && !self.answers.is_empty() {
+            return Err(invalid("give answer or answers, not both"));
+        }
+        let answer: Vec<&str> = self.answer.iter().chain(self.answers.iter().flat_map(|a| &a.answer)).map(|a| a.trim()).filter(|a| !a.is_empty()).collect();
         if answer.is_empty() {
             return Err(invalid("give at least one answer").hint("ask.cancel skips an ask"));
         }
@@ -252,7 +380,9 @@ impl Op for AskAnswer {
         toolset: TOOLSET,
         summary: "Answer an ask",
         guidance: "answer lists the picked labels; text that is no label counts as the person's own answer, which an ask with other false refuses. \
-                   A single-pick ask takes one label. An ask that is already answered or cancelled fails with kind conflict. Marks its notification read.",
+                   A single-pick ask takes one label. An ask of several questions takes answers, one entry per question with its id (q1, q2) and answer, all in one call: \
+                   a question left out counts as not answered, and answer alone is refused. \
+                   An ask that is already answered or cancelled fails with kind conflict. Marks its notification read.",
     };
     type In = AskAnswerIn;
     type Out = Ask;

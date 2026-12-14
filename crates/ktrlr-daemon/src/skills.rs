@@ -30,7 +30,7 @@ fn purpose(toolset: &str) -> String {
 /// an agent that does not think to ask never looks for a way to.
 fn description(toolset: &str) -> String {
     match toolset {
-        "ask" => "Use when you need the person to decide before you go on: a design choice, an approval, a missing fact.".to_owned(),
+        "ask" => "Use when you need the person to decide before you go on: a design choice, an approval, a missing fact. Put every question you have in one ask.".to_owned(),
         other => format!("Use the ktrl CLI to {}.", purpose(other)),
     }
 }
@@ -247,6 +247,9 @@ mod tests {
         let ask = text(skills.iter().find(|s| s.slug == "ktrl-ask").unwrap());
         assert!(ask.starts_with("---\nname: ktrl-ask\ndescription: \"Use when you need the person to decide before you go on: "), "{ask}");
         assert!(ask.contains("## `ktrl ask create`"), "{ask}");
+        for batching in ["Put every question you have in one ask.", "Never make one ask per question", "ktrl ask create --input -", "\"questions\": ["] {
+            assert!(ask.contains(batching), "the skill teaches one ask for several questions ({batching}): {ask}");
+        }
         let sessions = text(skills.iter().find(|s| s.slug == "ktrl-sessions").unwrap());
         assert!(!sessions.contains("## `ktrl ask "), "{sessions}");
     }

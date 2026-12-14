@@ -900,14 +900,44 @@
     },
     {
       "effect": "write",
-      "guidance": "answer lists the picked labels; text that is no label counts as the person's own answer, which an ask with other false refuses. A single-pick ask takes one label. An ask that is already answered or cancelled fails with kind conflict. Marks its notification read.",
+      "guidance": "answer lists the picked labels; text that is no label counts as the person's own answer, which an ask with other false refuses. A single-pick ask takes one label. An ask of several questions takes answers, one entry per question with its id (q1, q2) and answer, all in one call: a question left out counts as not answered, and answer alone is refused. An ask that is already answered or cancelled fails with kind conflict. Marks its notification read.",
       "input_schema": {
+        "$defs": {
+          "AskAnswerTo": {
+            "description": "The answer to one question in `ask.answer`.",
+            "properties": {
+              "answer": {
+                "description": "The picked option labels, and typed text when the question takes other answers.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "The question's id, `q1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "answer"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "answer": {
-            "description": "The picked option labels, and typed text when the ask takes other answers.",
+            "description": "The picked option labels, and typed text when the ask takes other answers. For an ask of one question.",
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "answers": {
+            "description": "The answer to each question of an ask of several, by the question's id. On the command line\n`--to q1=\"Join table\" --to q2=Yes`, once per label or typed text.",
+            "items": {
+              "$ref": "#/$defs/AskAnswerTo"
             },
             "type": "array"
           },
@@ -917,8 +947,7 @@
           }
         },
         "required": [
-          "id",
-          "answer"
+          "id"
         ],
         "title": "AskAnswerIn",
         "type": "object"
@@ -927,6 +956,44 @@
       "name": "ask.answer",
       "output_schema": {
         "$defs": {
+          "AskAnswered": {
+            "description": "What the person answered to one question of an ask.",
+            "properties": {
+              "header": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The question's id, `q1`.",
+                "type": "string"
+              },
+              "other": {
+                "description": "The text the person typed in place of, or beside, a pick.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "picked": {
+                "description": "The labels of the picked options. Empty when the person typed an answer or left the question out.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "question",
+              "picked"
+            ],
+            "type": "object"
+          },
           "AskOption": {
             "description": "One option of an ask.",
             "properties": {
@@ -942,6 +1009,43 @@
             },
             "required": [
               "label"
+            ],
+            "type": "object"
+          },
+          "AskQuestion": {
+            "description": "One question of an ask as the daemon keeps it.",
+            "properties": {
+              "header": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "`q1`, `q2` and so on, in the order asked. `ask.answer` names a question by it.",
+                "type": "string"
+              },
+              "multi": {
+                "type": "boolean"
+              },
+              "options": {
+                "items": {
+                  "$ref": "#/$defs/AskOption"
+                },
+                "type": "array"
+              },
+              "other": {
+                "type": "boolean"
+              },
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "question",
+              "options",
+              "other"
             ],
             "type": "object"
           },
@@ -974,9 +1078,16 @@
         "description": "An ask as the daemon keeps it.",
         "properties": {
           "answer": {
-            "description": "The picked labels and any typed text, in that order. Empty until answered.",
+            "description": "The picked labels and any typed text, in that order, of every question in turn. Empty until answered.",
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "answers": {
+            "description": "The answer to each question, in the order asked. Empty until answered.",
+            "items": {
+              "$ref": "#/$defs/AskAnswered"
             },
             "type": "array"
           },
@@ -1020,7 +1131,15 @@
             "type": "boolean"
           },
           "question": {
+            "description": "The first question. An ask of several keeps all of them in `questions`; this and `header`, `options`, `multi`\nand `other` repeat the first one for a reader that knows one question.",
             "type": "string"
+          },
+          "questions": {
+            "description": "Every question of the ask, in the order asked: one or more. Empty from a daemon older than this field, whose\nasks hold the one question above.",
+            "items": {
+              "$ref": "#/$defs/AskQuestion"
+            },
+            "type": "array"
           },
           "session": {
             "description": "The session that asks, when the caller was one.",
@@ -1086,6 +1205,44 @@
       "name": "ask.cancel",
       "output_schema": {
         "$defs": {
+          "AskAnswered": {
+            "description": "What the person answered to one question of an ask.",
+            "properties": {
+              "header": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The question's id, `q1`.",
+                "type": "string"
+              },
+              "other": {
+                "description": "The text the person typed in place of, or beside, a pick.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "picked": {
+                "description": "The labels of the picked options. Empty when the person typed an answer or left the question out.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "question",
+              "picked"
+            ],
+            "type": "object"
+          },
           "AskOption": {
             "description": "One option of an ask.",
             "properties": {
@@ -1101,6 +1258,43 @@
             },
             "required": [
               "label"
+            ],
+            "type": "object"
+          },
+          "AskQuestion": {
+            "description": "One question of an ask as the daemon keeps it.",
+            "properties": {
+              "header": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "`q1`, `q2` and so on, in the order asked. `ask.answer` names a question by it.",
+                "type": "string"
+              },
+              "multi": {
+                "type": "boolean"
+              },
+              "options": {
+                "items": {
+                  "$ref": "#/$defs/AskOption"
+                },
+                "type": "array"
+              },
+              "other": {
+                "type": "boolean"
+              },
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "question",
+              "options",
+              "other"
             ],
             "type": "object"
           },
@@ -1133,9 +1327,16 @@
         "description": "An ask as the daemon keeps it.",
         "properties": {
           "answer": {
-            "description": "The picked labels and any typed text, in that order. Empty until answered.",
+            "description": "The picked labels and any typed text, in that order, of every question in turn. Empty until answered.",
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "answers": {
+            "description": "The answer to each question, in the order asked. Empty until answered.",
+            "items": {
+              "$ref": "#/$defs/AskAnswered"
             },
             "type": "array"
           },
@@ -1179,7 +1380,15 @@
             "type": "boolean"
           },
           "question": {
+            "description": "The first question. An ask of several keeps all of them in `questions`; this and `header`, `options`, `multi`\nand `other` repeat the first one for a reader that knows one question.",
             "type": "string"
+          },
+          "questions": {
+            "description": "Every question of the ask, in the order asked: one or more. Empty from a daemon older than this field, whose\nasks hold the one question above.",
+            "items": {
+              "$ref": "#/$defs/AskQuestion"
+            },
+            "type": "array"
           },
           "session": {
             "description": "The session that asks, when the caller was one.",
@@ -1226,7 +1435,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Use it when you need the person to choose before you go on: a design choice, an approval (options Yes and No), anything you would otherwise stop and ask in text. The person sees it wherever they are: as a card in the conversation view, as a strip over your terminal, and in the notification bell. The reply holds up to wait seconds (default 50) for the answer. Status answered: answer has the picked labels and any text the person typed. Status pending: the person has not answered yet; call ask.wait with the id (the ask_wait tool) to keep waiting, and do not ask again. Status cancelled: the person skipped it; go on without it or ask in text. ktrl ask create keeps waiting by itself until the person answers.",
+      "guidance": "Use it when you need the person to choose before you go on: a design choice, an approval (options Yes and No), anything you would otherwise stop and ask in text. When you have several questions, put them all in one ask: questions takes 1 to 8, each with its question, header, 2 to 8 options, multi and other, and the person steps through them on one card and answers all at once. Never make one ask per question: they pile up as separate cards. On the command line, `ktrl ask create --input -` reads the JSON from stdin: `{\"questions\": [{\"question\": \"How should tags be stored?\", \"header\": \"Storage\", \"options\": [{\"label\": \"Join table\", \"description\": \"easy to filter\"}, {\"label\": \"JSON column\"}]}, {\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\"}, {\"label\": \"No\"}]}]}`. The person sees it wherever they are: as a card in the conversation view, as a strip over your terminal, and in the notification bell. The reply holds up to wait seconds (default 50) for the answer. Status answered: answers has one entry per question, in the order asked, with its question, the picked labels and other, the text the person typed; a question the person left out has no picks and no other. answer has the same labels and text as one flat list. Status pending: the person has not answered yet; call ask.wait with the id (the ask_wait tool) to keep waiting, and do not ask again. Status cancelled: the person skipped it; go on without it or ask in text. ktrl ask create keeps waiting by itself until the person answers.",
       "input_schema": {
         "$defs": {
           "AskOption": {
@@ -1244,6 +1453,45 @@
             },
             "required": [
               "label"
+            ],
+            "type": "object"
+          },
+          "AskQuestionIn": {
+            "description": "One question of an ask, as `ask.create` takes it in `questions`.",
+            "properties": {
+              "header": {
+                "description": "A short tag shown before the question, such as `Storage`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "multi": {
+                "description": "Let the person pick several options.",
+                "type": "boolean"
+              },
+              "options": {
+                "description": "The options to pick from, 2 to 8.",
+                "items": {
+                  "$ref": "#/$defs/AskOption"
+                },
+                "type": "array"
+              },
+              "other": {
+                "description": "Whether the person may type an answer of their own. Default: true.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "question": {
+                "description": "The question, one or two sentences.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "question",
+              "options"
             ],
             "type": "object"
           }
@@ -1284,8 +1532,18 @@
             ]
           },
           "question": {
-            "description": "The question, one or two sentences.",
-            "type": "string"
+            "description": "The question, one or two sentences. Leave it out when `questions` gives several.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "questions": {
+            "description": "Several questions in one ask, 1 to 8, each with its own header, options, multi and other. The person steps\nthrough them on one card and answers all at once. Give this or `question`, not both. `ktrl ask create --input`\nreads them as JSON.",
+            "items": {
+              "$ref": "#/$defs/AskQuestionIn"
+            },
+            "type": "array"
           },
           "session": {
             "description": "The session that asks: `s-1a2b`, or with its machine, `box/s-1a2b`. Default: the caller's own session.",
@@ -1310,9 +1568,6 @@
             ]
           }
         },
-        "required": [
-          "question"
-        ],
         "title": "AskCreateIn",
         "type": "object"
       },
@@ -1320,6 +1575,44 @@
       "name": "ask.create",
       "output_schema": {
         "$defs": {
+          "AskAnswered": {
+            "description": "What the person answered to one question of an ask.",
+            "properties": {
+              "header": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The question's id, `q1`.",
+                "type": "string"
+              },
+              "other": {
+                "description": "The text the person typed in place of, or beside, a pick.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "picked": {
+                "description": "The labels of the picked options. Empty when the person typed an answer or left the question out.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "question",
+              "picked"
+            ],
+            "type": "object"
+          },
           "AskOption": {
             "description": "One option of an ask.",
             "properties": {
@@ -1335,6 +1628,43 @@
             },
             "required": [
               "label"
+            ],
+            "type": "object"
+          },
+          "AskQuestion": {
+            "description": "One question of an ask as the daemon keeps it.",
+            "properties": {
+              "header": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "`q1`, `q2` and so on, in the order asked. `ask.answer` names a question by it.",
+                "type": "string"
+              },
+              "multi": {
+                "type": "boolean"
+              },
+              "options": {
+                "items": {
+                  "$ref": "#/$defs/AskOption"
+                },
+                "type": "array"
+              },
+              "other": {
+                "type": "boolean"
+              },
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "question",
+              "options",
+              "other"
             ],
             "type": "object"
           },
@@ -1367,9 +1697,16 @@
         "description": "An ask as the daemon keeps it.",
         "properties": {
           "answer": {
-            "description": "The picked labels and any typed text, in that order. Empty until answered.",
+            "description": "The picked labels and any typed text, in that order, of every question in turn. Empty until answered.",
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "answers": {
+            "description": "The answer to each question, in the order asked. Empty until answered.",
+            "items": {
+              "$ref": "#/$defs/AskAnswered"
             },
             "type": "array"
           },
@@ -1413,7 +1750,15 @@
             "type": "boolean"
           },
           "question": {
+            "description": "The first question. An ask of several keeps all of them in `questions`; this and `header`, `options`, `multi`\nand `other` repeat the first one for a reader that knows one question.",
             "type": "string"
+          },
+          "questions": {
+            "description": "Every question of the ask, in the order asked: one or more. Empty from a daemon older than this field, whose\nasks hold the one question above.",
+            "items": {
+              "$ref": "#/$defs/AskQuestion"
+            },
+            "type": "array"
           },
           "session": {
             "description": "The session that asks, when the caller was one.",
@@ -1494,9 +1839,16 @@
             "description": "An ask as the daemon keeps it.",
             "properties": {
               "answer": {
-                "description": "The picked labels and any typed text, in that order. Empty until answered.",
+                "description": "The picked labels and any typed text, in that order, of every question in turn. Empty until answered.",
                 "items": {
                   "type": "string"
+                },
+                "type": "array"
+              },
+              "answers": {
+                "description": "The answer to each question, in the order asked. Empty until answered.",
+                "items": {
+                  "$ref": "#/$defs/AskAnswered"
                 },
                 "type": "array"
               },
@@ -1540,7 +1892,15 @@
                 "type": "boolean"
               },
               "question": {
+                "description": "The first question. An ask of several keeps all of them in `questions`; this and `header`, `options`, `multi`\nand `other` repeat the first one for a reader that knows one question.",
                 "type": "string"
+              },
+              "questions": {
+                "description": "Every question of the ask, in the order asked: one or more. Empty from a daemon older than this field, whose\nasks hold the one question above.",
+                "items": {
+                  "$ref": "#/$defs/AskQuestion"
+                },
+                "type": "array"
               },
               "session": {
                 "description": "The session that asks, when the caller was one.",
@@ -1581,6 +1941,44 @@
             ],
             "type": "object"
           },
+          "AskAnswered": {
+            "description": "What the person answered to one question of an ask.",
+            "properties": {
+              "header": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The question's id, `q1`.",
+                "type": "string"
+              },
+              "other": {
+                "description": "The text the person typed in place of, or beside, a pick.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "picked": {
+                "description": "The labels of the picked options. Empty when the person typed an answer or left the question out.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "question",
+              "picked"
+            ],
+            "type": "object"
+          },
           "AskOption": {
             "description": "One option of an ask.",
             "properties": {
@@ -1596,6 +1994,43 @@
             },
             "required": [
               "label"
+            ],
+            "type": "object"
+          },
+          "AskQuestion": {
+            "description": "One question of an ask as the daemon keeps it.",
+            "properties": {
+              "header": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "`q1`, `q2` and so on, in the order asked. `ask.answer` names a question by it.",
+                "type": "string"
+              },
+              "multi": {
+                "type": "boolean"
+              },
+              "options": {
+                "items": {
+                  "$ref": "#/$defs/AskOption"
+                },
+                "type": "array"
+              },
+              "other": {
+                "type": "boolean"
+              },
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "question",
+              "options",
+              "other"
             ],
             "type": "object"
           },
@@ -1672,6 +2107,44 @@
       "name": "ask.wait",
       "output_schema": {
         "$defs": {
+          "AskAnswered": {
+            "description": "What the person answered to one question of an ask.",
+            "properties": {
+              "header": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The question's id, `q1`.",
+                "type": "string"
+              },
+              "other": {
+                "description": "The text the person typed in place of, or beside, a pick.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "picked": {
+                "description": "The labels of the picked options. Empty when the person typed an answer or left the question out.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "question",
+              "picked"
+            ],
+            "type": "object"
+          },
           "AskOption": {
             "description": "One option of an ask.",
             "properties": {
@@ -1687,6 +2160,43 @@
             },
             "required": [
               "label"
+            ],
+            "type": "object"
+          },
+          "AskQuestion": {
+            "description": "One question of an ask as the daemon keeps it.",
+            "properties": {
+              "header": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "`q1`, `q2` and so on, in the order asked. `ask.answer` names a question by it.",
+                "type": "string"
+              },
+              "multi": {
+                "type": "boolean"
+              },
+              "options": {
+                "items": {
+                  "$ref": "#/$defs/AskOption"
+                },
+                "type": "array"
+              },
+              "other": {
+                "type": "boolean"
+              },
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "question",
+              "options",
+              "other"
             ],
             "type": "object"
           },
@@ -1719,9 +2229,16 @@
         "description": "An ask as the daemon keeps it.",
         "properties": {
           "answer": {
-            "description": "The picked labels and any typed text, in that order. Empty until answered.",
+            "description": "The picked labels and any typed text, in that order, of every question in turn. Empty until answered.",
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "answers": {
+            "description": "The answer to each question, in the order asked. Empty until answered.",
+            "items": {
+              "$ref": "#/$defs/AskAnswered"
             },
             "type": "array"
           },
@@ -1765,7 +2282,15 @@
             "type": "boolean"
           },
           "question": {
+            "description": "The first question. An ask of several keeps all of them in `questions`; this and `header`, `options`, `multi`\nand `other` repeat the first one for a reader that knows one question.",
             "type": "string"
+          },
+          "questions": {
+            "description": "Every question of the ask, in the order asked: one or more. Empty from a daemon older than this field, whose\nasks hold the one question above.",
+            "items": {
+              "$ref": "#/$defs/AskQuestion"
+            },
+            "type": "array"
           },
           "session": {
             "description": "The session that asks, when the caller was one.",

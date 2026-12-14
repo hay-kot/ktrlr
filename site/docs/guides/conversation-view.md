@@ -137,10 +137,31 @@ The ask shows in the notification bell, and as the same question card in the Con
 
 - `ktrl ask create` waits for your answer and prints it. `--wait 0` returns at once.
 - Give 2 to 8 options. `--multi` allows several. `--other false` hides **Other**.
+- Several questions go in one ask. See below.
 - `ktrl ask list` lists pending asks on every machine.
 - `ktrl ask answer <id> "JSON column"` answers one. `ktrl ask cancel <id>` skips it.
 
 A daemon restart drops pending asks.
+
+An agent that has several questions sends them in one ask. You get one card that steps through them, as above, and **Answer** on the last one sends every answer together. The agent gives the questions as JSON, in a file or on stdin:
+
+```sh
+ktrl ask create --input - <<'EOF'
+{"questions": [
+  {"question": "How should tags be stored?", "header": "Storage",
+   "options": [{"label": "Join table", "description": "easy to filter"}, {"label": "JSON column"}]},
+  {"question": "Which checks should run?", "multi": true,
+   "options": [{"label": "Unit"}, {"label": "Integration"}]},
+  {"question": "Add a migration?", "other": false,
+   "options": [{"label": "Yes"}, {"label": "No"}]}
+]}
+EOF
+```
+
+- An ask takes 1 to 8 questions. Each has its own options, and may have a `header`, `multi` and `other`.
+- The answer lists each question with its picked labels and any typed text. A question you skipped has neither.
+- `ktrl ask answer <id> --to q1="Join table" --to q2=Unit --to q3=Yes` answers one from a script. The questions are `q1`, `q2` and so on.
+- On the iPhone app an ask of several questions shows its first question and opens the session. Answer it on the desktop.
 
 ## Follow subagents
 

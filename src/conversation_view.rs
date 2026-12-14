@@ -4558,6 +4558,39 @@ mod tests {
         assert!(answers(&view, cx).is_some(), "nothing is sent before the last step");
     }
 
+    /// t-v79racsn: a `ktrl ask` with three questions is one card that steps, not three cards, and holds every answer
+    /// for the one `ask.answer` it sends.
+    #[gpui::test]
+    fn a_ktrl_ask_of_several_questions_is_one_card_that_steps(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-ask-record-steps-test";
+        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "pi", "status": "working", "items": [{"id": "u1", "kind": "user", "text": "Add limits"}]}));
+        let asked = |id: &str, text: &str, multi: bool| json!({"id": id, "question": text, "multi": multi, "other": true, "options": [{"label": format!("{text} A")}, {"label": format!("{text} B")}]});
+        daemon::apply_event_for_test(json!({"seq": 1, "machine": "local", "type": "ask.changed", "data": {
+            "id": "ask-steps", "machine": "local", "session": session, "question": "Store", "options": [{"label": "Store A"}, {"label": "Store B"}], "other": true, "status": "pending",
+            "created_at": "2026-12-13T18:00:00Z", "questions": [asked("q1", "Store", false), asked("q2", "Window", false), asked("q3", "Scope", true)]}}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
+            Pane(view)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        redraw(cx);
+        assert!(cx.debug_bounds("question-steps-ask-steps").is_some(), "a step row: the ask has three questions");
+        assert!(cx.debug_bounds("question-option-ask-steps-0-0").is_some() && cx.debug_bounds("question-option-ask-steps-1-0").is_none(), "only the first question shows");
+
+        assert!(key(&view, cx, "2") && key(&view, cx, "enter"));
+        assert!(cx.debug_bounds("question-option-ask-steps-1-0").is_some(), "Enter shows the second question");
+        assert!(key(&view, cx, "1") && key(&view, cx, "enter"));
+        assert!(key(&view, cx, "1") && key(&view, cx, "2"), "the third question takes several picks");
+        let card = view.update(cx, |view, cx| view.asks.update(cx, |asks, cx| asks.first_card(cx))).expect("the ask's card");
+        let kept = card.read_with(cx, |card, cx| card.answers(cx).merged());
+        assert_eq!(kept.len(), 3, "one answer per question: {kept:?}");
+        assert_eq!((kept["q1"].as_slice(), kept["q2"].as_slice()), (["Store B".to_owned()].as_slice(), ["Window A".to_owned()].as_slice()));
+        assert_eq!(kept["q3"], ["Scope A", "Scope B"]);
+    }
+
     /// t-pngi1jnw: Answer on the last step sends every question's answer at once.
     #[gpui::test]
     fn the_last_step_sends_every_answer_in_one_go(cx: &mut gpui::TestAppContext) {

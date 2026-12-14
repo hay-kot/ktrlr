@@ -66,6 +66,12 @@ final class QuestionCardTests: XCTestCase {
         XCTAssertGreaterThan(single, 200)
     }
 
+    func testAnAskOfSeveralQuestionsHasNoChoiceToTap() {
+        var item = ask(multi: true)
+        item.multi = false
+        XCTAssertFalse(item.choices.contains(where: \.enabled))
+    }
+
     func testAChoiceOfAnAskIsEnabledEvenWithoutAOneTapAnswer() {
         XCTAssertTrue(ask(multi: true).choices.allSatisfy(\.enabled))
         var menu = ask()

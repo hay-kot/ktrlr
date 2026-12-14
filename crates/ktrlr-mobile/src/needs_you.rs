@@ -101,6 +101,8 @@ pub struct Ask {
     pub options: Vec<AskOption>,
     pub multi: bool,
     pub other: bool,
+    /// How many questions the ask holds. The fields above are its first.
+    pub questions: usize,
     pub at_ms: i64,
 }
 
@@ -226,6 +228,10 @@ pub fn ask_answer(item: NeedsYouItem, picks: Vec<u32>, text: Option<String>) -> 
     if (text.is_some() && !item.other) || picks.len() + usize::from(text.is_some()) == 0 || (!item.multi && picks.len() + usize::from(text.is_some()) > 1) {
         return None;
     }
+    // An ask of several questions is answered on the desktop: its one-pick options carry no answer.
+    if !item.multi && picks.iter().any(|&i| item.options.get(i as usize).is_some_and(|o| o.answer.is_none())) {
+        return None;
+    }
     let mut options: Vec<String> = picks.iter().map(|&i| item.options.get(i as usize).map(|o| o.label.clone())).collect::<Option<_>>()?;
     options.extend(text);
     Some(Answer::Ask { id: id.to_owned(), options })
@@ -266,7 +272,9 @@ fn session_matches(session: &Session, ask: &Ask) -> bool {
 
 fn ask_item(ask: &Ask, snapshot: &Snapshot) -> NeedsYouItem {
     let session = snapshot.sessions.iter().find(|s| session_matches(s, ask));
-    let one_pick = !ask.multi;
+    // One tap answers one question, so an ask of several lists its first question's words and opens the session.
+    let several = ask.questions > 1;
+    let one_pick = !ask.multi && !several;
     let options = ask
         .options
         .iter()
@@ -282,9 +290,9 @@ fn ask_item(ask: &Ask, snapshot: &Snapshot) -> NeedsYouItem {
         terminal: ask.terminal.clone(),
         question: ask.question.clone(),
         options,
-        header: ask.header.clone(),
-        multi: ask.multi,
-        other: ask.other,
+        header: if several { Some(format!("{} questions", ask.questions)) } else { ask.header.clone() },
+        multi: ask.multi && !several,
+        other: ask.other && !several,
         at_ms: ask.at_ms,
     }
 }
@@ -473,6 +481,7 @@ pub fn decode_asks(reply: &Value) -> Vec<Ask> {
             options: options_of(a),
             multi: a["multi"] == true,
             other: a["other"] == true,
+            questions: a["questions"].as_array().map_or(1, Vec::len).max(1),
             at_ms: a["created_at"].as_str().and_then(parse_rfc3339_ms).unwrap_or(0),
         })
         .collect()
@@ -690,6 +699,21 @@ mod tests {
         assert_eq!((item.header.as_deref(), item.other, item.multi), (Some("Test"), true, true));
         let plain = ask_item_of(json!({}));
         assert_eq!((plain.other, plain.multi), (false, false));
+    }
+
+    #[test]
+    fn an_ask_of_several_questions_lists_its_first_and_has_no_answer_from_the_phone() {
+        let questions = json!([
+            {"id": "q1", "question": "Pick?", "header": "Test", "options": [{"label": "A"}, {"label": "B"}], "other": true},
+            {"id": "q2", "question": "And then?", "multi": true, "options": [{"label": "C"}, {"label": "D"}], "other": true}]);
+        let item = ask_item_of(json!({"other": true, "questions": questions}));
+        assert_eq!((item.question.as_str(), item.header.as_deref(), item.multi, item.other), ("Pick?", Some("2 questions"), false, false));
+        assert!(item.options.iter().all(|o| o.answer.is_none()), "one tap would answer one question of two");
+        assert_eq!(ask_answer(item.clone(), vec![0], None), None);
+        assert_eq!(ask_answer(item, vec![], Some("mine".into())), None);
+        let one = ask_item_of(json!({"questions": [{"id": "q1", "question": "Pick?", "header": "Test", "options": [{"label": "A"}, {"label": "B"}], "other": false}]}));
+        assert_eq!(one.header.as_deref(), Some("Test"));
+        assert_eq!(one.options[1].answer, Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["B".into()] }), "an ask of one question is unchanged");
     }
 
     #[test]

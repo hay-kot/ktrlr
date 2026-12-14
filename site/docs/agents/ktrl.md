@@ -207,6 +207,20 @@ ktrl ask create "How should tags be stored?" --option "Join table::easy to filte
 
 `ktrl ask create` waits for the answer and prints the picked labels and any typed text. The MCP tool `ask_create` waits 50 seconds, then answers `pending`. Call `ask_wait` with the id to keep waiting.
 
+Put several questions in one ask, not one ask each. The person gets one card that steps through them and answers all at once:
+
+```sh
+ktrl ask create --input - <<'EOF'
+{"questions": [
+  {"question": "How should tags be stored?", "header": "Storage",
+   "options": [{"label": "Join table", "description": "easy to filter"}, {"label": "JSON column"}]},
+  {"question": "Add a migration?", "options": [{"label": "Yes"}, {"label": "No"}]}
+]}
+EOF
+```
+
+The answer has `answers`, one entry per question in the order asked, with the picked labels in `picked` and typed text in `other`. The MCP tool takes the same `questions`.
+
 To tell the person something without a wait:
 
 ```sh

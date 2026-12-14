@@ -8,7 +8,7 @@ use gpui::*;
 use serde_json::{Value, json};
 
 use crate::daemon;
-use crate::question_card::{Answers, Place, QuestionCard, QuestionCardEvent, from_ask_record};
+use crate::question_card::{Answers, Place, Question, QuestionCard, QuestionCardEvent, from_ask_record};
 use crate::settings::z;
 
 const ROW_GAP: f32 = 8.0;
@@ -73,23 +73,21 @@ impl AskCards {
         Some(self.card(&ask, cx))
     }
 
-    /// The card of `ask`, made on first use. Answer sends `ask.answer` and Decline `ask.cancel`. An ask holds one
-    /// question, so its card has no Skip question.
+    /// The card of `ask`, made on first use: a stepper when the ask has several questions. Answer on the last one sends
+    /// one `ask.answer` with every question's answer, and Decline sends `ask.cancel`.
     fn card(&mut self, ask: &Value, cx: &mut Context<Self>) -> Entity<QuestionCard> {
         let id = ask["id"].as_str().unwrap_or_default().to_owned();
         if let Some(card) = self.cards.get(&id) {
             return card.clone();
         }
         let place = if self.shape == Shape::Oldest { Place::OverTerminal } else { Place::Transcript };
-        let question = from_ask_record(ask);
-        let multi = question.multi;
-        let card = cx.new(|_| QuestionCard::new(id.clone(), vec![question], place));
+        let questions = from_ask_record(ask);
+        let card = cx.new(|_| QuestionCard::new(id.clone(), questions.clone(), place));
         let asked = id.clone();
         cx.subscribe(&card, move |this, card, event: &QuestionCardEvent, cx| match event {
             QuestionCardEvent::Answered(answers) => {
-                let answer = answer_of(multi, answers, &asked);
-                if !answer.is_empty() {
-                    this.call(card, "ask.answer", json!({ "id": asked, "answer": answer }), cx);
+                if let Some(params) = answer_call(&asked, &questions, answers) {
+                    this.call(card, "ask.answer", params, cx);
                 }
             }
             QuestionCardEvent::Declined => this.call(card, "ask.cancel", json!({ "id": asked }), cx),
@@ -117,14 +115,27 @@ fn asks_of(owner: &Owner) -> Vec<Value> {
     }
 }
 
-/// What an answer sends: the picked labels, then the typed text. A one-answer ask takes the typed text over a pick.
-fn answer_of(multi: bool, answers: &Answers, id: &str) -> Vec<String> {
-    let picked = answers.picked.get(id).map(Vec::as_slice).unwrap_or_default();
-    let typed = answers.typed.get(id).cloned();
-    if multi {
+/// What a question's answer sends: the picked labels, then the typed text. A one-answer question takes the typed text
+/// over a pick.
+fn answer_of(question: &Question, answers: &Answers) -> Vec<String> {
+    let picked = answers.picked.get(&question.id).map(Vec::as_slice).unwrap_or_default();
+    let typed = answers.typed.get(&question.id).cloned();
+    if question.multi {
         return picked.iter().cloned().chain(typed).collect();
     }
     typed.or_else(|| picked.first().cloned()).into_iter().collect()
+}
+
+/// The `ask.answer` call for what the person chose, or None when they chose nothing. An ask of one question sends
+/// `answer`, which every daemon takes; an ask of several sends `answers` with each answered question, and the daemon
+/// keeps a question that is left out (Skip question) as not answered.
+fn answer_call(ask: &str, questions: &[Question], answers: &Answers) -> Option<Value> {
+    if let [only] = questions {
+        let answer = answer_of(only, answers);
+        return (!answer.is_empty()).then(|| json!({ "id": ask, "answer": answer }));
+    }
+    let each: Vec<Value> = questions.iter().map(|q| (q, answer_of(q, answers))).filter(|(_, answer)| !answer.is_empty()).map(|(q, answer)| json!({ "id": q.id, "answer": answer })).collect();
+    (!each.is_empty()).then(|| json!({ "id": ask, "answers": each }))
 }
 
 impl Render for AskCards {
@@ -147,8 +158,8 @@ impl Render for AskCards {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Owner, answer_of, asks_of};
-    use crate::question_card::Answers;
+    use super::{Owner, answer_call, answer_of, asks_of};
+    use crate::question_card::{Answers, Question, from_ask_record};
     use serde_json::json;
 
     /// t-rw4h4e61: after a restart the session's main agent terminal ran a shell, and an extra agent's ask showed over
@@ -175,12 +186,46 @@ mod tests {
     #[test]
     fn a_one_answer_ask_sends_the_typed_text_over_a_pick_and_a_multi_ask_sends_both() {
         let with = |picked: &[&str], typed: &str| Answers {
-            picked: [("a-1".to_owned(), picked.iter().map(|p| (*p).to_owned()).collect())].into(),
-            typed: if typed.is_empty() { Default::default() } else { [("a-1".to_owned(), typed.to_owned())].into() },
+            picked: [("q1".to_owned(), picked.iter().map(|p| (*p).to_owned()).collect())].into(),
+            typed: if typed.is_empty() { Default::default() } else { [("q1".to_owned(), typed.to_owned())].into() },
         };
-        assert_eq!(answer_of(false, &with(&["Join table"], ""), "a-1"), ["Join table"]);
-        assert_eq!(answer_of(false, &with(&["Join table"], "a view"), "a-1"), ["a view"]);
-        assert_eq!(answer_of(true, &with(&["Join table", "JSON column"], "a view"), "a-1"), ["Join table", "JSON column", "a view"]);
-        assert!(answer_of(false, &with(&[], ""), "a-1").is_empty(), "nothing picked or typed sends nothing");
+        let question = |multi: bool| Question { id: "q1".into(), header: String::new(), question: "Which store?".into(), options: Vec::new(), multi, other: true };
+        assert_eq!(answer_of(&question(false), &with(&["Join table"], "")), ["Join table"]);
+        assert_eq!(answer_of(&question(false), &with(&["Join table"], "a view")), ["a view"]);
+        assert_eq!(answer_of(&question(true), &with(&["Join table", "JSON column"], "a view")), ["Join table", "JSON column", "a view"]);
+        assert!(answer_of(&question(false), &with(&[], "")).is_empty(), "nothing picked or typed sends nothing");
+    }
+
+    #[test]
+    fn an_ask_of_one_question_sends_answer_and_an_ask_of_several_sends_every_answer_at_once() {
+        let option = |label: &str| json!({ "label": label });
+        let one = json!({"id": "ask-1", "question": "Which store?", "options": [option("Join table"), option("JSON column")], "other": true,
+            "questions": [{"id": "q1", "question": "Which store?", "options": [option("Join table"), option("JSON column")], "other": true}]});
+        let picked = |picks: &[(&str, &[&str])], typed: &[(&str, &str)]| Answers {
+            picked: picks.iter().map(|(q, labels)| ((*q).to_owned(), labels.iter().map(|l| (*l).to_owned()).collect())).collect(),
+            typed: typed.iter().map(|(q, text)| ((*q).to_owned(), (*text).to_owned())).collect(),
+        };
+        assert_eq!(
+            answer_call("ask-1", &from_ask_record(&one), &picked(&[("q1", &["Join table"])], &[])),
+            Some(json!({"id": "ask-1", "answer": ["Join table"]})),
+            "the call an older daemon takes too"
+        );
+        let old = json!({"id": "ask-0", "question": "Go?", "options": [option("Yes"), option("No")]});
+        assert_eq!(answer_call("ask-0", &from_ask_record(&old), &picked(&[("q1", &["Yes"])], &[])), Some(json!({"id": "ask-0", "answer": ["Yes"]})), "a record without questions");
+        assert_eq!(answer_call("ask-1", &from_ask_record(&one), &picked(&[], &[])), None);
+
+        let three = json!({"id": "ask-3", "question": "Which store?", "options": [], "questions": [
+            {"id": "q1", "question": "Which store?", "options": [option("Join table"), option("JSON column")], "other": true},
+            {"id": "q2", "question": "Which checks?", "multi": true, "options": [option("Unit"), option("Box"), option("iOS")], "other": true},
+            {"id": "q3", "question": "Ship today?", "options": [option("Yes"), option("No")], "other": false}]});
+        let questions = from_ask_record(&three);
+        let all = picked(&[("q1", &["Join table"]), ("q2", &["Unit", "iOS"]), ("q3", &["No"])], &[("q1", "a view"), ("q2", "the gate too")]);
+        assert_eq!(
+            answer_call("ask-3", &questions, &all),
+            Some(json!({"id": "ask-3", "answers": [{"id": "q1", "answer": ["a view"]}, {"id": "q2", "answer": ["Unit", "iOS", "the gate too"]}, {"id": "q3", "answer": ["No"]}]}))
+        );
+        let skipped = picked(&[("q3", &["Yes"])], &[]);
+        assert_eq!(answer_call("ask-3", &questions, &skipped), Some(json!({"id": "ask-3", "answers": [{"id": "q3", "answer": ["Yes"]}]})), "a skipped question is left out");
+        assert_eq!(answer_call("ask-3", &questions, &picked(&[], &[])), None, "nothing chosen sends nothing");
     }
 }

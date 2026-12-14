@@ -2137,7 +2137,8 @@ doesn't show.
   leaves one question of several unanswered, Decline answers none and the
   turn goes on, Stop ends the turn. A `ktrl ask` of the session shows as the
   same card, with Decline as `ask.cancel`, and takes the same keys when no
-  agent question waits. Over a terminal the card shows only on the terminal
+  agent question waits. An ask of several questions steps through them the
+  same way and sends one answer with all of them. Over a terminal the card shows only on the terminal
   that asked (`ktrl` names it from `HC_TERMINAL_ID`); an ask from outside the
   session's terminals shows in the conversation and the bell only.
   `conversation.question {pane?, key?, other?}` sends
@@ -3859,11 +3860,22 @@ unavailable (exit 5) with the reason and both paths.
   [--other false] [--session <id>] [--wait <s>]` (2 to 8 options; the caller's
   own session by default) waits until the person answers and prints the ask:
   `status` answered, with `answer` (the picked labels, then any typed text), or
-  cancelled when the person skipped it or the session stopped. With `--wait`,
+  cancelled when the person skipped it or the session stopped. Several
+  questions go in one ask, never one ask each: `ktrl ask create --input
+  questions.json` (or `-` for stdin) reads `{"questions": [{"question": ...,
+  "header": ..., "options": [{"label": ..., "description": ...}], "multi":
+  ..., "other": ...}]}` or the bare array, 1 to 8 questions, and the MCP tool
+  takes the same `questions`. The person steps through them on one card and
+  answers all at once. The answered ask has `answers`, one entry per question
+  in the order asked (`id` q1, q2..., `question`, `picked` labels, `other`
+  typed text; a question the person skipped has neither), and `answer` holds
+  the same as one flat list. With `--wait`,
   or as the MCP tool `ask_create` (default 50 s, under codex's tool timeout), it
   answers `status` pending after that long: `ktrl ask wait <id> [--wait <s>]`
   (or `ask_wait`) keeps waiting. `ktrl ask answer <id> <label>...` and
-  `ktrl ask cancel <id>` settle one, from a script or another agent. `ktrl ask
+  `ktrl ask cancel <id>` settle one, from a script or another agent; an ask of
+  several questions takes `ktrl ask answer <id> --to q1="Join table" --to
+  q2=Yes` (`answers` in the op), all in one call. `ktrl ask
   list [--session <id>] [--machine <m>] [--all]` lists the pending ones of
   every machine (`--all` adds those settled in the last hour). The person sees
   each pending ask as a card in the conversation view, a strip over the

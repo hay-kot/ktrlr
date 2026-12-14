@@ -118,6 +118,7 @@ fn root() -> Command {
         .mut_subcommand("session", |session| session.mut_subcommand("create", input::add_input_flag))
         .mut_subcommand("task", |task| task.mut_subcommand("create", input::add_task_input_flag))
         .mut_subcommand("review", |review| review.mut_subcommand("put", input::add_review_input_flag))
+        .mut_subcommand("ask", |ask| ask.mut_subcommand("create", input::add_ask_input_flag))
         .mut_subcommand("drive", |drive| {
             drive.mut_subcommand("path", |path| path.arg(Arg::new("json").long("json").action(clap::ArgAction::SetTrue).help("Print the whole answer as JSON (default: the folder's path alone)")))
         })
@@ -295,6 +296,13 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
         let input = with_key(input::review_put(put, source)?, matches);
         return connect(&paths, caller)?.call("review.put", input).map(Some);
     }
+    if let Some(("ask", ask)) = matches.subcommand()
+        && let Some(("create", create)) = ask.subcommand()
+        && let Some(source) = create.get_one::<String>("input")
+    {
+        let input = input::ask_create(create, source)?;
+        return call_and_wait_for_answer(&mut connect(&paths, caller)?, "ask.create", input, matches).map(Some);
+    }
     let (op, mut input) = cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;
     if op.spec.name == "cloud.login" {
         input["token"] = json!(secret_input::read_value("Ktrlr Cloud API token", "make a token with scope push on the cloud's account page")?);
@@ -306,20 +314,26 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     {
         input["cwd"] = json!(cwd.to_string_lossy());
     }
-    with_asking_terminal(op.spec.name, &mut input, std::env::var("HC_TERMINAL_ID").ok());
-    let waits_for_answer = matches!(op.spec.name, "ask.create" | "ask.wait") && input.get("wait").is_none_or(Value::is_null);
     let mut client = connect(&paths, caller)?;
-    let mut reply = client.call(op.spec.name, with_key(input, matches))?;
-    // A shell has no tool timeout, so `ktrl ask create` waits until the person answers, as `--wait` alone would not.
-    while waits_for_answer && reply["status"] == "pending" {
-        reply = client.call("ask.wait", json!({ "id": reply["id"] }))?;
-    }
+    let reply = call_and_wait_for_answer(&mut client, op.spec.name, input, matches)?;
     // `$(ktrl drive path)` wants the bare path, not a JSON string.
     if op.spec.name == "drive.path" && !leaf_flag(matches, "json") {
         println!("{}", reply["root"].as_str().unwrap_or_default());
         return Ok(None);
     }
     Ok(Some(reply))
+}
+
+/// Calls `method`. A shell has no tool timeout, so `ktrl ask create` and `ktrl ask wait` keep waiting until the person
+/// answers, as `--wait` alone would not.
+fn call_and_wait_for_answer(client: &mut ktrlr_client::Client, method: &str, mut input: Value, matches: &clap::ArgMatches) -> Result<Value, RpcError> {
+    with_asking_terminal(method, &mut input, std::env::var("HC_TERMINAL_ID").ok());
+    let waits_for_answer = matches!(method, "ask.create" | "ask.wait") && input.get("wait").is_none_or(Value::is_null);
+    let mut reply = client.call(method, with_key(input, matches))?;
+    while waits_for_answer && reply["status"] == "pending" {
+        reply = client.call("ask.wait", json!({ "id": reply["id"] }))?;
+    }
+    Ok(reply)
 }
 
 /// Names the terminal an `ask.create` comes from, so the app shows the card over that terminal only, and the agent

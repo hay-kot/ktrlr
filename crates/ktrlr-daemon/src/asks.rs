@@ -8,7 +8,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use ktrlr_kernel::Timestamp;
-use ktrlr_ops::agent::asks::{Ask, AskAnswer, AskAnswerIn, AskCancel, AskCancelIn, AskCreate, AskCreateIn, AskList, AskListIn, AskListOut, AskStatus, AskWait, DEFAULT_WAIT_S};
+use ktrlr_ops::agent::asks::{
+    Ask, AskAnswer, AskAnswerIn, AskAnswered, AskCancel, AskCancelIn, AskCreate, AskCreateIn, AskList, AskListIn, AskListOut, AskQuestion, AskQuestionIn, AskStatus, AskWait, DEFAULT_WAIT_S,
+    question_id,
+};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::Value;
 use sessions::{LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget, ReadWhich};
@@ -80,7 +83,10 @@ fn publish(state: &mut State, ask: &Ask) {
 }
 
 fn raise(state: &mut State, machine: &str, ask: &Ask, asker: &str) -> Option<i64> {
-    let title = format!("{asker} asks: {}", ask.header.as_deref().unwrap_or("a question"));
+    let title = match ask.questions.len() {
+        0 | 1 => format!("{asker} asks: {}", ask.header.as_deref().unwrap_or("a question")),
+        several => format!("{asker} asks {several} questions"),
+    };
     let target = ask.session.clone().map(NotificationTarget::session).unwrap_or_default();
     let new = NewNotification::raised(machine, NotificationKind::Agent, NotificationLevel::Needs, title, Some(ask.question.clone()), Some(SOURCE.to_owned()), target);
     match crate::notifications::append(state, &new) {
@@ -99,8 +105,28 @@ fn mark_read(state: &mut State, row: Option<i64>) {
     }
 }
 
+fn kept_question(index: usize, asked: AskQuestionIn) -> AskQuestion {
+    AskQuestion {
+        id: question_id(index),
+        question: asked.question.trim().to_owned(),
+        header: asked.header.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()),
+        options: asked
+            .options
+            .into_iter()
+            .map(|mut o| {
+                o.label = o.label.trim().to_owned();
+                o
+            })
+            .collect(),
+        multi: asked.multi,
+        other: asked.other.unwrap_or(true),
+    }
+}
+
 fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Result<Ask, RpcError> {
     let wait = input.wait;
+    let questions: Vec<AskQuestion> = input.asked().into_iter().enumerate().map(|(n, asked)| kept_question(n, asked)).collect();
+    let first = questions.first().cloned().ok_or_else(|| RpcError::new(ErrorKind::Invalid, "give a question"))?;
     let id = {
         let mut state = inner.state();
         // An agent asks for its own session; a person's shell or an outside client may name one, or none.
@@ -117,20 +143,15 @@ fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Re
             machine: LOCAL_MACHINE.to_owned(),
             session: session.map(|s| s.id),
             terminal,
-            question: input.question.trim().to_owned(),
-            header: input.header.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()),
-            options: input
-                .options
-                .into_iter()
-                .map(|mut o| {
-                    o.label = o.label.trim().to_owned();
-                    o
-                })
-                .collect(),
-            multi: input.multi,
-            other: input.other.unwrap_or(true),
+            question: first.question,
+            header: first.header,
+            options: first.options,
+            multi: first.multi,
+            other: first.other,
+            questions,
             status: AskStatus::Pending,
             answer: Vec::new(),
+            answers: Vec::new(),
             note: None,
             created_at: Timestamp::now(),
             settled_at: None,
@@ -177,24 +198,65 @@ fn settle(state: &mut State, id: &str, change: impl FnOnce(&mut Ask) -> Result<(
     Ok(ask)
 }
 
-/// Splits an answer into picked labels and typed text, and checks it against the ask.
-fn checked_answer(ask: &Ask, answer: &[String]) -> Result<Vec<String>, RpcError> {
+/// The questions of an ask. One a linked daemon older than `questions` made holds only the first.
+fn questions_of(ask: &Ask) -> Vec<AskQuestion> {
+    if !ask.questions.is_empty() {
+        return ask.questions.clone();
+    }
+    vec![AskQuestion { id: question_id(0), question: ask.question.clone(), header: ask.header.clone(), options: ask.options.clone(), multi: ask.multi, other: ask.other }]
+}
+
+/// Splits the answer to one question into picked labels and typed text, and checks it against the question. `place`
+/// names the question in an error.
+fn checked_answer(place: &str, question: &AskQuestion, answer: &[String]) -> Result<(Vec<String>, Vec<String>), RpcError> {
     let answer: Vec<String> = answer.iter().map(|a| a.trim().to_owned()).filter(|a| !a.is_empty()).collect();
-    let (picked, typed): (Vec<&String>, Vec<&String>) = answer.iter().partition(|a| ask.options.iter().any(|o| &o.label == *a));
-    if !typed.is_empty() && !ask.other {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("{:?} is not an option of ask {}", typed[0], ask.id)).hint("this ask takes only its options' labels"));
+    let (picked, typed): (Vec<String>, Vec<String>) = answer.into_iter().partition(|a| question.options.iter().any(|o| &o.label == a));
+    if !typed.is_empty() && !question.other {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{:?} is not an option of {place}", typed[0])).hint("it takes only its options' labels"));
     }
-    if !ask.multi && picked.len() + typed.len() > 1 {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("ask {} takes one answer", ask.id)));
+    if !question.multi && picked.len() + typed.len() > 1 {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{place} takes one answer")));
     }
-    Ok(picked.into_iter().chain(typed).cloned().collect())
+    Ok((picked, typed))
+}
+
+/// The answer to every question of `ask`, in the order asked, from either shape of `ask.answer`: `answer` for the one
+/// question of an ask, `answers` by question id. A question `answers` leaves out has no picks and no typed text.
+fn checked_answers(ask: &Ask, input: &AskAnswerIn) -> Result<Vec<AskAnswered>, RpcError> {
+    let questions = questions_of(ask);
+    let mut given: Vec<Vec<String>> = vec![Vec::new(); questions.len()];
+    if input.answers.is_empty() {
+        if questions.len() > 1 {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("ask {} has {} questions", ask.id, questions.len()))
+                .hint("give answers, one entry per question with its id (q1, q2) and answer; on the command line --to q1=Yes --to q2=No"));
+        }
+        given[0] = input.answer.clone();
+    }
+    for to in &input.answers {
+        let Some(index) = questions.iter().position(|q| q.id == to.id.trim()) else {
+            let ids = questions.iter().map(|q| q.id.as_str()).collect::<Vec<_>>().join(", ");
+            return Err(RpcError::new(ErrorKind::Invalid, format!("ask {} has no question {:?}", ask.id, to.id)).hint(format!("its questions are {ids}")));
+        };
+        given[index].extend(to.answer.iter().cloned());
+    }
+    questions
+        .into_iter()
+        .zip(given)
+        .map(|(question, answer)| {
+            let place = if ask.questions.len() > 1 { format!("question {} of ask {}", question.id, ask.id) } else { format!("ask {}", ask.id) };
+            let (picked, typed) = checked_answer(&place, &question, &answer)?;
+            Ok(AskAnswered { id: question.id, question: question.question, header: question.header, picked, other: Some(typed.join("\n")).filter(|t| !t.is_empty()) })
+        })
+        .collect()
 }
 
 fn answer(inner: &Arc<Inner>, input: AskAnswerIn) -> Result<Ask, RpcError> {
     let id = own_id(&input.id).to_owned();
     let mut state = inner.state();
     settle(&mut state, &id, |ask| {
-        ask.answer = checked_answer(ask, &input.answer)?;
+        let answers = checked_answers(ask, &input)?;
+        ask.answer = answers.iter().flat_map(|a| a.picked.iter().cloned().chain(a.other.clone())).collect();
+        ask.answers = answers;
         ask.status = AskStatus::Answered;
         Ok(())
     })
@@ -272,33 +334,128 @@ pub fn ask_handlers(router: &mut Router) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ktrlr_ops::agent::asks::AskOption;
+    use ktrlr_ops::Validate;
+    use ktrlr_ops::agent::asks::{AskAnswerTo, AskOption};
+    use serde_json::json;
 
-    fn ask(multi: bool, other: bool) -> Ask {
+    fn question(id: &str, text: &str, labels: &[&str], multi: bool, other: bool) -> AskQuestion {
+        AskQuestion { id: id.into(), question: text.into(), header: None, options: labels.iter().map(|label| AskOption { label: (*label).into(), description: None }).collect(), multi, other }
+    }
+
+    fn ask_of(questions: Vec<AskQuestion>) -> Ask {
+        let first = questions[0].clone();
         Ask {
             id: "ask-1".into(),
             machine: "local".into(),
             session: None,
             terminal: None,
-            question: "Which store?".into(),
-            header: None,
-            options: ["Join table", "JSON column"].map(|label| AskOption { label: label.into(), description: None }).to_vec(),
-            multi,
-            other,
+            question: first.question,
+            header: first.header,
+            options: first.options,
+            multi: first.multi,
+            other: first.other,
+            questions,
             status: AskStatus::Pending,
             answer: Vec::new(),
+            answers: Vec::new(),
             note: None,
             created_at: Timestamp(0),
             settled_at: None,
         }
     }
 
+    fn ask(multi: bool, other: bool) -> Ask {
+        ask_of(vec![question("q1", "Which store?", &["Join table", "JSON column"], multi, other)])
+    }
+
+    fn three() -> Ask {
+        ask_of(vec![
+            question("q1", "Which store?", &["Join table", "JSON column"], false, true),
+            question("q2", "Which checks?", &["Unit", "Box", "iOS"], true, true),
+            question("q3", "Ship today?", &["Yes", "No"], false, false),
+        ])
+    }
+
+    fn flat(answer: &[&str]) -> AskAnswerIn {
+        AskAnswerIn { id: "ask-1".into(), answer: answer.iter().map(|a| (*a).to_owned()).collect(), answers: Vec::new() }
+    }
+
+    fn each(answers: &[(&str, &[&str])]) -> AskAnswerIn {
+        AskAnswerIn {
+            id: "ask-1".into(),
+            answer: Vec::new(),
+            answers: answers.iter().map(|(id, answer)| AskAnswerTo { id: (*id).into(), answer: answer.iter().map(|a| (*a).to_owned()).collect() }).collect(),
+        }
+    }
+
+    fn flat_of(answers: &[AskAnswered]) -> Vec<String> {
+        answers.iter().flat_map(|a| a.picked.iter().cloned().chain(a.other.clone())).collect()
+    }
+
     #[test]
     fn an_answer_puts_labels_before_typed_text_and_keeps_to_what_the_ask_takes() {
-        let both = ask(true, true);
-        assert_eq!(checked_answer(&both, &[" mine ".into(), "JSON column".into()]).unwrap(), ["JSON column", "mine"]);
-        assert_eq!(checked_answer(&ask(false, true), &["Join table".into(), "JSON column".into()]).unwrap_err().kind(), ErrorKind::Invalid, "one pick");
-        assert_eq!(checked_answer(&ask(true, false), &["mine".into()]).unwrap_err().kind(), ErrorKind::Invalid, "labels only");
+        let both = checked_answers(&ask(true, true), &flat(&[" mine ", "JSON column"])).unwrap();
+        assert_eq!(flat_of(&both), ["JSON column", "mine"]);
+        assert_eq!((both[0].picked.as_slice(), both[0].other.as_deref()), (["JSON column".to_owned()].as_slice(), Some("mine")));
+        assert_eq!(checked_answers(&ask(false, true), &flat(&["Join table", "JSON column"])).unwrap_err().kind(), ErrorKind::Invalid, "one pick");
+        assert_eq!(checked_answers(&ask(true, false), &flat(&["mine"])).unwrap_err().kind(), ErrorKind::Invalid, "labels only");
+    }
+
+    #[test]
+    fn an_ask_of_several_questions_takes_one_answer_with_each_question() {
+        let answers = checked_answers(&three(), &each(&[("q2", &["Unit", "iOS", "the gate too"]), ("q1", &["a view"]), ("q3", &["No"])])).unwrap();
+        let read: Vec<(&str, &str, Vec<&str>, Option<&str>)> =
+            answers.iter().map(|a| (a.id.as_str(), a.question.as_str(), a.picked.iter().map(String::as_str).collect(), a.other.as_deref())).collect();
+        assert_eq!(read, [("q1", "Which store?", vec![], Some("a view")), ("q2", "Which checks?", vec!["Unit", "iOS"], Some("the gate too")), ("q3", "Ship today?", vec!["No"], None)]);
+        assert_eq!(flat_of(&answers), ["a view", "Unit", "iOS", "the gate too", "No"], "the flat answer follows the questions");
+    }
+
+    #[test]
+    fn a_question_left_out_has_no_answer_and_a_wrong_one_is_refused() {
+        let answers = checked_answers(&three(), &each(&[("q3", &["Yes"])])).unwrap();
+        assert_eq!(answers.len(), 3, "every question is in the answer");
+        assert!(answers[0].picked.is_empty() && answers[0].other.is_none() && answers[1].picked.is_empty());
+        assert_eq!(answers[2].picked, ["Yes"]);
+        let flat_only = checked_answers(&three(), &flat(&["Join table"])).unwrap_err();
+        assert_eq!(flat_only.kind(), ErrorKind::Invalid, "answer alone would answer one question of three");
+        assert!(flat_only.message.contains("3 questions"), "{}", flat_only.message);
+        assert_eq!(checked_answers(&three(), &each(&[("q9", &["Yes"])])).unwrap_err().kind(), ErrorKind::Invalid, "an unknown question");
+        assert_eq!(checked_answers(&three(), &each(&[("q3", &["Maybe"])])).unwrap_err().kind(), ErrorKind::Invalid, "q3 takes labels only");
+        assert_eq!(checked_answers(&three(), &each(&[("q1", &["Join table"]), ("q1", &["JSON column"])])).unwrap_err().kind(), ErrorKind::Invalid, "q1 takes one pick");
+    }
+
+    #[test]
+    fn an_ask_of_one_question_takes_either_answer_shape() {
+        assert_eq!(flat_of(&checked_answers(&ask(false, true), &each(&[("q1", &["Join table"])])).unwrap()), ["Join table"]);
+        assert_eq!(flat_of(&checked_answers(&ask(false, true), &flat(&["Join table"])).unwrap()), ["Join table"]);
+        let mut old = ask(false, true);
+        old.questions.clear();
+        assert_eq!(flat_of(&checked_answers(&old, &flat(&["JSON column"])).unwrap()), ["JSON column"], "an ask from a daemon without questions");
+    }
+
+    #[test]
+    fn the_input_of_one_question_and_of_several_both_become_questions() {
+        let one: AskCreateIn =
+            serde_json::from_value(json!({"question": " Which store? ", "header": "Storage", "options": [{"label": "Join table"}, {"label": "JSON column"}], "other": false})).unwrap();
+        one.validate().unwrap();
+        let kept: Vec<AskQuestion> = one.asked().into_iter().enumerate().map(|(n, q)| kept_question(n, q)).collect();
+        assert_eq!(kept, [AskQuestion { header: Some("Storage".into()), ..question("q1", "Which store?", &["Join table", "JSON column"], false, false) }]);
+
+        let several: AskCreateIn = serde_json::from_value(json!({"questions": [
+            {"question": "Which store?", "options": [{"label": "Join table"}, {"label": "JSON column"}]},
+            {"question": "Which checks?", "multi": true, "options": [{"label": "Unit"}, {"label": "Box"}]}]}))
+        .unwrap();
+        several.validate().unwrap();
+        let kept: Vec<AskQuestion> = several.asked().into_iter().enumerate().map(|(n, q)| kept_question(n, q)).collect();
+        assert_eq!(kept, [question("q1", "Which store?", &["Join table", "JSON column"], false, true), question("q2", "Which checks?", &["Unit", "Box"], true, true)]);
+
+        let invalid = |input: serde_json::Value| serde_json::from_value::<AskCreateIn>(input).unwrap().validate().unwrap_err().message;
+        assert!(invalid(json!({})).contains("give a question"));
+        assert!(invalid(json!({"question": "Go?", "questions": [{"question": "Go?", "options": [{"label": "Yes"}, {"label": "No"}]}]})).contains("not both"));
+        assert!(
+            invalid(json!({"questions": [{"question": "Go?", "options": [{"label": "Yes"}, {"label": "No"}]}, {"question": "Sure?", "options": [{"label": "Yes"}]}]}))
+                .starts_with("question 2: give 2 to")
+        );
     }
 
     #[test]

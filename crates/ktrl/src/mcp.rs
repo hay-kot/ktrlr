@@ -15,7 +15,7 @@ const INSTRUCTIONS: &str = "ktrl drives ktrlr: tasks, coding sessions, Drive, me
 The default tools cover tasks (task_*), sessions (session_list for status, session_read, session_send with wait, session_wait), memory_recall and drive_show. \
 For anything else, op_search with what you want to do, then op_call with the op and its input. \
 Ids: tasks t-, comments tc-, sessions s-; another machine's id starts with its name (box/t-1a2b). \
-To have the person choose before you go on, call ask_create with the question and 2 to 8 options; ask_wait keeps waiting while it is pending. \
+To have the person choose before you go on, call ask_create with every question you have in one call (questions, each with 2 to 8 options); ask_wait keeps waiting while it is pending. \
 ktrlr draws ktrlr-chart, mermaid, ktrlr-tree, ktrlr-calls and ktrlr-forge fences in replies and Markdown; the ktrlr-render skill has the keys.";
 
 struct Server {

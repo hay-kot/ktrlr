@@ -250,9 +250,10 @@ struct QuestionStatus: View {
 }
 
 extension NeedsYouItem {
-    /// An ask answers through `askAnswer`, so its options are enabled even when they carry no one-tap answer (several picks).
+    /// A multi-pick ask answers through `askAnswer`, so its options are enabled though they carry no one-tap answer. An ask of
+    /// several questions has neither: it is answered on the desktop.
     var choices: [QuestionChoice] {
-        options.map { QuestionChoice(label: $0.label, detail: $0.detail, enabled: source == .ask || $0.answer != nil) }
+        options.map { QuestionChoice(label: $0.label, detail: $0.detail, enabled: $0.answer != nil || (source == .ask && multi)) }
     }
 }
 
