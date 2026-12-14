@@ -10,6 +10,7 @@ use ktrlr_proto::{ErrorKind, notification, reply};
 use serde_json::{Value, json};
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
@@ -62,14 +63,23 @@ impl Listened {
 }
 
 /// The link factory the hub reconnects through: each open takes the next link the test pushed, and waits when there is none.
-struct Links(tokio::sync::Mutex<mpsc::UnboundedReceiver<io::Result<DuplexTransport>>>);
+struct Links {
+    next: tokio::sync::Mutex<mpsc::UnboundedReceiver<io::Result<DuplexTransport>>>,
+    /// How often the hub said a link stopped answering.
+    unresponsive: Arc<AtomicUsize>,
+}
 
 impl LinkFactory for Links {
     fn open(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<ktrlr_mobile::transport::Link>> + Send + '_>> {
         Box::pin(async move {
-            let next = self.0.lock().await.recv().await.expect("the test ended");
+            let next = self.next.lock().await.recv().await.expect("the test ended");
             ktrlr_mobile::transport::Transport::open(next?).await
         })
+    }
+
+    fn unresponsive(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        self.unresponsive.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
     }
 }
 
@@ -180,6 +190,7 @@ struct Rig {
     hub: Arc<Hub>,
     heard: Listened,
     pipes: mpsc::UnboundedSender<io::Result<DuplexTransport>>,
+    unresponsive: Arc<AtomicUsize>,
 }
 
 impl Rig {
@@ -187,8 +198,10 @@ impl Rig {
         let (tx, rx) = mpsc::unbounded_channel();
         let (heard_tx, heard_rx) = mpsc::unbounded_channel();
         let options = HubOptions { backoff_initial: Duration::ZERO, backoff_max: Duration::ZERO, ..HubOptions::default() };
-        let hub = Hub::new_with(Arc::new(Links(tokio::sync::Mutex::new(rx))), None, Arc::new(Listener(Mutex::new(heard_tx))), cache, options);
-        Rig { hub, heard: Listened(heard_rx), pipes: tx }
+        let unresponsive = Arc::new(AtomicUsize::new(0));
+        let links = Links { next: tokio::sync::Mutex::new(rx), unresponsive: unresponsive.clone() };
+        let hub = Hub::new_with(Arc::new(links), None, Arc::new(Listener(Mutex::new(heard_tx))), cache, options);
+        Rig { hub, heard: Listened(heard_rx), pipes: tx, unresponsive }
     }
 
     fn connection(&self) -> Daemon {
@@ -288,6 +301,7 @@ async fn a_dropped_link_reconnects_and_reads_again() {
         other => panic!("{other:?}"),
     };
     assert!(reason.contains("closed"), "{reason}");
+    assert_eq!(rig.unresponsive.load(Ordering::SeqCst), 0, "the daemon closed the link, so what lies under it is kept");
     assert_eq!(rig.heard.link(|l| *l == LinkState::Reconnecting).await, LinkState::Reconnecting);
 
     let mut again = rig.pipe();
@@ -398,6 +412,7 @@ async fn waking_a_link_that_does_not_answer_drops_it_and_reconnects() {
         LinkState::Offline { reason } => assert!(reason.contains("did not answer"), "{reason}"),
         other => panic!("{other:?}"),
     }
+    assert_eq!(rig.unresponsive.load(Ordering::SeqCst), 1, "a link that looks open and is dead takes its connection with it");
     let mut again = rig.pipe();
     again.handshake(&replies(vec![session("local/s-1", "a", "idle")])).await;
     rig.heard.connected().await;
@@ -428,6 +443,7 @@ async fn a_link_that_goes_silent_is_dropped_after_the_silence_limit() {
         LinkState::Offline { reason } => assert!(reason.contains("quiet"), "{reason}"),
         other => panic!("{other:?}"),
     }
+    assert_eq!(rig.unresponsive.load(Ordering::SeqCst), 1);
     drop(daemon);
 }
 

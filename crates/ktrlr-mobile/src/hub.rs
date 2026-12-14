@@ -315,7 +315,10 @@ impl Inner {
             drop(call_notices);
             Ok::<_, String>((client, events, notices, snapshot))
         };
-        let (client, _events, mut notices, snapshot) = timeout(self.options.connect_timeout, setup).await.map_err(|_| "the hub did not answer in time".to_owned())??;
+        let (client, _events, mut notices, snapshot) = match timeout(self.options.connect_timeout, setup).await {
+            Ok(opened) => opened?,
+            Err(_) => return Err(self.unanswered("the hub did not answer in time".into()).await),
+        };
         let client = Arc::new(client);
         self.state.lock().unwrap().client = Some(client.clone());
         connected.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -333,15 +336,23 @@ impl Inner {
                     self.follow(&client, &mut notices, notice).await?;
                 }
                 _ = client.closed() => return Err("the hub closed the connection".into()),
-                _ = sleep_until(deadline) => return Err(format!("the hub went quiet for {} s", self.options.silence_limit.as_secs())),
+                _ = sleep_until(deadline) => return Err(self.unanswered(format!("the hub went quiet for {} s", self.options.silence_limit.as_secs())).await),
                 _ = self.wake.notified() => {
-                    let mut snapshot = timeout(self.options.probe_timeout, read_all(&client)).await.map_err(|_| "the hub did not answer".to_owned())?.map_err(|e| e.to_string())?;
+                    let Ok(read) = timeout(self.options.probe_timeout, read_all(&client)).await else { return Err(self.unanswered("the hub did not answer".into()).await) };
+                    let mut snapshot = read.map_err(|e| e.to_string())?;
                     self.complete(&client, &mut snapshot, Dirty::ALL).await;
                     deadline = Instant::now() + self.options.silence_limit;
                     self.publish(snapshot);
                 }
             }
         }
+    }
+
+    /// The link looked open and did not answer, as after the phone slept or changed network: the factory gives up what lies
+    /// under it, so the reconnect does not wait on the same dead connection. Answers `reason`.
+    async fn unanswered(&self, reason: String) -> String {
+        self.links.unresponsive().await;
+        reason
     }
 
     async fn open_client(&self, what: &str) -> Result<(RpcClient, Notices), String> {

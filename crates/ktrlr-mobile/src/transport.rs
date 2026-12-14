@@ -46,6 +46,13 @@ pub trait LinkFactory: Send + Sync + 'static {
     fn negotiated(&self) -> Option<(String, bool)> {
         None
     }
+
+    /// A link of this factory looked open and stopped answering: a probe or the heartbeat timed out. A factory that keeps a
+    /// connection under its links gives it up here, so the next `open` does not wait on a dead one. A link the other side
+    /// closed does not come here: what lies under it still works.
+    fn unresponsive(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
 }
 
 /// A factory over any closure that makes a [`Transport`] per connection.

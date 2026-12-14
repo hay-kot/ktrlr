@@ -9,6 +9,7 @@ use ktrlr_mobile::hub::{Hub, HubListener, HubOptions, LinkState};
 use ktrlr_mobile::model::Snapshot;
 use ktrlr_mobile::signer::{KeySigner, SoftwareSigner, authorized_keys_line};
 use ktrlr_mobile::ssh::{ConnectOutcome, ConnectStep, REMOTE_DAEMON_COMMAND, SshLinks, SshTarget};
+use ktrlr_mobile::transport::LinkFactory;
 use russh::kex;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -192,6 +193,22 @@ async fn a_dropped_channel_reconnects_on_the_same_ssh_session() {
     heard.link(|l| matches!(l, LinkState::Connected { .. })).await;
     assert_eq!(rig.server.stats.commands.lock().unwrap().len(), 5, "a preflight channel, calls and events, then calls and events again");
     assert_eq!(rig.server.stats.sessions.load(Ordering::SeqCst), 1, "the channels came back on the one ssh connection");
+    hub.disconnect().await;
+}
+
+#[tokio::test]
+async fn a_link_that_stopped_answering_comes_back_on_a_new_ssh_session() {
+    let rig = rig().await;
+    let links = rig.links(rig.pinned());
+    let (hub, mut heard) = hub(links.clone());
+    assert!(matches!(hub.connect().await, ConnectOutcome::Connected { .. }));
+    heard.link(|l| matches!(l, LinkState::Connected { .. })).await;
+
+    // What the hub calls when a probe or the heartbeat times out.
+    LinkFactory::unresponsive(links.as_ref()).await;
+    heard.link(|l| matches!(l, LinkState::Reconnecting | LinkState::Offline { .. })).await;
+    heard.link(|l| matches!(l, LinkState::Connected { .. })).await;
+    assert_eq!(rig.server.stats.sessions.load(Ordering::SeqCst), 2, "the reconnect dialled again instead of asking the old connection for a channel");
     hub.disconnect().await;
 }
 

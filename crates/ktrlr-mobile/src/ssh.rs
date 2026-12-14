@@ -700,6 +700,17 @@ impl LinkFactory for SshLinks {
     fn negotiated(&self) -> Option<(String, bool)> {
         SshLinks::negotiated(self).map(|n| (n.kex, n.post_quantum))
     }
+
+    /// The session goes with the link that stopped answering. A socket that died while the phone slept still looks open, and a
+    /// reconnect on it waits out `EXEC_TIMEOUT` before it dials again.
+    fn unresponsive(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            let Some(session) = self.session.lock().await.take() else { return };
+            self.route_in_use.lock().unwrap().take();
+            // The goodbye may never leave a dead socket, so nothing waits for it.
+            tokio::spawn(async move { session.close().await });
+        })
+    }
 }
 
 /// The terminal channel: a third exec channel, `ktrl core stdio`, on the live session. The hub opens it on a blocking thread, on first terminal.
