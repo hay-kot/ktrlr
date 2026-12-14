@@ -11,7 +11,7 @@ use ktrlr_mobile::signer::{KeySigner, SoftwareSigner, authorized_keys_line};
 use ktrlr_mobile::ssh::{ConnectOutcome, ConnectStep, REMOTE_DAEMON_COMMAND, SshLinks, SshTarget};
 use ktrlr_mobile::transport::LinkFactory;
 use russh::kex;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -198,6 +198,44 @@ async fn a_dropped_channel_reconnects_on_the_same_ssh_session() {
     heard.link(|l| matches!(l, LinkState::Connected { .. })).await;
     assert_eq!(rig.server.stats.commands.lock().unwrap().len(), 5, "a preflight channel, calls and events, then calls and events again");
     assert_eq!(rig.server.stats.sessions.load(Ordering::SeqCst), 1, "the channels came back on the one ssh connection");
+    hub.disconnect().await;
+}
+
+/// A hub whose daemon can be taken away: while it is down, `ktrl daemon stdio` ends at once, as it does while ktrlr replaces the
+/// daemon on an update.
+struct RestartingDaemon {
+    up: AtomicBool,
+}
+
+impl Exec for RestartingDaemon {
+    fn exec(&self, command: &str) -> ExecResult {
+        if self.up.load(Ordering::SeqCst) { ScriptedDaemon.exec(command) } else { ExecResult::Exit { code: 1, stderr: "ktrl: the daemon is not running\n".into() } }
+    }
+}
+
+#[tokio::test]
+async fn a_daemon_that_restarts_is_followed_again_on_the_same_ssh_session() {
+    let daemon = Arc::new(RestartingDaemon { up: AtomicBool::new(true) });
+    let rig = rig_with(None, daemon.clone(), true).await;
+    let (hub, mut heard) = hub(rig.links(rig.pinned()));
+    assert!(matches!(hub.connect_and_retry().await, ConnectOutcome::Connected { .. }));
+    heard.link(|l| matches!(l, LinkState::Connected { .. })).await;
+
+    // The daemon goes away: its connections end, and every new one finds nothing to talk to.
+    daemon.up.store(false, Ordering::SeqCst);
+    rig.server.drop_exec_channels().await;
+    match heard.link(|l| matches!(l, LinkState::Offline { reason } if reason.contains("hello"))).await {
+        LinkState::Offline { reason } => assert!(reason.contains("did not say hello"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(hub.refresh().await.is_err(), "nothing is sent while the daemon is away");
+
+    // The new daemon is up: the hub finds it without a connect call, a new handshake or a new key signature.
+    daemon.up.store(true, Ordering::SeqCst);
+    heard.link(|l| matches!(l, LinkState::Connected { .. })).await;
+    assert_eq!(hub.snapshot().sessions.len(), 1);
+    assert_eq!(rig.server.stats.sessions.load(Ordering::SeqCst), 1, "the ssh connection outlived the daemon");
+    assert_eq!(rig.server.stats.auth.lock().unwrap().iter().filter(|method| method.as_str() == "publickey").count(), 1, "the device key signed once");
     hub.disconnect().await;
 }
 

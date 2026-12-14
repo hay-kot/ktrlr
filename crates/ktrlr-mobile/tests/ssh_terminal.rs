@@ -16,7 +16,7 @@ use ktrlr_mobile::hub::{Hub, HubListener, HubOptions, LinkState};
 use ktrlr_mobile::model::{HubError, Snapshot};
 use ktrlr_mobile::signer::{KeySigner, SoftwareSigner};
 use ktrlr_mobile::ssh::{ConnectOutcome, REMOTE_CORE_COMMAND, REMOTE_DAEMON_COMMAND, SshLinks, SshTarget};
-use ktrlr_mobile::terminal::{TermKey, TermKeyCode, Terminal, TerminalListener};
+use ktrlr_mobile::terminal::{TermKey, TermKeyCode, Terminal, TerminalListener, TerminalReopen, terminal_reopen};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 const SESSION: &str = "ktrlr-poke-test-ios4";
 /// The fallback test runs beside the others, so it needs a core of its own to stop.
 const FALLBACK_SESSION: &str = "ktrlr-poke-ios4-fb";
+/// The dropped-channel test's own core, for the same reason.
+const DROP_SESSION: &str = "ktrlr-poke-ios4-drop";
 const PATIENCE: Duration = Duration::from_secs(90);
 const HOST_SEED: u8 = 9;
 
@@ -83,12 +85,33 @@ impl HubListener for Links {
 
 /// A hub over ssh to `port`, connected and following the daemon.
 async fn connected_hub(port: u16, signer: Arc<SoftwareSigner>) -> Arc<Hub> {
+    connected_hub_and_links(port, signer).await.0
+}
+
+/// As `connected_hub`, with the link states the hub goes through from then on.
+async fn connected_hub_and_links(port: u16, signer: Arc<SoftwareSigner>) -> (Arc<Hub>, tokio::sync::mpsc::UnboundedReceiver<LinkState>) {
     let (tx, mut links) = tokio::sync::mpsc::unbounded_channel();
     let target = SshTarget { host: "127.0.0.1".into(), port, user: "can".into(), pinned: Some(ssh_server::openssh(&ssh_server::host_key(HOST_SEED))), key_comment: "ktrlr-ios test".into() };
     let hub = Hub::over_ssh_with(Arc::new(SshLinks::new(target, signer as Arc<dyn KeySigner>)), Arc::new(Links(Mutex::new(tx))), None, HubOptions::default());
     assert!(matches!(hub.connect().await, ConnectOutcome::Connected { .. }));
     while !matches!(links.recv().await.expect("the hub is gone"), LinkState::Connected { .. }) {}
-    hub
+    (hub, links)
+}
+
+/// Hears a terminal's frames and how it closed.
+struct Heard {
+    dirty: Mutex<mpsc::Sender<()>>,
+    closed: Mutex<mpsc::Sender<String>>,
+}
+
+impl TerminalListener for Heard {
+    fn on_dirty(&self) {
+        let _ = self.dirty.lock().unwrap().send(());
+    }
+
+    fn on_closed(&self, reason: String) {
+        let _ = self.closed.lock().unwrap().send(reason);
+    }
 }
 
 struct Dirty(Mutex<mpsc::Sender<()>>);
@@ -179,6 +202,67 @@ async fn a_terminal_opens_over_ssh_takes_a_key_and_the_channel_closes_with_the_l
     drop(third);
     wait_until("the second ktrl core stdio to end", || ended.load(Ordering::SeqCst) == 2);
 
+    desk.kill(&address).expect("end the fixture terminal");
+    hub.disconnect().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_terminal_whose_channel_drops_hears_lost_and_opens_again_once_the_link_is_back() {
+    let hc = pinned_hc();
+    let ktrl = ktrl();
+    let _stop = StopScratchCore(DROP_SESSION);
+    let app_home = PathBuf::from("/var/tmp/ktrlr-ios4-ssh-drop");
+    std::fs::create_dir_all(&app_home).unwrap();
+    let process = KtrlProcess {
+        ktrl: ktrl.into_os_string(),
+        env: vec![("KTRLR_APP_HOME", app_home.into_os_string()), ("KTRLR_HC_SESSION", DROP_SESSION.into()), ("KTRLR_HC", hc.clone().into_os_string())],
+        ended: Arc::new(AtomicUsize::new(0)),
+    };
+    let mut hc_command = Command::new(&hc);
+    hc_command.env("HC_SESSION", DROP_SESSION);
+    let desk = Core::connect(hc_command, ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("connect to the scratch core");
+    let address = desk.run(&RunSpec::new(vec!["bash".into(), "-c".into(), FIXTURE.into()])).expect("start the fixture terminal");
+
+    let (signer, _) = SoftwareSigner::generate();
+    let signer = Arc::new(signer);
+    let device_key = ktrlr_mobile::signer::public_key(signer.as_ref(), "").unwrap();
+    let spec = Spec { host_key: ssh_server::host_key(HOST_SEED), authorized: vec![device_key], authorized_file: None, kex: None, exec: Arc::new(HubBackend { ktrl: process }) };
+    let server = ssh_server::start(spec, "127.0.0.1:0").await;
+    let (hub, mut links) = connected_hub_and_links(server.addr.port(), signer).await;
+
+    let (dirty_tx, dirty) = mpsc::channel();
+    let (closed_tx, closed) = mpsc::channel();
+    let listener = Arc::new(Heard { dirty: Mutex::new(dirty_tx), closed: Mutex::new(closed_tx) });
+    let terminal = hub.open_terminal(address.clone(), 50, 12, support::hive_palette(), listener).await.expect("open the terminal over ssh");
+    let mut seen = Default::default();
+    wait_until("the fixture's prompt on the phone", || {
+        let _ = dirty.try_recv();
+        screen_text(&terminal, &mut seen).contains("ready for a key")
+    });
+
+    // Every channel ends under the app, as when the hub's core or daemon restarts: the terminal says it was lost, which is the
+    // reason the screen opens it again for.
+    server.drop_exec_channels().await;
+    let reason = closed.recv_timeout(PATIENCE).expect("the terminal hears that it closed");
+    assert_eq!(reason, "lost");
+    assert_eq!(terminal_reopen(Some(reason), 0, true), TerminalReopen::After { ms: 0 });
+    terminal.close();
+    drop(terminal);
+
+    while !matches!(links.recv().await.expect("the hub is gone"), LinkState::Connected { .. }) {}
+    let (again, again_dirty) = open(&hub, &address).await;
+    let mut seen = Default::default();
+    wait_until("the same screen on the terminal opened again", || {
+        let _ = again_dirty.try_recv();
+        screen_text(&again, &mut seen).contains("ready for a key")
+    });
+    again.key(TermKey { key: TermKeyCode::Character { text: "z".into() }, ctrl: false, alt: false, shift: false });
+    wait_until("a key typed after the reopen", || {
+        let _ = again_dirty.try_recv();
+        screen_text(&again, &mut seen).contains("picked: z")
+    });
+    again.close();
+    drop(again);
     desk.kill(&address).expect("end the fixture terminal");
     hub.disconnect().await;
 }
