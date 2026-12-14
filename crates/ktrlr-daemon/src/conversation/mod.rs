@@ -1413,7 +1413,7 @@ fn send_when_ready(inner: &Arc<Inner>, address: String, text: String) {
     });
 }
 
-fn created(session: &Session) -> std::time::SystemTime {
+pub(crate) fn created(session: &Session) -> std::time::SystemTime {
     std::time::UNIX_EPOCH + std::time::Duration::from_nanos(u64::try_from(session.created_at.0).unwrap_or(0))
 }
 
@@ -1689,6 +1689,38 @@ fn carry_files(held: &[(Agent, String)], store_of: impl Fn(Agent) -> Option<Box<
         std::fs::rename(&file, &target).map_err(|e| unavailable(&format!("move {}", file.display()), &e))?;
     }
     Ok(())
+}
+
+/// Where the agent `identity` names keeps its conversations, when ktrlr can read them.
+pub(crate) fn store_of(inner: &Inner, identity: Option<&Identity>) -> Option<Box<dyn TranscriptStore>> {
+    Agent::stored(identity)?.adapter().store(inner)
+}
+
+/// Every conversation id a session record names: its main agent's, its extra agents' and the ones a chat filed per
+/// agent. A conversation one of them names is not free for another agent to take.
+pub(crate) fn recorded_ids(sessions: &[Session]) -> Vec<String> {
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    sessions
+        .iter()
+        .flat_map(|session| {
+            let extras = session.props.get(CONVERSATIONS_PROP).and_then(Value::as_object).into_iter().flatten().filter_map(|(_, entry)| entry.get(SLOT_ID_FIELD).and_then(text));
+            let filed = session.props.get(crate::chats::FILED_IDS_PROP).and_then(Value::as_object).into_iter().flatten().filter_map(|(_, id)| text(id));
+            session.agent_session_id.clone().into_iter().chain(extras).chain(filed)
+        })
+        .collect()
+}
+
+/// Forgets the command a chat's own agent kept for the conversation view when it is another agent's than `identity`,
+/// which the workspace's command runs now: the view would start the old agent on the new one's conversation.
+pub(crate) fn drop_stale_runs(props: &mut Map<String, Value>, command: &str, identity: Option<&Identity>) {
+    let Some((kept, kept_identity)) = kept_runs(props) else { return };
+    let same = match (&kept_identity, identity) {
+        (Some(kept), Some(now)) => kept.driver == now.driver,
+        _ => program(&kept) == program(command),
+    };
+    if !same {
+        swap::AGENT_CHOICE_PROPS.iter().for_each(|prop| drop(props.remove(*prop)));
+    }
 }
 
 /// Whether the agent keeps conversation `id` on disk, so a new process can resume it.

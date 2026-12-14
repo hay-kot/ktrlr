@@ -13,6 +13,12 @@
 - A new agent tab beside a session's agent starts through its agent profile, with ktrl's tools and skills and a conversation id Ktrlr keeps. Before, the tab ran the bare program, so its profile flags were missing and its conversation could not be resumed.
 - An agent tab opened in a chat keeps its own agent when you switch it between the terminal and the Conversation View. Before, the switch started the workspace's agent on the tab's conversation, and it exited.
 
+### Chats
+
+#### Fixes
+
+- A chat whose workspace changed to another agent starts that agent on its own conversation. The chat keeps the last conversation of each agent, so a change back to the first agent resumes where it stopped. An agent with no conversation in the chat takes its newest one in the workspace folder that no chat or session holds, else it starts a new one. Before, the new agent got the old agent's conversation id: pi made an empty session under Claude's id and its own conversation was left behind.
+
 ## [0.1.308] - 2026-12-14
 
 ### Sessions

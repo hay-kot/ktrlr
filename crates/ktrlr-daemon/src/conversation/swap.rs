@@ -15,7 +15,7 @@ use super::*;
 
 /// The props of a session that name its agent's own choices. They do not carry over: the other agent has its own
 /// modes, models and efforts, and starts on its defaults.
-const AGENT_CHOICE_PROPS: [&str; 7] = [MODE_PROP, MODEL_PROP, EFFORT_PROP, RUNS_PROPS[0], RUNS_PROPS[1], RUNS_PROPS[2], RUNS_PROPS[3]];
+pub(super) const AGENT_CHOICE_PROPS: [&str; 7] = [MODE_PROP, MODEL_PROP, EFFORT_PROP, RUNS_PROPS[0], RUNS_PROPS[1], RUNS_PROPS[2], RUNS_PROPS[3]];
 
 pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result<SessionSwitched, RpcError> {
     let session = resolve(&inner.state(), &input.session)?;

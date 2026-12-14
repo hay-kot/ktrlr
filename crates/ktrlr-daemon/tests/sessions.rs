@@ -3004,6 +3004,55 @@ fn a_stopped_chat_resumes_only_when_the_agent_holds_its_conversation() {
     assert_eq!(argv_flag(&chat_terminals(&h)[0], "--resume"), second);
 }
 
+/// A chat's agent is its workspace's command, which can name another agent between two starts (t-qrs9u7e5: pi was
+/// started on claude's id, made an empty session under it, and its own conversation was left behind).
+#[test]
+fn a_chat_whose_workspace_changes_agent_starts_each_agent_on_its_own_conversation() {
+    const PI_COMMAND: &str = "pi --approve --session-id {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let restart = |conn: &mut Conn, id: &str, command: &str| {
+        conn.call("session.stop", json!({"session": id})).unwrap();
+        conn.call("workspace.update", json!({"workspace": "local/workspace/personal:home", "command": command})).unwrap();
+        conn.call("session.start", json!({"session": id})).unwrap()
+    };
+    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    let claudes = created["agent_session_id"].as_str().unwrap().to_owned();
+    let projects = h.paths.data_home.join("claude/projects/-work");
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::write(projects.join(format!("{claudes}.jsonl")), "{}").unwrap();
+    let folder = std::fs::canonicalize(chat_folder(&h)).unwrap();
+    let pi_sessions = h.paths.data_home.join("pi/sessions").join(format!("--{}--", folder.to_string_lossy().trim_start_matches('/').replace('/', "-")));
+    std::fs::create_dir_all(&pi_sessions).unwrap();
+
+    let started = restart(&mut conn, &id, PI_COMMAND);
+    let pis = started["agent_session_id"].as_str().unwrap().to_owned();
+    assert_ne!(pis, claudes, "claude's conversation is not pi's");
+    assert!(started["props"]["ktrlr.note"].as_str().unwrap().contains("new conversation"), "{started}");
+    let line = launched_line(&chat_terminals(&h)[0]);
+    assert!(line.starts_with("pi ") && !line.contains(&claudes), "{line}");
+    assert_eq!(argv_flag(&chat_terminals(&h)[0], "--session-id"), pis);
+
+    let back = restart(&mut conn, &id, CHAT_COMMAND);
+    assert_eq!(back["agent_session_id"], claudes.as_str(), "claude comes back to its own conversation");
+    assert_eq!(argv_flag(&chat_terminals(&h)[0], "--resume"), claudes);
+
+    std::fs::write(pi_sessions.join(format!("2026-12-14T00-00-00-000Z_{pis}.jsonl")), "{}").unwrap();
+    let again = restart(&mut conn, &id, PI_COMMAND);
+    assert_eq!(again["agent_session_id"], pis.as_str(), "pi comes back to its own conversation");
+    assert!(again["props"].get("ktrlr.note").is_none(), "{again}");
+    assert_eq!(argv_flag(&chat_terminals(&h)[0], "--session-id"), pis);
+
+    // pi no longer has the conversation the chat filed, so it takes its newest one in the folder that no session names.
+    std::fs::remove_file(pi_sessions.join(format!("2026-12-14T00-00-00-000Z_{pis}.jsonl"))).unwrap();
+    std::fs::write(pi_sessions.join("2026-12-14T00-00-01-000Z_pi-by-hand.jsonl"), "{}").unwrap();
+    conn.call("session.stop", json!({"session": &id})).unwrap();
+    let adopted = conn.call("session.start", json!({"session": &id})).unwrap();
+    assert_eq!(adopted["agent_session_id"], "pi-by-hand");
+    assert_eq!(argv_flag(&chat_terminals(&h)[0], "--session-id"), "pi-by-hand");
+}
+
 /// The history picker in a chat (t-ablet9y7): a past conversation opens as an extra agent tab through the workspace's
 /// command, with no shell behind it, and the chat's own agent keeps running.
 #[test]
