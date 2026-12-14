@@ -14,6 +14,7 @@ pub mod external;
 pub mod generate;
 pub mod library;
 pub mod manifest;
+pub mod migrate;
 pub mod permissions;
 pub mod schema;
 pub mod skills;
