@@ -13578,6 +13578,12 @@ fn agent_slot(session: &str, address: &str) -> Option<Option<String>> {
     })
 }
 
+/// Whether a session runs an agent in a terminal other than `address`: the agents that a `session.stop` would end with
+/// the one being closed.
+fn runs_other_agents(session: &str, address: Option<&str>) -> bool {
+    crate::daemon::with_sessions(|d| Some(d.items.get(session)?["terminals"].as_array()?.iter().any(|t| t["role"] == "agent" && t["address"].as_str() != address))).unwrap_or(false)
+}
+
 /// A session's main agent among its terminal rows, as the daemon picks it (`main_agent`): the one labelled main, else the
 /// first agent with no slot, which an agent started before the label has. Every other agent is an extra, known by its name.
 fn main_agent_row(terminals: &[Value]) -> Option<&Value> {
@@ -18013,15 +18019,33 @@ mod tests {
         assert!(!fake.calls.lock().unwrap().iter().any(|(name, _)| name == "session.start"), "{:?}", fake.calls.lock().unwrap());
 
         // A terminal-view main agent stops its session the same way; a shell and an agent opened beside it close as before.
-        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-2", "name": "api", "kind": "code", "state": "active", "path": "/r/api", "repo": "a/api", "refuses": [],
-            "terminals": [{"name": "claude", "role": "agent", "address": "t1", "slot": "main"}, {"name": "zsh", "role": "shell", "address": "t2"}, {"name": "claude-2", "role": "agent", "address": "t3", "slot": "extra"}]})]);
+        // Beside another agent's terminal its x closes only its own (t-tzowuj8q: the stop ended a pi tab mid-turn), and a
+        // main agent in the conversation view, which has no terminal to close, asks before its stop ends the other.
+        let api = |terminals: serde_json::Value| json!({"id": "s-2", "name": "api", "kind": "code", "state": "active", "path": "/r/api", "repo": "a/api", "refuses": [], "terminals": terminals});
+        let (claude, zsh, pi) = (
+            json!({"name": "claude", "role": "agent", "address": "t1", "slot": "main"}),
+            json!({"name": "zsh", "role": "shell", "address": "t2"}),
+            json!({"name": "pi-2", "role": "agent", "address": "t3", "slot": "extra"}),
+        );
+        let viewed = json!({"id": "c-9", "name": "plan", "kind": "chat", "state": "active", "path": "/w", "refuses": ["session.recycle"], "props": {"ktrlr.view": "conversation"},
+            "terminals": [{"name": "pi-2", "role": "agent", "address": "t9", "slot": "extra"}]});
+        crate::daemon::set_sessions_for_test(vec![api(json!([claude, zsh])), viewed]);
         view.update(cx, |this, _| {
             this.model.add_space("s-2", "api", "/r/api", crate::model::Tab::new("a", "", "pa", "t1"));
+            let main = NodeId::Terminal { session: "s-2".into(), pane: "pa".into() };
+            assert_eq!(this.tree_close_command(&main), Some(("session.stop", json!({ "id": "s-2" }))), "the only agent's terminal stops its session");
+            assert!(!this.stop_ends_other_agents(&main));
+            let unshown = NodeId::Terminal { session: "c-9".into(), pane: crate::sessions::unshown_conversation_row("c-9", None) };
+            assert_eq!(this.tree_close_command(&unshown), Some(("session.stop", json!({ "id": "c-9" }))));
+            assert!(this.stop_ends_other_agents(&unshown), "the stop would end pi-2, so the row asks first");
+        });
+        crate::daemon::set_sessions_for_test(vec![api(json!([claude, zsh, pi]))]);
+        view.update(cx, |this, _| {
             let tabs = &mut this.model.space_mut("s-2").unwrap().tabs;
             tabs.push(crate::model::Tab::new("b", "", "pb", "t2"));
             tabs.push(crate::model::Tab::new("c", "", "pc", "t3"));
             let close = |pane: &str| this.tree_close_command(&NodeId::Terminal { session: "s-2".into(), pane: pane.into() });
-            assert_eq!(close("pa"), Some(("session.stop", json!({ "id": "s-2" }))), "the main agent's terminal stops its session");
+            assert_eq!(close("pa"), Some(("pane.close", json!({ "pane": "pa" }))), "the main agent's terminal closes alone while another agent runs");
             assert_eq!(close("pb"), Some(("pane.close", json!({ "pane": "pb" }))), "a shell closes its pane");
             assert_eq!(close("pc"), Some(("pane.close", json!({ "pane": "pc" }))), "an agent opened beside the main one closes its pane");
         });

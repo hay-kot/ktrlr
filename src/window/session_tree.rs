@@ -142,8 +142,9 @@ pub(super) struct TreeRename {
     _events: Subscription,
 }
 
-/// A busy main agent's row asking "Stop the agent?" in place of its label before its x stops the session, because a
-/// stop mid-turn loses the turn (t-ispv3uah, option D). Keep or Esc leaves it running; Stop or Enter stops it.
+/// A main agent's row asking "Stop the agent?" in place of its label before its x stops the session: while the agent is
+/// mid-turn, because a stop mid-turn loses the turn (t-ispv3uah, option D), and while other agents run in the session,
+/// because the stop ends them too (t-tzowuj8q). Keep or Esc leaves it running; Stop or Enter stops it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct StopAsk {
     node: NodeId,
@@ -1091,7 +1092,7 @@ impl AppWindow {
                 })))
             })
             // A session's Recycle lives in its menu; a terminal row closes from its X, as its tab does. A main agent's row
-            // stops its session, and asks first while the agent is mid-turn.
+            // stops its session, and asks first while the agent is mid-turn or other agents would end with it.
             .when(matches!(row.id, NodeId::Terminal { .. }) && self.tree_close_command(&row.id).is_some(), |d| {
                 let (id, busy) = (row.id.clone(), agent_busy(row));
                 d.child(button("close", Icon::Close).on_click(cx.listener(move |this, _, window, cx| {
@@ -1341,23 +1342,33 @@ impl AppWindow {
 
     /// The session whose main agent a terminal row shows, while it runs: the agent's terminal, its conversation pane, or
     /// the row of a conversation no pane shows. Closing only its view left the agent running and the row in place, so
-    /// this row's x stops the session instead (t-ispv3uah).
+    /// this row's x stops the session instead (t-ispv3uah). A main agent in a terminal beside other agents' terminals is
+    /// not one: its x closes only its own terminal, so the others keep their turns and the session stays active while one
+    /// of them runs (t-tzowuj8q).
     pub(super) fn main_agent_session(&self, node: &NodeId) -> Option<String> {
         let NodeId::Terminal { session, pane } = node else { return None };
         let main = match crate::sessions::unshown_conversation(pane) {
             Some((shown, terminal)) => shown == *session && terminal.is_none(),
             None => match self.model.tabs().find_map(|t| t.root.find(pane)).and_then(|n| n.content()) {
                 Some(crate::layout::Content::View { view, props }) => view == crate::conversation_view::VIEW && props["session"] == session.as_str() && props["terminal"].is_null(),
-                _ => self.model.address_of(pane).is_some_and(|address| super::agent_slot(session, &address) == Some(None)),
+                _ => self.model.address_of(pane).is_some_and(|address| super::agent_slot(session, &address) == Some(None) && !super::runs_other_agents(session, Some(&address))),
             },
         };
         let stops = main && self.session_state(session).as_deref() == Some("active") && Self::kind_refusal(session, "session.stop").is_none();
         stops.then(|| session.clone())
     }
 
-    /// A row's x, as `tree_close_command` says, except that a busy main agent's row asks first.
+    /// Whether the x of a main agent's row would end other agents with it: the main agent has no terminal of its own to
+    /// close (it runs in the conversation view), so its x stops the whole session.
+    pub(super) fn stop_ends_other_agents(&self, node: &NodeId) -> bool {
+        let NodeId::Terminal { pane, .. } = node else { return false };
+        self.main_agent_session(node).is_some_and(|session| super::runs_other_agents(&session, self.model.address_of(pane).as_deref()))
+    }
+
+    /// A row's x, as `tree_close_command` says, except that a main agent's row asks first while it is busy or its stop
+    /// would end other agents.
     pub(super) fn close_tree_row(&mut self, node: &NodeId, place: Place, busy: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if busy && self.main_agent_session(node).is_some() {
+        if self.main_agent_session(node).is_some() && (busy || self.stop_ends_other_agents(node)) {
             self.tree_stop_ask = Some(StopAsk { node: node.clone(), place });
             // The question takes Enter and Esc through the tree's keys.
             self.place_focus(place).focus(window, cx);
@@ -1389,11 +1400,12 @@ impl AppWindow {
         }
     }
 
-    /// A busy main agent's row while it asks: the question where its label was, Keep and Stop at its end.
+    /// A main agent's row while it asks: the question where its label was, Keep and Stop at its end.
     fn stop_ask_row(&self, el: Stateful<Div>, row: &Row, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let key = place.key(&row.id);
         let quiet = Row { status: None, ..row.clone() };
-        let question = div().flex_1().min_w_0().truncate().child("Stop the agent?").into_any_element();
+        let words = if self.stop_ends_other_agents(&row.id) { "Stop every agent?" } else { "Stop the agent?" };
+        let question = div().flex_1().min_w_0().truncate().child(words).into_any_element();
         let answer = |name: &str, label: &'static str, kind: ButtonKind, stop: bool| {
             Button::new(SharedString::from(format!("sessions-{name}-{key}")), label, kind).in_row().on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();

@@ -3053,6 +3053,38 @@ fn a_chat_whose_workspace_changes_agent_starts_each_agent_on_its_own_conversatio
     assert_eq!(argv_flag(&chat_terminals(&h)[0], "--session-id"), "pi-by-hand");
 }
 
+/// t-tzowuj8q: a chat lives as long as one of its agents does. Its own agent's exit leaves an agent tab beside it
+/// running, and the chat stops when the last one ends.
+#[test]
+fn a_chat_stays_active_until_its_last_agent_exits() {
+    let h = Harness::start_seeded(|paths, _| {
+        let claude = executable(&paths.config_home.join("bin/claude"), STUB_CLAUDE);
+        let dir = paths.config_home.join("workspaces/cv");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Cv\ncommand: {}\n", json!(claude.to_string_lossy()))).unwrap();
+    });
+    let mut conn = h.conn();
+    let pi = executable(&h.paths.config_home.join("bin/pi"), STUB_PI);
+    let created = conn.call("session.create", json!({"name": "Two agents", "workspace": "local/workspace/personal:cv"})).unwrap();
+    let id = bare(created["id"].as_str().unwrap()).to_owned();
+    conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": pi.to_string_lossy(), "resume": "p-old"})).unwrap();
+    let own = live_agents(&h, "claude").pop().expect("the chat's own agent runs");
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+
+    h.fake.exit(&own.address, 0);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the chat's own agent to be gone from its terminals", || {
+        let shown = h.conn().call("session.show", json!({"session": id})).unwrap();
+        shown["terminals"].as_array().is_some_and(|all| all.iter().all(|t| t["name"] != "claude"))
+    });
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["state"], "active", "pi still runs");
+    let tab = live_agents(&h, "pi").pop().expect("the pi tab outlives the chat's own agent");
+
+    h.fake.exit(&tab.address, 0);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_for_state(&mut conn, &id, "stopped");
+}
+
 /// The history picker in a chat (t-ablet9y7): a past conversation opens as an extra agent tab through the workspace's
 /// command, with no shell behind it, and the chat's own agent keeps running.
 #[test]

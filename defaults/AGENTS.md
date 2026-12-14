@@ -3634,8 +3634,8 @@ unavailable (exit 5) with the reason and both paths.
   starts the workspace's command on that machine (ids come from
   `ktrl workspace list`; `workspace` names the machine, so leave `--machine`
   out). `workspace` cannot be combined with `--remote`, `--path`, `--clone`,
-  `--branch`, `--agent`, `--no-agent` or `--terminal`. The agent is the whole chat: when it
-  exits the chat is `stopped`, and `ktrl session start` runs it again with
+  `--branch`, `--agent`, `--no-agent` or `--terminal`. A chat lives as long as one of its agents runs: when its
+  last agent exits the chat is `stopped`, and `ktrl session start` runs it again with
   `--resume` when the agent has the conversation, else as a new one (the
   session's `ktrlr.note` prop says so). `ktrl session delete` ends a chat and
   never touches the workspace folder. Session rows carry `kind` and
