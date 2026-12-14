@@ -43,7 +43,7 @@ final class RoutesUITests: XCTestCase {
     }
 
     private func capsule(_ app: XCUIApplication) -> XCUIElement {
-        app.staticTexts["link-capsule"]
+        app.descendants(matching: .any)["link-capsule"]
     }
 
     private func waitForLabel(_ element: XCUIElement, _ label: String) {
