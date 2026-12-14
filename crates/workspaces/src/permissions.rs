@@ -1,28 +1,22 @@
 //! How much an agent may do without asking, as the flags each agent CLI takes.
-//! The workspace presets and the daemon's agent profiles both start from this
-//! table, so a level means the same flags in a chat and in a session.
+//! The flags are each built-in driver's `permissions`. The workspace presets and
+//! the daemon's agent profiles both read them here, so a level means the same
+//! flags in a chat and in a session.
+
+use crate::driver;
 
 /// The levels, least to most: the agent asks before it edits or runs anything,
 /// edits files on its own, or runs anything without asking.
 pub const LEVELS: [&str; 3] = ["ask", "auto", "full"];
 
-const TABLE: [(&str, &str, &[&str]); 6] = [
-    ("claude", "ask", &[]),
-    ("claude", "auto", &["--permission-mode", "acceptEdits"]),
-    ("claude", "full", &["--dangerously-skip-permissions"]),
-    ("codex", "ask", &[]),
-    ("codex", "auto", &["--ask-for-approval", "on-request", "--sandbox", "workspace-write"]),
-    ("codex", "full", &["--dangerously-bypass-approvals-and-sandbox"]),
-];
-
 /// The flags that give `agent` the permission `level`. None: that agent has no such level here.
-pub fn flags(agent: &str, level: &str) -> Option<&'static [&'static str]> {
-    TABLE.iter().find(|(a, l, _)| *a == agent && *l == level).map(|(_, _, flags)| *flags)
+pub fn flags(agent: &str, level: &str) -> Option<&'static [String]> {
+    driver::built_in(agent)?.permission(level)
 }
 
 /// Whether `agent` has permission levels at all.
 pub fn has_levels(agent: &str) -> bool {
-    TABLE.iter().any(|(a, _, _)| *a == agent)
+    driver::built_in(agent).is_some_and(|driver| !driver.permissions.is_empty())
 }
 
 /// The level whose flags `given` holds, the highest that matches. A profile with
@@ -42,14 +36,33 @@ mod tests {
     use crate::template::presets;
 
     #[test]
+    fn the_built_in_drivers_keep_each_levels_flags() {
+        let table: [(&str, &str, &[&str]); 6] = [
+            ("claude", "ask", &[]),
+            ("claude", "auto", &["--permission-mode", "acceptEdits"]),
+            ("claude", "full", &["--dangerously-skip-permissions"]),
+            ("codex", "ask", &[]),
+            ("codex", "auto", &["--ask-for-approval", "on-request", "--sandbox", "workspace-write"]),
+            ("codex", "full", &["--dangerously-bypass-approvals-and-sandbox"]),
+        ];
+        for (agent, level, want) in table {
+            assert_eq!(flags(agent, level).unwrap(), want, "{agent} {level}");
+        }
+        let levels: usize = driver::built_ins().iter().map(|driver| driver.permissions.len()).sum();
+        assert_eq!(levels, table.len(), "a new level needs its row here");
+    }
+
+    #[test]
     fn every_preset_starts_with_its_levels_flags() {
-        for (agent, level, flags) in TABLE {
-            let id = format!("{agent}-{level}");
-            let preset = presets().iter().find(|p| p.id == id).unwrap_or_else(|| panic!("no preset {id}"));
-            let head = std::iter::once(agent).chain(flags.iter().copied()).collect::<Vec<_>>().join(" ");
-            let rest = preset.command.strip_prefix(&head).unwrap_or_else(|| panic!("{id}: {:?} does not start with {head:?}", preset.command));
-            assert!(rest.is_empty() || rest.starts_with(' '), "{id}");
-            assert!(!rest.trim_start().starts_with("--permission") && !rest.trim_start().starts_with("--dangerously") && !rest.trim_start().starts_with("--ask"), "{id} has more permission flags");
+        for driver in driver::built_ins() {
+            for (level, flags) in &driver.permissions {
+                let id = format!("{}-{level}", driver.name);
+                let preset = presets().iter().find(|p| p.id == id).unwrap_or_else(|| panic!("no preset {id}"));
+                let head = std::iter::once(&driver.command).chain(flags).map(String::as_str).collect::<Vec<_>>().join(" ");
+                let rest = preset.command.strip_prefix(&head).unwrap_or_else(|| panic!("{id}: {:?} does not start with {head:?}", preset.command));
+                assert!(rest.is_empty() || rest.starts_with(' '), "{id}");
+                assert!(!rest.trim_start().starts_with("--permission") && !rest.trim_start().starts_with("--dangerously") && !rest.trim_start().starts_with("--ask"), "{id} has more permission flags");
+            }
         }
     }
 

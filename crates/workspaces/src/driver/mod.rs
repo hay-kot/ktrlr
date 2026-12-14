@@ -1,0 +1,304 @@
+//! Agent drivers: everything about starting one agent CLI, as data.
+//!
+//! A driver names the program, the argv groups that pick a conversation, point the agent at a workspace's MCP file,
+//! give a session ktrl's own server and skills, and set a permission level. [`Launch`] puts the groups in one fixed
+//! order, so a level, a resume or a wiring flag means the same argv wherever an agent starts.
+//!
+//! The built-in drivers are compiled in, not shipped in a plugin: the daemon needs them on every machine before any
+//! plugin syncs, and the generator and the permission table read them where no plugin store exists.
+
+mod build;
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use serde::Deserialize;
+
+pub use build::{Built, Conversation, Launch, Wiring, Word, after_program};
+
+use crate::error::Error;
+use crate::permissions::LEVELS;
+
+/// The driver file version this build reads.
+pub const VERSION: u32 = 1;
+
+/// The code that reads an agent's protocol and transcripts, chosen by name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Integration {
+    Claude,
+    Codex,
+    Pi,
+    Acp,
+    /// A terminal only.
+    #[default]
+    None,
+}
+
+/// Who picks a conversation's id.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IdSource {
+    /// ktrlr makes the id up front and passes it in `session.new`.
+    #[default]
+    Ktrlr,
+    /// The agent names its own, and ktrlr holds none until the agent reports it.
+    Agent,
+}
+
+/// The format of the MCP file the generator writes for an agent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum McpFormat {
+    ClaudeJson,
+    CodexToml,
+    #[default]
+    None,
+}
+
+/// What an agent's MCP file can do with a `${NAME}` reference.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EnvRefs {
+    /// The agent expands references itself.
+    Native,
+    /// codex's fields that name a variable: `env_vars`, `env_http_headers`, `bearer_token_env_var`.
+    Codex,
+    /// Only what a `sh -c` wrapper around a stdio server can expand.
+    #[default]
+    Shell,
+}
+
+/// The code that marks a folder trusted for the agent before it starts there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Trust {
+    Claude,
+    #[default]
+    None,
+}
+
+/// How a conversation is picked on the command line. Placeholder: `{session_id}`, and `{prompt}` in `prompt`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Session {
+    pub id: IdSource,
+    pub new: Vec<String>,
+    pub resume: Vec<String>,
+    /// The first message, always last on the line.
+    pub prompt: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Mcp {
+    pub format: McpFormat,
+    /// The generated file, relative to the workspace folder.
+    pub file: String,
+    /// Whether the generator owns the file's whole folder and removes anything else in it.
+    pub owns_dir: bool,
+    pub env_refs: EnvRefs,
+    /// What makes the agent read a workspace's generated file. Placeholders: `{mcp_file}`, `{dir}`.
+    pub args: Vec<String>,
+    /// What gives a plain session the `ktrl` server. Placeholders: `{plugin_dir}`, `{ktrl_json}` (the path of the
+    /// `ktrl` binary as a JSON string).
+    pub session_args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Skills {
+    /// Where the generator installs a workspace's skills, relative to the workspace folder.
+    pub dir: String,
+    /// What gives a plain session the shipped skills. Placeholders: `{plugin_dir}`, or `{skill_dir}`, which repeats
+    /// the group once per skill.
+    pub session_args: Vec<String>,
+}
+
+/// One agent CLI. Every argv group holds one argument per element: a `{name}` placeholder is replaced inside its
+/// element and never splits it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Driver {
+    pub version: u32,
+    pub name: String,
+    /// The program, as a shell finds it.
+    pub command: String,
+    #[serde(default)]
+    pub integration: Integration,
+    #[serde(default)]
+    pub session: Session,
+    #[serde(default)]
+    pub mcp: Mcp,
+    #[serde(default)]
+    pub skills: Skills,
+    /// The file the agent reads its instructions from, in a workspace folder.
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub trust: Trust,
+    /// The flags of each permission level the agent has (`permissions::LEVELS`).
+    #[serde(default)]
+    pub permissions: BTreeMap<String, Vec<String>>,
+}
+
+const NO_PLACEHOLDERS: &[&str] = &[];
+
+impl Driver {
+    /// Reads one driver file and checks it.
+    pub fn parse(text: &str) -> Result<Driver, Error> {
+        let driver: Driver = serde_yaml::from_str(text).map_err(|e| Error::invalid(format!("agent driver: {e}")))?;
+        driver.check()?;
+        Ok(driver)
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        let fail = |what: String| Err(Error::invalid(format!("agent driver {}: {what}", self.name)));
+        if self.version != VERSION {
+            return fail(format!("version {} is not supported; this build reads version {VERSION}", self.version));
+        }
+        if self.name.is_empty() || !self.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
+            return fail("name must be lowercase letters, digits, - and _".to_owned());
+        }
+        if self.command.trim().is_empty() {
+            return fail("command is empty".to_owned());
+        }
+        if (self.mcp.format == McpFormat::None) != self.mcp.file.is_empty() {
+            return fail("mcp.format and mcp.file go together".to_owned());
+        }
+        if let Some(level) = self.permissions.keys().find(|level| !LEVELS.contains(&level.as_str())) {
+            return fail(format!("permissions.{level} is not a level; the levels are {}", LEVELS.join(", ")));
+        }
+        let groups: [(&str, &[String], &[&str]); 6] = [
+            ("session.new", &self.session.new, &["session_id"]),
+            ("session.resume", &self.session.resume, &["session_id"]),
+            ("session.prompt", &self.session.prompt, &["prompt"]),
+            ("mcp.args", &self.mcp.args, &["mcp_file", "dir"]),
+            ("mcp.session_args", &self.mcp.session_args, &["plugin_dir", "ktrl_json"]),
+            ("skills.session_args", &self.skills.session_args, &["plugin_dir", "skill_dir"]),
+        ];
+        let levels = self.permissions.iter().map(|(level, flags)| (format!("permissions.{level}"), flags.as_slice(), NO_PLACEHOLDERS));
+        for (field, words, allowed) in groups.into_iter().map(|(field, words, allowed)| (field.to_owned(), words, allowed)).chain(levels) {
+            if let Some(name) = words.iter().flat_map(|word| placeholders(word)).find(|name| !allowed.contains(name)) {
+                let known = if allowed.is_empty() { "none".to_owned() } else { allowed.iter().map(|a| format!("{{{a}}}")).collect::<Vec<_>>().join(", ") };
+                return fail(format!("{field} cannot hold {{{name}}}; its placeholders: {known}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The flags of permission `level`. None: the agent has no such level.
+    pub fn permission(&self, level: &str) -> Option<&[String]> {
+        self.permissions.get(level).map(Vec::as_slice)
+    }
+
+    /// Whether a new start and a resume are the same line: the agent opens the conversation with that id or creates it.
+    pub fn reopens_by_id(&self) -> bool {
+        self.session.id == IdSource::Ktrlr && !self.session.new.is_empty() && self.session.new == self.session.resume
+    }
+}
+
+/// The `{name}` placeholders of one argv element. Braces around anything but a lowercase name are plain text.
+fn placeholders(word: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    let mut rest = word;
+    while let Some(open) = rest.find('{') {
+        rest = &rest[open + 1..];
+        if let Some(name) = placeholder_name(rest) {
+            names.push(name);
+            rest = &rest[name.len() + 1..];
+        }
+    }
+    names
+}
+
+/// The name that `after_brace` opens with, when a `}` closes it.
+fn placeholder_name(after_brace: &str) -> Option<&str> {
+    let close = after_brace.find('}')?;
+    let name = &after_brace[..close];
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_')).then_some(name)
+}
+
+/// `word` with each placeholder `values` names replaced, in one pass: a value that holds braces is never read again.
+pub(crate) fn expand(word: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(word.len());
+    let mut rest = word;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        rest = &rest[open + 1..];
+        match placeholder_name(rest).and_then(|name| values.iter().find(|(n, _)| *n == name).map(|(_, value)| (name, value))) {
+            Some((name, value)) => {
+                out.push_str(value);
+                rest = &rest[name.len() + 1..];
+            }
+            None => out.push('{'),
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+pub(crate) fn holds(words: &[String], placeholder: &str) -> bool {
+    words.iter().any(|word| placeholders(word).contains(&placeholder))
+}
+
+static BUILT_IN: LazyLock<Vec<Driver>> = LazyLock::new(|| {
+    [include_str!("../../drivers/claude.yaml"), include_str!("../../drivers/codex.yaml"), include_str!("../../drivers/pi.yaml")]
+        .map(|text| Driver::parse(text).unwrap_or_else(|e| panic!("a built-in driver does not load: {e}")))
+        .into()
+});
+
+/// The drivers this build ships, sorted by name.
+pub fn built_ins() -> &'static [Driver] {
+    &BUILT_IN
+}
+
+/// The built-in driver named `name`.
+pub fn built_in(name: &str) -> Option<&'static Driver> {
+    BUILT_IN.iter().find(|driver| driver.name == name)
+}
+
+/// The built-in driver of the program a command line runs (`command::program`).
+pub fn for_command(line: &str) -> Option<&'static Driver> {
+    built_in(&crate::command::program(line))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_built_in_drivers_load_sorted_by_name() {
+        assert_eq!(built_ins().iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["claude", "codex", "pi"]);
+        assert_eq!(built_in("codex").unwrap().session.id, IdSource::Agent);
+        assert!(built_in("pi").unwrap().reopens_by_id() && !built_in("claude").unwrap().reopens_by_id() && !built_in("codex").unwrap().reopens_by_id());
+        assert_eq!(for_command("FOO=1 /usr/local/bin/Claude --x").map(|d| d.name.as_str()), Some("claude"));
+        assert!(for_command("aider").is_none());
+    }
+
+    #[test]
+    fn a_driver_file_is_checked_when_it_loads() {
+        let base = "version: 1\nname: x\ncommand: x\n";
+        assert!(Driver::parse(base).is_ok());
+        for (bad, needle) in [
+            ("version: 2\nname: x\ncommand: x\n", "version 2"),
+            ("version: 1\nname: X y\ncommand: x\n", "name must be"),
+            ("version: 1\nname: x\ncommand: ' '\n", "command is empty"),
+            ("version: 1\nname: x\ncommand: x\nmcp: { format: claude-json }\n", "go together"),
+            ("version: 1\nname: x\ncommand: x\npermissions: { yolo: [] }\n", "permissions.yolo"),
+            ("version: 1\nname: x\ncommand: x\nsession: { new: ['{prompt}'] }\n", "session.new cannot hold {prompt}"),
+            ("version: 1\nname: x\ncommand: x\npermissions: { full: ['{dir}'] }\n", "its placeholders: none"),
+            ("version: 1\nname: x\ncommand: x\nflavour: mint\n", "flavour"),
+        ] {
+            let message = Driver::parse(bad).unwrap_err().to_string();
+            assert!(message.contains(needle), "{bad}: {message}");
+        }
+    }
+
+    #[test]
+    fn expand_replaces_known_names_once_and_keeps_other_braces() {
+        assert_eq!(expand("{a}:{a}/{b}", &[("a", "1"), ("b", "{a}")]), "1:1/{a}");
+        assert_eq!(expand("x={\"k\":1} {unknown} {a", &[("a", "1")]), "x={\"k\":1} {unknown} {a");
+        assert_eq!(placeholders("k={ktrl_json} {Not} {}"), ["ktrl_json"]);
+    }
+}

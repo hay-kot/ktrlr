@@ -1,0 +1,30 @@
+version: 1
+name: claude
+command: claude
+integration: claude
+
+session:
+  id: ktrlr
+  new: ["--session-id", "{session_id}"]
+  resume: ["--resume", "{session_id}"]
+  prompt: ["--", "{prompt}"]
+
+mcp:
+  format: claude-json
+  file: .mcp.json
+  env_refs: native
+  args: ["--strict-mcp-config", "--mcp-config", "{mcp_file}"]
+  # One plugin folder carries both the ktrl server and the session skills.
+  session_args: ["--plugin-dir", "{plugin_dir}"]
+
+skills:
+  dir: .claude/skills
+  session_args: ["--plugin-dir", "{plugin_dir}"]
+
+instructions: CLAUDE.md
+trust: claude
+
+permissions:
+  ask: []
+  auto: ["--permission-mode", "acceptEdits"]
+  full: ["--dangerously-skip-permissions"]

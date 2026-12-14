@@ -1,0 +1,35 @@
+version: 1
+name: codex
+command: codex
+integration: codex
+
+session:
+  # codex names its own thread: there is no id to start a new one under.
+  id: agent
+  resume: ["resume", "{session_id}"]
+  prompt: ["--", "{prompt}"]
+
+mcp:
+  format: codex-toml
+  file: .codex/config.toml
+  owns_dir: true
+  env_refs: codex
+  # codex filters the environment of an MCP server: env_vars lets the session's token through, so `ktrl mcp` acts
+  # as the session.
+  session_args:
+    - "-c"
+    - "mcp_servers.ktrl.command={ktrl_json}"
+    - "-c"
+    - 'mcp_servers.ktrl.args=["mcp"]'
+    - "-c"
+    - 'mcp_servers.ktrl.env_vars=["KTRLR_SESSION","KTRLR_TOKEN"]'
+
+skills:
+  dir: .agents/skills
+
+instructions: AGENTS.md
+
+permissions:
+  ask: []
+  auto: ["--ask-for-approval", "on-request", "--sandbox", "workspace-write"]
+  full: ["--dangerously-bypass-approvals-and-sandbox"]

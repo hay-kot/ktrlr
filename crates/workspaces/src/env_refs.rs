@@ -11,23 +11,13 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::catalog::{Server, Transport};
+use crate::driver::EnvRefs;
 
-/// The agents the generator writes an MCP config for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Agent {
-    Claude,
-    Codex,
-    Pi,
-}
-
-impl Agent {
-    fn name(self) -> &'static str {
-        match self {
-            Agent::Claude => "claude",
-            Agent::Codex => "codex",
-            Agent::Pi => "pi",
-        }
-    }
+/// Who reads a generated MCP file: a driver's name, and what its file can do with a reference.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Agent<'a> {
+    pub name: &'a str,
+    pub refs: EnvRefs,
 }
 
 static REFERENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}").expect("the reference pattern compiles"));
@@ -45,7 +35,7 @@ fn whole_reference(text: &str) -> Option<&str> {
 
 /// `server` as `agent`'s config can hold it, or why it cannot.
 pub(crate) fn express(agent: Agent, server: &Server) -> Result<Server, String> {
-    if agent == Agent::Claude {
+    if agent.refs == EnvRefs::Native {
         return Ok(server.clone());
     }
     match server.transport {
@@ -63,7 +53,7 @@ fn express_stdio(agent: Agent, server: &Server) -> Result<Server, String> {
     }
     // There is no POSIX shell to expand them on Windows.
     if cfg!(windows) {
-        return Err(format!("{} on Windows cannot expand ${{{}}}", agent.name(), names[0]));
+        return Err(format!("{} on Windows cannot expand ${{{}}}", agent.name, names[0]));
     }
     names.sort();
     names.dedup();
@@ -80,14 +70,14 @@ fn express_stdio(agent: Agent, server: &Server) -> Result<Server, String> {
         command: "sh".into(),
         args: vec!["-c".into(), script],
         env: server.env.iter().filter(|(_, value)| references(value).is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect(),
-        env_vars: if agent == Agent::Codex { names } else { Vec::new() },
+        env_vars: if agent.refs == EnvRefs::Codex { names } else { Vec::new() },
         ..Server::default()
     })
 }
 
 fn express_remote(agent: Agent, server: &Server) -> Result<Server, String> {
     if let Some(name) = references(&server.url).first() {
-        return Err(format!("{} cannot expand ${{{name}}} in a server's url", agent.name()));
+        return Err(format!("{} cannot expand ${{{name}}} in a server's url", agent.name));
     }
     let mut out = Server { headers: Default::default(), ..server.clone() };
     for (header, value) in &server.headers {
@@ -95,7 +85,7 @@ fn express_remote(agent: Agent, server: &Server) -> Result<Server, String> {
             out.headers.insert(header.clone(), value.clone());
             continue;
         };
-        if agent == Agent::Codex {
+        if agent.refs == EnvRefs::Codex {
             if let Some(whole) = whole_reference(value) {
                 out.env_http_headers.insert(header.clone(), whole.to_owned());
                 continue;
@@ -108,7 +98,7 @@ fn express_remote(agent: Agent, server: &Server) -> Result<Server, String> {
             }
             return Err(format!("codex takes a header from the env only as the whole value or \"Bearer ${{NAME}}\", not {header}: {value}"));
         }
-        return Err(format!("{} cannot expand ${{{name}}} in a header", agent.name()));
+        return Err(format!("{} cannot expand ${{{name}}} in a header", agent.name));
     }
     Ok(out)
 }
@@ -142,6 +132,10 @@ fn shell_word(text: &str) -> String {
 mod tests {
     use super::*;
 
+    const CLAUDE: Agent = Agent { name: "claude", refs: EnvRefs::Native };
+    const CODEX: Agent = Agent { name: "codex", refs: EnvRefs::Codex };
+    const PI: Agent = Agent { name: "pi", refs: EnvRefs::Shell };
+
     fn stdio(command: &str, args: &[&str], env: &[(&str, &str)]) -> Server {
         Server { env: env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), ..Server::stdio(command, args) }
     }
@@ -154,22 +148,22 @@ mod tests {
     #[test]
     fn claude_and_servers_without_references_are_written_as_they_are() {
         let server = stdio("uvx", &["tool", "${KTRLR_WORKSPACE_PATH}"], &[("T", "${KTRLR_INPUT_T}")]);
-        assert_eq!(express(Agent::Claude, &server).unwrap(), server);
+        assert_eq!(express(CLAUDE, &server).unwrap(), server);
         let plain = stdio("npx", &["-y", "x"], &[("A", "1")]);
-        assert_eq!(express(Agent::Codex, &plain).unwrap(), plain);
-        assert_eq!(express(Agent::Pi, &plain).unwrap(), plain);
+        assert_eq!(express(CODEX, &plain).unwrap(), plain);
+        assert_eq!(express(PI, &plain).unwrap(), plain);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_stdio_server_with_references_starts_through_sh_for_codex_and_pi() {
         let server = stdio("uvx", &["solidcraft@0.53.0", "--allow-path", "${KTRLR_WORKSPACE_PATH}/models", "it's"], &[("TOKEN", "${KTRLR_INPUT_TOKEN}"), ("MODE", "fast")]);
-        let codex = express(Agent::Codex, &server).unwrap();
+        let codex = express(CODEX, &server).unwrap();
         assert_eq!(codex.command, "sh");
         assert_eq!(codex.args, ["-c", r#"exec env TOKEN="${KTRLR_INPUT_TOKEN}" 'uvx' 'solidcraft@0.53.0' '--allow-path' "${KTRLR_WORKSPACE_PATH}"'/models' 'it'\''s'"#]);
         assert_eq!(codex.env_vars, ["KTRLR_INPUT_TOKEN", "KTRLR_WORKSPACE_PATH"]);
         assert_eq!(codex.env.len(), 1, "a plain value stays in env");
-        let pi = express(Agent::Pi, &server).unwrap();
+        let pi = express(PI, &server).unwrap();
         assert_eq!(pi.args, codex.args);
         assert!(pi.env_vars.is_empty(), "env_vars is a codex key");
     }
@@ -178,7 +172,7 @@ mod tests {
     #[test]
     fn the_sh_script_expands_to_the_original_words() {
         let server = stdio("printf", &["%s|", "a b", "${X}/c", "q'uote", ""], &[]);
-        let out = express(Agent::Pi, &server).unwrap();
+        let out = express(PI, &server).unwrap();
         let ran = std::process::Command::new(&out.command).args(&out.args).env("X", "/v w").output().unwrap();
         assert_eq!(String::from_utf8(ran.stdout).unwrap(), "a b|/v w/c|q'uote||");
     }
@@ -189,15 +183,15 @@ mod tests {
         server.headers.insert("Authorization".into(), "Bearer ${KTRLR_INPUT_TOKEN}".into());
         server.headers.insert("X-Org".into(), "${KTRLR_INPUT_ORG}".into());
         server.headers.insert("X-Plain".into(), "v".into());
-        let codex = express(Agent::Codex, &server).unwrap();
+        let codex = express(CODEX, &server).unwrap();
         assert_eq!(codex.bearer_token_env_var, "KTRLR_INPUT_TOKEN");
         assert_eq!(codex.env_http_headers["X-Org"], "KTRLR_INPUT_ORG");
         assert_eq!(codex.headers.keys().collect::<Vec<_>>(), ["X-Plain"]);
-        assert!(express(Agent::Pi, &server).unwrap_err().contains("pi cannot expand ${KTRLR_INPUT_"));
+        assert!(express(PI, &server).unwrap_err().contains("pi cannot expand ${KTRLR_INPUT_"));
 
         server.headers.insert("X-Mixed".into(), "id=${KTRLR_INPUT_ORG}".into());
-        assert!(express(Agent::Codex, &server).unwrap_err().contains("X-Mixed"));
+        assert!(express(CODEX, &server).unwrap_err().contains("X-Mixed"));
         let url = Server { transport: Transport::Sse, url: "https://${HOST}/mcp".into(), ..Server::default() };
-        assert!(express(Agent::Codex, &url).unwrap_err().contains("url"));
+        assert!(express(CODEX, &url).unwrap_err().contains("url"));
     }
 }

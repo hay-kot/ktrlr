@@ -1,0 +1,23 @@
+version: 1
+name: pi
+command: pi
+integration: pi
+
+session:
+  # pi opens the folder's session with that id or creates it, so a new start and a resume are the same.
+  id: ktrlr
+  new: ["--session-id", "{session_id}"]
+  resume: ["--session-id", "{session_id}"]
+  prompt: ["--", "{prompt}"]
+
+mcp:
+  # pi reads claude's format, but only from a project it trusts: --approve trusts it for the run.
+  format: claude-json
+  file: .pi/mcp.json
+  args: ["--approve"]
+
+skills:
+  dir: .agents/skills
+  session_args: ["--skill", "{skill_dir}"]
+
+instructions: AGENTS.md

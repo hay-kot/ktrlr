@@ -101,7 +101,7 @@ pub(crate) fn updated_profile(agents: &AgentsConfig, input: &AgentSetIn) -> Resu
             return Err(RpcError::new(ErrorKind::Invalid, format!("{program} has no permission levels")).hint("levels exist for claude and codex; set flags in daemon.json for others"));
         };
         // Every word of every level, values included (`acceptEdits`), so a flag's value leaves with it.
-        let permission: Vec<&str> = ::workspaces::permissions::LEVELS.iter().filter_map(|l| ::workspaces::permissions::flags(&program, l)).flatten().copied().collect();
+        let permission: Vec<&str> = ::workspaces::permissions::LEVELS.iter().filter_map(|l| ::workspaces::permissions::flags(&program, l)).flatten().map(String::as_str).collect();
         let kept = profile.flags.iter().filter(|flag| !permission.contains(&flag.as_str())).cloned();
         profile.flags = wanted.iter().map(|f| f.to_string()).chain(kept).collect();
     }

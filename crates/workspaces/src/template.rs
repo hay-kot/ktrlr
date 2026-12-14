@@ -10,7 +10,11 @@
 //! `{{ if .X }}...{{ else }}...{{ end }}` (nested), and the `{{-` and `-}}`
 //! trim markers.
 
+use std::sync::LazyLock;
+
+use crate::driver::{self, Driver, IdSource};
 use crate::error::Error;
+use crate::permissions::LEVELS;
 
 /// The values a command renders against. Mirrors Hive's `LaunchData`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -337,47 +341,65 @@ impl Template {
 }
 
 fn agent_reopens_by_session_id(command: &str) -> bool {
-    crate::command::program(command) == "pi"
+    driver::for_command(command).is_some_and(Driver::reopens_by_id)
 }
 
 /// A starter command the workspace editor offers. Picking one copies the
 /// text into the manifest, where the user owns it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preset {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub command: &'static str,
+    pub id: String,
+    pub label: String,
+    pub command: String,
 }
 
-macro_rules! prompt_tail {
-    () => {
-        " {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}"
-    };
+fn if_else(cond: &str, then: &str, otherwise: Option<&str>) -> String {
+    let otherwise = otherwise.map(|text| format!("{{{{ else }}}}{text}")).unwrap_or_default();
+    format!("{{{{ if {cond} }}}}{then}{otherwise}{{{{ end }}}}")
 }
 
-macro_rules! claude_tail {
-    () => {
-        concat!(" --strict-mcp-config --mcp-config {{ .MCPConfig | shq }}", " {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }}", prompt_tail!())
-    };
+/// One driver argument as template text. The built-in drivers' literal words need no quoting.
+fn template_word(word: &String) -> String {
+    driver::expand(word, &[("mcp_file", "{{ .MCPConfig | shq }}"), ("dir", "{{ .Dir | shq }}"), ("session_id", "{{ .SessionID }}"), ("prompt", "{{ .Prompt | shq }}")])
 }
 
-macro_rules! pi_tail {
-    () => {
-        concat!(" --approve --session-id {{ .SessionID }}", prompt_tail!())
-    };
+/// What `driver::Launch` builds for a workspace start at `level`, as a command template: the program, the level's
+/// flags, the MCP file, the conversation and the prompt. A resume that differs from a new start in single words
+/// branches on those words only, which is the text Hive ships.
+fn command_template(driver: &Driver, level: Option<&str>) -> String {
+    let join = |words: &[String]| words.iter().map(template_word).collect::<Vec<_>>().join(" ");
+    let mut parts = vec![driver.command.clone()];
+    parts.extend(level.and_then(|level| driver.permission(level)).into_iter().flatten().map(template_word));
+    parts.extend(driver.mcp.args.iter().map(template_word));
+    let (new, resume) = (&driver.session.new, &driver.session.resume);
+    if driver.session.id == IdSource::Ktrlr && new.len() == resume.len() {
+        parts.extend(new.iter().zip(resume).map(|(new, resume)| if new == resume { template_word(new) } else { if_else(".Resume", &template_word(resume), Some(&template_word(new))) }));
+    } else if driver.session.id == IdSource::Ktrlr {
+        parts.push(if_else(".Resume", &join(resume), Some(&join(new))));
+    }
+    if !driver.session.prompt.is_empty() {
+        parts.push(if_else(".Prompt", &join(&driver.session.prompt), None));
+    }
+    parts.join(" ")
 }
 
-static PRESETS: [Preset; 7] = [
-    Preset { id: "claude-ask", label: "Ask", command: concat!("claude", claude_tail!()) },
-    Preset { id: "claude-auto", label: "Auto", command: concat!("claude --permission-mode acceptEdits", claude_tail!()) },
-    Preset { id: "claude-full", label: "Full", command: concat!("claude --dangerously-skip-permissions", claude_tail!()) },
-    Preset { id: "codex-ask", label: "Ask", command: concat!("codex", prompt_tail!()) },
-    Preset { id: "codex-auto", label: "Auto", command: concat!("codex --ask-for-approval on-request --sandbox workspace-write", prompt_tail!()) },
-    Preset { id: "codex-full", label: "Full", command: concat!("codex --dangerously-bypass-approvals-and-sandbox", prompt_tail!()) },
-    Preset { id: "pi", label: "pi", command: concat!("pi", pi_tail!()) },
-];
+static PRESETS: LazyLock<Vec<Preset>> = LazyLock::new(|| {
+    let mut presets = Vec::new();
+    for driver in driver::built_ins() {
+        let levels = LEVELS.iter().filter(|level| driver.permission(level).is_some());
+        presets.extend(levels.map(|level| {
+            let label = level[..1].to_uppercase() + &level[1..];
+            Preset { id: format!("{}-{level}", driver.name), label, command: command_template(driver, Some(level)) }
+        }));
+        if driver.permissions.is_empty() {
+            presets.push(Preset { id: driver.name.clone(), label: driver.name.clone(), command: command_template(driver, None) });
+        }
+    }
+    presets
+});
 
-/// The shipped presets, in Hive's order. "Custom" is the editor's own entry.
+/// The shipped presets: each built-in driver at each permission level it has, in Hive's order. "Custom" is the
+/// editor's own entry.
 pub fn presets() -> &'static [Preset] {
     &PRESETS
 }
@@ -404,26 +426,62 @@ mod tests {
     fn every_preset_parses_and_has_a_unique_id() {
         let mut ids = std::collections::HashSet::new();
         for preset in presets() {
-            let template = parse(preset.command).unwrap_or_else(|e| panic!("{}: {e}", preset.id));
+            let template = parse(&preset.command).unwrap_or_else(|e| panic!("{}: {e}", preset.id));
             assert!(template.supports_prompt(), "{}", preset.id);
-            assert!(ids.insert(preset.id), "duplicate {}", preset.id);
+            assert!(ids.insert(preset.id.as_str()), "duplicate {}", preset.id);
         }
         assert_eq!(presets().len(), 7);
     }
 
+    /// The texts Hive ships, which manifests hold copies of: the drivers must keep producing them.
     #[test]
     fn presets_match_hives_text() {
-        let by_id = |id: &str| presets().iter().find(|p| p.id == id).unwrap().command;
-        assert_eq!(by_id("claude-ask"), HAYDEN.replace(" --dangerously-skip-permissions", ""));
-        assert_eq!(by_id("claude-full"), HAYDEN);
-        assert_eq!(by_id("codex-ask"), "codex {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}");
-        assert_eq!(by_id("pi"), "pi --approve --session-id {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}");
+        const PROMPT: &str = "{{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
+        let got: Vec<(&str, &str, &str)> = presets().iter().map(|p| (p.id.as_str(), p.label.as_str(), p.command.as_str())).collect();
+        let want = [
+            ("claude-ask", "Ask", HAYDEN.replace(" --dangerously-skip-permissions", "")),
+            ("claude-auto", "Auto", HAYDEN.replace("--dangerously-skip-permissions", "--permission-mode acceptEdits")),
+            ("claude-full", "Full", HAYDEN.to_owned()),
+            ("codex-ask", "Ask", format!("codex {PROMPT}")),
+            ("codex-auto", "Auto", format!("codex --ask-for-approval on-request --sandbox workspace-write {PROMPT}")),
+            ("codex-full", "Full", format!("codex --dangerously-bypass-approvals-and-sandbox {PROMPT}")),
+            ("pi", "pi", format!("pi --approve --session-id {{{{ .SessionID }}}} {PROMPT}")),
+        ];
+        assert_eq!(got, want.iter().map(|(id, label, command)| (*id, *label, command.as_str())).collect::<Vec<_>>());
+    }
+
+    // shq writes PowerShell quoting on Windows, which `split_words` does not read.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_builder_gives_the_argv_each_preset_renders() {
+        use crate::command::split_words;
+        use crate::driver::{Conversation, Launch};
+
+        let mut checked = 0;
+        for driver in driver::built_ins() {
+            let levels: Vec<Option<&str>> = if driver.permissions.is_empty() { vec![None] } else { LEVELS.iter().copied().map(Some).collect() };
+            for level in levels {
+                let id = level.map_or(driver.name.clone(), |level| format!("{}-{level}", driver.name));
+                let template = parse(&presets().iter().find(|p| p.id == id).unwrap_or_else(|| panic!("no preset {id}")).command).unwrap();
+                for (resume, prompt) in [(false, ""), (true, ""), (false, "it's a 'test'\nsecond line"), (true, "Do the thing")] {
+                    let conversation = match (driver.session.id, resume) {
+                        (IdSource::Agent, _) => Conversation::Unset,
+                        (IdSource::Ktrlr, true) => Conversation::Resume("abc-123"),
+                        (IdSource::Ktrlr, false) => Conversation::New("abc-123"),
+                    };
+                    let launch = Launch { permission: level, mcp_file: Some("/w/home lab/.mcp.json"), dir: "/w/home lab", conversation, prompt: Some(prompt), ..Launch::default() };
+                    assert_eq!(launch.build(driver).unwrap().argv(), split_words(&template.render(&vars(resume, prompt))), "{id}, resume {resume}, prompt {prompt:?}");
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 7 * 4);
     }
 
     #[test]
     fn claude_presets_support_resume_and_codex_does_not() {
         for preset in presets() {
-            let resume = parse(preset.command).unwrap().supports_resume();
+            let resume = parse(&preset.command).unwrap().supports_resume();
             let want = preset.id.starts_with("claude") || preset.id == "pi";
             assert_eq!(resume, want, "{}", preset.id);
         }

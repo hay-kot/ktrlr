@@ -59,7 +59,7 @@ pub(crate) fn workspace_piece(name: &str) -> String {
 
 fn manifest() -> String {
     let ask = template::presets().iter().find(|preset| preset.id == "claude-ask").expect("the claude-ask preset ships");
-    let command = serde_json::to_string(ask.command).expect("a string is JSON");
+    let command = serde_json::to_string(&ask.command).expect("a string is JSON");
     format!("version: {WORKSPACE_VERSION}\nname: Ktrlr\ncommand: {command}\nmcps: [ktrl]\nskills: [ktrlr]\n")
 }
 

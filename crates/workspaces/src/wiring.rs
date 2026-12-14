@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::catalog::{Server, Transport};
-use crate::env_refs::Agent;
+use crate::driver::{self, Driver, EnvRefs, McpFormat};
 use crate::error::Error;
 use crate::gocompat::go_json_escape;
 
@@ -17,7 +17,9 @@ type Render = fn(&BTreeMap<String, Server>) -> Result<Vec<u8>, Error>;
 /// names the file of an agent this build has never heard of still receives
 /// the workspace's declared servers.
 pub(crate) struct Wiring {
-    pub agent: Agent,
+    /// The driver the file is for.
+    pub agent: &'static str,
+    pub env_refs: EnvRefs,
     /// Relative to the workspace directory.
     pub file: &'static str,
     pub render: Render,
@@ -27,14 +29,31 @@ pub(crate) struct Wiring {
     pub owns_dir: bool,
 }
 
-/// In the order they are written: sorted by the agent each one is for
-/// (claude, codex, pi).
-pub(crate) const WIRINGS: [Wiring; 3] = [
-    Wiring { agent: Agent::Claude, file: ".mcp.json", render: render_mcp_json, owns_dir: false },
-    Wiring { agent: Agent::Codex, file: ".codex/config.toml", render: render_codex_toml, owns_dir: true },
-    // pi reads claude's format, but only from a trusted project.
-    Wiring { agent: Agent::Pi, file: ".pi/mcp.json", render: render_mcp_json, owns_dir: false },
-];
+/// The MCP file of every driver that has one, in the order they are written:
+/// sorted by driver name (claude, codex, pi).
+pub(crate) fn wirings() -> Vec<Wiring> {
+    let wiring = |driver: &'static Driver| {
+        let render: Render = match driver.mcp.format {
+            McpFormat::ClaudeJson => render_mcp_json,
+            McpFormat::CodexToml => render_codex_toml,
+            McpFormat::None => return None,
+        };
+        Some(Wiring { agent: &driver.name, env_refs: driver.mcp.env_refs, file: &driver.mcp.file, render, owns_dir: driver.mcp.owns_dir })
+    };
+    driver::built_ins().iter().filter_map(wiring).collect()
+}
+
+/// Where the generator installs a workspace's skills: each driver's skills
+/// folder, once, in driver order.
+pub(crate) fn skill_dirs() -> Vec<&'static str> {
+    let mut dirs: Vec<&str> = Vec::new();
+    for dir in driver::built_ins().iter().map(|driver| driver.skills.dir.as_str()).filter(|dir| !dir.is_empty()) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
 
 fn is_empty_str(value: &&str) -> bool {
     value.is_empty()
@@ -197,6 +216,13 @@ mod tests {
 
     fn text(data: Vec<u8>) -> String {
         String::from_utf8(data).unwrap()
+    }
+
+    #[test]
+    fn the_drivers_give_the_files_and_folders_the_generator_writes() {
+        let files: Vec<(&str, &str, bool)> = wirings().iter().map(|w| (w.agent, w.file, w.owns_dir)).collect();
+        assert_eq!(files, [("claude", ".mcp.json", false), ("codex", ".codex/config.toml", true), ("pi", ".pi/mcp.json", false)]);
+        assert_eq!(skill_dirs(), [".claude/skills", ".agents/skills"]);
     }
 
     #[test]

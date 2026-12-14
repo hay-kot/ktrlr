@@ -8,6 +8,7 @@
 
 pub mod catalog;
 pub mod command;
+pub mod driver;
 pub mod env_refs;
 pub mod external;
 pub mod generate;

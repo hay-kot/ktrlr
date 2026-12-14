@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 
 use crate::agents::generate_agents_files;
 use crate::catalog::Server;
-use crate::env_refs::express;
+use crate::env_refs::{Agent, express};
 use crate::error::Error;
 use crate::fsx::{create_dir_all_private, exists_lstat, valid_slug, write_if_different};
 use crate::gocompat::go_quote;
 use crate::manifest::Workspace;
 use crate::skills::{RenderedSkill, SKILL_FILE};
-use crate::wiring::WIRINGS;
+use crate::wiring::{skill_dirs, wirings};
 
 pub(crate) const INSTALLED_LIST_FILE: &str = ".ktrlr-installed";
 
@@ -65,8 +65,8 @@ pub fn generate(input: &GenerateInput) -> Result<Outcome, Error> {
     outcome.problems.extend(generate_mcp_files(input.dir, input.servers)?);
 
     let skill_files = skill_tree(input.skills)?;
-    for skills in [input.dir.join(".claude").join("skills"), input.dir.join(".agents").join("skills")] {
-        outcome.problems.extend(reconcile_skills(&skills, &skill_files)?);
+    for skills in skill_dirs() {
+        outcome.problems.extend(reconcile_skills(&input.dir.join(Path::new(skills).components().collect::<PathBuf>()), &skill_files)?);
     }
 
     let docs = input.dir.join("docs");
@@ -82,10 +82,10 @@ pub fn generate(input: &GenerateInput) -> Result<Outcome, Error> {
 /// Answers the servers an agent's file had to leave out, and why.
 fn generate_mcp_files(dir: &Path, servers: &BTreeMap<String, Server>) -> Result<Vec<String>, Error> {
     let mut problems = Vec::new();
-    for wiring in &WIRINGS {
+    for wiring in &wirings() {
         let mut expressed = BTreeMap::new();
         for (id, server) in servers {
-            match express(wiring.agent, server) {
+            match express(Agent { name: wiring.agent, refs: wiring.env_refs }, server) {
                 Ok(server) => {
                     expressed.insert(id.clone(), server);
                 }
