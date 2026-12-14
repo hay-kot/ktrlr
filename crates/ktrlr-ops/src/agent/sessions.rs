@@ -691,8 +691,9 @@ pub struct SessionOpenIn {
     pub role: Option<OpenRole>,
     /// With argv and role agent: the agent's own command line that argv runs (`claude --model opus`, without the
     /// shell around it). Its conversation view runs that agent, not the session's. Without it, the terminal's name
-    /// names the program. With terminal `agent` and no argv: the agent command to start instead of the session's own
-    /// (`codex`, to resume one of its conversations); another program than the session's always opens as an extra agent.
+    /// names the program. With terminal `agent` and no argv: the agent to start instead of the session's own,
+    /// as a profile's name or a command line (`codex`, to resume one of its conversations); another agent than the
+    /// session's always opens as an extra agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -843,7 +844,7 @@ pub struct SessionSwitchIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The agent to switch to, as a command line (`pi`, `claude --model opus`). Its program picks the agent: claude, codex, pi, or an ACP agent (gemini, copilot, opencode).
+    /// The agent to switch to, as a profile's name or a command line (`pi`, `claude --model opus`): claude, codex, pi, or an ACP agent (gemini, copilot, opencode).
     #[arg(long)]
     pub to: String,
     /// How the conversation moves: `transcript` or `handoff`. The default is `transcript` when both agents keep their conversation in a file (claude, codex, pi) and `handoff` otherwise.

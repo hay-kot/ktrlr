@@ -12,6 +12,7 @@ use serde_json::json;
 
 use crate::config::AgentWiring;
 use ::workspaces::driver::{self, Launch, Wiring};
+use sessions::Identity;
 
 use crate::rules::shell_word;
 
@@ -21,13 +22,12 @@ fn session_skill(slug: &str, mcp: bool) -> bool {
     slug.starts_with("ktrl-") || slug == "ktrlr-render" || (mcp && slug == "ktrlr-mcp")
 }
 
-/// `command` with the wiring of its program added, and the files those arguments name written under `dir`.
-/// The driver says which arguments (`mcp.session_args`, `skills.session_args`). A program with no driver, or wiring
-/// that is all off, gets `command` back unchanged.
-pub(crate) fn wired(command: &str, wiring: &BTreeMap<String, AgentWiring>, dir: &Path, ktrl: &Path, skills: &[RenderedSkill]) -> io::Result<String> {
-    let program = crate::agent_sessions::agent_name(command);
-    let Some(w) = wiring.get(&program).copied().filter(|w| w.mcp || w.skills) else { return Ok(command.to_owned()) };
-    let Some(driver) = driver::built_in(&program) else { return Ok(command.to_owned()) };
+/// `command` with the wiring of the agent it runs (`identity`) added, and the files those arguments name written under
+/// `dir`. The driver says which arguments (`mcp.session_args`, `skills.session_args`). An agent with no driver, or
+/// wiring that is all off, gets `command` back unchanged.
+pub(crate) fn wired(command: &str, identity: Option<&Identity>, wiring: &BTreeMap<String, AgentWiring>, dir: &Path, ktrl: &Path, skills: &[RenderedSkill]) -> io::Result<String> {
+    let Some(driver) = identity.and_then(|identity| driver::built_in(&identity.driver)) else { return Ok(command.to_owned()) };
+    let Some(w) = wiring.get(&driver.name).copied().filter(|w| w.mcp || w.skills) else { return Ok(command.to_owned()) };
     let skills: Vec<&RenderedSkill> = skills.iter().filter(|s| w.skills && session_skill(&s.slug, w.mcp)).collect();
     let folder = dir.join(&driver.name);
     if driver.takes_plugin() {
@@ -136,7 +136,15 @@ mod tests {
     fn claude_gets_one_plugin_with_the_server_and_the_session_skills() {
         let dir = tempfile::tempdir().unwrap();
         let ktrl = Path::new("/opt/ktrlr/ktrl");
-        let line = wired("claude --dangerously-skip-permissions", &wiring("claude", true, true), dir.path(), ktrl, &skills()).unwrap();
+        let line = wired(
+            "claude --dangerously-skip-permissions",
+            crate::conversation::identity_of("claude --dangerously-skip-permissions").as_ref(),
+            &wiring("claude", true, true),
+            dir.path(),
+            ktrl,
+            &skills(),
+        )
+        .unwrap();
         let plugin = dir.path().join("claude");
         assert_eq!(line, format!("claude --dangerously-skip-permissions --plugin-dir {}", shell_word(&plugin.to_string_lossy())));
         let mcp: serde_json::Value = serde_json::from_str(&fs::read_to_string(plugin.join(".mcp.json")).unwrap()).unwrap();
@@ -145,16 +153,16 @@ mod tests {
         names.sort();
         assert_eq!(names, ["ktrl-tasks", "ktrlr-mcp"], "the app's own config skills stay out of sessions");
 
-        wired("claude", &wiring("claude", false, true), dir.path(), ktrl, &skills()).unwrap();
+        wired("claude", crate::conversation::identity_of("claude").as_ref(), &wiring("claude", false, true), dir.path(), ktrl, &skills()).unwrap();
         assert!(!plugin.join(".mcp.json").exists() && !plugin.join("skills/ktrlr-mcp").exists(), "turning the server off removes it and its skill");
     }
 
     #[test]
     fn codex_gets_the_server_with_the_session_env_and_pi_gets_skills() {
         let dir = tempfile::tempdir().unwrap();
-        let line = wired("codex --no-daemon", &wiring("codex", true, false), dir.path(), Path::new("/opt/k trl"), &skills()).unwrap();
+        let line = wired("codex --no-daemon", crate::conversation::identity_of("codex --no-daemon").as_ref(), &wiring("codex", true, false), dir.path(), Path::new("/opt/k trl"), &skills()).unwrap();
         assert_eq!(line, r#"codex --no-daemon -c 'mcp_servers.ktrl.command="/opt/k trl"' -c 'mcp_servers.ktrl.args=["mcp"]' -c 'mcp_servers.ktrl.env_vars=["KTRLR_SESSION","KTRLR_TOKEN"]'"#);
-        let line = wired("pi", &wiring("pi", false, true), dir.path(), Path::new("/k"), &skills()).unwrap();
+        let line = wired("pi", crate::conversation::identity_of("pi").as_ref(), &wiring("pi", false, true), dir.path(), Path::new("/k"), &skills()).unwrap();
         assert_eq!(line, format!("pi --skill {}", shell_word(&dir.path().join("pi").join("skills").join("ktrl-tasks").to_string_lossy())));
     }
 
@@ -163,7 +171,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let plugin = session_hooks(dir.path(), Path::new("/opt/k trl")).unwrap();
         assert_eq!(plugin, dir.path().join("claude-session"));
-        let with_session_hooks = |line: &str| crate::conversation::driver_of(line).map_or(line.to_owned(), |driver| crate::conversation::terminal_start(driver, line, Some(&plugin)));
+        let with_session_hooks = |line: &str| {
+            crate::conversation::driver_for(crate::conversation::identity_of(line).as_ref()).map_or(line.to_owned(), |driver| crate::conversation::terminal_start(driver, line, Some(&plugin)))
+        };
         let line = with_session_hooks("/opt/claude --resume c-1");
         assert_eq!(line, format!("/opt/claude --plugin-dir {} --resume c-1", shell_word(&plugin.to_string_lossy())));
         let hooks: serde_json::Value = serde_json::from_str(&fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap()).unwrap();
@@ -177,8 +187,8 @@ mod tests {
     #[test]
     fn unwired_programs_and_all_off_keep_the_command() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(wired("claude -c", &wiring("codex", true, false), dir.path(), Path::new("/k"), &skills()).unwrap(), "claude -c");
-        assert_eq!(wired("claude", &wiring("claude", false, false), dir.path(), Path::new("/k"), &skills()).unwrap(), "claude");
+        assert_eq!(wired("claude -c", crate::conversation::identity_of("claude -c").as_ref(), &wiring("codex", true, false), dir.path(), Path::new("/k"), &skills()).unwrap(), "claude -c");
+        assert_eq!(wired("claude", crate::conversation::identity_of("claude").as_ref(), &wiring("claude", false, false), dir.path(), Path::new("/k"), &skills()).unwrap(), "claude");
         assert!(fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing written");
     }
 }

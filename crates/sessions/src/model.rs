@@ -248,11 +248,35 @@ impl Kind {
     }
 }
 
+/// What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line
+/// again to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Identity {
+    /// The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.
+    pub driver: String,
+    /// The driver's named variant the agent started as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// The wrapper the agent's command runs inside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapper: Option<String>,
+}
+
+impl Identity {
+    pub fn of(driver: &str) -> Identity {
+        Identity { driver: driver.to_owned(), variant: None, wrapper: None }
+    }
+}
+
 /// What a session was started with, so `session.start` can start it again. The prompt is not kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Launch {
     /// The agent command; None when the session started without an agent.
     pub agent: Option<String>,
+    /// What `agent` runs. None when the session has no agent, its command runs none ktrlr knows, or the record is older
+    /// than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<Identity>,
     /// The shell terminals, by name.
     pub terminals: Vec<String>,
     /// The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.
@@ -266,7 +290,7 @@ pub struct Launch {
 impl Default for Launch {
     /// What sessions started with before the record kept it.
     fn default() -> Self {
-        Launch { agent: Some("claude".into()), terminals: vec!["shell".into()], commands: BTreeMap::new(), branch: None }
+        Launch { agent: Some("claude".into()), identity: None, terminals: vec!["shell".into()], commands: BTreeMap::new(), branch: None }
     }
 }
 

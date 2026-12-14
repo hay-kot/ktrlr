@@ -79,7 +79,10 @@ fn detect(inner: &Inner, input: AgentDetectIn) -> Result<AgentDetectOut, RpcErro
             profile: profile_for(&agents, &command),
             wiring: wiring_of(&wiring, &command),
             view: view_of(&agents, &command),
-            switch: switch_from.as_deref().and_then(|from| crate::conversation::swap::offered_how(from, &command)),
+            switch: switch_from.as_deref().and_then(|from| {
+                let identity = |name: &str| crate::conversation::resolve_agent(&agents, name).1;
+                crate::conversation::swap::offered_how(identity(from).as_ref(), identity(&command).as_ref())
+            }),
             command,
             found,
         })

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
+use sessions::Identity;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Program {
@@ -27,9 +28,9 @@ enum Program {
 }
 
 impl Program {
-    fn of(command: &str) -> Option<Self> {
+    fn of(identity: Option<&Identity>) -> Option<Self> {
         use ::workspaces::driver::Trust;
-        match ::workspaces::driver::for_command(command)?.trust {
+        match ::workspaces::driver::built_in(&identity?.driver)?.trust {
             Trust::Claude => Some(Self::Claude),
             Trust::Codex => Some(Self::Codex),
             Trust::Pi => Some(Self::Pi),
@@ -65,21 +66,21 @@ pub(crate) fn config_file(config_dir: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-/// Trusts `dir` for the program `command` runs (claude, codex or pi) before the daemon starts it there. Only for a
+/// Trusts `dir` for the agent `identity` names (claude, codex or pi) before the daemon starts it there. Only for a
 /// folder the daemon made: trusting lets the program load the folder's own config and hooks, which is the person's
 /// call for a folder of theirs. A failed write only brings the question back, so it is logged and the agent starts.
-pub(crate) fn trust_for(inner: &crate::Inner, command: &str, dir: &Path) {
-    if let Some(program) = Program::of(command) {
+pub(crate) fn trust_for(inner: &crate::Inner, identity: Option<&Identity>, dir: &Path) {
+    if let Some(program) = Program::of(identity) {
         apply(inner, program, dir);
     }
 }
 
-/// Trusts `dir` for claude before the daemon starts `command` there, when `command` runs claude. claude asks whether to
+/// Trusts `dir` for claude before the daemon starts an agent there, when `identity` names claude. claude asks whether to
 /// trust a folder it has not seen: a chat's prompt waits behind that question, and an agent that runs in the
 /// conversation view (where claude's structured mode skips it) meets it when the person switches it to a terminal
 /// (t-vmrnnwoa). A failed write only brings the question back, so it is logged and the agent starts anyway.
-pub(crate) fn trust_for_claude(inner: &crate::Inner, command: &str, dir: &Path) {
-    if Program::of(command) == Some(Program::Claude) {
+pub(crate) fn trust_for_claude(inner: &crate::Inner, identity: Option<&Identity>, dir: &Path) {
+    if Program::of(identity) == Some(Program::Claude) {
         apply(inner, Program::Claude, dir);
     }
 }

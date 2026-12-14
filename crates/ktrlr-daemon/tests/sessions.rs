@@ -9562,6 +9562,37 @@ fn conversation_until(conn: &mut Conn, session: &str, mut pick: impl FnMut(&Valu
     })
 }
 
+/// A profile named after an agent keeps that agent's behaviour when its command is another binary (a nightly build, a
+/// wrapper script). The session stores what it runs when it starts, and nothing reads the command line for it again.
+#[test]
+fn a_renamed_binary_under_an_agents_profile_keeps_the_agents_behaviour() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let nightly = executable(&h.dir.path().join("bin/cl-nightly"), STUB_CLAUDE);
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": {"profiles": {"claude": {"command": nightly.to_string_lossy()}}}}).to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed");
+
+    let id = create_id(&mut conn, json!({"name": "nightly", "path": h.folder("nightly"), "agent": "claude"}));
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(shown["launch"]["identity"], json!({"driver": "claude"}), "{shown}");
+    let agents = live_agents(&h, "claude");
+    let [agent] = agents.as_slice() else { panic!("one agent terminal named for its driver: {:?}", h.fake.terminals()) };
+    assert_eq!(agent.labels.get("ktrlr.agent_driver").map(String::as_str), Some("claude"));
+    let line = launched_line(agent);
+    assert!(line.contains("cl-nightly") && line.contains("--session-id"), "the nightly binary starts as claude does, on an id ktrlr gave it: {line}");
+    assert_eq!(shown["terminals"][0]["conversation"], true, "its tab can show as a conversation: {shown}");
+
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "Hello"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    assert_eq!(view["agent"], "claude", "{view}");
+    let args = std::fs::read_to_string(format!("{}.args", nightly.display())).unwrap();
+    assert!(args.contains("stream-json"), "the conversation view runs the nightly binary over claude's protocol: {args}");
+}
+
 /// t-nyvg39kn: a client replaces what it holds with a `conversation.changed` event's items. The status changes of a turn
 /// carry none, so a feed made of the item events keeps the message, the tool call and the reply, and ends idle.
 #[test]

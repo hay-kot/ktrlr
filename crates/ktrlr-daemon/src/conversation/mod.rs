@@ -53,8 +53,10 @@ use ktrlr_ops::agent::conversation::{
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Map, Value, json};
-use sessions::view::{AGENT_COMMAND_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, ENDING_VIEW_LABEL, EXTRA_AGENT_SLOT, Role, TERMINAL_LABEL};
-use sessions::{Kind, Session, State as SessionState};
+use sessions::view::{
+    AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, AGENT_VARIANT_LABEL, AGENT_WRAPPER_LABEL, ENDING_VIEW_LABEL, EXTRA_AGENT_SLOT, Role, TERMINAL_LABEL,
+};
+use sessions::{Identity, Kind, Session, State as SessionState};
 
 use self::adapter::{AgentAdapter, Fold};
 use self::attachments::Attachments;
@@ -180,9 +182,9 @@ impl Agent {
         self.adapter().name()
     }
 
-    /// The adapter for a session's agent command, if it has one.
-    pub(crate) fn of(command: &str) -> Option<Agent> {
-        Self::named(&program(command))
+    /// The adapter of the agent a stored identity names, if it has one.
+    pub(crate) fn stored(identity: Option<&Identity>) -> Option<Agent> {
+        Self::named(&identity?.driver)
     }
 
     /// The one place that picks an agent's behaviour by variant.
@@ -542,9 +544,91 @@ impl ConvKey {
 /// The command a conversation's agent runs, kept once it moves to the conversation view: an agent opened in a tab of
 /// its own (`claude` in a pi session) is not the session's agent, and with its terminal gone nothing else names it.
 const COMMAND_PROP: &str = "ktrlr.agent_command";
+/// What that command runs (`Identity`), kept beside it.
+const DRIVER_PROP: &str = "ktrlr.agent_driver";
+const VARIANT_PROP: &str = "ktrlr.agent_variant";
+const WRAPPER_PROP: &str = "ktrlr.agent_wrapper";
+/// The props that say what a slot's agent runs: a slot that takes another agent drops them all.
+pub(crate) const RUNS_PROPS: [&str; 4] = [COMMAND_PROP, DRIVER_PROP, VARIANT_PROP, WRAPPER_PROP];
+
+fn identity_in(props: &Map<String, Value>) -> Option<Identity> {
+    let text = |prop: &str| props.get(prop).and_then(Value::as_str).map(str::to_owned);
+    Some(Identity { driver: text(DRIVER_PROP)?, variant: text(VARIANT_PROP), wrapper: text(WRAPPER_PROP) })
+}
+
+fn keep_runs(props: &mut Map<String, Value>, command: &str, identity: Option<&Identity>) {
+    RUNS_PROPS.iter().for_each(|prop| drop(props.remove(*prop)));
+    props.insert(COMMAND_PROP.to_owned(), Value::String(command.to_owned()));
+    let Some(identity) = identity else { return };
+    for (prop, value) in [(DRIVER_PROP, Some(&identity.driver)), (VARIANT_PROP, identity.variant.as_ref()), (WRAPPER_PROP, identity.wrapper.as_ref())] {
+        if let Some(value) = value {
+            props.insert(prop.to_owned(), Value::String(value.clone()));
+        }
+    }
+}
+
+/// The labels that carry `identity` on an agent terminal.
+pub(crate) fn identity_labels(identity: Option<&Identity>) -> Vec<(String, String)> {
+    let Some(identity) = identity else { return Vec::new() };
+    [(AGENT_DRIVER_LABEL, Some(&identity.driver)), (AGENT_VARIANT_LABEL, identity.variant.as_ref()), (AGENT_WRAPPER_LABEL, identity.wrapper.as_ref())]
+        .into_iter()
+        .filter_map(|(label, value)| Some((label.to_owned(), value?.clone())))
+        .collect()
+}
+
+/// What an agent terminal runs. One started before terminals carried the label says it by its own command line, or by
+/// its name, which was its program's.
+pub(crate) fn terminal_identity(terminal: &Terminal) -> Option<Identity> {
+    let label = |key: &str| terminal.labels.get(key).cloned();
+    match label(AGENT_DRIVER_LABEL) {
+        Some(driver) => Some(Identity { driver, variant: label(AGENT_VARIANT_LABEL), wrapper: label(AGENT_WRAPPER_LABEL) }),
+        None => identity_of(&label(AGENT_COMMAND_LABEL).or_else(|| label(TERMINAL_LABEL).map(|name| terminal_program(&name)))?),
+    }
+}
+
+/// What `command` runs, by its program word. This is the one place a command line says which agent it is: whoever
+/// starts an agent keeps the answer (`Launch::identity`, a slot's props, a terminal's labels), and everything after
+/// reads that.
+pub(crate) fn identity_of(command: &str) -> Option<Identity> {
+    Agent::named(&program(command)).map(|agent| Identity::of(agent.as_str()))
+}
+
+/// The command of agent `name` (a profile's, else `name` as a command line) and what it runs. A profile whose
+/// command's program ktrlr does not know (a renamed binary, a command inside a wrapper) runs the agent the profile is
+/// named after.
+pub(crate) fn resolve_agent(agents: &ktrlr_ops::agent::rules::AgentsConfig, name: &str) -> (String, Option<Identity>) {
+    let command = crate::rules::agent_command(agents, name);
+    let named = || agents.profiles.contains_key(name).then(|| Agent::named(name)).flatten().map(|agent| Identity::of(agent.as_str()));
+    let identity = identity_of(&command).or_else(named);
+    (command, identity)
+}
+
+/// What a session's own agent runs. A record older than `Launch::identity` says it by its command. So does a chat: its
+/// agent is its workspace's command, which can change under it.
+pub(crate) fn agent_identity(session: &Session, command: &str) -> Option<Identity> {
+    match (session.kind, &session.launch.identity) {
+        (Kind::Code, Some(identity)) => Some(identity.clone()),
+        _ => identity_of(command),
+    }
+}
+
+/// The name an agent's terminal goes by: its driver's, so a renamed binary's tab still reads as its agent, else its
+/// program's.
+pub(crate) fn terminal_name(identity: Option<&Identity>, command: &str) -> String {
+    identity.map_or_else(|| agent_name(command), |identity| identity.driver.clone())
+}
 
 /// An extra agent's fields in its `props.conversations` entry, with the main agent's prop each stands for.
-const SLOT_FIELDS: [(&str, &str); 5] = [("view", VIEW_PROP), ("mode", MODE_PROP), ("model", MODEL_PROP), ("effort", EFFORT_PROP), ("command", COMMAND_PROP)];
+const SLOT_FIELDS: [(&str, &str); 8] = [
+    ("view", VIEW_PROP),
+    ("mode", MODE_PROP),
+    ("model", MODEL_PROP),
+    ("effort", EFFORT_PROP),
+    ("command", COMMAND_PROP),
+    ("driver", DRIVER_PROP),
+    ("variant", VARIANT_PROP),
+    ("wrapper", WRAPPER_PROP),
+];
 const SLOT_ID_FIELD: &str = "agent_session_id";
 
 fn extra_entry<'a>(props: &'a Map<String, Value>, name: &str) -> Option<&'a Map<String, Value>> {
@@ -608,20 +692,50 @@ pub(crate) struct Slot {
     key: ConvKey,
     /// `as_slot` of the session record.
     session: Session,
-    /// The command this conversation's agent runs (`slot_command`).
+    /// The command this conversation's agent runs (`slot_runs`).
     command: String,
+    /// What that command runs.
+    identity: Option<Identity>,
+}
+
+impl Slot {
+    pub(crate) fn agent(&self) -> Option<Agent> {
+        Agent::stored(self.identity.as_ref())
+    }
+
+    /// The agent's name for a message: its driver's, else its command's program.
+    fn program(&self) -> String {
+        self.identity.as_ref().map_or_else(|| program(&self.command), |identity| identity.driver.clone())
+    }
+}
+
+/// A command and what it runs.
+type Runs = (String, Option<Identity>);
+
+/// The command a slot kept when it moved to the conversation view. A record older than the kept identity says it by
+/// that command.
+fn kept_runs(props: &Map<String, Value>) -> Option<Runs> {
+    let command = props.get(COMMAND_PROP).and_then(Value::as_str)?;
+    Some((command.to_owned(), identity_in(props).or_else(|| identity_of(command))))
 }
 
 /// What a conversation's agent runs. A live terminal says: its `ktrlr.agent_command` label (a tab opened with its own
 /// command, `claude` in a pi session), else its name's program. Without one, the command kept when it moved to the
-/// conversation view. Else, or whenever that is the session's own program, the session's `command`, so its flags stay.
-fn slot_command(command: String, running: Option<&Terminal>, kept: Option<&str>) -> String {
-    let theirs = |line: &str| program(line) != program(&command);
-    let Some(terminal) = running else { return kept.filter(|line| theirs(line)).map_or(command, str::to_owned) };
-    let named = terminal.labels.get(TERMINAL_LABEL).map(|name| terminal_program(name));
-    match terminal.labels.get(AGENT_COMMAND_LABEL).cloned().or(named) {
-        Some(line) if theirs(&line) => line,
-        _ => command,
+/// conversation view. Else, or whenever that is the session's own agent, the session's (`own`), so its flags stay.
+fn slot_runs(own: Runs, running: Option<&Terminal>, kept: Option<Runs>) -> Runs {
+    let theirs = |(line, identity): &Runs| match (identity, &own.1) {
+        (Some(theirs), Some(own)) => theirs.driver != own.driver,
+        _ => program(line) != program(&own.0),
+    };
+    let found = match running {
+        Some(terminal) => {
+            terminal.labels.get(AGENT_COMMAND_LABEL).cloned().or_else(|| terminal.labels.get(TERMINAL_LABEL).map(|name| terminal_program(name))).map(|line| (line, terminal_identity(terminal)))
+        }
+        None => kept,
+    };
+    match found {
+        Some(runs) if theirs(&runs) => runs,
+        _ => own,
     }
 }
 
@@ -639,7 +753,7 @@ fn slot(inner: &Arc<Inner>, session: &Session, terminal: Option<&str>, command: 
                 ConvKey::main(&session.id)
             } else if extra_entry(&session.props, name).is_some() || agent_sessions::agent_terminal(&live, name).is_some() {
                 ConvKey::extra(&session.id, name)
-            } else if main.is_none() && name == agent_name(&command) {
+            } else if main.is_none() && name == terminal_name(agent_identity(session, &command).as_ref(), &command) {
                 ConvKey::main(&session.id)
             } else {
                 return Err(RpcError::new(ErrorKind::NotFound, format!("session {} has no agent terminal {name}", session.id))
@@ -648,8 +762,9 @@ fn slot(inner: &Arc<Inner>, session: &Session, terminal: Option<&str>, command: 
         }
     };
     let seen = as_slot(session, &key);
-    let command = slot_command(command, slot_terminal(&live, &key), seen.props.get(COMMAND_PROP).and_then(Value::as_str));
-    Ok(Slot { session: seen, key, command })
+    let own = (command.clone(), agent_identity(session, &command));
+    let (command, identity) = slot_runs(own, slot_terminal(&live, &key), kept_runs(&seen.props));
+    Ok(Slot { session: seen, key, command, identity })
 }
 
 /// The live terminal that runs conversation `key`'s agent.
@@ -710,9 +825,9 @@ static REQUESTS: AtomicU64 = AtomicU64::new(1);
 /// The command an agent that takes its conversation over its protocol (codex's app-server, ACP) starts from: a code
 /// session's agent with ktrlr's MCP wiring, or a chat's workspace command rendered fresh, since the conversation id
 /// goes over the protocol, not the line.
-fn protocol_command(inner: &Arc<Inner>, session: &Session, command: &str) -> Result<String, RpcError> {
+fn protocol_command(inner: &Arc<Inner>, session: &Session, agent: &str, command: &str) -> Result<String, RpcError> {
     match session.kind {
-        Kind::Code => Ok(agent_sessions::wired(inner, command)),
+        Kind::Code => Ok(agent_sessions::wired(inner, Some(&Identity::of(agent)), command)),
         Kind::Chat => Ok(crate::chats::agent_line(inner, session, session.agent_session_id.as_deref().unwrap_or_default(), false)?.0),
     }
 }
@@ -746,17 +861,16 @@ pub(crate) fn no_view(program: &str) -> Option<String> {
 /// `agents.open_in` says so for its program, and ktrlr has a view for it.
 /// Whether the agent picks its conversation id itself (codex's thread, an ACP agent's `session/new`). ktrlr then holds
 /// no id for it until the agent reports one: an id ktrlr made up names nothing the agent has, and resuming it fails.
-pub(crate) fn agent_picks_its_id(command: &str) -> bool {
-    match Agent::of(command) {
+pub(crate) fn agent_picks_its_id(identity: Option<&Identity>) -> bool {
+    match Agent::stored(identity) {
         Some(Agent::Acp(_)) => true,
         Some(agent) => driver::built_in(agent.as_str()).is_some_and(|driver| driver.session.id == IdSource::Agent),
         None => false,
     }
 }
 
-pub(crate) fn opens_in_conversation(inner: &Inner, command: &str) -> bool {
-    let program = program(command);
-    Agent::named(&program).is_some() && crate::lock(&inner.config).agents.open_in.get(&program) == Some(&AgentView::Conversation)
+pub(crate) fn opens_in_conversation(inner: &Inner, identity: Option<&Identity>) -> bool {
+    Agent::stored(identity).is_some_and(|agent| crate::lock(&inner.config).agents.open_in.get(agent.as_str()) == Some(&AgentView::Conversation))
 }
 
 /// Whether the session's main agent runs in the conversation view: a process is up for its conversation. A stop ends
@@ -767,7 +881,7 @@ pub(crate) fn main_runs(inner: &Inner, session: &str) -> bool {
 
 /// Puts a new agent in the conversation view before anything starts it: the session's main agent (`terminal` None),
 /// whose terminal `spawn_terminals` then leaves out, or an extra agent named `terminal` running `command`.
-pub(crate) fn place_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str>, command: &str) -> Result<(), RpcError> {
+pub(crate) fn place_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str>, command: &str, identity: Option<&Identity>) -> Result<(), RpcError> {
     let key = match terminal {
         Some(name) => ConvKey::extra(session, name),
         None => ConvKey::main(session),
@@ -775,7 +889,7 @@ pub(crate) fn place_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str
     update_slot(inner, &key, |props, _| {
         props.insert(VIEW_PROP.to_owned(), Value::String(AgentView::Conversation.as_str().to_owned()));
         if terminal.is_some() {
-            props.insert(COMMAND_PROP.to_owned(), Value::String(command.to_owned()));
+            keep_runs(props, command, identity);
         }
     })
 }
@@ -784,7 +898,7 @@ pub(crate) fn place_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str
 pub(crate) fn start_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str>, prompt: Option<&str>) -> Result<(), RpcError> {
     let record = resolve(&inner.state(), session)?;
     let placed = slot(inner, &record, terminal, agent_command(inner, &record).unwrap_or_default())?;
-    crate::agent_trust::trust_for_claude(inner, &placed.command, std::path::Path::new(&record.path));
+    crate::agent_trust::trust_for_claude(inner, placed.identity.as_ref(), std::path::Path::new(&record.path));
     let view = show(inner, session, terminal)?;
     inner.state().hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
     if let Some(text) = prompt.filter(|p| !p.trim().is_empty()) {
@@ -955,7 +1069,7 @@ const HISTORY_DEADLINE: Duration = Duration::from_secs(15);
 fn codex_history(inner: &Arc<Inner>, session: &Session, command: &str) -> Result<Transcript, String> {
     let mut transcript = Transcript::default();
     let Some(thread) = session.agent_session_id.as_deref().filter(|id| has_transcript(inner, session, Agent::Codex, id)) else { return Ok(transcript) };
-    let command = Agent::Codex.adapter().with_settings(&protocol_command(inner, session, command).map_err(|e| e.message)?, &settings_of(session), true);
+    let command = Agent::Codex.adapter().with_settings(&protocol_command(inner, session, Agent::Codex.as_str(), command).map_err(|e| e.message)?, &settings_of(session), true);
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &codex::line(&command));
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -1040,7 +1154,7 @@ fn show(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<C
     let session = resolve(&inner.state(), reference)?;
     let command = agent_command(inner, &session).unwrap_or_default();
     let slot = slot(inner, &session, terminal, command)?;
-    let agent = Agent::of(&slot.command);
+    let agent = slot.agent();
     if let Some(agent) = agent.filter(|_| AgentView::of(&slot.session.props) == AgentView::Conversation) {
         // A stopped session's agent starts with the session, not with a look at it: the view shows its history.
         if session.state == SessionState::Active {
@@ -1113,12 +1227,14 @@ pub(crate) fn about(inner: &Arc<Inner>, terminal: &Terminal, prompts: &mut BTree
     let name = terminal.labels.get(TERMINAL_LABEL)?;
     let key = if terminal.labels.get(AGENT_SLOT_LABEL).is_some_and(|s| s == EXTRA_AGENT_SLOT) { ConvKey::extra(&record.id, name) } else { ConvKey::main(&record.id) };
     let seen = as_slot(&record, &key);
-    let command = slot_command(agent_command(inner, &record).ok()?, Some(terminal), seen.props.get(COMMAND_PROP).and_then(Value::as_str));
-    let agent = Agent::of(&command)?;
+    let own = agent_command(inner, &record).ok()?;
+    let own = (own.clone(), agent_identity(&record, &own));
+    let (command, identity) = slot_runs(own, Some(terminal), kept_runs(&seen.props));
+    let agent = Agent::stored(identity.as_ref())?;
     let file = agent.adapter().store(inner).and_then(|store| store.file(&record.path, &id));
     let last_used_ms = file.as_ref().and_then(|f| std::fs::metadata(f).ok()?.modified().ok()).and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
     if file.is_some() && !prompts.contains_key(&id) {
-        let source = Slot { session: Session { agent_session_id: Some(id.clone()), ..seen }, key, command };
+        let source = Slot { session: Session { agent_session_id: Some(id.clone()), ..seen }, key, command, identity };
         match agent.adapter().read_file_history(inner, &source) {
             Ok(history) => {
                 if let Some(first) = first_prompt(&history.items) {
@@ -1168,7 +1284,7 @@ pub(crate) fn restart_extras(inner: &Arc<Inner>, session: &str) {
 
 fn restart_extra_terminal(inner: &Arc<Inner>, record: &Session, name: &str) -> Result<String, RpcError> {
     let slot = slot(inner, record, Some(name), agent_command(inner, record)?)?;
-    let Some(agent) = Agent::of(&slot.command) else {
+    let Some(agent) = slot.agent() else {
         return Err(RpcError::new(ErrorKind::Invalid, format!("{} runs no agent ktrlr knows", slot.command)));
     };
     to_terminal(inner, slot, agent, true)
@@ -1223,9 +1339,9 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
     }
     let command = agent_command(inner, &session)?;
     let slot = slot(inner, &session, input.terminal.as_deref(), command)?;
-    let Some(agent) = Agent::of(&slot.command) else {
+    let Some(agent) = slot.agent() else {
         let shown = slot.key.terminal.as_ref().map_or_else(|| format!("session {}", session.id), |name| format!("terminal {name} of session {}", session.id));
-        return Err(RpcError::new(ErrorKind::Invalid, format!("{shown} runs {}, which has no conversation view", program(&slot.command))).hint(format!("Ktrlr has one for {VIEW_AGENTS}")));
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{shown} runs {}, which has no conversation view", slot.program())).hint(format!("Ktrlr has one for {VIEW_AGENTS}")));
     };
     let terminal = slot.key.terminal.clone();
     if AgentView::of(&slot.session.props) == input.view {
@@ -1296,7 +1412,7 @@ fn guess_id(inner: &Arc<Inner>, slot: &Slot, agent: Agent, terminal: Option<&Ter
 }
 
 fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Result<(), RpcError> {
-    let Slot { key, session, command } = &slot;
+    let Slot { key, session, command, identity } = &slot;
     if !force && agent_terminal_working(&inner.state(), session, key) {
         return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("wait for its turn to end, or pass force to cut it off"));
     }
@@ -1315,7 +1431,7 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) ->
     // The record changes first: the agent terminal's end must not stop a chat whose agent moved to the conversation view.
     update_slot(inner, key, |props, agent_session_id| {
         props.insert(VIEW_PROP.to_owned(), Value::String(AgentView::Conversation.as_str().to_owned()));
-        props.insert(COMMAND_PROP.to_owned(), Value::String(command.clone()));
+        keep_runs(props, command, identity.as_ref());
         for (prop, value) in [(MODE_PROP, &mode), (MODEL_PROP, &model), (EFFORT_PROP, &effort)] {
             if let Some(value) = value {
                 props.insert(prop.to_owned(), Value::String(value.clone()));
@@ -1339,7 +1455,7 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) ->
         tracing::warn!(terminal = %terminal.address, "cannot close the agent terminal for the conversation view: {}", e.message);
     }
     let record = resolve(&inner.state(), &key.session)?;
-    let slot = Slot { session: as_slot(&record, key), key: key.clone(), command: command.clone() };
+    let slot = Slot { session: as_slot(&record, key), key: key.clone(), command: command.clone(), identity: identity.clone() };
     let mut state = inner.state();
     let conversation = entry(&mut state, &slot.key, agent);
     conversation.loaded = false;
@@ -1355,7 +1471,7 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) ->
 
 /// Answers the address of the agent terminal it started.
 fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Result<String, RpcError> {
-    let Slot { key, session, command } = slot;
+    let Slot { key, session, command, identity } = slot;
     {
         let mut state = inner.state();
         let conversation = entry(&mut state, &key, agent);
@@ -1402,11 +1518,12 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
         },
         _ => agent.adapter().with_settings(&command, &settings, false),
     };
-    let line = terminal_launch(inner, &line);
+    let line = terminal_launch(inner, identity.as_ref(), &line);
     let after = if session.kind == Kind::Chat { agent_sessions::AfterAgent::Close } else { agent_sessions::AfterAgent::Shell };
     let argv = agent_sessions::agent_terminal_argv(inner, &agent_sessions::login_shell(), &line, None, after);
-    let name = key.terminal.clone().unwrap_or_else(|| agent_name(&command));
+    let name = key.terminal.clone().unwrap_or_else(|| terminal_name(identity.as_ref(), &command));
     let mut spec = run_spec(inner, &record, None, &name, Role::Agent, argv);
+    spec.labels.extend(identity_labels(identity.as_ref()));
     if session.kind == Kind::Code {
         spec.labels.insert(AGENT_COMMAND_LABEL.to_owned(), command.clone());
     }
@@ -1424,10 +1541,9 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     Ok(address)
 }
 
-/// The driver of the agent a command line runs. None for an agent that has none yet (the ACP agents) and for any other
-/// program.
-pub(crate) fn driver_of(line: &str) -> Option<&'static Driver> {
-    driver::built_in(Agent::of(line)?.as_str())
+/// The driver of a stored identity. None for an agent that has none yet (the ACP agents).
+pub(crate) fn driver_for(identity: Option<&Identity>) -> Option<&'static Driver> {
+    driver::built_in(&identity?.driver)
 }
 
 /// The argument words of a flag string ktrlr wrote itself.
@@ -1447,8 +1563,8 @@ pub(crate) fn built_line(driver: &Driver, line: &str, conversation: driver::Conv
 /// The line an agent terminal runs: `line` with what its driver puts right after the program word for a terminal, the
 /// flags the line lacks and ktrlr's session hooks (`agent_wiring::session_hooks`). A line that runs no agent with a
 /// driver stays as it is.
-pub(crate) fn terminal_launch(inner: &Inner, line: &str) -> String {
-    let Some(driver) = driver_of(line) else { return line.to_owned() };
+pub(crate) fn terminal_launch(inner: &Inner, identity: Option<&Identity>, line: &str) -> String {
+    let Some(driver) = driver_for(identity) else { return line.to_owned() };
     let hooks = if driver.terminal.hooks_args.is_empty() { None } else { session_hooks_dir(inner) };
     terminal_start(driver, line, hooks.as_deref())
 }
@@ -1478,22 +1594,22 @@ pub(crate) fn terminal_start(driver: &Driver, line: &str, hooks_dir: Option<&Pat
 
 /// The line that runs `command` in its terminal on conversation `id` again. None when `command` runs no agent ktrlr
 /// knows, or the agent has no transcript of `id`, so the caller starts a new conversation instead.
-pub(crate) fn resume_line(inner: &Inner, session: &Session, command: &str, id: &str) -> Option<String> {
-    let agent = Agent::of(command)?;
+pub(crate) fn resume_line(inner: &Inner, session: &Session, identity: Option<&Identity>, command: &str, id: &str) -> Option<String> {
+    let agent = Agent::stored(identity)?;
     has_transcript(inner, session, agent, id).then(|| agent.adapter().terminal_line(command, id))
 }
 
 /// The line that starts a new conversation of `command` under `id`, for an agent that takes its id up front (claude,
 /// pi). None for any other program.
-pub(crate) fn fresh_line(command: &str, id: &str) -> Option<String> {
-    Agent::named(&program(command))?.adapter().fresh_line(command, id)
+pub(crate) fn fresh_line(identity: Option<&Identity>, command: &str, id: &str) -> Option<String> {
+    Agent::stored(identity)?.adapter().fresh_line(command, id)
 }
 
 /// The line an extra agent terminal starts with, and the conversation id it gives the agent: claude and pi start a new
 /// conversation under a new id, so its conversation view never resumes another agent's in the same folder. None for
 /// any other program: codex picks its own thread id.
-pub(crate) fn launch_line(command: &str) -> Option<(String, String)> {
-    let agent = Agent::named(&program(command))?;
+pub(crate) fn launch_line(identity: Option<&Identity>, command: &str) -> Option<(String, String)> {
+    let agent = Agent::stored(identity)?;
     let id = sessions::new_uuid();
     Some((agent.adapter().fresh_line(command, &id)?, id))
 }
@@ -1507,7 +1623,7 @@ pub(crate) fn carry_transcripts(inner: &Arc<Inner>, chats: &[Session], from: &Pa
     for chat in chats {
         let Some(id) = chat.agent_session_id.clone() else { continue };
         let command = agent_command(inner, chat)?;
-        if let Some(agent) = Agent::of(&command) {
+        if let Some(agent) = Agent::stored(agent_identity(chat, &command).as_ref()) {
             held.push((agent, id));
         }
     }
@@ -1557,7 +1673,7 @@ fn conversation_session(inner: &Arc<Inner>, reference: &str, terminal: Option<&s
     if session.state != SessionState::Active {
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is not active; start it first", session.id)));
     }
-    let agent = Agent::of(&slot.command).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("session {} runs {}, which has no conversation view yet", session.id, program(&slot.command))))?;
+    let agent = slot.agent().ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("session {} runs {}, which has no conversation view yet", session.id, slot.program())))?;
     Ok((slot, agent))
 }
 
@@ -1700,7 +1816,7 @@ fn agent_in_view(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) ->
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    if Agent::of(&slot.command).is_none() {
+    if slot.agent().is_none() {
         return Ok(None);
     }
     Ok((AgentView::of(&slot.session.props) == AgentView::Conversation).then_some(slot))
@@ -1993,7 +2109,7 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
     {
         return Err(agent_sessions::wrong_state(&stored));
     }
-    crate::agent_trust::trust_for_claude(inner, command, std::path::Path::new(&session.path));
+    crate::agent_trust::trust_for_claude(inner, slot.identity.as_ref(), std::path::Path::new(&session.path));
     let settings = settings_of(session);
     // Before `launch`, which may give the slot a new conversation id: the mark is of the transcript the view read.
     let history = history_mark(inner, slot, agent);
@@ -2547,7 +2663,7 @@ fn new_conversation(inner: &Arc<Inner>, input: ConversationNewIn) -> Result<Conv
     let session = resolve(&inner.state(), &input.session)?;
     let command = agent_command(inner, &session)?;
     let slot = slot(inner, &session, input.terminal.as_deref(), command)?;
-    let Some(agent) = Agent::of(&slot.command) else {
+    let Some(agent) = slot.agent() else {
         return Err(RpcError::new(ErrorKind::Invalid, format!("{} runs no agent ktrlr knows, so ktrlr cannot start its conversation", slot.command)));
     };
     let live = agent_sessions::live_terminals(inner, &session);
@@ -2565,7 +2681,7 @@ fn new_conversation(inner: &Arc<Inner>, input: ConversationNewIn) -> Result<Conv
     if let Some(conversation) = inner.state().conversations.by_key.remove(&slot.key) {
         stop_process(conversation.process);
     }
-    let fresh = (!agent_picks_its_id(&slot.command)).then(sessions::new_uuid);
+    let fresh = (!agent_picks_its_id(slot.identity.as_ref())).then(sessions::new_uuid);
     update_slot(inner, &slot.key, |_, held| *held = fresh)?;
     let terminal = slot.key.terminal.clone();
     if session.state == SessionState::Active {
@@ -2573,7 +2689,7 @@ fn new_conversation(inner: &Arc<Inner>, input: ConversationNewIn) -> Result<Conv
             start_new(inner, &session.id, terminal.as_deref(), None)?;
         } else {
             let record = resolve(&inner.state(), &session.id)?;
-            let fresh_slot = Slot { session: as_slot(&record, &slot.key), key: slot.key.clone(), command: slot.command.clone() };
+            let fresh_slot = Slot { session: as_slot(&record, &slot.key), key: slot.key.clone(), command: slot.command.clone(), identity: slot.identity.clone() };
             to_terminal(inner, fresh_slot, agent, true)?;
             if let Some(old) = old_terminal
                 && let Err(e) = inner.terminals.kill(&old.address)
@@ -2666,7 +2782,7 @@ mod tests {
 
     #[test]
     fn a_codex_terminal_starts_without_the_shared_app_server_daemon() {
-        let with_terminal_flags = |line: &str| driver_of(line).map_or(line.to_owned(), |driver| terminal_start(driver, line, None));
+        let with_terminal_flags = |line: &str| driver_for(identity_of(line).as_ref()).map_or(line.to_owned(), |driver| terminal_start(driver, line, None));
         assert_eq!(with_terminal_flags("codex"), "codex --no-daemon");
         assert_eq!(with_terminal_flags("FOO='a b' /opt/bin/codex -c k=v resume --last"), "FOO='a b' /opt/bin/codex --no-daemon -c k=v resume --last", "after the program word, before its subcommand");
         assert_eq!(with_terminal_flags("codex --no-daemon --yolo"), "codex --no-daemon --yolo", "a line that has the flag keeps it once");
@@ -2803,7 +2919,7 @@ mod tests {
             };
             session.props.insert(CONVERSATIONS_PROP.into(), json!({"extra": {"agent_session_id": "c-extra"}}));
             inner.state().sessions.save(&session).unwrap();
-            let slot = Slot { key: ConvKey::main(&session.id), session, command: command.to_owned() };
+            let slot = Slot { key: ConvKey::main(&session.id), session, command: command.to_owned(), identity: identity_of(command) };
             assert_eq!(guess_id(inner, &slot, agent, None), None, "{command}");
         }
     }

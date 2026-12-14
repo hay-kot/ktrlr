@@ -52759,6 +52759,33 @@
             ],
             "type": "object"
           },
+          "Identity": {
+            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
+            "properties": {
+              "driver": {
+                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
+                "type": "string"
+              },
+              "variant": {
+                "description": "The driver's named variant the agent started as.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "wrapper": {
+                "description": "The wrapper the agent's command runs inside.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "driver"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -52820,6 +52847,17 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Identity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `agent` runs. None when the session has no agent, its command runs none ktrlr knows, or the record is older\nthan this field."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -53776,6 +53814,33 @@
             ],
             "type": "object"
           },
+          "Identity": {
+            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
+            "properties": {
+              "driver": {
+                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
+                "type": "string"
+              },
+              "variant": {
+                "description": "The driver's named variant the agent started as.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "wrapper": {
+                "description": "The wrapper the agent's command runs inside.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "driver"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -53837,6 +53902,17 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Identity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `agent` runs. None when the session has no agent, its command runs none ktrlr knows, or the record is older\nthan this field."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -54532,7 +54608,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "With argv and role agent: the agent's own command line that argv runs (`claude --model opus`, without the\nshell around it). Its conversation view runs that agent, not the session's. Without it, the terminal's name\nnames the program. With terminal `agent` and no argv: the agent command to start instead of the session's own\n(`codex`, to resume one of its conversations); another program than the session's always opens as an extra agent.",
+            "description": "With argv and role agent: the agent's own command line that argv runs (`claude --model opus`, without the\nshell around it). Its conversation view runs that agent, not the session's. Without it, the terminal's name\nnames the program. With terminal `agent` and no argv: the agent to start instead of the session's own,\nas a profile's name or a command line (`codex`, to resume one of its conversations); another agent than the\nsession's always opens as an extra agent.",
             "type": [
               "string",
               "null"
@@ -54775,6 +54851,33 @@
             ],
             "type": "object"
           },
+          "Identity": {
+            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
+            "properties": {
+              "driver": {
+                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
+                "type": "string"
+              },
+              "variant": {
+                "description": "The driver's named variant the agent started as.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "wrapper": {
+                "description": "The wrapper the agent's command runs inside.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "driver"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -54836,6 +54939,17 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Identity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `agent` runs. None when the session has no agent, its command runs none ktrlr knows, or the record is older\nthan this field."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -55827,6 +55941,33 @@
             ],
             "type": "object"
           },
+          "Identity": {
+            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
+            "properties": {
+              "driver": {
+                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
+                "type": "string"
+              },
+              "variant": {
+                "description": "The driver's named variant the agent started as.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "wrapper": {
+                "description": "The wrapper the agent's command runs inside.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "driver"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -55888,6 +56029,17 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Identity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `agent` runs. None when the session has no agent, its command runs none ktrlr knows, or the record is older\nthan this field."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -57075,6 +57227,33 @@
             ],
             "type": "object"
           },
+          "Identity": {
+            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
+            "properties": {
+              "driver": {
+                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
+                "type": "string"
+              },
+              "variant": {
+                "description": "The driver's named variant the agent started as.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "wrapper": {
+                "description": "The wrapper the agent's command runs inside.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "driver"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -57136,6 +57315,17 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Identity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `agent` runs. None when the session has no agent, its command runs none ktrlr knows, or the record is older\nthan this field."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -57880,6 +58070,33 @@
             ],
             "type": "object"
           },
+          "Identity": {
+            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
+            "properties": {
+              "driver": {
+                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
+                "type": "string"
+              },
+              "variant": {
+                "description": "The driver's named variant the agent started as.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "wrapper": {
+                "description": "The wrapper the agent's command runs inside.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "driver"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -57941,6 +58158,17 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Identity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `agent` runs. None when the session has no agent, its command runs none ktrlr knows, or the record is older\nthan this field."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -58685,6 +58913,33 @@
             ],
             "type": "object"
           },
+          "Identity": {
+            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
+            "properties": {
+              "driver": {
+                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
+                "type": "string"
+              },
+              "variant": {
+                "description": "The driver's named variant the agent started as.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "wrapper": {
+                "description": "The wrapper the agent's command runs inside.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "driver"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -58746,6 +59001,17 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Identity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `agent` runs. None when the session has no agent, its command runs none ktrlr knows, or the record is older\nthan this field."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -59338,7 +59604,7 @@
             "type": "string"
           },
           "to": {
-            "description": "The agent to switch to, as a command line (`pi`, `claude --model opus`). Its program picks the agent: claude, codex, pi, or an ACP agent (gemini, copilot, opencode).",
+            "description": "The agent to switch to, as a profile's name or a command line (`pi`, `claude --model opus`): claude, codex, pi, or an ACP agent (gemini, copilot, opencode).",
             "type": "string"
           }
         },
@@ -59527,6 +59793,33 @@
             ],
             "type": "object"
           },
+          "Identity": {
+            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
+            "properties": {
+              "driver": {
+                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
+                "type": "string"
+              },
+              "variant": {
+                "description": "The driver's named variant the agent started as.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "wrapper": {
+                "description": "The wrapper the agent's command runs inside.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "driver"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -59588,6 +59881,17 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Identity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `agent` runs. None when the session has no agent, its command runs none ktrlr knows, or the record is older\nthan this field."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -60421,6 +60725,33 @@
             ],
             "type": "object"
           },
+          "Identity": {
+            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
+            "properties": {
+              "driver": {
+                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
+                "type": "string"
+              },
+              "variant": {
+                "description": "The driver's named variant the agent started as.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "wrapper": {
+                "description": "The wrapper the agent's command runs inside.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "driver"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -60482,6 +60813,17 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Identity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `agent` runs. None when the session has no agent, its command runs none ktrlr knows, or the record is older\nthan this field."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -61244,6 +61586,33 @@
             ],
             "type": "object"
           },
+          "Identity": {
+            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
+            "properties": {
+              "driver": {
+                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
+                "type": "string"
+              },
+              "variant": {
+                "description": "The driver's named variant the agent started as.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "wrapper": {
+                "description": "The wrapper the agent's command runs inside.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "driver"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -61305,6 +61674,17 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Identity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `agent` runs. None when the session has no agent, its command runs none ktrlr knows, or the record is older\nthan this field."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",

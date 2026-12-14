@@ -24,8 +24,8 @@ use sessions::view::SessionView;
 use sessions::{Launch, Session, SessionError, State as SessionState, cow, remote, worktree};
 
 use crate::agent_sessions::{
-    self, COPY_INFIX, DEFAULT_SHELL, added_worktree, agent_name as agent_name_of, copied_clone, kill_terminals, live_terminals, main_folder, owned_clone_folder, publish, refuse_at_risk,
-    refuse_for_kind, remove_worktree, resolve, spawn_terminals, update_record, worktree_branch, wrong_state,
+    self, COPY_INFIX, DEFAULT_SHELL, added_worktree, copied_clone, kill_terminals, live_terminals, main_folder, owned_clone_folder, publish, refuse_at_risk, refuse_for_kind, remove_worktree, resolve,
+    spawn_terminals, update_record, worktree_branch, wrong_state,
 };
 use crate::chats;
 use crate::errors::store_error;
@@ -188,6 +188,8 @@ fn rule_work_for(inner: &Inner, session: &Session) -> Result<RuleWork, RpcError>
 struct Plan {
     /// The agent's command line, profile expanded.
     agent: Option<String>,
+    /// What that command runs.
+    identity: Option<sessions::Identity>,
     shells: Vec<String>,
     /// The command of each shell a rule gave one.
     commands: std::collections::BTreeMap<String, String>,
@@ -208,7 +210,8 @@ fn plan(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<Plan, RpcError> {
     let resolved = rules::resolve(&config.rules, &config.agents, sessions::LOCAL_MACHINE, spec.remote.as_deref().or(origin.as_deref()).unwrap_or_default());
 
     let agent_name = (!spec.no_agent).then(|| spec.agent.as_deref().map_or_else(|| resolved.agent.name.clone(), |explicit| explicit.trim().to_owned()));
-    let agent = agent_name.as_deref().map(|name| rules::agent_command(&config.agents, name));
+    let (agent, identity) = agent_name.as_deref().map(|name| crate::conversation::resolve_agent(&config.agents, name)).unzip();
+    let identity = identity.flatten();
     let agent_note = agent_name.as_deref().filter(|name| config.agents.profiles.contains_key(*name) || (spec.agent.is_none() && resolved.agent.source != AgentSource::Builtin)).map(|name| {
         let from = if spec.agent.is_some() {
             "session.create"
@@ -220,7 +223,7 @@ fn plan(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<Plan, RpcError> {
         format!("agent: {name} from {from}: {}", agent.as_deref().unwrap_or_default())
     });
     let (shells, commands) = rules::launch_terminals(&spec.terminals, resolved.terminals.as_deref(), DEFAULT_SHELL);
-    if let Some(name) = agent.as_deref().map(agent_name_of).filter(|n| shells.contains(n)) {
+    if let Some(name) = agent.as_deref().map(|command| crate::conversation::terminal_name(identity.as_ref(), command)).filter(|n| shells.contains(n)) {
         return Err(RpcError::new(ErrorKind::Invalid, format!("terminal {name:?} is the agent's name; give the shell another")));
     }
     if agent.is_none() && shells.is_empty() {
@@ -253,7 +256,7 @@ fn plan(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<Plan, RpcError> {
         (None, Some(remote)) => (Checkout::Clone { reuse: None }, remote.clone(), inner.repos_dir.join(format!("{}-{}", remote::repo_name(remote), sessions::random_chars(6)))),
         (None, None) => unreachable!("validate requires remote or path"),
     };
-    Ok(Plan { agent, shells, commands, checkout, remote, path, rules })
+    Ok(Plan { agent, identity, shells, commands, checkout, remote, path, rules })
 }
 
 /// A session saved as `creating` with its run started, and the pipeline that finishes it.
@@ -265,7 +268,7 @@ struct Accepted {
 
 /// Claims the name, saves the session as `creating` and starts its `session.create` run. The pipeline has not started.
 fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&str>) -> Result<Accepted, RpcError> {
-    let Plan { agent, shells, commands, mut checkout, remote, mut path, rules } = plan;
+    let Plan { agent, identity, shells, commands, mut checkout, remote, mut path, rules } = plan;
     let owned = !matches!(checkout, Checkout::Adopt);
     let remote_wanted = spec.remote.clone();
 
@@ -289,7 +292,7 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
         session.tags = sessions::tags::check(&spec.tags).map_err(store_error)?;
         session.source_item = stored_source_item(spec.source_item.as_deref());
         session.state = SessionState::Creating;
-        session.launch = Launch { agent: agent.clone(), terminals: shells, commands, branch: spec.branch.clone() };
+        session.launch = Launch { agent: agent.clone(), identity, terminals: shells, commands, branch: spec.branch.clone() };
         match &recyclable {
             Some(old) => state.sessions.replace(&old.id, &session),
             None => state.sessions.save(&session),
@@ -589,9 +592,10 @@ impl Create {
         self.create_branch(run, &session)?;
         self.copy_files(run, &session)?;
         self.run_setup(run, &session)?;
-        let in_conversation = session.launch.agent.as_deref().is_some_and(|agent| crate::conversation::opens_in_conversation(&self.inner, agent));
+        let in_conversation =
+            session.launch.agent.as_deref().is_some_and(|agent| crate::conversation::opens_in_conversation(&self.inner, crate::conversation::agent_identity(&session, agent).as_ref()));
         let session = if in_conversation {
-            crate::conversation::place_new(&self.inner, &session.id, None, "")?;
+            crate::conversation::place_new(&self.inner, &session.id, None, "", None)?;
             self.load()?
         } else {
             session

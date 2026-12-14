@@ -7,7 +7,7 @@ use ktrlr_ops::agent::conversation::{ConversationStatus, Item, ItemKind, ToolSta
 use ktrlr_ops::agent::sessions::SessionReadOut;
 use ktrlr_proto::RpcError;
 
-use super::{Agent, agent_in_view, agent_name, read_history, tool_step};
+use super::{agent_in_view, read_history, tool_step};
 use crate::Inner;
 
 /// A tool's output shows this many of its last lines, as a TUI shows a folded result.
@@ -19,7 +19,7 @@ const OUTPUT_LINES: usize = 3;
 /// saw and says it is not complete.
 pub(crate) fn read(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>, lines: usize) -> Result<Option<SessionReadOut>, RpcError> {
     let Some(slot) = agent_in_view(inner, reference, terminal)? else { return Ok(None) };
-    let Some(agent) = Agent::of(&slot.command) else { return Ok(None) };
+    let Some(agent) = slot.agent() else { return Ok(None) };
     read_history(inner, &slot, agent);
     let state = inner.state();
     let conversation = state.conversations.by_key.get(&slot.key);
@@ -31,7 +31,7 @@ pub(crate) fn read(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>, 
     let whole = conversation.is_some_and(|c| c.history_read || c.loaded);
     Ok(Some(SessionReadOut {
         session: slot.session.id.clone(),
-        terminal: slot.key.terminal.clone().unwrap_or_else(|| agent_name(&slot.command)),
+        terminal: slot.key.terminal.clone().unwrap_or_else(|| super::terminal_name(slot.identity.as_ref(), &slot.command)),
         address: slot.key.address(),
         text,
         complete: whole && !cut,

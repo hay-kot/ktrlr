@@ -19,9 +19,9 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::Value;
 use sessions::view::{Role, SessionView};
-use sessions::{Kind, Launch, Session, State as SessionState};
+use sessions::{Identity, Kind, Launch, Session, State as SessionState};
 
-use crate::agent_sessions::{self, AfterAgent, agent_name, agent_terminal_argv, live_terminals, login_shell, publish, run_spec, update_record, wrong_state};
+use crate::agent_sessions::{self, AfterAgent, agent_terminal_argv, live_terminals, login_shell, publish, run_spec, update_record, wrong_state};
 use crate::agent_workspaces::{self, ChatWorkspace};
 use crate::errors::store_error;
 use crate::{Inner, pins};
@@ -79,7 +79,9 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
     let key = local_key(inner, spec.workspace.as_deref().unwrap_or_default())?;
     let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, true)?;
     let template = parse_command(&command, &key)?;
-    let agent_session_id = (!crate::conversation::agent_picks_its_id(&command)).then(sessions::new_uuid);
+    let identity = crate::conversation::identity_of(&command);
+    let identity = identity.as_ref();
+    let agent_session_id = (!crate::conversation::agent_picks_its_id(identity)).then(sessions::new_uuid);
     let line = render(&template, &dir, agent_session_id.as_deref().unwrap_or_default(), false, spec.prompt.as_deref().unwrap_or_default());
 
     let session = {
@@ -91,7 +93,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         session.kind = Kind::Chat;
         session.workspace = Some(key.clone());
         session.agent_session_id = agent_session_id;
-        session.launch = Launch { agent: None, terminals: Vec::new(), commands: Default::default(), branch: None };
+        session.launch = Launch { agent: None, identity: None, terminals: Vec::new(), commands: Default::default(), branch: None };
         state.sessions.save(&session).map_err(store_error)?;
         session
     };
@@ -103,16 +105,17 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
             return Err(e);
         }
     };
-    crate::agent_trust::trust_for_claude(inner, &command, &dir);
-    let in_view = crate::conversation::opens_in_conversation(inner, &command);
+    crate::agent_trust::trust_for_claude(inner, identity, &dir);
+    let in_view = crate::conversation::opens_in_conversation(inner, identity);
     if in_view {
-        if let Err(e) = crate::conversation::place_new(inner, &session.id, None, "") {
+        if let Err(e) = crate::conversation::place_new(inner, &session.id, None, "", None) {
             let _ = inner.state().sessions.delete(&session.id);
             return Err(e);
         }
     } else {
-        let argv = agent_terminal_argv(inner, &login_shell(), &crate::conversation::terminal_launch(inner, &line), None, AfterAgent::Close);
-        let terminal = run_spec(inner, &session, Some(&token), &agent_name(&command), Role::Agent, argv);
+        let argv = agent_terminal_argv(inner, &login_shell(), &crate::conversation::terminal_launch(inner, identity, &line), None, AfterAgent::Close);
+        let mut terminal = run_spec(inner, &session, Some(&token), &crate::conversation::terminal_name(identity, &command), Role::Agent, argv);
+        terminal.labels.extend(crate::conversation::identity_labels(identity));
         if let Err(e) = inner.terminals.run(&terminal) {
             let _ = inner.state().sessions.delete(&session.id);
             return Err(e);
@@ -150,8 +153,10 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     let in_view = AgentView::of(&session.props) == AgentView::Conversation;
     let can_resume = in_view || template.supports_resume();
     let codex_home = crate::conversation::codex_home(inner);
-    let previous = session.agent_session_id.clone().filter(|id| can_resume && has_conversation(&command, id, inner.options.claude_config_dir.as_deref(), codex_home.as_deref()));
-    let fresh = || (!crate::conversation::agent_picks_its_id(&command)).then(sessions::new_uuid);
+    let identity = crate::conversation::identity_of(&command);
+    let identity = identity.as_ref();
+    let previous = session.agent_session_id.clone().filter(|id| can_resume && has_conversation(identity, id, inner.options.claude_config_dir.as_deref(), codex_home.as_deref()));
+    let fresh = || (!crate::conversation::agent_picks_its_id(identity)).then(sessions::new_uuid);
     let (agent_session_id, note) = match previous {
         Some(id) => (Some(id), None),
         None if can_resume => (fresh(), Some("started a new conversation: the agent has none to resume")),
@@ -182,11 +187,12 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
             return Err(e);
         }
     };
-    crate::agent_trust::trust_for_claude(inner, &command, &dir);
+    crate::agent_trust::trust_for_claude(inner, identity, &dir);
     // A chat in the conversation view resumes as the daemon's own process, not in a terminal.
     if !in_view {
-        let argv = agent_terminal_argv(inner, &login_shell(), &crate::conversation::terminal_launch(inner, &line), None, AfterAgent::Close);
-        let terminal = run_spec(inner, &active.session, Some(&token), &agent_name(&command), Role::Agent, argv);
+        let argv = agent_terminal_argv(inner, &login_shell(), &crate::conversation::terminal_launch(inner, identity, &line), None, AfterAgent::Close);
+        let mut terminal = run_spec(inner, &active.session, Some(&token), &crate::conversation::terminal_name(identity, &command), Role::Agent, argv);
+        terminal.labels.extend(crate::conversation::identity_labels(identity));
         if let Err(e) = inner.terminals.run(&terminal) {
             agent_sessions::mark(inner, &active.session, SessionState::Stopped);
             return Err(e);
@@ -210,9 +216,11 @@ pub(crate) fn revive_line(inner: &Arc<Inner>, session: &Session) -> Result<(Stri
     let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, true)?;
     let template = parse_command(&command, &key)?;
     let codex_home = crate::conversation::codex_home(inner);
-    let previous = session.agent_session_id.clone().filter(|id| template.supports_resume() && has_conversation(&command, id, inner.options.claude_config_dir.as_deref(), codex_home.as_deref()));
+    let identity = crate::conversation::identity_of(&command);
+    let previous =
+        session.agent_session_id.clone().filter(|id| template.supports_resume() && has_conversation(identity.as_ref(), id, inner.options.claude_config_dir.as_deref(), codex_home.as_deref()));
     let resume = previous.is_some();
-    let id = previous.or_else(|| (!crate::conversation::agent_picks_its_id(&command)).then(sessions::new_uuid));
+    let id = previous.or_else(|| (!crate::conversation::agent_picks_its_id(identity.as_ref())).then(sessions::new_uuid));
     Ok((render(&template, &dir, id.as_deref().unwrap_or_default(), resume, ""), id))
 }
 
@@ -236,9 +244,9 @@ pub(crate) fn delete(inner: &Arc<Inner>, session: &Session) -> Result<(), RpcErr
 
 /// Whether the agent holds a conversation under `id`. True when it cannot tell: a wrong "absent" abandons a real conversation without a word, while a wrong "present" only brings back the resume error the agent would show anyway.
 /// Only claude has a probe. It writes `<config>/projects/<project>/<id>.jsonl` on the first message, never at launch.
-fn has_conversation(command: &str, id: &str, claude_config_dir: Option<&Path>, codex_home: Option<&Path>) -> bool {
+fn has_conversation(identity: Option<&Identity>, id: &str, claude_config_dir: Option<&Path>, codex_home: Option<&Path>) -> bool {
     use crate::conversation::store::TranscriptStore;
-    match ::workspaces::command::program(command).as_str() {
+    match identity.map_or("", |identity| identity.driver.as_str()) {
         "claude" => claude_config_dir.map(Path::to_path_buf).or_else(crate::conversation::claude::config_dir_from_env).is_none_or(|dir| crate::conversation::claude::Store(dir).has(None, id)),
         // A chat mints its id before codex starts, and codex picks its own: the id is codex's only once it holds the thread.
         "codex" => codex_home.is_none_or(|home| crate::conversation::codex::Store(home.to_path_buf()).has(None, id)),
@@ -254,34 +262,34 @@ mod tests {
     fn claude_behind_an_env_prefix_is_still_probed_for_its_conversation() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("projects/-work-a")).unwrap();
-        assert!(!has_conversation("FOO=1 /usr/local/bin/Claude --x", "missing", Some(dir.path()), None));
+        assert!(!has_conversation(crate::conversation::identity_of("FOO=1 /usr/local/bin/Claude --x").as_ref(), "missing", Some(dir.path()), None));
     }
 
     #[test]
     fn claude_has_a_conversation_when_a_project_holds_its_file() {
         let dir = tempfile::tempdir().unwrap();
         let id = "11111111-2222-4333-8444-555555555555";
-        assert!(has_conversation("claude", id, Some(dir.path()), None), "no projects folder: cannot tell, so resume");
+        assert!(has_conversation(crate::conversation::identity_of("claude").as_ref(), id, Some(dir.path()), None), "no projects folder: cannot tell, so resume");
         std::fs::create_dir_all(dir.path().join("projects/-work-a")).unwrap();
-        assert!(!has_conversation("claude", id, Some(dir.path()), None), "a readable projects folder without the file");
+        assert!(!has_conversation(crate::conversation::identity_of("claude").as_ref(), id, Some(dir.path()), None), "a readable projects folder without the file");
         std::fs::write(dir.path().join("projects/-work-a").join(format!("{id}.jsonl")), "{}").unwrap();
-        assert!(has_conversation("claude", id, Some(dir.path()), None));
-        assert!(!has_conversation("claude", "other", Some(dir.path()), None));
+        assert!(has_conversation(crate::conversation::identity_of("claude").as_ref(), id, Some(dir.path()), None));
+        assert!(!has_conversation(crate::conversation::identity_of("claude").as_ref(), "other", Some(dir.path()), None));
     }
 
     #[test]
     fn an_agent_with_no_probe_is_taken_to_have_a_conversation() {
-        assert!(has_conversation("aider --x", "id", None, None));
-        assert!(has_conversation("codex --x", "id", None, None), "no codex home: cannot tell, so resume");
+        assert!(has_conversation(crate::conversation::identity_of("aider --x").as_ref(), "id", None, None));
+        assert!(has_conversation(crate::conversation::identity_of("codex --x").as_ref(), "id", None, None), "no codex home: cannot tell, so resume");
     }
 
     #[test]
     fn codex_has_a_conversation_only_once_it_holds_the_thread() {
         let home = tempfile::tempdir().unwrap();
-        assert!(!has_conversation("codex --x", "th-1", None, Some(home.path())), "the id the chat minted is not codex's");
+        assert!(!has_conversation(crate::conversation::identity_of("codex --x").as_ref(), "th-1", None, Some(home.path())), "the id the chat minted is not codex's");
         let day = home.path().join("sessions/2026/12/08");
         std::fs::create_dir_all(&day).unwrap();
         std::fs::write(day.join("rollout-2026-12-08T00-00-00-th-1.jsonl"), "{}\n").unwrap();
-        assert!(has_conversation("codex --x", "th-1", None, Some(home.path())));
+        assert!(has_conversation(crate::conversation::identity_of("codex --x").as_ref(), "th-1", None, Some(home.path())));
     }
 }

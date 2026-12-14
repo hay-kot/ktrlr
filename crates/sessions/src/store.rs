@@ -1013,7 +1013,7 @@ mod tests {
         }
         let mut store = SessionStore::open(&path).unwrap();
         let old = store.get("s-old").unwrap();
-        assert_eq!((old.state, old.launch.clone()), (State::Stopped, Launch { agent: None, terminals: vec!["a".into()], commands: Default::default(), branch: None }));
+        assert_eq!((old.state, old.launch.clone()), (State::Stopped, Launch { agent: None, identity: None, terminals: vec!["a".into()], commands: Default::default(), branch: None }));
         store.save(&session("s-c", "c", State::Creating, 7)).unwrap();
         store.save(&session("s-f", "f", State::Failed, 8)).unwrap();
         drop(store);
@@ -1055,7 +1055,7 @@ mod tests {
     fn the_launch_is_stored_with_the_record() {
         let mut store = SessionStore::open_in_memory().unwrap();
         let mut a = session("s-a", "a", State::Active, 1);
-        a.launch = Launch { agent: None, terminals: vec!["api".into(), "ui".into()], commands: Default::default(), branch: None };
+        a.launch = Launch { agent: None, identity: None, terminals: vec!["api".into(), "ui".into()], commands: Default::default(), branch: None };
         store.save(&a).unwrap();
         assert_eq!(store.get("s-a").unwrap().launch, a.launch);
     }
@@ -1078,10 +1078,10 @@ mod tests {
         let old = store.get("s-old").unwrap();
         assert_eq!(
             (old.state, old.launch.clone(), old.created_at, old.props.len()),
-            (State::Recycled, Launch { agent: Some("claude".into()), terminals: vec!["shell".into()], commands: Default::default(), branch: None }, Timestamp(5), 1)
+            (State::Recycled, Launch { agent: Some("claude".into()), identity: None, terminals: vec!["shell".into()], commands: Default::default(), branch: None }, Timestamp(5), 1)
         );
         let mut stopped = session("s-new", "new", State::Stopped, 7);
-        stopped.launch = Launch { agent: None, terminals: vec![], commands: Default::default(), branch: None };
+        stopped.launch = Launch { agent: None, identity: None, terminals: vec![], commands: Default::default(), branch: None };
         store.save(&stopped).unwrap();
         drop(store);
         let again = SessionStore::open(&path).unwrap();

@@ -17,7 +17,7 @@ use sessions::{Kind, Session};
 use super::store::TranscriptStore;
 use super::{Agent, ConvKey, agent_command, program};
 use crate::Inner;
-use crate::agent_sessions::{self, agent_name, live_terminals, main_agent, resolve};
+use crate::agent_sessions::{self, live_terminals, main_agent, resolve};
 
 /// A record up to this size is read whole, so its turns can be counted.
 const WHOLE_LIMIT: u64 = 4 * 1024 * 1024;
@@ -141,7 +141,7 @@ fn held(inner: &Arc<Inner>, session: &Session) -> Vec<(String, String, Option<St
     let main_runs = main_terminal.is_some() || super::main_runs(inner, &session.id);
     if let (true, Some(id)) = (main_runs, &session.agent_session_id) {
         let command = session.launch.agent.as_deref().unwrap_or(agent_sessions::DEFAULT_AGENT);
-        held.push((id.clone(), agent_name(command), main_terminal.map(|t| t.address.clone())));
+        held.push((id.clone(), super::terminal_name(super::agent_identity(session, command).as_ref(), command), main_terminal.map(|t| t.address.clone())));
     }
     held.extend(viewed_extras(inner, session).into_iter().map(|(id, name)| (id, name, None)));
     held
@@ -285,10 +285,15 @@ fn matches_query(row: &PastConversation, words: &[String]) -> bool {
 
 pub(super) fn history(inner: &Arc<Inner>, input: ConversationHistoryIn) -> Result<ConversationHistoryOut, RpcError> {
     let session = resolve(&inner.state(), &input.session)?;
-    let program = match &input.agent {
-        Some(agent) => program(agent),
-        None => program(&agent_command(inner, &session)?),
+    let (command, identity) = match &input.agent {
+        Some(agent) => super::resolve_agent(&crate::lock(&inner.config).agents, agent.trim()),
+        None => {
+            let command = agent_command(inner, &session)?;
+            let identity = super::agent_identity(&session, &command);
+            (command, identity)
+        }
     };
+    let program = identity.map_or_else(|| program(&command), |identity| identity.driver);
     let listable = listable(inner);
     let mut out = ConversationHistoryOut { session: session.id.clone(), machine: session.machine.clone(), agent: program.clone(), listable, ..Default::default() };
     if let Some(acp) = super::acp::named(&program) {
@@ -326,12 +331,13 @@ pub(super) fn history(inner: &Arc<Inner>, input: ConversationHistoryIn) -> Resul
 /// can do is known once any `initialize` of it was seen; until then the first call here starts the probe, also for limit 0.
 fn acp_history(inner: &Arc<Inner>, session: &Session, acp: &'static super::acp::Program, input: &ConversationHistoryIn, mut out: ConversationHistoryOut) -> Result<ConversationHistoryOut, RpcError> {
     let session_command = agent_command(inner, session)?;
+    let own = super::agent_identity(session, &session_command).is_some_and(|identity| identity.driver == acp.name);
     // A full command as `agent` (the one `session.open` takes) is the line to probe, unless the session's own agent is this program.
     let command = match &input.agent {
-        Some(given) if program(&session_command) != acp.name => given.trim().to_owned(),
+        Some(given) if !own => super::resolve_agent(&crate::lock(&inner.config).agents, given.trim()).0,
         _ => session_command.clone(),
     };
-    let base = if command == session_command { super::protocol_command(inner, session, &command)? } else { agent_sessions::wired(inner, &command) };
+    let base = if command == session_command { super::protocol_command(inner, session, acp.name, &command)? } else { agent_sessions::wired(inner, Some(&sessions::Identity::of(acp.name)), &command) };
     let line = acp.acp_line(&acp.without_resume_flags(&base));
     let known = inner.acp_capabilities.get(acp.name, &line);
     if let Some(missing) = known.and_then(|c| c.missing(acp.name)) {

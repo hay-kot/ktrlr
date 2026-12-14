@@ -642,7 +642,7 @@ impl AgentAdapter for Adapter {
     /// one of their ids.
     fn reattach_fold(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
         let (session, command) = (&slot.session, slot.command.as_str());
-        let command = self.with_settings(&super::protocol_command(inner, session, command)?, settings, true);
+        let command = self.with_settings(&super::protocol_command(inner, session, self.name(), command)?, settings, true);
         let mut fold = Fold::new(session.agent_session_id.clone(), &session.path, &command);
         fold.next = adapter::reattach_ids();
         Ok(Box::new(fold))
@@ -735,7 +735,7 @@ impl AgentAdapter for Adapter {
     fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn FoldApi>), RpcError> {
         let (session, command) = (&slot.session, slot.command.as_str());
         let resume = session.agent_session_id.clone().filter(|id| super::has_transcript(inner, session, Agent::Codex, id));
-        let command = self.with_settings(&super::protocol_command(inner, session, command)?, settings, true);
+        let command = self.with_settings(&super::protocol_command(inner, session, self.name(), command)?, settings, true);
         Ok((line(&command), Box::new(Fold::new(resume, &session.path, &command))))
     }
 }

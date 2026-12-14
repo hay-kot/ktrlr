@@ -4365,8 +4365,12 @@ unavailable (exit 5) with the reason and both paths.
   entry that is empty, not absolute or listed twice is a problem on its own row and the
   rest load),
   `agents` (`{ "default": "claude", "profiles": { "claude": { "command": "claude", "flags": ["--dangerously-skip-permissions"], "env": {} } } }`:
-  named agent launches; `agent` of `session.create` or of a rule names a
-  profile, and a name that is no profile is a command line; `open_in`, per agent
+  named agent launches; `agent` of `session.create`, `session.open` or
+  `session.switch`, or of a rule, names a profile, and a name that is no
+  profile is a command line. A session keeps which agent its command runs from
+  its start, so a profile named `claude`, `codex` or `pi` whose command is
+  another binary (a nightly build, a script around it) still gets that agent's
+  conversation view, resume and wiring; `open_in`, per agent
   program, is `conversation` or `terminal`, the default, as `ktrl agent view`
   sets it), `agent_wiring`
   (`{ "claude": { "mcp": true, "skills": true }, "codex": { "mcp": true } }`:

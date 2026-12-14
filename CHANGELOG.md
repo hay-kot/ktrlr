@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- A session remembers which agent its command runs. An agent profile named `claude`, `codex` or `pi` whose command is another binary, such as a nightly build or a script around it, keeps that agent's Conversation View, resume and ktrl wiring.
+
 ## [0.1.308] - 2026-12-14
 
 ### Sessions

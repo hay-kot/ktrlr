@@ -28,10 +28,10 @@ use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::Value;
 use sessions::git::{GitRunner, SYSTEM};
 use sessions::view::{
-    AGENT_COMMAND_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, MAIN_AGENT_SLOT, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionTerminal, SessionView, TAB_LABEL,
-    TERMINAL_LABEL, shown_status,
+    AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, MAIN_AGENT_SLOT, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionTerminal,
+    SessionView, TAB_LABEL, TERMINAL_LABEL, shown_status,
 };
-use sessions::{Kind, LOCAL_MACHINE, Risk, Session, State as SessionState, TagChanges, discover, git, remote, worktree};
+use sessions::{Identity, Kind, LOCAL_MACHINE, Risk, Session, State as SessionState, TagChanges, discover, git, remote, worktree};
 
 use ::inbox::github_client::BranchRef;
 
@@ -116,7 +116,9 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
     let terminals = if session.state == SessionState::Active {
         let with_context = |t: &Terminal| {
             let row = session_terminal(t);
-            let conversation_off = (row.role == Role::Agent).then(|| crate::conversation::no_view(&crate::conversation::terminal_program(&row.name))).flatten();
+            let conversation_off = (row.role == Role::Agent && crate::conversation::Agent::stored(crate::conversation::terminal_identity(t).as_ref()).is_none())
+                .then(|| crate::conversation::no_view(&crate::conversation::terminal_program(&row.name)))
+                .flatten();
             let conversation = row.role == Role::Agent && conversation_off.is_none();
             let about = state.live.about.get(&t.address).cloned();
             SessionTerminal { context: state.live.context.get(&t.address).cloned(), input: state.live.input.get(&t.address).cloned(), conversation, conversation_off, about, ..row }
@@ -795,11 +797,14 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
     let mut specs = Vec::new();
     // An agent in the conversation view runs as the daemon's own process (`conversation::resume`), not in a terminal.
     if let Some(agent) = session.launch.agent.as_ref().filter(|_| AgentView::of(&session.props) != AgentView::Conversation) {
-        trust_own_checkout(inner, session, agent);
-        let wired = wired_agent(inner, agent, log);
-        let (line, id) = main_agent_line(inner, session, &wired, |_| false);
-        let argv = agent_terminal_argv(inner, &shell, &crate::conversation::terminal_launch(inner, &line), prompt, AfterAgent::Shell);
-        let mut spec = run_spec(inner, session, Some(&token), &agent_name(agent), Role::Agent, argv);
+        let identity = crate::conversation::agent_identity(session, agent);
+        let identity = identity.as_ref();
+        trust_own_checkout(inner, session, identity);
+        let wired = wired_agent(inner, identity, agent, log);
+        let (line, id) = main_agent_line(inner, session, identity, &wired, |_| false);
+        let argv = agent_terminal_argv(inner, &shell, &crate::conversation::terminal_launch(inner, identity, &line), prompt, AfterAgent::Shell);
+        let mut spec = run_spec(inner, session, Some(&token), &crate::conversation::terminal_name(identity, agent), Role::Agent, argv);
+        spec.labels.extend(crate::conversation::identity_labels(identity));
         if let Some(id) = &id {
             spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id.clone());
         }
@@ -829,9 +834,9 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
 /// Trusts the session's checkout for its agent when the daemon made it (a clone, a copy or a worktree). A copy on write
 /// gets a new random path each time, so without this claude, codex and pi ask whether to trust it and the agent waits
 /// before its prompt (t-07e5f4uk). A folder the person gave is theirs to trust.
-fn trust_own_checkout(inner: &Inner, session: &Session, agent: &str) {
+fn trust_own_checkout(inner: &Inner, session: &Session, identity: Option<&Identity>) {
     if session.owned {
-        crate::agent_trust::trust_for(inner, agent, Path::new(&session.path));
+        crate::agent_trust::trust_for(inner, identity, Path::new(&session.path));
     }
 }
 
@@ -840,17 +845,17 @@ fn trust_own_checkout(inner: &Inner, session: &Session, agent: &str) {
 /// agent holds it. Otherwise it starts a new one without a word: under the slot's id when the agent never wrote it,
 /// else under a new id, for an agent that takes its id up front (claude, pi). An agent that picks its own id (codex,
 /// ACP) starts as it is until it holds one, since guessing it from the folder could take another agent's.
-fn main_agent_line(inner: &Inner, session: &Session, command: &str, held_elsewhere: impl Fn(&str) -> bool) -> (String, Option<String>) {
+fn main_agent_line(inner: &Inner, session: &Session, identity: Option<&Identity>, command: &str, held_elsewhere: impl Fn(&str) -> bool) -> (String, Option<String>) {
     let held = session.agent_session_id.as_deref().filter(|id| !held_elsewhere(id));
     if let Some(id) = held {
-        if let Some(line) = crate::conversation::resume_line(inner, session, command, id) {
+        if let Some(line) = crate::conversation::resume_line(inner, session, identity, command, id) {
             return (line, Some(id.to_owned()));
         }
-        if let Some(line) = crate::conversation::fresh_line(command, id) {
+        if let Some(line) = crate::conversation::fresh_line(identity, command, id) {
             return (line, Some(id.to_owned()));
         }
     }
-    match crate::conversation::launch_line(command) {
+    match crate::conversation::launch_line(identity, command) {
         Some((line, id)) => (line, Some(id)),
         None => (command.to_owned(), held.map(str::to_owned)),
     }
@@ -865,20 +870,20 @@ fn hold_main_conversation(inner: &Arc<Inner>, session: &str, id: Option<String>)
 }
 
 /// The agent's command with this machine's `agent_wiring` added, for a process that has no run log.
-pub(crate) fn wired(inner: &Arc<Inner>, agent: &str) -> String {
-    wired_agent(inner, agent, &mut |_| {})
+pub(crate) fn wired(inner: &Arc<Inner>, identity: Option<&Identity>, agent: &str) -> String {
+    wired_agent(inner, identity, agent, &mut |_| {})
 }
 
 /// The agent's command with this machine's `agent_wiring` added. Wiring that cannot be written starts the agent
 /// without it: a session that runs beats one that fails over its extras.
-fn wired_agent(inner: &Arc<Inner>, agent: &str, log: &mut dyn FnMut(String)) -> String {
+fn wired_agent(inner: &Arc<Inner>, identity: Option<&Identity>, agent: &str, log: &mut dyn FnMut(String)) -> String {
     let wiring = lock(&inner.config).agent_wiring.clone();
     if wiring.is_empty() {
         return agent.to_owned();
     }
     let Ok(ktrl) = std::env::current_exe() else { return agent.to_owned() };
     let skills = crate::skills::shipped_skills(&ktrlr_ops::Catalog::all(), &inner.options.paths.config_home);
-    match crate::agent_wiring::wired(agent, &wiring, &crate::agent_wiring::dir(&inner.options.paths.data_home), &ktrl, &skills) {
+    match crate::agent_wiring::wired(agent, identity, &wiring, &crate::agent_wiring::dir(&inner.options.paths.data_home), &ktrl, &skills) {
         Ok(line) => line,
         Err(e) => {
             tracing::warn!(error = %e, "cannot write the agent's ktrl wiring; it starts without it");
@@ -1136,7 +1141,8 @@ pub(crate) fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, 
 fn unique_name(session: &Session, taken: &[Terminal], wanted: &str) -> String {
     let mut names: Vec<&str> = taken.iter().filter(|t| t.is_live()).filter_map(|t| t.labels.get(TERMINAL_LABEL).map(String::as_str)).collect();
     names.extend(session.props.get(CONVERSATIONS_PROP).and_then(Value::as_object).into_iter().flat_map(|m| m.keys().map(String::as_str)));
-    let main = agent_name(session.launch.agent.as_deref().unwrap_or(DEFAULT_AGENT));
+    let command = session.launch.agent.as_deref().unwrap_or(DEFAULT_AGENT);
+    let main = crate::conversation::terminal_name(crate::conversation::agent_identity(session, command).as_ref(), command);
     if AgentView::of(&session.props) == AgentView::Conversation {
         names.push(&main);
     }
@@ -1177,11 +1183,24 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     // A chat runs its workspace's command as its one main agent; a past conversation resumed in it is an extra tab beside
     // it, run by the bare program.
     let chat_resume = session.kind == Kind::Chat && input.argv.is_empty() && terminal == "agent" && input.resume.is_some();
-    let session_agent = match session.kind {
-        Kind::Chat if chat_resume => crate::conversation::program(&chats::command(inner, &session)?),
-        _ => session.launch.agent.clone().unwrap_or_else(|| DEFAULT_AGENT.to_owned()),
+    let (session_agent, session_identity) = match session.kind {
+        Kind::Chat if chat_resume => {
+            let command = chats::command(inner, &session)?;
+            let identity = crate::conversation::identity_of(&command);
+            (crate::conversation::terminal_name(identity.as_ref(), &command).to_lowercase(), identity)
+        }
+        _ => {
+            let command = session.launch.agent.clone().unwrap_or_else(|| DEFAULT_AGENT.to_owned());
+            let identity = crate::conversation::agent_identity(&session, &command);
+            (command, identity)
+        }
     };
     let session_agent = session_agent.as_str();
+    let agents = lock(&inner.config).agents.clone();
+    let same_agent = |command: &str, identity: &Option<Identity>| match (identity, &session_identity) {
+        (Some(theirs), Some(own)) => theirs.driver == own.driver,
+        _ => crate::conversation::program(command) == crate::conversation::program(session_agent),
+    };
     // The main slot runs the session's own agent: another program (a codex conversation resumed in a claude session)
     // is always an extra beside it. Naming the session's own program keeps the session's line and its flags.
     let chosen = input
@@ -1189,18 +1208,26 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
         .as_deref()
         .map(str::trim)
         .filter(|a| input.argv.is_empty() && terminal == "agent" && !a.is_empty())
-        .filter(|a| crate::conversation::program(a) != crate::conversation::program(session_agent));
+        .map(|a| crate::conversation::resolve_agent(&agents, a))
+        .filter(|(command, identity)| !same_agent(command, identity));
     let other_program = chosen.is_some();
     let extra_agent = chat_resume || other_program || main_agent(&taken).is_some() || (main_in_conversation && crate::conversation::main_runs(inner, &session.id));
-    let agent = chosen.unwrap_or(session_agent);
-    let in_conversation = crate::conversation::opens_in_conversation(inner, agent) || (main_in_conversation && !extra_agent);
+    let (agent, identity) = match &chosen {
+        Some((command, identity)) => (command.as_str(), identity.as_ref()),
+        None => (session_agent, session_identity.as_ref()),
+    };
+    let in_conversation = crate::conversation::opens_in_conversation(inner, identity) || (main_in_conversation && !extra_agent);
     if input.argv.is_empty() && terminal == "agent" && (session.kind.allows("session.open:agent") || chat_resume) && in_conversation {
         let resume = input.resume.as_deref().filter(|id| !holds_conversation(&session, &taken, main_agent(&taken).is_some() || crate::conversation::main_runs(inner, &session.id), id));
-        return open_in_conversation(inner, &session, &taken, extra_agent, agent, resume);
+        return open_in_conversation(inner, &session, &taken, extra_agent, agent, identity, resume);
     }
     let mut launch_id = None;
+    let mut labeled = None;
     let (name, role, argv) = if !input.argv.is_empty() {
         let role = input.role.map_or(Role::Shell, |r| if r == OpenRole::Agent { Role::Agent } else { Role::Shell });
+        // Its own command line says what an agent started from argv runs, else its name, which is its program's.
+        let line = input.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()).map_or_else(|| crate::conversation::terminal_program(terminal), str::to_owned);
+        labeled = (role == Role::Agent).then(|| crate::conversation::identity_of(&line)).flatten();
         (unique_name(&session, &taken, terminal), role, input.argv.clone())
     } else {
         let (name, implied, argv) = match terminal {
@@ -1208,28 +1235,30 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
                 return Err(RpcError::new(ErrorKind::Invalid, format!("chat {} runs its workspace's command; session.start starts it", session.id)));
             }
             "agent" => {
-                trust_own_checkout(inner, &session, agent);
+                trust_own_checkout(inner, &session, identity);
+                labeled = identity.cloned();
                 let resumed = input.resume.as_deref().filter(|id| !holds_conversation(&session, &taken, extra_agent, id)).and_then(|id| {
-                    let line = crate::conversation::resume_line(inner, &session, agent, id)?;
+                    let line = crate::conversation::resume_line(inner, &session, identity, agent, id)?;
                     // The chat's own program resumes through the workspace's command, which carries its MCP config.
                     let own = (chat_resume && !other_program).then(|| chats::agent_line(inner, &session, id, true).ok()).flatten().filter(|(_, named)| *named);
                     Some((own.map_or(line, |(line, _)| line), id.to_owned()))
                 });
                 // Beside a running agent it is a new extra; otherwise it is the main agent, which continues its slot.
-                let line = match resumed.or_else(|| extra_agent.then(|| crate::conversation::launch_line(agent)).flatten()) {
+                let line = match resumed.or_else(|| extra_agent.then(|| crate::conversation::launch_line(identity, agent)).flatten()) {
                     Some((line, id)) => {
                         launch_id = Some(id);
                         line
                     }
                     None if extra_agent => agent.to_owned(),
                     None => {
-                        let (line, id) = main_agent_line(inner, &session, agent, |id| holds_conversation(&session, &taken, false, id));
+                        let (line, id) = main_agent_line(inner, &session, identity, agent, |id| holds_conversation(&session, &taken, false, id));
                         launch_id = id;
                         line
                     }
                 };
                 let after = if session.kind == Kind::Chat { AfterAgent::Close } else { AfterAgent::Shell };
-                (agent_name(agent), Role::Agent, agent_terminal_argv(inner, &login_shell(), &crate::conversation::terminal_launch(inner, &line), None, after))
+                let name = crate::conversation::terminal_name(identity, agent);
+                (name, Role::Agent, agent_terminal_argv(inner, &login_shell(), &crate::conversation::terminal_launch(inner, identity, &line), None, after))
             }
             "shell" => (DEFAULT_SHELL.to_owned(), Role::Shell, Vec::new()),
             launch if session.launch.terminals.iter().any(|t| t == launch) => (launch.to_owned(), Role::Shell, Vec::new()),
@@ -1261,6 +1290,9 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     if role == Role::Agent && extra_agent {
         spec.labels.insert(AGENT_SLOT_LABEL.to_owned(), EXTRA_AGENT_SLOT.to_owned());
     }
+    if role == Role::Agent {
+        spec.labels.extend(crate::conversation::identity_labels(labeled.as_ref()));
+    }
     if let Some(id) = launch_id.filter(|_| role == Role::Agent) {
         if extra_agent {
             crate::conversation::hold_extra_conversation(inner, &active.id, &name, &id);
@@ -1269,7 +1301,7 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
         }
         spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id);
     }
-    let command = if input.argv.is_empty() { chosen.or(chat_resume.then_some(agent)) } else { input.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) };
+    let command = if input.argv.is_empty() { (chosen.is_some() || chat_resume).then_some(agent) } else { input.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) };
     if let Some(agent) = command.filter(|_| role == Role::Agent) {
         spec.labels.insert(AGENT_COMMAND_LABEL.to_owned(), agent.to_owned());
     }
@@ -1316,22 +1348,31 @@ fn revive(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SessionReviveIn) 
     let name = terminal.labels.get(TERMINAL_LABEL).cloned().unwrap_or_default();
     let extra = terminal.labels.get(AGENT_SLOT_LABEL).is_some_and(|s| s == EXTRA_AGENT_SLOT);
     let held_elsewhere = |id: &str| live.iter().any(|t| t.address != terminal.address && is_agent(t) && t.labels.get(AGENT_SESSION_LABEL).is_some_and(|held| held == id));
-    let (line, id) = match session.kind {
-        Kind::Chat if !extra => chats::revive_line(inner, &session)?,
+    let (line, id, identity) = match session.kind {
+        Kind::Chat if !extra => {
+            let (line, id) = chats::revive_line(inner, &session)?;
+            let identity = crate::conversation::identity_of(&chats::command(inner, &session)?);
+            (line, id, identity)
+        }
         _ if !extra && AgentView::of(&session.props) == AgentView::Conversation => {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} runs in the conversation view", session.id)));
         }
         _ => {
-            let agent = terminal.labels.get(AGENT_COMMAND_LABEL).cloned().or_else(|| session.launch.agent.clone()).unwrap_or_else(|| DEFAULT_AGENT.to_owned());
+            let own = terminal.labels.get(AGENT_COMMAND_LABEL).cloned();
+            let agent = own.clone().or_else(|| session.launch.agent.clone()).unwrap_or_else(|| DEFAULT_AGENT.to_owned());
+            let labeled = own.is_some() || terminal.labels.contains_key(AGENT_DRIVER_LABEL);
+            let identity = if labeled { crate::conversation::terminal_identity(terminal) } else { crate::conversation::agent_identity(&session, &agent) };
             let held = terminal.labels.get(AGENT_SESSION_LABEL).filter(|id| !held_elsewhere(id));
-            match held {
+            let (line, id) = match held {
                 Some(id) if extra => {
-                    let line = crate::conversation::resume_line(inner, &session, &agent, id).or_else(|| crate::conversation::fresh_line(&agent, id)).unwrap_or_else(|| agent.clone());
+                    let resumed = crate::conversation::resume_line(inner, &session, identity.as_ref(), &agent, id);
+                    let line = resumed.or_else(|| crate::conversation::fresh_line(identity.as_ref(), &agent, id)).unwrap_or_else(|| agent.clone());
                     (line, Some(id.clone()))
                 }
                 None if extra => (agent, None),
-                _ => main_agent_line(inner, &session, &wired(inner, &agent), held_elsewhere),
-            }
+                _ => main_agent_line(inner, &session, identity.as_ref(), &wired(inner, identity.as_ref(), &agent), held_elsewhere),
+            };
+            (line, id, identity)
         }
     };
     if let Some(id) = &id {
@@ -1343,15 +1384,23 @@ fn revive(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SessionReviveIn) 
         }
     }
     tracing::info!(session = %session.id, terminal = %name, "herdr-core brought back a lost agent terminal: its agent starts again");
-    let line = crate::conversation::terminal_launch(inner, &line);
+    let line = crate::conversation::terminal_launch(inner, identity.as_ref(), &line);
     Ok(SessionReviveOut { session: session.id, terminal: name, argv: agent_body_argv(&login_shell(), &line, false), agent_session_id: id })
 }
 
 /// `session.open` of an agent whose program `agents.open_in` opens in the conversation view: no terminal starts, and the
 /// agent runs as the daemon's own process, as the session's main agent or, beside a running one, as an extra.
-fn open_in_conversation(inner: &Arc<Inner>, session: &Session, taken: &[Terminal], extra_agent: bool, agent: &str, resume: Option<&str>) -> Result<SessionOpenOut, RpcError> {
-    let name = extra_agent.then(|| unique_name(session, taken, &agent_name(agent)));
-    crate::conversation::place_new(inner, &session.id, name.as_deref(), agent)?;
+fn open_in_conversation(
+    inner: &Arc<Inner>,
+    session: &Session,
+    taken: &[Terminal],
+    extra_agent: bool,
+    agent: &str,
+    identity: Option<&Identity>,
+    resume: Option<&str>,
+) -> Result<SessionOpenOut, RpcError> {
+    let name = extra_agent.then(|| unique_name(session, taken, &crate::conversation::terminal_name(identity, agent)));
+    crate::conversation::place_new(inner, &session.id, name.as_deref(), agent, identity)?;
     match (resume, &name) {
         (Some(id), Some(name)) => crate::conversation::hold_extra_conversation(inner, &session.id, name, id),
         (Some(id), None) if session.agent_session_id.as_deref() != Some(id) => hold_main_conversation(inner, &session.id, Some(id.to_owned())),

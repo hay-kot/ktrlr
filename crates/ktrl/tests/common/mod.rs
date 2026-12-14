@@ -260,7 +260,7 @@ impl Scratch {
         let mut store = sessions::SessionStore::open(&self.path("data/sessions.db")).unwrap();
         let mut session = sessions::new_session(id.into(), name.into(), path.into(), remote.into(), false, Default::default(), sessions::Timestamp::now());
         session.state = state;
-        session.launch = sessions::Launch { agent, terminals: Vec::new(), commands: Default::default(), branch: None };
+        session.launch = sessions::Launch { agent, identity: None, terminals: Vec::new(), commands: Default::default(), branch: None };
         session.agent_session_id = conversation.map(str::to_owned);
         store.save(&session).unwrap();
     }

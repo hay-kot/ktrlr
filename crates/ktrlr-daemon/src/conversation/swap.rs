@@ -15,7 +15,7 @@ use super::*;
 
 /// The props of a session that name its agent's own choices. They do not carry over: the other agent has its own
 /// modes, models and efforts, and starts on its defaults.
-const AGENT_CHOICE_PROPS: [&str; 4] = [MODE_PROP, MODEL_PROP, EFFORT_PROP, COMMAND_PROP];
+const AGENT_CHOICE_PROPS: [&str; 7] = [MODE_PROP, MODEL_PROP, EFFORT_PROP, RUNS_PROPS[0], RUNS_PROPS[1], RUNS_PROPS[2], RUNS_PROPS[3]];
 
 pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result<SessionSwitched, RpcError> {
     let session = resolve(&inner.state(), &input.session)?;
@@ -28,11 +28,11 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result
     }
     let command = agent_command(inner, &session)?;
     let slot = slot(inner, &session, None, command)?;
-    let Some(from) = Agent::of(&slot.command) else {
-        return Err(invalid(format!("session {} runs {}, which has no conversation to read", session.id, program(&slot.command))).hint(format!("Ktrlr has one for {VIEW_AGENTS}")));
+    let Some(from) = slot.agent() else {
+        return Err(invalid(format!("session {} runs {}, which has no conversation to read", session.id, slot.program())).hint(format!("Ktrlr has one for {VIEW_AGENTS}")));
     };
-    let target = input.to.trim().to_owned();
-    let Some(to) = Agent::named(&program(&target)) else {
+    let (target, target_identity) = resolve_agent(&crate::lock(&inner.config).agents, input.to.trim());
+    let Some(to) = Agent::stored(target_identity.as_ref()) else {
         return Err(invalid(format!("{} is not an agent ktrlr knows", program(&target))).hint(format!("name one of {VIEW_AGENTS}")));
     };
     if from.as_str() == to.as_str() {
@@ -55,7 +55,7 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result
     let live = agent_sessions::live_terminals(inner, &session);
     let terminal = slot_terminal(&live, &slot.key).cloned();
     let id = slot.session.agent_session_id.clone().or_else(|| guess_id(inner, &slot, from, terminal.as_ref()));
-    let source = Slot { session: Session { agent_session_id: id.clone(), ..slot.session.clone() }, key: slot.key.clone(), command: slot.command.clone() };
+    let source = Slot { session: Session { agent_session_id: id.clone(), ..slot.session.clone() }, key: slot.key.clone(), command: slot.command.clone(), identity: slot.identity.clone() };
     let history = read_source(inner, &session, &source, from, id.as_deref())?;
 
     let mut notes: Vec<String> = Vec::new();
@@ -75,6 +75,7 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result
     let before = resolve(&inner.state(), &session.id)?;
     update_record(inner, &session.id, None, |s| {
         s.launch.agent = Some(target.clone());
+        s.launch.identity = target_identity.clone();
         s.agent_session_id = new_id.clone();
         AGENT_CHOICE_PROPS.iter().for_each(|prop| drop(s.props.remove(*prop)));
     })?;
@@ -120,9 +121,9 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result
 
 /// How `session.switch` would move a session that runs `from_command` to `to_command` by default. None when it could
 /// not: the target is the session's own agent, or either has no conversation view.
-pub(crate) fn offered_how(from_command: &str, to_command: &str) -> Option<SwitchHow> {
-    let from = Agent::named(&program(from_command))?;
-    let to = Agent::named(&program(to_command))?;
+pub(crate) fn offered_how(from: Option<&Identity>, to: Option<&Identity>) -> Option<SwitchHow> {
+    let from = Agent::stored(from)?;
+    let to = Agent::stored(to)?;
     (from.as_str() != to.as_str()).then(|| default_how(from, to))
 }
 
@@ -234,7 +235,7 @@ fn stop_old_and_start_new(inner: &Arc<Inner>, slot: &Slot, view: AgentView, term
         tracing::warn!(terminal = %terminal.address, "cannot close the old agent's terminal: {}", e.message);
     }
     let record = resolve(&inner.state(), &slot.key.session)?;
-    let fresh = Slot { session: as_slot(&record, &slot.key), key: slot.key.clone(), command: target.to_owned() };
+    let fresh = Slot { session: as_slot(&record, &slot.key), key: slot.key.clone(), command: target.to_owned(), identity: Some(Identity::of(to.as_str())) };
     match view {
         AgentView::Conversation => {
             entry(&mut inner.state(), &fresh.key, to);
@@ -270,13 +271,13 @@ mod tests {
 
     #[test]
     fn a_switch_is_offered_to_every_other_agent_with_a_conversation_view_and_the_default_how() {
-        assert_eq!(offered_how("claude --model opus", "pi"), Some(SwitchHow::Transcript));
-        assert_eq!(offered_how("", "codex"), Some(SwitchHow::Transcript), "a launch that names no agent runs claude");
-        assert_eq!(offered_how("codex", "gemini"), Some(SwitchHow::Handoff));
-        assert_eq!(offered_how("opencode", "claude"), Some(SwitchHow::Handoff));
-        assert_eq!(offered_how("claude", "claude --model opus"), None, "the session's own agent");
-        assert_eq!(offered_how("claude", "agent"), None, "an agent with no conversation view");
-        assert_eq!(offered_how("aider", "claude"), None, "a session whose agent has no conversation to read");
+        assert_eq!(offered_how(identity_of("claude --model opus").as_ref(), identity_of("pi").as_ref()), Some(SwitchHow::Transcript));
+        assert_eq!(offered_how(identity_of("").as_ref(), identity_of("codex").as_ref()), Some(SwitchHow::Transcript), "a launch that names no agent runs claude");
+        assert_eq!(offered_how(identity_of("codex").as_ref(), identity_of("gemini").as_ref()), Some(SwitchHow::Handoff));
+        assert_eq!(offered_how(identity_of("opencode").as_ref(), identity_of("claude").as_ref()), Some(SwitchHow::Handoff));
+        assert_eq!(offered_how(identity_of("claude").as_ref(), identity_of("claude --model opus").as_ref()), None, "the session's own agent");
+        assert_eq!(offered_how(identity_of("claude").as_ref(), identity_of("agent").as_ref()), None, "an agent with no conversation view");
+        assert_eq!(offered_how(identity_of("aider").as_ref(), identity_of("claude").as_ref()), None, "a session whose agent has no conversation to read");
     }
 
     #[test]
