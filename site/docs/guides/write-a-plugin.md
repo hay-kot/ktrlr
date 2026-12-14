@@ -95,15 +95,15 @@ The name, description and version go in the index entry, not here.
 A workspace is a folder under `workspaces/` with an `agent-workspace.yaml` and an `AGENTS.md` for its agent. `workspaces/writer/agent-workspace.yaml`:
 
 ```yaml
-version: 6
+version: 7
 name: Release notes
-command: "claude --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}"
+permission: ask
 mcps: [ktrl, changelog]
 skills: [release-notes]
 context: You draft release notes for $KTRLR_INPUT_REPO from the Merged PRs inbox.
 ```
 
-Copy `command` whole from a preset in `ktrl workspace library`. Chats resume and schedules pass their prompt through its template. `mcps` and `skills` name the plugin's own pieces bare, and other plugins' as `<plugin>:<name>`, such as `ktrlr:ktrlr`. The workspace loads as `acme-release-notes:writer`. Its chats get the plugin's env plus `KTRLR_WORKSPACE_PATH`.
+`permission` is `ask`, `auto` or `full`: how much the agent may do without asking. Leave it out to keep the agent's own setting. A workspace does not name its agent: the machine that runs a chat picks it. To give one agent extra arguments, add `agent: { extras: { claude: { args: ["--settings", "hooks.json"] } } }`. `agent: { requires: [claude] }` refuses chats with any other agent. A version 6 file with a `command` still loads, and ktrlr saves it as version 7 in your own plugins. `mcps` and `skills` name the plugin's own pieces bare, and other plugins' as `<plugin>:<name>`, such as `ktrlr:ktrlr`. The workspace loads as `acme-release-notes:writer`. Its chats get the plugin's env plus `KTRLR_WORKSPACE_PATH`.
 
 When the workspace opens, ktrlr writes the agent's files beside it (`AGENTS.gen.md`, `CLAUDE.md`, `.mcp.json`, `.claude/` and others) and a `docs/` folder. Keep those out of git. A schedule (`schedules:`) is off on each machine until someone switches its job on.
 

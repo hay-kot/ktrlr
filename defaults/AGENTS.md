@@ -2457,13 +2457,12 @@ The sidebar's + opens the new-session dialog on its Chats segment.
 - Workspace editor (the `workspace` view kind, opened as a tab): `workspace.open
   {id, schedule?}` shows a workspace (an id from `ktrl workspace list`; `schedule`,
   a schedule id, unfolds that schedule and scrolls to it) with its name,
-  command (an agent preset from `workspace.library`, or Custom, and the command
-  text), MCP server and skill package checklists from that machine's library,
+  permissions (the agent's own setting, or a level from `workspace.library`: Ask, Auto, Full), MCP server and skill package checklists from that machine's library,
   context and problems. It opens as the tab "<name> settings"; its header is a
   breadcrumb (Chats > name > Settings) with the plugin, the folder (copy button),
   "Unsaved changes" with Discard, and Save (Cmd+Enter). A Chats section lists the
-  workspace's chats (a click opens one) and New chat (`chat.new`). The command
-  stays folded behind "Customise command" while it is a preset's. A filter narrows
+  workspace's chats (a click opens one) and New chat (`chat.new`). What the
+  manifest's `agent` key says (the agents it works with, the arguments one agent gets) shows under Permissions, read-only. A filter narrows
   the MCP and skill lists, which group by plugin; Delete workspace sits in its own
   section at the bottom. Save sends `workspace.update` with only the fields that
   changed and shows the daemon's error in the form. A name in the manifest that
@@ -3631,10 +3630,10 @@ unavailable (exit 5) with the reason and both paths.
 - A chat is a session of kind `chat`: one agent terminal in an agent
   workspace folder, with no repository and no clone.
   `ktrl session create plan --workspace <machine>/workspace/<key> --prompt "..."`
-  starts the workspace's command on that machine (ids come from
+  starts the chat's agent on that machine, at the workspace's permission level (ids come from
   `ktrl workspace list`; `workspace` names the machine, so leave `--machine`
-  out). `workspace` cannot be combined with `--remote`, `--path`, `--clone`,
-  `--branch`, `--agent`, `--no-agent` or `--terminal`. A chat lives as long as one of its agents runs: when its
+  out). The agent is `--agent NAME` (a profile or agent of that machine), else that machine's `agents.default`, else claude; a workspace never names one. `workspace` cannot be combined with `--remote`, `--path`, `--clone`,
+  `--branch`, `--no-agent` or `--terminal`. A chat lives as long as one of its agents runs: when its
   last agent exits the chat is `stopped`, and `ktrl session start` runs it again with
   `--resume` when the agent has the conversation, else as a new one (the
   session's `ktrlr.note` prop says so). `ktrl session delete` ends a chat and
@@ -4079,22 +4078,21 @@ unavailable (exit 5) with the reason and both paths.
   like a live one. `ktrl run list` merges every machine too (`--machine box`
   narrows it); give a run's qualified id (`box/r-1a2b`) to `run show`, `logs`,
   `cancel` or `retry`.
-- Agent workspaces are folders with an `agent-workspace.yaml` (Hive's version 6
-  format) under a root, plus the workspaces of enabled plugins (see Plugins).
+- Agent workspaces are folders with an `agent-workspace.yaml` (version 7) under a root, plus the workspaces of enabled plugins (see Plugins).
   `ktrl workspace list` merges every machine: each row has an `id` like
   `box/workspace/homelab` (`box/workspace/gtm:gtm` for a plugin's), `name`, `external`,
-  `plugin`, `path`, `run_path` (only for a workspace of an installed plugin, see Plugins), `command`, `mcps`, `skills`, `schedules`, `problems` (why a manifest
+  `plugin`, `path`, `run_path` (only for a workspace of an installed plugin, see Plugins), `permission` (`ask`, `auto` or `full`; absent: the agent's own setting), `agent` (`requires`, `sandbox`, `extras`), `mcps`, `skills`, `schedules`, `problems` (why a manifest
   is broken) and `chats`. One bad piece never hides the rest: a root that cannot be
   listed keeps the last copy read, and says so in `problems`.
   `ktrl workspace show <id>` adds `context`, `missing_mcps` and `missing_packages`
   (names the machine cannot resolve; nothing is written). A bare key is refused: the
   id names its machine. `ktrl workspace library [--machine box]` lists the MCP servers,
-  skill packages and command presets that machine offers.
-  `ktrl workspace create <dir> --plugin NAME --name N --command C [--machine box] [--mcp ID] [--skill PKG] [--context TEXT]`
+  skill packages, permission levels and agents that machine offers.
+  `ktrl workspace create <dir> --plugin NAME --name N [--permission ask|auto|full] [--machine box] [--mcp ID] [--skill PKG] [--context TEXT]`
   makes the folder under the plugin's `workspaces/` (`--plugin` is required: one of that machine's own plugins; the key is `<plugin>:<dir>`), writes its manifest and an `AGENTS.md`
-  stub and generates the agent files (a bad folder name, command template or
-  schedule is refused, as is a folder that exists). Schedules go in the JSON
-  input of the op. `ktrl workspace update <id> [--name N] [--command C] [--mcp ID]
+  stub and generates the agent files (a bad folder name, permission level or
+  schedule is refused, as is a folder that exists). Schedules and `agent` go in the JSON
+  input of the op. `ktrl workspace update <id> [--name N] [--permission LEVEL] [--mcp ID]
   [--skill PKG] [--context TEXT]` replaces the fields given and keeps the manifest's
   other keys; an external workspace is read-only and refused. `ktrl workspace delete <id>`
   fails and says what it would do until you add `--confirmed`: then it deletes the
@@ -4351,8 +4349,7 @@ unavailable (exit 5) with the reason and both paths.
   `agent_workspaces` (no key of its own any more: every workspace lives in a plugin.
   An old `root` is read once by the drop-default migration, which then takes it out;
   a `root` set again after that is a warning on the `config` row of `ktrl doctor`;
-  which schedules run here are job switches in `plugins.json`, and so is a
-  workspace's command override, `overrides`),
+  which schedules run here are job switches in `plugins.json`),
   `drive` (`{ "root": "~/drive" }`: the folder that holds this machine's Drive,
   default `drive` in the data home, `~` expands, a change applies to the next call),
   `cloud` (`{ "url": "https://cloud.example.com", "token_file": "~/.config/ktrlr/cloud-token", "pull_minutes": 5, "inbox": "in-3k9x0abq" }`:
@@ -5372,19 +5369,27 @@ that does not exist): the daemon's problems in step 8 have the last word.
 4. A workspace is `workspaces/<name>/` with an `agent-workspace.yaml` and the
    `AGENTS.md` its agent reads:
    ```yaml
-   version: 6
+   version: 7
    name: Ops
-   # the claude-ask preset's command, as `ktrl workspace library` prints it
-   command: "claude --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}"
+   permission: ask            # ask, auto or full; leave it out for the agent's own setting
+   agent:                     # optional
+     extras:
+       claude: { args: ["--settings", "hooks.json"] }   # only claude gets these
    mcps: [ktrl, grafana]      # grafana: this plugin's server
    skills: [lab-runbooks, ktrlr:ktrlr-mcp-only]
    context: You look after the homelab. Ask before you restart anything.
    schedules:
      - { id: morning, name: Morning check, cron: "0 8 * * *", prompt: "Check the alerts inbox and summarize.", on_missed: skip }
    ```
-   Copy `command` from a preset whole: chats resume and schedules pass their
-   prompt through its template, and a workspace with schedules whose command
-   drops `{{ .Prompt }}` does not load.
+   A workspace never names its agent. The machine that runs a chat picks it (the
+   chat's own `agent`, else `agents.default`), and ktrlr adds that agent's
+   session, resume, prompt and MCP arguments and the flags of the `permission`
+   level. `agent.requires: [claude]` refuses a chat with any other agent, and
+   `agent.sandbox: incompatible` one whose agent runs inside a sandbox. A
+   version 6 manifest (a `command` template) still loads: ktrlr reads the level
+   and the extra arguments out of the command and saves the file as version 7
+   when it is in one of your own plugins. A command it cannot read leaves the
+   file alone and lists the workspace as broken, with the reason.
    It loads as `<id>:<name>` (`local/workspace/lab:ops`). At each daemon start
    and each time the workspace opens, ktrlr generates the agent files beside
    it (`AGENTS.gen.md`, `CLAUDE.md`, `.mcp.json`, `.claude/`, `.agents/`,
@@ -5488,8 +5493,8 @@ use as a release.
   machine only. `ktrl plugin mod_roots` lists the `mods` and `layouts` folders of this
   computer's enabled plugins, which the app loads (local only). The switches live in
   `plugins.json` in the config folder
-  (`{ "plugins": { "homelab": { "enabled": false } }, "overrides": { "gtm:gtm": { "command": "codex ..." } } }`;
-  `overrides` gives a workspace this machine's agent command, `built_in.removed` lists
+  (`{ "plugins": { "homelab": { "enabled": false } } }`;
+  `built_in.removed` lists
   the built-in pieces deleted here; a hand edit applies live, a
   bad one keeps the last good and writes `plugins.error`; so does an empty file, and a
   deleted one keeps the last good switches too, and an op that writes the file then
@@ -5521,8 +5526,8 @@ use as a release.
   `external-workspaces.yml` is gone: at start the daemon lists each of its folders as
   an outside-path plugin named after the folder (two folders with one name get the
   folder above in front, `ktrlr-gtm` and `recipinned-gtm`), moves the chats, schedule
-  state, tags and memories kept under the folder's path to `<plugin>:<plugin>`, moves
-  `agent_workspaces.external.<key>.command` into `overrides`, and deletes the file. It
+  state, tags and memories kept under the folder's path to `<plugin>:<plugin>`, drops
+  `agent_workspaces.external.<key>.command` and any `overrides` in `plugins.json` (a workspace no longer has a command of this machine's; each one dropped is a WARN line and a note on the migration's run, and when all of them name one agent and `agents.default` is unset, that agent becomes the default), and deletes the file. It
   copies everything it changes into `migrations/<time>-plugins-workspaces/` in the
   data folder first. The old id `<machine>/workspace/<folder path>` stays an alias
   of `<plugin>:<plugin>` in every op that takes a workspace or schedule id; lists
@@ -5856,8 +5861,7 @@ use as a release.
   name. The plugin also holds `schemas/`, the JSON Schemas of the files a
   plugin author writes. The daemon writes the plugin into `built-in/ktrlr` in
   its data folder at each start, so an edit there does not last: `ktrl plugin copy workspace
-  ktrlr:ktrlr --to <plugin>` makes a copy of your own, and `overrides` in
-  `plugins.json` changes its command on one machine. `ktrl workspace update`
+  ktrlr:ktrlr --to <plugin>` makes a copy of your own. `ktrl workspace update`
   refuses it. A confirmed `ktrl workspace delete local/workspace/ktrlr:ktrlr`
   deletes its chats and lists it in that machine's `plugins.json`
   (`{ "built_in": { "removed": ["workspace:ktrlr"] } }`), so it stays gone across

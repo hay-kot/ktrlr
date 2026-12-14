@@ -2,6 +2,8 @@
 //! agent command, MCP servers and skills a chat there gets. Each machine's
 //! daemon reads its own workspace root, so every row names its machine.
 
+use std::collections::BTreeMap;
+
 use crate::invalid;
 use clap::Args;
 use ktrlr_proto::RpcError;
@@ -77,6 +79,37 @@ pub struct ScheduleRow {
     pub stopped: Option<String>,
 }
 
+/// A workspace's `agent` key: which agents may run its chats, and the arguments only one of them takes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceAgent {
+    /// The agents the workspace works with, by driver name (claude, codex, pi). A chat with another agent does not start. Empty: any agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+    /// `incompatible`: a chat whose agent runs inside a sandbox wrapper does not start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
+    /// Per agent, by driver name: the arguments only that agent takes, one per entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extras: BTreeMap<String, Vec<String>>,
+}
+
+impl WorkspaceAgent {
+    fn check(&self) -> Result<(), RpcError> {
+        if self.sandbox.as_deref().is_some_and(|sandbox| sandbox != "incompatible") {
+            return Err(invalid("agent.sandbox is incompatible, or left out"));
+        }
+        Ok(())
+    }
+}
+
+fn check_permission(permission: Option<&str>, may_clear: bool) -> Result<(), RpcError> {
+    match permission {
+        None | Some("ask" | "auto" | "full") => Ok(()),
+        Some("") if may_clear => Ok(()),
+        Some(other) => Err(invalid(format!("permission is ask, auto or full, not {other:?}"))),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceRow {
     /// `<machine>/workspace/<key>`.
@@ -97,8 +130,12 @@ pub struct WorkspaceRow {
     /// generated and agent files go. It stays the same across updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_path: Option<String>,
-    /// The agent command template. An external workspace shows this machine's override when daemon.json sets one.
-    pub command: String,
+    /// How much the workspace lets its agent do without asking: ask, auto or full. Absent: the agent's own setting on the machine decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<String>,
+    /// What depends on the agent that runs a chat. The workspace never names the agent: the chat's machine picks it.
+    #[serde(default)]
+    pub agent: WorkspaceAgent,
     pub mcps: Vec<String>,
     /// The skill packages the workspace enables.
     pub skills: Vec<String>,
@@ -139,7 +176,7 @@ impl Op for WorkspaceList {
         effect: Effect::Read,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "List agent workspaces with their command, MCP servers, skills and schedules",
+        summary: "List agent workspaces with their permission level, MCP servers, skills and schedules",
         guidance: "Answer with the workspaces of the plugins enabled on each machine (keyed <plugin>:<name>) and the external ones they list by path. \
                    A folder with a broken manifest is listed with problems that say why. \
                    The id is <machine>/workspace/<key>; give it to the other workspace ops. \
@@ -223,20 +260,15 @@ pub struct LibraryPackage {
     pub skills: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct LibraryPreset {
-    pub id: String,
-    pub label: String,
-    /// The agent command template the preset copies into a manifest.
-    pub command: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceLibraryOut {
     pub machine: String,
     pub mcps: Vec<LibraryMcp>,
     pub packages: Vec<LibraryPackage>,
-    pub presets: Vec<LibraryPreset>,
+    /// The permission levels a workspace can ask for, most careful first.
+    pub permissions: Vec<String>,
+    /// The agents this machine has a driver for, which `agent.requires` and `agent.extras` name.
+    pub agents: Vec<String>,
 }
 
 pub struct WorkspaceLibrary;
@@ -247,8 +279,8 @@ impl Op for WorkspaceLibrary {
         effect: Effect::Read,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "List the MCP servers, skill packages and command presets a workspace can use on a machine",
-        guidance: "Answer with the options of that machine's workspace root: the MCP servers from the shipped catalogue and its mcps.yaml, the skill packages of its skills.yml with the skills each selects, and the command presets. \
+        summary: "List the MCP servers, skill packages, permission levels and agents a workspace can use on a machine",
+        guidance: "Answer with the options of that machine's workspace root: the MCP servers from the shipped catalogue and its mcps.yaml, the skill packages of its skills.yml with the skills each selects, the permission levels, and the agents it has a driver for. \
                    A workspace's mcps and skills name entries of this list.",
     };
     type In = WorkspaceLibraryIn;
@@ -299,9 +331,14 @@ pub struct WorkspaceCreateIn {
     /// The name to show.
     #[arg(long)]
     pub name: String,
-    /// The agent command template, for example the claude preset from workspace.library.
+    /// How much the agent may do without asking: ask, auto or full. Left out, the agent's own setting on the machine decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
-    pub command: String,
+    pub permission: Option<String>,
+    /// What depends on the agent: requires, sandbox and extras, as JSON input only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub agent: Option<WorkspaceAgent>,
     /// MCP server ids from workspace.library. Repeat the flag for several.
     #[serde(default)]
     #[arg(long = "mcp", value_name = "ID")]
@@ -328,6 +365,8 @@ impl Validate for WorkspaceCreateIn {
         if self.dir.trim().is_empty() {
             return Err(invalid("give the folder name"));
         }
+        check_permission(self.permission.as_deref(), false)?;
+        self.agent.as_ref().map_or(Ok(()), WorkspaceAgent::check)?;
         check_schedules(&self.schedules)
     }
 }
@@ -341,8 +380,8 @@ impl Op for WorkspaceCreate {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Create an agent workspace on a machine",
-        guidance: "Make the folder dir in the workspaces/ folder of plugin, one of that machine's own plugins, write its agent-workspace.yaml (version 6) and an AGENTS.md that holds the name, then generate its agent files. \
-                   Fails with kind invalid, and writes nothing, when the folder exists, when dir is not one plain name, when plugin is missing, does not load or is not in the machine's own collection, or when the manifest is invalid (the command template, a schedule). The message names the problem. \
+        guidance: "Make the folder dir in the workspaces/ folder of plugin, one of that machine's own plugins, write its agent-workspace.yaml (version 7) and an AGENTS.md that holds the name, then generate its agent files. \
+                   Fails with kind invalid, and writes nothing, when the folder exists, when dir is not one plain name, when plugin is missing, does not load or is not in the machine's own collection, or when the manifest is invalid (the permission level, a schedule). The message names the problem. \
                    Answer with the workspace as workspace.list shows it.",
     };
     type In = WorkspaceCreateIn;
@@ -357,9 +396,14 @@ pub struct WorkspaceUpdateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub name: Option<String>,
+    /// ask, auto or full. An empty text clears it, so the agent's own setting decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
-    pub command: Option<String>,
+    pub permission: Option<String>,
+    /// Replaces the whole agent key (requires, sandbox, extras), as JSON input only. An empty object clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub agent: Option<WorkspaceAgent>,
     /// Replaces the MCP server ids. An empty list clears them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long = "mcp", value_name = "ID")]
@@ -381,9 +425,11 @@ pub struct WorkspaceUpdateIn {
 impl Validate for WorkspaceUpdateIn {
     fn validate(&self) -> Result<(), RpcError> {
         WorkspaceId::parse(&self.workspace)?;
-        if self.name.is_none() && self.command.is_none() && self.mcps.is_none() && self.skills.is_none() && self.context.is_none() && self.schedules.is_none() {
-            return Err(invalid("give a field to change: name, command, mcp, skill, context or schedules"));
+        if self.name.is_none() && self.permission.is_none() && self.agent.is_none() && self.mcps.is_none() && self.skills.is_none() && self.context.is_none() && self.schedules.is_none() {
+            return Err(invalid("give a field to change: name, permission, agent, mcp, skill, context or schedules"));
         }
+        check_permission(self.permission.as_deref(), true)?;
+        self.agent.as_ref().map_or(Ok(()), WorkspaceAgent::check)?;
         check_schedules(self.schedules.as_deref().unwrap_or_default())
     }
 }

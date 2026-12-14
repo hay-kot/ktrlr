@@ -74,8 +74,13 @@ pub fn convert_command(command: &str) -> Result<Converted, Error> {
     let Some(driver) = driver::for_command(&plain) else {
         return Err(refused(command, format!("{:?} is no agent ktrlr has a driver for", crate::command::program(&plain))));
     };
-    if plain.trim_start().split_whitespace().next() != program_word(&plain) {
+    if plain.split_whitespace().next() != program_word(&plain) {
         return Err(refused(command, "it sets variables in front of the agent, which a version 7 workspace has no place for"));
+    }
+    // A path or another name is this machine's way to run the agent, which is a profile's to say (agents.profiles).
+    if program_word(&plain) != Some(driver.command.as_str()) {
+        let program = program_word(&plain).unwrap_or_default();
+        return Err(refused(command, format!("it runs {} as {program}, which a workspace cannot say; set agents.profiles.{}.command on this machine", driver.name, driver.name)));
     }
     let (extras, permission) = leftover(driver, render(false, ""), false);
     for (resume, prompt) in [(true, ""), (false, PROMPT), (true, PROMPT)] {
@@ -145,7 +150,7 @@ mod tests {
         assert_eq!(converted("claude"), claude("ask", &[]));
         assert_eq!(converted("claude --model 'opus 4' --verbose {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}"), claude("ask", &["--model", "opus 4", "--verbose"]));
         assert_eq!(converted("pi -e pi/orchestrator.ts --approve --session-id {{ .SessionID }}"), ("pi".to_owned(), None, vec!["-e".to_owned(), "pi/orchestrator.ts".to_owned()]));
-        assert_eq!(converted("/opt/bin/codex --dangerously-bypass-approvals-and-sandbox -m o9").1, Some("full"));
+        assert_eq!(converted("codex --dangerously-bypass-approvals-and-sandbox -m o9"), ("codex".to_owned(), Some("full"), vec!["-m".to_owned(), "o9".to_owned()]));
     }
 
     #[test]
@@ -154,6 +159,7 @@ mod tests {
             ("aider --yes", "no agent ktrlr has a driver for"),
             ("srt claude --x", "no agent ktrlr has a driver for"),
             ("FOO=1 claude", "sets variables"),
+            ("/opt/bin/claude --verbose", "set agents.profiles.claude.command"),
             ("claude --add-dir {{ .Dir | shq }}", "passes the folder"),
             ("claude {{ if .Resume }}--verbose{{ end }}", "change with the conversation"),
             ("claude {{ range .Dir }}x{{ end }}", "unsupported"),

@@ -1101,22 +1101,6 @@ fn edit_state_file(inner: &Inner, edit: impl FnOnce(&mut Value)) -> Result<(), R
     crate::paths::write_atomic(&path, text).map_err(|e| refuse(format!("cannot write {}: {e}", path.display())))
 }
 
-/// Moves `overrides.<from>` to `overrides.<to>` for each pair. A `to` that has an override keeps it.
-pub(crate) fn rename_overrides(inner: &Inner, renames: &[(String, String)]) -> Result<(), RpcError> {
-    let present = lock(&inner.plugins.view).switches.overrides.keys().cloned().collect::<BTreeSet<String>>();
-    if !renames.iter().any(|(from, _)| present.contains(from)) {
-        return Ok(());
-    }
-    edit_state_file(inner, |document| {
-        let Some(overrides) = document.get_mut("overrides").and_then(Value::as_object_mut) else { return };
-        for (from, to) in renames {
-            if let Some(value) = overrides.remove(from) {
-                overrides.entry(to.clone()).or_insert(value);
-            }
-        }
-    })
-}
-
 /// Writes `plugins.<plugin>.inputs.<key>`, or with `None` removes it, keeping every other entry of the file.
 pub(crate) fn write_input(inner: &Inner, plugin: &str, key: &str, value: Option<Value>) -> Result<(), RpcError> {
     edit_state_file(inner, |document| match value {
@@ -1142,9 +1126,13 @@ pub(crate) fn write_switch(inner: &Inner, name: &str, enabled: bool) -> Result<(
     edit_state_file(inner, |document| document["plugins"][name]["enabled"] = json!(enabled))
 }
 
-/// Writes `overrides.<key>.command` in `plugins.json`, keeping every other entry of the file.
-pub(crate) fn write_command_override(inner: &Inner, key: &str, command: &str) -> Result<(), RpcError> {
-    edit_state_file(inner, |document| document["overrides"][key]["command"] = json!(command))
+/// Takes `overrides` out of `plugins.json`, keeping every other entry of the file.
+pub(crate) fn drop_command_overrides(inner: &Inner) -> Result<(), RpcError> {
+    edit_state_file(inner, |document| {
+        if let Some(fields) = document.as_object_mut() {
+            fields.remove("overrides");
+        }
+    })
 }
 
 /// Adds `piece` to `built_in.removed` in `plugins.json`, or with `removed` false takes it out, keeping every other entry of the file.

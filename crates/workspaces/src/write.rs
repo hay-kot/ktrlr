@@ -21,8 +21,9 @@ const NEW_FILE_MODE: u32 = 0o600;
 /// file when it is missing. The result has keys in sorted order, which is how
 /// Hive's migration wrote the existing files.
 ///
-/// An empty `mcps`, `skills`, `schedules` or `context` removes its key rather
-/// than writing an empty value. The file keeps its mode, and a new file is
+/// An empty `permission`, `agent`, `mcps`, `skills`, `schedules` or `context`
+/// removes its key rather than writing an empty value. A version 6 file comes
+/// out as version 7, without its `command`. The file keeps its mode, and a new file is
 /// private (`0o600`). The write is atomic.
 pub fn write_workspace(path: &Path, workspace: &Workspace) -> Result<(), Error> {
     let (mut document, mode) = match fs::read(path) {
@@ -33,7 +34,18 @@ pub fn write_workspace(path: &Path, workspace: &Workspace) -> Result<(), Error> 
 
     set(&mut document, "version", Value::from(WORKSPACE_VERSION));
     set(&mut document, "name", Value::from(workspace.name.clone()));
-    set(&mut document, "command", Value::from(workspace.command.clone()));
+    // A version 6 file's command: `permission` and `agent` say what it said.
+    document.remove("command");
+    if workspace.permission.is_empty() {
+        document.remove("permission");
+    } else {
+        set(&mut document, "permission", Value::from(workspace.permission.clone()));
+    }
+    if workspace.agent.is_empty() {
+        document.remove("agent");
+    } else {
+        set(&mut document, "agent", serde_yaml::to_value(&workspace.agent).map_err(|e| Error::invalid(format!("agent-workspace.yaml: encode agent: {e}")))?);
+    }
     set_list(&mut document, "mcps", &workspace.mcps);
     set_list(&mut document, "skills", &workspace.skills);
     set_schedules(&mut document, &workspace.schedules);
@@ -184,15 +196,18 @@ fn sorted(mapping: Mapping) -> Mapping {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::load_workspace;
-
-    const PROMPT_TAIL: &str = "{{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
+    use crate::manifest::{AgentExtras, AgentRules, load_workspace};
 
     fn workspace() -> Workspace {
         Workspace {
             version: WORKSPACE_VERSION,
             name: "Demo".into(),
-            command: format!("claude {PROMPT_TAIL}"),
+            permission: "auto".into(),
+            agent: AgentRules {
+                requires: vec!["claude".into()],
+                extras: [("claude".to_owned(), AgentExtras { args: vec!["--settings".into(), "hooks file.json".into()] })].into(),
+                ..AgentRules::default()
+            },
             mcps: vec!["playwright".into()],
             skills: vec!["infra".into()],
             context: "Be careful.\nAsk first.\n".into(),
@@ -227,7 +242,7 @@ mod tests {
         write_workspace(&dir.path().join("agent-workspace.yaml"), &workspace()).unwrap();
         let text = read(dir.path());
         let keys: Vec<&str> = text.lines().filter(|line| !line.starts_with([' ', '-']) && line.contains(':')).map(|line| line.split(':').next().unwrap()).collect();
-        assert_eq!(keys, ["command", "context", "mcps", "name", "schedules", "skills", "version"]);
+        assert_eq!(keys, ["agent", "context", "mcps", "name", "permission", "schedules", "skills", "version"]);
         assert!(text.contains("prompt: |"), "{text}");
         assert!(text.contains("context: |"), "{text}");
     }
@@ -241,14 +256,14 @@ mod tests {
             "version: 6\nname: Old\ncommand: claude\nmcps: [a]\nskills: [b]\ncontext: hi\nfuture: {x: 1}\nschedules:\n  - id: nightly\n    cron: 0 8 * * *\n    prompt: p\n    extra: kept\n",
         )
         .unwrap();
-        let ws = Workspace { name: "New".into(), command: "claude".into(), ..Workspace::default() };
+        let ws = Workspace { name: "New".into(), ..Workspace::default() };
         write_workspace(&path, &ws).unwrap();
         let text = read(dir.path());
         assert!(text.contains("future:"), "{text}");
-        for gone in ["mcps", "skills", "context", "schedules", "extra"] {
+        for gone in ["mcps", "skills", "context", "schedules", "extra", "command", "permission", "agent"] {
             assert!(!text.contains(gone), "{gone}: {text}");
         }
-        assert!(text.contains("name: New"));
+        assert!(text.contains("name: New") && text.contains("version: 7"), "{text}");
 
         let mut with_schedule = workspace();
         with_schedule.schedules[0].id = "nightly".into();
@@ -286,8 +301,11 @@ mod tests {
         let path = dir.path().join("agent-workspace.yaml");
         fs::write(&path, include_str!("../testdata/hive-manifests/homelab.yaml")).unwrap();
         let before = load_workspace(&path).unwrap();
+        assert!(before.from_v6.is_some());
         write_workspace(&path, &before).unwrap();
-        assert_eq!(load_workspace(&path).unwrap(), before);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("version: 7") && text.contains("permission: full") && !text.contains("command:"), "{text}");
+        assert_eq!(load_workspace(&path).unwrap(), Workspace { from_v6: None, ..before });
     }
 
     #[cfg(unix)]
@@ -324,7 +342,7 @@ mod tests {
         for bad in ["", ".", "..", ".shared", "a/b", "a\nb"] {
             assert!(create_workspace(root.path(), bad, &workspace()).is_err(), "{bad:?}");
         }
-        let broken = Workspace { command: "claude {{ nope".into(), ..workspace() };
+        let broken = Workspace { permission: "yolo".into(), ..workspace() };
         assert!(create_workspace(root.path(), "broken", &broken).is_err());
         assert!(!root.path().join("broken").exists());
     }

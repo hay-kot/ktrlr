@@ -24,11 +24,16 @@ fn check(machine: &str, what: &str, value: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// A workspace an installed plugin brings, and the agent command it starts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// A workspace an installed plugin brings, with what it lets and tells its agent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AddedWorkspace {
     pub name: String,
-    pub command: String,
+    /// ask, auto or full; empty when the workspace leaves it to the agent's own setting.
+    #[serde(default)]
+    pub permission: String,
+    /// The extra arguments it gives each agent, by driver name.
+    #[serde(default)]
+    pub args: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// A workflow an installed plugin brings, with the node types it runs: `exec` runs commands, `chat` starts agents.
@@ -68,7 +73,7 @@ pub struct TrustSummary {
     /// What matters for trust, one plain line each: an agent that runs without asking, a job that starts on its own, a workflow that
     /// runs commands, a command put on PATH.
     pub risks: Vec<String>,
-    /// Each workspace's launch command, its template filled with placeholders such as `<prompt>`.
+    /// The arguments a workspace adds to an agent's command line, one entry per workspace and agent: `claude --settings hooks.json`.
     pub commands: Vec<LaunchCommand>,
 }
 

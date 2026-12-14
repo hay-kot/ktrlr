@@ -607,13 +607,15 @@ fn adds_of(folder: &Path) -> PluginAdds {
     for name in dir_names(&folder.join(::workspaces::store::PLUGIN_WORKSPACES)) {
         let file = folder.join(::workspaces::store::PLUGIN_WORKSPACES).join(&name).join(::workspaces::store::MANIFEST_FILE);
         let Some(doc) = read_yaml(&file) else { continue };
-        let command = doc.get("command").and_then(Value::as_str).unwrap_or("claude").to_owned();
         let schedules = doc.get("schedules").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
         adds.schedules.extend(schedules.iter().filter_map(|s| s.get("id").and_then(Value::as_str)).map(|s| format!("{name}#{s}")));
         if let Some(servers) = doc.get("mcp_servers").and_then(Value::as_object) {
             adds.mcps.extend(servers.keys().map(|server| format!("{name}/{server}")));
         }
-        adds.workspaces.push(AddedWorkspace { name, command });
+        // A manifest that does not load still counts as a workspace the plugin brings; its row says what is wrong with it.
+        let loaded = ::workspaces::manifest::load_workspace(&file).ok();
+        let (permission, args) = loaded.map(|w| (w.permission, w.agent.extras.into_iter().map(|(agent, extras)| (agent, extras.args)).collect())).unwrap_or_default();
+        adds.workspaces.push(AddedWorkspace { name, permission, args });
     }
     if let Ok(entries) = std::fs::read_dir(folder.join(crate::plugins::PLUGIN_WORKFLOWS)) {
         let mut files: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "yaml")).collect();
@@ -932,13 +934,13 @@ mod tests {
         }
         std::fs::write(
             plugin.join("workspaces/ops/agent-workspace.yaml"),
-            "version: 6\nname: Ops\ncommand: codex\nschedules:\n  - { id: daily, cron: \"0 9 * * *\", prompt: hi }\nmcp_servers:\n  grafana: { command: uvx }\n",
+            "version: 7\nname: Ops\npermission: full\nagent: { extras: { codex: { args: [-m, o9] } } }\nschedules:\n  - { id: daily, cron: \"0 9 * * *\", prompt: hi }\nmcp_servers:\n  grafana: { command: uvx }\n",
         )
         .unwrap();
         std::fs::write(plugin.join("workflows/sweep.yaml"), "nodes:\n  - { id: a, type: exec }\n  - { id: b, type: chat }\n  - { id: c, type: exec }\n").unwrap();
         std::fs::write(plugin.join("plugin.yaml"), "schema: 1\nbin: [bin/lab-ctl]\nmcps:\n  loki: { command: uvx }\n").unwrap();
         let adds = adds_of(plugin);
-        assert_eq!(adds.workspaces, [AddedWorkspace { name: "ops".into(), command: "codex".into() }]);
+        assert_eq!(adds.workspaces, [AddedWorkspace { name: "ops".into(), permission: "full".into(), args: [("codex".to_owned(), vec!["-m".to_owned(), "o9".to_owned()])].into() }]);
         assert_eq!(adds.workflows, [AddedWorkflow { name: "sweep".into(), nodes: vec!["chat".into(), "exec".into()] }]);
         assert_eq!(
             (adds.schedules, adds.mcps, adds.mods, adds.skills, adds.bin),

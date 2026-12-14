@@ -67,7 +67,7 @@ pub struct SessionSpec {
     /// An existing branch of remote to start on, such as a pull request's head. The checkout tracks `origin/<branch>`. Default: a new branch from the rules' branch_template, else the default branch (a worktree gets a branch of its own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
-    /// An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, branch, agent, no_agent or terminal.
+    /// An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the agent given here, else the machine's default agent, at the workspace's permission level. It cannot be combined with remote, path, clone, branch, no_agent or terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     /// The agent command, run by the login shell in the checkout (PowerShell on Windows). Default: claude.
@@ -134,7 +134,7 @@ impl SessionSpec {
         Ok(())
     }
 
-    /// A chat's command, folder and machine come from its workspace, so every field that would set one of them is an error, not a silent drop.
+    /// A chat's folder and machine come from its workspace, so every field that would set one of them is an error, not a silent drop.
     fn validate_chat(&self, workspace: &str) -> Result<(), RpcError> {
         let id = WorkspaceId::parse(workspace)?;
         let clashes: Vec<&str> = [
@@ -142,7 +142,6 @@ impl SessionSpec {
             ("path", self.path.is_some()),
             ("clone", self.clone.is_some()),
             ("branch", self.branch.is_some()),
-            ("agent", self.agent.is_some()),
             ("no_agent", self.no_agent),
             ("terminal", !self.terminals.is_empty()),
         ]
@@ -150,8 +149,9 @@ impl SessionSpec {
         .filter_map(|(field, given)| given.then_some(field))
         .collect();
         if !clashes.is_empty() {
-            return Err(invalid(format!("workspace starts a chat, so it cannot be combined with {}", clashes.join(", ")))
-                .hint("the workspace's own command decides the agent, and its folder is the chat's folder"));
+            return Err(
+                invalid(format!("workspace starts a chat, so it cannot be combined with {}", clashes.join(", "))).hint("the workspace's folder is the chat's folder, and a chat always runs an agent")
+            );
         }
         if let Some(machine) = self.machine.as_deref().filter(|m| *m != id.machine) {
             return Err(invalid(format!("machine {machine:?} is not the workspace's machine {:?}", id.machine)).hint("a workspace id names its machine, so leave machine out"));
@@ -195,7 +195,7 @@ pub struct SessionCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub branch: Option<String>,
-    /// An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, branch, agent, no_agent or terminal.
+    /// An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the agent given here, else the machine's default agent, at the workspace's permission level. It cannot be combined with remote, path, clone, branch, no_agent or terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub workspace: Option<String>,
@@ -392,7 +392,7 @@ impl Op for SessionCreate {
                    Flags still work for one session. \
                    With workspace (an id from workspace.list) the session is a chat, not a checkout: no repository, no clone and no run. It starts on the workspace's machine, in the workspace's folder, as one agent terminal that runs the workspace's command (or in the conversation view, with prompt its first message, when agents.open_in opens that agent there), and the call answers with the active session (kind chat). \
                    The chat has no shell behind the agent: when the agent exits the chat is stopped, and session.start resumes the agent's conversation when it can. \
-                   workspace cannot be combined with remote, path, clone, branch, agent, no_agent or terminal. \
+                   workspace cannot be combined with remote, path, clone, branch, no_agent or terminal. \
                    Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), \
                    or use the folder at path, then start the agent and the shell terminals in it. \
                    branch starts the checkout on an existing branch of remote instead (a pull request's head), tracking origin/<branch>; it wins over the rules' branch_template, and the retry of a failed create keeps it. \
@@ -1376,7 +1376,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_takes_everything_from_its_workspace() {
+    fn a_chat_takes_its_folder_from_its_workspace_and_may_name_its_agent() {
         let chat = |extra: Value| {
             let mut v = json!({"name": "ask", "workspace": "box/workspace/homelab"});
             v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -1385,8 +1385,9 @@ mod tests {
         assert!(chat(json!({})).is_ok());
         assert!(chat(json!({"prompt": "hi", "tags": ["x"]})).is_ok());
         assert!(chat(json!({"machine": "box"})).is_ok());
+        assert!(chat(json!({"agent": "pi"})).is_ok());
         assert!(chat(json!({"machine": "local"})).is_err());
-        for clash in [json!({"remote": "r"}), json!({"path": "/p"}), json!({"clone": "full"}), json!({"branch": "b"}), json!({"agent": "pi"}), json!({"no_agent": true}), json!({"terminal": ["t"]})] {
+        for clash in [json!({"remote": "r"}), json!({"path": "/p"}), json!({"clone": "full"}), json!({"branch": "b"}), json!({"no_agent": true}), json!({"terminal": ["t"]})] {
             assert!(chat(clash.clone()).is_err(), "{clash}");
         }
         assert!(spec(json!({"name": "ask", "workspace": "homelab"})).is_err());

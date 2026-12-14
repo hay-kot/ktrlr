@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use ::workspaces::manifest::WORKSPACE_VERSION;
 use ::workspaces::store::{BUILT_IN_PLUGIN, MANIFEST_FILE, PLUGIN_WORKSPACES, PluginFolder};
-use ::workspaces::template;
 
 use crate::{Inner, lock};
 
@@ -58,9 +57,7 @@ pub(crate) fn workspace_piece(name: &str) -> String {
 }
 
 fn manifest() -> String {
-    let ask = template::presets().iter().find(|preset| preset.id == "claude-ask").expect("the claude-ask preset ships");
-    let command = serde_json::to_string(&ask.command).expect("a string is JSON");
-    format!("version: {WORKSPACE_VERSION}\nname: Ktrlr\ncommand: {command}\nmcps: [ktrl]\nskills: [ktrlr]\n")
+    format!("version: {WORKSPACE_VERSION}\nname: Ktrlr\npermission: ask\nmcps: [ktrl]\nskills: [ktrlr]\n")
 }
 
 /// Each file of the plugin, by its path in the plugin's folder.

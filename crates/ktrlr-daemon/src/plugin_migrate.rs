@@ -6,13 +6,14 @@
 //! 2. Each outside-path plugin whose folder has a workspace at its top takes over what this machine kept under the folder's path,
 //!    the old key: chats, schedule state, tags, memories and its schedules' job switches move to `<plugin>:<plugin>`, and the plugin
 //!    is switched on here because it ran here. This step reads the index, not the file, so a second Mac whose root synced the file away still moves its own rows.
-//! 3. `agent_workspaces.external.<key>.command` in `daemon.json` moves to `overrides` in `plugins.json`.
+//! 3. This machine's command per workspace (`overrides` in `plugins.json`, `agent_workspaces.external.<key>.command` in `daemon.json`)
+//!    is dropped and reported: a version 7 workspace names no agent.
 //!
 //! Before it changes anything it copies the files and databases it writes into `migrations/<time>-plugins-workspaces/` in the data
 //! home, and it writes `migration.json` there saying what it did. A step that cannot run keeps everything as it was and says why in
 //! the log; the next start tries again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -25,7 +26,6 @@ use serde_json::{Value, json};
 use sessions::LOCAL_MACHINE;
 
 use crate::default_migrate::legacy_root;
-use crate::paths::expand_home;
 use crate::plugin_index::{canonical, edit_index, own_collection, top_workspace_name, written_path};
 use crate::plugins::{JobEdit, Piece};
 use crate::{Inner, config, lock};
@@ -89,8 +89,8 @@ pub(crate) fn run(inner: &Arc<Inner>) {
         tracing::warn!(error = %e, "external-workspaces.yml is not moved into the plugin index yet; it stays as it is");
     }
     move_path_keys(inner, &mut run);
-    if let Err(e) = move_command_overrides(inner, &mut run) {
-        tracing::warn!(error = %e, "the external workspace command overrides stay in daemon.json");
+    if let Err(e) = drop_command_overrides(inner, &mut run) {
+        tracing::warn!(error = %e, "the workspace command overrides stay in plugins.json and daemon.json, where nothing reads them");
     }
     run.finish();
 }
@@ -286,60 +286,50 @@ fn move_key(inner: &Inner, from: &str, to: &str, folder: &Path) -> Result<(usize
     Ok((rows, memories))
 }
 
-// ---- 3. Command overrides into plugins.json -----------------------------------------------------------------------------------
+// ---- 3. Command overrides are dropped -----------------------------------------------------------------------------------------
 
-/// The workspace keys an `agent_workspaces.external` key named: the folder at a path, or every folder with a name, as it matched before.
-fn keys_for(override_key: &str, registry: &Registry, own: &Path) -> Vec<String> {
-    let outside = registry.plugins.iter().filter(|plugin| plugin.collection_path == own && plugin.entry.get("path").is_some());
-    let expanded = expand_home(override_key);
-    let wanted = expanded.is_absolute().then(|| canonical(&expanded));
-    outside
-        .filter(|plugin| match &wanted {
-            Some(wanted) => canonical(&plugin.folder) == *wanted,
-            None => plugin.folder.file_name().is_some_and(|name| name == override_key),
-        })
-        .map(|plugin| plugin_key(&plugin.name, &plugin.name))
-        .collect()
-}
-
-fn move_command_overrides(inner: &Arc<Inner>, run: &mut Run) -> Result<(), String> {
-    let commands: BTreeMap<String, String> = lock(&inner.config).agent_workspaces.external.iter().filter_map(|(key, entry)| Some((key.clone(), entry.command.clone()?))).collect();
-    if commands.is_empty() {
+/// A version 7 workspace names no agent, so a machine's own command for one workspace has nothing left to replace. Each one
+/// (`overrides` in `plugins.json`, and `agent_workspaces.external.<key>.command` in `daemon.json` before that) goes, and its text is
+/// kept in `migration.json` and the log. When they all ran one agent and `agents.default` is not set, that agent becomes the
+/// default, so those chats start with the agent they had. Hayden chose the drop over a per-workspace agent pin (approval #313).
+fn drop_command_overrides(inner: &Arc<Inner>, run: &mut Run) -> Result<(), String> {
+    let external: Vec<(String, String)> = lock(&inner.config).agent_workspaces.external.iter().filter_map(|(key, entry)| Some((key.clone(), entry.command.clone()?))).collect();
+    let dropped: Vec<(String, String)> = external.iter().cloned().chain(crate::plugins::command_overrides(inner)).collect();
+    if dropped.is_empty() {
         return Ok(());
     }
-    let registry = registry(inner);
-    let own = own_collection(&registry).map_err(|e| e.message)?;
-    let existing = crate::plugins::command_overrides(inner);
-    let mapped: Vec<(String, String, String)> =
-        commands.into_iter().flat_map(|(old, command)| keys_for(&old, &registry, &own).into_iter().map(move |key| (key, old.clone(), command.clone()))).collect();
-    if mapped.is_empty() {
-        return Ok(());
+    run.back_up(own_collection(&registry(inner)).ok().as_deref())?;
+    for (workspace, command) in &dropped {
+        tracing::warn!(%workspace, %command, "this machine's command for the workspace is dropped: a workspace no longer names its agent. Set agents.default, or pick the agent when a chat starts");
+        run.note("dropped_command_overrides", json!({ "workspace": workspace, "command": command }));
     }
-    run.back_up(Some(&own))?;
     let config_home = &inner.options.paths.config_home;
-    for (key, old, command) in &mapped {
-        if !existing.contains_key(key) {
-            crate::plugins::write_command_override(inner, key, command).map_err(|e| e.message)?;
-        }
-        run.note("command_overrides", json!({ "from": old, "to": key }));
-    }
-    let path = config_home.join(config::FILE);
-    let mut section =
-        std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|file| file.get("agent_workspaces").cloned()).unwrap_or_else(|| json!({}));
-    if let Some(external) = section.get_mut("external").and_then(Value::as_object_mut) {
-        for (_, old, _) in &mapped {
-            if let Some(entry) = external.get_mut(old).and_then(Value::as_object_mut) {
-                entry.remove("command");
+    let section = |key: &str| {
+        let file = std::fs::read_to_string(config_home.join(config::FILE)).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        file.and_then(|file| file.get(key).cloned()).unwrap_or_else(|| json!({}))
+    };
+    if !external.is_empty() {
+        let mut workspaces = section("agent_workspaces");
+        if let Some(entries) = workspaces.get_mut("external").and_then(Value::as_object_mut) {
+            entries.values_mut().filter_map(Value::as_object_mut).for_each(|entry| drop(entry.remove("command")));
+            entries.retain(|_, entry| entry.as_object().is_none_or(|fields| !fields.is_empty()));
+            if entries.is_empty()
+                && let Some(fields) = workspaces.as_object_mut()
+            {
+                fields.remove("external");
             }
         }
-        external.retain(|_, entry| entry.as_object().is_none_or(|fields| !fields.is_empty()));
-        if external.is_empty()
-            && let Some(fields) = section.as_object_mut()
-        {
-            fields.remove("external");
-        }
+        config::write_key(config_home, "agent_workspaces", &workspaces, |applied| *lock(&inner.config) = applied.clone())?;
     }
-    config::write_key(config_home, "agent_workspaces", &section, |applied| *lock(&inner.config) = applied.clone())?;
+    let ran: BTreeSet<String> = dropped.iter().map(|(_, command)| ::workspaces::migrate::convert_command(command).map(|converted| converted.driver).unwrap_or_default()).collect();
+    let unset = lock(&inner.config).agents.default.is_none();
+    if let (true, Some(agent), 1) = (unset, ran.first().filter(|agent| !agent.is_empty()), ran.len()) {
+        let mut agents = section("agents");
+        agents["default"] = json!(agent);
+        config::write_key(config_home, "agents", &agents, |applied| *lock(&inner.config) = applied.clone())?;
+        run.note("default_agent", json!(agent));
+    }
+    crate::plugins::drop_command_overrides(inner).map_err(|e| e.message)?;
     crate::plugins::reload(inner);
     Ok(())
 }

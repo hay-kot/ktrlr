@@ -46,16 +46,16 @@ ktrl workspace list
 ktrl session create disk-check --workspace <workspace> --prompt "How full is the backup disk?"
 ```
 
-A chat takes no `--remote`, `--path`, `--branch`, `--agent` or `--terminal`. `ktrl session stop`, `start` and `delete` work on a chat. Deleting a chat never touches the workspace folder.
+A chat takes no `--remote`, `--path`, `--branch` or `--terminal`. `--agent <name>` picks the chat's agent. Without it the chat runs the machine's default agent (see [Agents](agents.md)). `ktrl session stop`, `start` and `delete` work on a chat. Deleting a chat never touches the workspace folder.
 
-A claude, codex or pi chat can show as a conversation (see [Conversation View](conversation-view.md)). A chat cannot switch agent. Change the workspace's command instead.
+A claude, codex or pi chat can show as a conversation (see [Conversation View](conversation-view.md)). A chat cannot switch agent yet.
 
 ## Edit a workspace
 
 Click a workspace's name in the **Chats** section, or pick **Open settings** in its menu. The editor opens as a tab named after the workspace, such as **Homelab settings**, next to its chats. Its header shows where you are (**Chats › Homelab › Settings**), the workspace's plugin, and its folder with a copy button. The editor has these sections:
 
 - **Chats**: the workspace's chats. Click one to open it, or click **New chat**.
-- **Workspace**: **Name** and **Agent**. **Agent** is a command preset, or **Custom**. Click **Customise command** to see and edit the command. A command that matches no preset always shows.
+- **Workspace**: **Name** and **Permissions**. **Permissions** says how much the agent may do without asking: **Agent's own setting**, **Ask**, **Auto** or **Full**. A workspace does not name an agent. The machine that runs a chat picks it.
 - **Tools**: the **MCP servers** and **Skill packages** from the machine's library, grouped by plugin, with how many are on. Type in **Filter tools** to narrow both lists. **Not on this machine** marks a missing one.
 - **Instructions**: the **Context** the agent reads in every chat.
 - **Schedules**: see [Run a prompt on a schedule](#run-a-prompt-on-a-schedule).
@@ -80,14 +80,14 @@ The workspace row's menu also has **Edit...** (name and tags), **Move to plugin.
 
 To use a folder that has an `agent-workspace.yaml`, pick **Add existing folder** and give its path. ktrlr adds it as a plugin. Its workspace is `<plugin>:<plugin>`.
 
-From a terminal, `--plugin` is required. Copy `--command` from a preset whole, so chats can resume:
+From a terminal, `--plugin` is required:
 
 ```sh
 ktrl workspace library
-ktrl workspace create homelab --plugin personal --name Homelab --command "$(ktrl workspace library | jq -r '.presets[] | select(.id == "claude-ask") | .command')" --mcp ktrl --context "You look after the home lab."
+ktrl workspace create homelab --plugin personal --name Homelab --permission ask --mcp ktrl --context "You look after the home lab."
 ```
 
-`ktrl workspace library` lists the MCP servers, skill packages and presets of a machine. `--machine box` uses another machine. `ktrl workspace update <workspace>` changes the name, command, MCP servers, skills or context. A list you give replaces the whole list. For the files in a workspace folder, see [Write a plugin](write-a-plugin.md).
+`ktrl workspace library` lists the MCP servers, skill packages, permission levels and agents of a machine. `--machine box` uses another machine. `ktrl workspace update <workspace>` changes the name, permission level, MCP servers, skills or context. A list you give replaces the whole list. For the files in a workspace folder, see [Write a plugin](write-a-plugin.md).
 
 ## Use the Ktrlr workspace
 
@@ -156,7 +156,7 @@ For the input of each op, see the [protocol reference](../docs/ktrl-protocol.md#
 | --- | --- |
 | `ktrl workspace list` | Workspaces of every machine. |
 | `ktrl workspace show <workspace>` | One workspace, with its context. |
-| `ktrl workspace library` | MCP servers, skill packages and presets. |
+| `ktrl workspace library` | MCP servers, skill packages, permission levels and agents. |
 | `ktrl workspace create <dir> --plugin <plugin>` | Make a workspace. |
 | `ktrl workspace update <workspace>` | Change name, command, MCP servers, skills or context. |
 | `ktrl workspace delete <workspace> --confirmed` | Delete its chats, trash its folder. Without `--confirmed` it only says what it would do. |
@@ -173,7 +173,7 @@ For the input of each op, see the [protocol reference](../docs/ktrl-protocol.md#
 | **Settings > Features > Chats** (`features.json` `chats`) | Shows the **Chats** section and the editor. On by default. |
 | `agent-workspace.yaml` | The manifest: `name`, `command`, `mcps`, `skills`, `context`, `schedules`. |
 | `AGENTS.md` in the workspace folder | Your notes for the agent. ktrlr generates `AGENTS.gen.md`, `CLAUDE.md`, `.mcp.json` and the agents' config folders at each start, and links `AGENTS.gen.md` from `AGENTS.md`. |
-| `plugins.json` | Switches for plugins, workflows and schedules, command overrides and `built_in.removed`. |
+| `plugins.json` | Switches for plugins, workflows and schedules, and `built_in.removed`. |
 
 ## Related
 

@@ -1,5 +1,60 @@
 {
   "$defs": {
+    "AgentExtras": {
+      "additionalProperties": false,
+      "description": "The arguments one agent takes in a workspace.",
+      "properties": {
+        "args": {
+          "description": "One argument per entry, added after the agent's own flags and before its conversation and prompt.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "AgentRules": {
+      "additionalProperties": false,
+      "description": "A workspace's `agent` key. It never picks the agent: it can refuse one, and it holds what only one agent takes.",
+      "properties": {
+        "extras": {
+          "additionalProperties": {
+            "$ref": "#/$defs/AgentExtras"
+          },
+          "description": "Per agent, by driver name: the arguments only that agent takes, such as claude's `--settings` file.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "requires": {
+          "description": "The agents the workspace works with, by driver name (claude, codex, pi). A chat with another agent does not start and says so. Empty: any agent.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "sandbox": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sandbox"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`incompatible` refuses a start inside a sandbox wrapper."
+        }
+      },
+      "type": "object"
+    },
     "McpServer": {
       "additionalProperties": false,
       "description": "One MCP server. A stdio server needs command and takes no url or headers. An http or sse server needs url and takes no command, args or env.",
@@ -79,6 +134,25 @@
       ],
       "type": "string"
     },
+    "Permission": {
+      "description": "A permission level (`permissions::LEVELS`), for the schema.",
+      "enum": [
+        "ask",
+        "auto",
+        "full"
+      ],
+      "type": "string"
+    },
+    "Sandbox": {
+      "description": "Whether a workspace's agent may run inside a sandbox wrapper.",
+      "oneOf": [
+        {
+          "const": "incompatible",
+          "description": "The workspace does not work inside one: a start in a wrapper is refused with the reason.",
+          "type": "string"
+        }
+      ]
+    },
     "Schedule": {
       "additionalProperties": false,
       "description": "One scheduled prompt: ktrlr starts a chat in this workspace and sends the prompt each time the cron expression fires.",
@@ -138,10 +212,16 @@
   "additionalProperties": false,
   "description": "An agent-workspace.yaml: one agent workspace in a plugin's workspaces/<name>/ folder.",
   "properties": {
-    "command": {
-      "description": "The whole invocation that starts the agent, a Go-template subset. Supported: {{ .Dir }}, {{ .MCPConfig }}, {{ .SessionID }}, {{ .Resume }}, {{ .Prompt }}, the `| shq` filter (shell quoting) and if/else/end. A workspace with schedules needs a command that passes the prompt: {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}. Copy a preset from `ktrl workspace library`.",
-      "minLength": 1,
-      "type": "string"
+    "agent": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentRules"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What depends on the agent that runs the chat: which agents may, and the arguments only one of them takes."
     },
     "context": {
       "description": "The user's standing prose for the agent, rendered at the end of the generated `AGENTS.gen.md`.",
@@ -175,8 +255,19 @@
       "minLength": 1,
       "type": "string"
     },
+    "permission": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Permission"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "How much the agent may do without asking: ask, auto or full. Left out, the agent's own setting on the machine decides. An agent that has no levels (pi) ignores it."
+    },
     "schedules": {
-      "description": "Prompts ktrlr sends on a cron schedule. Needs a command that passes the prompt.",
+      "description": "Prompts ktrlr sends on a cron schedule.",
       "items": {
         "$ref": "#/$defs/Schedule"
       },
@@ -196,8 +287,8 @@
       ]
     },
     "version": {
-      "const": 6,
-      "description": "The manifest version. Must be 6; ktrlr refuses any other.",
+      "const": 7,
+      "description": "The manifest version. Must be 7. ktrlr still reads a version 6 file and saves it as version 7.",
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -205,8 +296,7 @@
   },
   "required": [
     "version",
-    "name",
-    "command"
+    "name"
   ],
   "title": "ktrlr agent workspace",
   "type": "object"

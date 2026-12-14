@@ -149,7 +149,9 @@ mod tests {
         let workspace = fixture("lab/workspaces/ops/agent-workspace.yaml");
         assert_invalid("agent-workspace.schema.json", &format!("{workspace}colour: red\n"));
         assert_invalid("agent-workspace.schema.json", &workspace.replace("id: morning", "id: Morning_1"));
-        assert_invalid("agent-workspace.schema.json", &workspace.replace("version: 6", "version: 5"));
+        assert_invalid("agent-workspace.schema.json", &workspace.replace("version: 7", "version: 5"));
+        // The loader still reads Hive's version 6 and saves it as 7; the schema is of the file ktrlr writes.
+        assert_invalid("agent-workspace.schema.json", &workspace.replace("version: 7", "version: 6").replace("permission: ask", "command: claude"));
 
         let index = fixture("ktrlr-plugins.yaml");
         assert_invalid("ktrlr-plugins.schema.json", &index.replace("    folder: lab\n", "    folder: lab\n    path: /srv/lab\n"));

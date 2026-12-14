@@ -17,7 +17,10 @@ pub struct Detail {
     pub name: String,
     pub external: bool,
     pub path: String,
-    pub command: String,
+    /// The permission level, or empty when the manifest leaves it to the agent's own setting.
+    pub permission: String,
+    /// What the manifest's `agent` key says, one line each. The editor shows it and does not edit it.
+    pub agent_notes: Vec<String>,
     pub mcps: Vec<String>,
     pub skills: Vec<String>,
     pub problems: Vec<String>,
@@ -57,6 +60,17 @@ fn strings(v: &Value, key: &str) -> Vec<String> {
     v[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
+fn agent_notes(agent: &Value) -> Vec<String> {
+    let requires = strings(agent, "requires");
+    let mut notes: Vec<String> = (!requires.is_empty()).then(|| super::strings::works_with(&requires)).into_iter().collect();
+    if agent["sandbox"] == "incompatible" {
+        notes.push(super::strings::NO_SANDBOX.to_owned());
+    }
+    let extras = agent["extras"].as_object().into_iter().flatten();
+    notes.extend(extras.map(|(name, _)| (name, strings(&agent["extras"], name))).filter(|(_, args)| !args.is_empty()).map(|(name, args)| super::strings::agent_gets(name, &args)));
+    notes
+}
+
 impl Detail {
     /// `None` without an id and a machine: guessing `local` would edit another machine's folder.
     pub fn from_json(v: &Value) -> Option<Detail> {
@@ -66,7 +80,8 @@ impl Detail {
             name: text_owned(v, "name"),
             external: v["external"] == true,
             path: text_owned(v, "path"),
-            command: text_owned(v, "command"),
+            permission: text_owned(v, "permission"),
+            agent_notes: agent_notes(&v["agent"]),
             mcps: strings(v, "mcps"),
             skills: strings(v, "skills"),
             problems: strings(v, "problems"),
@@ -162,19 +177,13 @@ pub struct PackageOption {
     pub skills: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Preset {
-    pub id: String,
-    pub label: String,
-    pub command: String,
-}
-
 /// `workspace.library`: what a workspace on one machine can pick.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Library {
     pub mcps: Vec<McpOption>,
     pub packages: Vec<PackageOption>,
-    pub presets: Vec<Preset>,
+    /// The permission levels a workspace can ask for, most careful first.
+    pub permissions: Vec<String>,
 }
 
 impl Library {
@@ -183,7 +192,7 @@ impl Library {
         Library {
             mcps: rows("mcps").iter().map(|m| McpOption { id: text_owned(m, "id"), transport: text_owned(m, "transport"), shipped: m["shipped"] == true }).filter(|m| !m.id.is_empty()).collect(),
             packages: rows("packages").iter().map(|p| PackageOption { name: text_owned(p, "name"), skills: strings(p, "skills") }).filter(|p| !p.name.is_empty()).collect(),
-            presets: rows("presets").iter().map(|p| Preset { id: text_owned(p, "id"), label: text_owned(p, "label"), command: text_owned(p, "command") }).filter(|p| !p.id.is_empty()).collect(),
+            permissions: strings(v, "permissions"),
         }
     }
 }
@@ -192,7 +201,7 @@ impl Library {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Form {
     pub name: String,
-    pub command: String,
+    pub permission: String,
     pub mcps: Vec<String>,
     pub skills: Vec<String>,
     pub context: String,
@@ -222,8 +231,9 @@ pub fn update_input(base: &Detail, form: &Form) -> Option<Value> {
     if form.name != base.name {
         set("name", json!(form.name));
     }
-    if form.command != base.command {
-        set("command", json!(form.command));
+    // An empty level clears the key, so the agent's own setting decides again.
+    if form.permission != base.permission {
+        set("permission", json!(form.permission));
     }
     if !same_set(&form.mcps, &base.mcps) {
         set("mcps", json!(form.mcps));
@@ -240,9 +250,12 @@ pub fn update_input(base: &Detail, form: &Form) -> Option<Value> {
     changed.then_some(input)
 }
 
-/// `workspace.create` params. The context is left out when empty, and so is the plugin when the workspace goes loose.
+/// `workspace.create` params. The permission level and the context are left out when empty, and so is the plugin when the workspace goes loose.
 pub fn create_input(machine: &str, dir: &str, plugin: Option<&str>, form: &Form) -> Value {
-    let mut input = json!({ "machine": machine, "dir": dir, "name": form.name, "command": form.command, "mcps": form.mcps, "skills": form.skills });
+    let mut input = json!({ "machine": machine, "dir": dir, "name": form.name, "mcps": form.mcps, "skills": form.skills });
+    if !form.permission.is_empty() {
+        input["permission"] = json!(form.permission);
+    }
     if let Some(plugin) = plugin {
         input["plugin"] = json!(plugin);
     }
@@ -417,11 +430,11 @@ mod schedule_tests {
     }
 
     fn base(schedules: Vec<ScheduleSpec>) -> Detail {
-        Detail::from_json(&json!({ "id": "local/workspace/a", "machine": "local", "name": "A", "command": "claude" })).map(|d| Detail { schedules, ..d }).unwrap()
+        Detail::from_json(&json!({ "id": "local/workspace/a", "machine": "local", "name": "A", "permission": "ask", "agent": { "requires": ["claude"], "sandbox": "incompatible", "extras": { "claude": ["--settings", "hooks.json"], "pi": [] } } })).map(|d| Detail { schedules, ..d }).unwrap()
     }
 
     fn form(d: &Detail) -> Form {
-        Form { name: d.name.clone(), command: d.command.clone(), mcps: d.mcps.clone(), skills: d.skills.clone(), context: d.context.clone(), schedules: d.schedules.clone() }
+        Form { name: d.name.clone(), permission: d.permission.clone(), mcps: d.mcps.clone(), skills: d.skills.clone(), context: d.context.clone(), schedules: d.schedules.clone() }
     }
 
     #[test]
@@ -446,8 +459,9 @@ mod schedule_tests {
         let d = base(vec![spec("a")]);
         let mut f = form(&d);
         f.name = "B".into();
-        f.command = "codex".into();
-        assert_eq!(update_input(&d, &f), Some(json!({ "workspace": "local/workspace/a", "name": "B", "command": "codex" })));
+        f.permission = String::new();
+        assert_eq!(update_input(&d, &f), Some(json!({ "workspace": "local/workspace/a", "name": "B", "permission": "" })), "no level clears the key");
+        assert_eq!(d.agent_notes, ["Works with claude only.", "Does not run inside a sandbox.", "claude also gets --settings hooks.json"]);
         f.schedules.push(ScheduleSpec { name: " Nightly ".into(), skip_missed: true, disabled: true, ..spec("b") });
         let sent = update_input(&d, &f).unwrap();
         assert_eq!(

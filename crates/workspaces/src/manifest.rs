@@ -7,13 +7,15 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::error::Error;
-use crate::template;
+use crate::permissions::LEVELS;
 use crate::yamlx::{decode, null_default};
 use ktrlr_kernel::cron::Cron;
 
-/// Hive's manifest version. Files at another version are refused: Hive
-/// migrates them on load, and this crate does not.
-pub const WORKSPACE_VERSION: u32 = 6;
+/// The manifest version this build writes. A version 6 file, Hive's last, still loads: its `command` is converted in
+/// memory (`migrate::convert_command`), and `from_v6` says so, so whoever may write the file can save it as version 7.
+pub const WORKSPACE_VERSION: u32 = 7;
+/// The version whose `command` this build converts.
+pub const COMMAND_VERSION: u32 = 6;
 
 /// What a schedule does with a fire that came due while nothing was running.
 /// The YAML key is Hive's `on_missed`; `run` is the default and is not
@@ -86,6 +88,79 @@ fn valid_schedule_id(id: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+/// A permission level (`permissions::LEVELS`), for the schema.
+#[derive(JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[allow(dead_code)]
+enum Permission {
+    Ask,
+    Auto,
+    Full,
+}
+
+/// Whether a workspace's agent may run inside a sandbox wrapper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Sandbox {
+    /// The workspace does not work inside one: a start in a wrapper is refused with the reason.
+    Incompatible,
+}
+
+/// The arguments one agent takes in a workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentExtras {
+    /// One argument per entry, added after the agent's own flags and before its conversation and prompt.
+    #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<Vec<String>>")]
+    pub args: Vec<String>,
+}
+
+/// A workspace's `agent` key. It never picks the agent: it can refuse one, and it holds what only one agent takes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRules {
+    /// The agents the workspace works with, by driver name (claude, codex, pi). A chat with another agent does not
+    /// start and says so. Empty: any agent.
+    #[serde(default, deserialize_with = "null_default", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(with = "Option<Vec<String>>")]
+    pub requires: Vec<String>,
+    /// `incompatible` refuses a start inside a sandbox wrapper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<Sandbox>,
+    /// Per agent, by driver name: the arguments only that agent takes, such as claude's `--settings` file.
+    #[serde(default, deserialize_with = "null_default", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[schemars(with = "Option<std::collections::BTreeMap<String, AgentExtras>>")]
+    pub extras: std::collections::BTreeMap<String, AgentExtras>,
+}
+
+impl AgentRules {
+    pub fn is_empty(&self) -> bool {
+        *self == AgentRules::default()
+    }
+
+    /// The extra arguments of agent `name`.
+    pub fn args(&self, name: &str) -> &[String] {
+        self.extras.get(name).map_or(&[], |extras| extras.args.as_slice())
+    }
+
+    /// Why agent `name` may not run the workspace. None: it may.
+    pub fn refusal(&self, name: &str) -> Option<String> {
+        (!self.requires.is_empty() && !self.requires.iter().any(|allowed| allowed == name)).then(|| format!("it works with {} only, and this chat's agent is {name}", self.requires.join(", ")))
+    }
+
+    fn validate(&self) -> Result<(), Error> {
+        let dup = first_duplicate(&self.requires);
+        if !dup.is_empty() {
+            return Err(invalid(format!("agent.requires: duplicate {}", crate::gocompat::go_quote(dup))));
+        }
+        if self.requires.iter().any(String::is_empty) || self.extras.keys().any(String::is_empty) {
+            return Err(invalid("agent.requires and agent.extras name agents: an entry must not be empty"));
+        }
+        Ok(())
+    }
+}
+
 /// One `agent-workspace.yaml`. `dir` is the directory name under the root,
 /// the identity a session record stores, so a record survives a machine
 /// whose root is somewhere else.
@@ -95,25 +170,32 @@ fn valid_schedule_id(id: &str) -> bool {
 /// know.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(description = "One agent workspace: how to start its agent, which MCP servers and skill packages it loads, its standing context and its schedules.")]
+#[schemars(
+    description = "One agent workspace: how much its agent may do without asking, which MCP servers and skill packages it loads, what only one agent takes, its standing context and its schedules. A workspace never names its agent: the machine that runs a chat picks it."
+)]
 pub struct Workspace {
     #[serde(skip)]
     pub dir: String,
-    /// The manifest version. Must be 6; ktrlr refuses any other.
+    /// The `command` of the version 6 file this was read from, which the conversion replaced. None for a version 7 file.
+    #[serde(skip)]
+    pub from_v6: Option<String>,
+    /// The manifest version. Must be 7. ktrlr still reads a version 6 file and saves it as version 7.
     #[serde(default)]
-    #[schemars(extend("const" = 6))]
+    #[schemars(extend("const" = 7))]
     pub version: u32,
     /// The title people see. Required, not empty.
     #[serde(default, deserialize_with = "null_default")]
     #[schemars(extend("minLength" = 1))]
     pub name: String,
-    /// The whole invocation that starts the agent, a Go-template subset. Supported:
-    /// {{ .Dir }}, {{ .MCPConfig }}, {{ .SessionID }}, {{ .Resume }}, {{ .Prompt }}, the `| shq` filter (shell quoting) and
-    /// if/else/end. A workspace with schedules needs a command that passes the prompt: {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}.
-    /// Copy a preset from `ktrl workspace library`.
+    /// How much the agent may do without asking: ask, auto or full. Left out, the agent's own setting on the machine decides.
+    /// An agent that has no levels (pi) ignores it.
     #[serde(default, deserialize_with = "null_default")]
-    #[schemars(extend("minLength" = 1))]
-    pub command: String,
+    #[schemars(with = "Option<Permission>")]
+    pub permission: String,
+    /// What depends on the agent that runs the chat: which agents may, and the arguments only one of them takes.
+    #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<AgentRules>")]
+    pub agent: AgentRules,
     /// The MCP servers it loads: a bare name (its own `mcp_servers`, then its plugin's, then the shipped catalogue) or
     /// `<plugin>:<server>` for another plugin's. No duplicates, no empty entries.
     #[serde(default, deserialize_with = "null_default")]
@@ -133,7 +215,7 @@ pub struct Workspace {
     #[serde(default, deserialize_with = "null_default")]
     #[schemars(with = "Option<String>")]
     pub context: String,
-    /// Prompts ktrlr sends on a cron schedule. Needs a command that passes the prompt.
+    /// Prompts ktrlr sends on a cron schedule.
     #[serde(default, deserialize_with = "null_default")]
     #[schemars(with = "Option<Vec<Schedule>>")]
     pub schedules: Vec<Schedule>,
@@ -145,15 +227,10 @@ impl Workspace {
         if self.name.is_empty() {
             return Err(invalid("name is required"));
         }
-        if self.command.is_empty() {
-            return Err(invalid("command is required"));
+        if !self.permission.is_empty() && !LEVELS.contains(&self.permission.as_str()) {
+            return Err(invalid(format!("permission must be one of {}, got {}", LEVELS.join(", "), crate::gocompat::go_quote(&self.permission))));
         }
-        // A bad template is a broken workspace the list can explain, not a
-        // chat that fails to start.
-        let command = template::parse(&self.command).map_err(invalid)?;
-        if command.renders_empty() {
-            return Err(invalid("command template: rendered empty"));
-        }
+        self.agent.validate()?;
         let dup = first_duplicate(&self.mcps);
         if !dup.is_empty() {
             return Err(invalid(format!("duplicate mcp {}", crate::gocompat::go_quote(dup))));
@@ -167,11 +244,6 @@ impl Workspace {
         }
         if self.skills.iter().any(String::is_empty) {
             return Err(invalid("skill package entries must not be empty"));
-        }
-        // A schedule whose prompt the command drops would start an agent that
-        // sits idle with nobody watching.
-        if !self.schedules.is_empty() && !command.supports_prompt() {
-            return Err(invalid("schedules need a command that passes the prompt; add {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}"));
         }
         let mut seen = std::collections::HashSet::new();
         for schedule in &self.schedules {
@@ -202,13 +274,70 @@ fn first_duplicate(ids: &[String]) -> &str {
     ""
 }
 
-/// Strictly decodes an `agent-workspace.yaml` document already in hand,
-/// checks its version and validates it.
-pub(crate) fn parse_workspace(data: &[u8]) -> Result<Workspace, Error> {
-    let workspace: Workspace = decode(data).map_err(invalid)?;
-    if workspace.version != WORKSPACE_VERSION {
-        return Err(invalid(format!("version must be {WORKSPACE_VERSION}, got {}", workspace.version)));
+/// A version 6 manifest, Hive's: the same keys, with the agent's whole command line where version 7 has `permission`
+/// and `agent`.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceV6 {
+    #[serde(default, rename = "version")]
+    _version: u32,
+    #[serde(default, deserialize_with = "null_default")]
+    name: String,
+    #[serde(default, deserialize_with = "null_default")]
+    command: String,
+    #[serde(default, deserialize_with = "null_default")]
+    mcps: Vec<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    mcp_servers: std::collections::BTreeMap<String, crate::library::McpServer>,
+    #[serde(default, deserialize_with = "null_default")]
+    skills: Vec<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    context: String,
+    #[serde(default, deserialize_with = "null_default")]
+    schedules: Vec<Schedule>,
+}
+
+impl WorkspaceV6 {
+    /// The workspace as version 7 holds it. A command the conversion refuses makes the workspace a broken one that says why.
+    fn converted(self) -> Result<Workspace, Error> {
+        if self.command.is_empty() {
+            return Err(invalid("command is required in a version 6 manifest"));
+        }
+        let converted = crate::migrate::convert_command(&self.command).map_err(invalid)?;
+        let mut agent = AgentRules::default();
+        if !converted.extras.is_empty() {
+            agent.extras.insert(converted.driver, AgentExtras { args: converted.extras });
+        }
+        Ok(Workspace {
+            dir: String::new(),
+            from_v6: Some(self.command),
+            version: WORKSPACE_VERSION,
+            name: self.name,
+            permission: converted.permission.unwrap_or_default().to_owned(),
+            agent,
+            mcps: self.mcps,
+            mcp_servers: self.mcp_servers,
+            skills: self.skills,
+            context: self.context,
+            schedules: self.schedules,
+        })
     }
+}
+
+#[derive(Deserialize, Default)]
+struct Versioned {
+    #[serde(default)]
+    version: u32,
+}
+
+/// Strictly decodes an `agent-workspace.yaml` document already in hand, converts a version 6 one, and validates it.
+pub(crate) fn parse_workspace(data: &[u8]) -> Result<Workspace, Error> {
+    let version = serde_yaml::from_slice::<Option<Versioned>>(data).map_err(invalid)?.unwrap_or_default().version;
+    let workspace = match version {
+        WORKSPACE_VERSION => decode::<Workspace>(data).map_err(invalid)?,
+        COMMAND_VERSION => decode::<WorkspaceV6>(data).map_err(invalid)?.converted()?,
+        other => return Err(invalid(format!("version must be {WORKSPACE_VERSION}, got {other}"))),
+    };
     workspace.validate()?;
     Ok(workspace)
 }
@@ -229,7 +358,7 @@ mod tests {
     use super::*;
 
     fn valid() -> Workspace {
-        Workspace { version: 6, name: "X".into(), command: "claude".into(), ..Workspace::default() }
+        Workspace { version: 7, name: "X".into(), ..Workspace::default() }
     }
 
     #[test]
@@ -238,13 +367,44 @@ mod tests {
     }
 
     #[test]
-    fn name_and_command_are_required() {
+    fn a_name_is_required_and_the_permission_and_agent_keys_are_checked() {
         let mut ws = valid();
         ws.name.clear();
         assert!(ws.validate().is_err());
-        let mut ws = valid();
-        ws.command.clear();
-        assert!(ws.validate().is_err());
+        for (doc, needle) in [
+            ("permission: yolo", "permission must be one of ask, auto, full"),
+            ("agent: { requires: [claude, claude] }", "duplicate \"claude\""),
+            ("agent: { extras: { '': { args: [x] } } }", "must not be empty"),
+            ("agent: { sandbox: maybe }", "sandbox"),
+            ("agent: { command: claude }", "command"),
+            ("command: claude", "command"),
+        ] {
+            let err = parse_workspace(format!("version: 7\nname: X\n{doc}\n").as_bytes()).unwrap_err().to_string();
+            assert!(err.contains(needle), "{doc}: {err}");
+        }
+        assert!(parse_workspace(b"version: 6\nname: X\n").unwrap_err().to_string().contains("command is required"));
+    }
+
+    #[test]
+    fn a_version_7_manifest_holds_intent_and_what_one_agent_takes() {
+        let ws = parse_workspace(include_bytes!("../examples/agent-workspace.yaml")).unwrap();
+        assert_eq!((ws.version, ws.permission.as_str(), ws.from_v6.as_deref()), (7, "auto", None));
+        assert_eq!(ws.agent.args("claude"), ["--settings", "claude-hooks.json"]);
+        assert!(ws.agent.args("pi").is_empty() && ws.agent.refusal("pi").is_none(), "a workspace with no requires takes any agent");
+        let picky = parse_workspace(b"version: 7\nname: X\nagent: { requires: [claude, pi], sandbox: incompatible }\n").unwrap();
+        assert_eq!((picky.agent.refusal("claude"), picky.agent.sandbox), (None, Some(Sandbox::Incompatible)));
+        assert!(picky.agent.refusal("codex").unwrap().contains("claude, pi only"));
+    }
+
+    #[test]
+    fn a_version_6_manifest_loads_converted_and_keeps_its_command_to_report() {
+        let ws = parse_workspace(include_bytes!("../testdata/hive-manifests/orchestrator.yaml")).unwrap();
+        assert_eq!((ws.version, ws.permission.as_str()), (7, "full"));
+        assert_eq!(ws.agent.args("claude"), ["--settings", "claude-hooks.json"]);
+        assert!(ws.agent.requires.is_empty(), "the conversion never pins the agent");
+        assert!(ws.from_v6.as_deref().unwrap().starts_with("claude --dangerously-skip-permissions --settings"));
+        let err = parse_workspace(b"version: 6\nname: X\ncommand: srt claude\n").unwrap_err().to_string();
+        assert!(err.contains("cannot become a version 7 workspace") && err.contains("srt claude"), "{err}");
     }
 
     #[test]
@@ -277,20 +437,21 @@ mod tests {
 
     #[test]
     fn strict_decode_rejects_unknown_keys() {
-        for extra in ["foo: bar", "agent: claude", "schedules:\n  - id: a\n    bogus: 1"] {
+        for extra in ["foo: bar", "agent: claude", "wrapper: srt", "schedules:\n  - id: a\n    bogus: 1"] {
             let doc = format!("version: 6\nname: X\ncommand: claude\n{extra}\n");
             assert!(parse_workspace(doc.as_bytes()).is_err(), "{extra}");
+            assert!(parse_workspace(doc.replace("version: 6", "version: 7").replace("command: claude\n", "").as_bytes()).is_err(), "{extra} in version 7");
         }
     }
 
     #[test]
     fn wrong_and_missing_versions_are_rejected() {
         let err = parse_workspace(b"version: 1\nname: X\ncommand: claude\n").unwrap_err();
-        assert!(err.to_string().contains("version must be 6, got 1"), "{err}");
+        assert!(err.to_string().contains("version must be 7, got 1"), "{err}");
         let err = parse_workspace(b"").unwrap_err();
-        assert!(err.to_string().contains("version must be 6, got 0"), "{err}");
+        assert!(err.to_string().contains("version must be 7, got 0"), "{err}");
         let err = parse_workspace(b"# only a comment\n").unwrap_err();
-        assert!(err.to_string().contains("version must be 6, got 0"), "{err}");
+        assert!(err.to_string().contains("version must be 7, got 0"), "{err}");
     }
 
     #[test]
@@ -335,7 +496,6 @@ mod tests {
             (format!("{head}  - id: a\n    cron: 61 8 * * *\n    prompt: x\n"), "cron"),
             (format!("{head}  - id: a\n    cron: 0 8 * * *\n"), "prompt is required"),
             (format!("{head}  - id: a\n    cron: 0 8 * * *\n    prompt: x\n    on_missed: later\n"), "on_missed"),
-            ("version: 6\nname: X\ncommand: claude\nschedules:\n  - id: a\n    cron: 0 8 * * *\n    prompt: x\n".to_owned(), "pass"),
         ] {
             let err = parse_workspace(doc.as_bytes()).unwrap_err();
             assert!(err.to_string().contains(needle), "{needle}: {err}");

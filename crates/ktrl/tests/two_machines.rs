@@ -2933,10 +2933,10 @@ struct Workspaces {
 impl Workspaces {
     fn new() -> Workspaces {
         let machines = Machines::new();
-        for (scratch, name, command) in [(&machines.local, "Here", "claude"), (&machines.remote, "There", "codex")] {
+        for (scratch, name, permission) in [(&machines.local, "Here", "ask"), (&machines.remote, "There", "full")] {
             let dir = scratch.path("config/plugins/personal/personal/workspaces/same");
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: {name}\ncommand: {command}\ncontext: from {name}\nmcps: [only-box]\n")).unwrap();
+            std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 7\nname: {name}\npermission: {permission}\ncontext: from {name}\nmcps: [only-box]\n")).unwrap();
             // Removed here, so the built-in Ktrlr workspace stays out of the rows this test compares.
             remove_built_in_workspace(scratch);
         }
@@ -2973,8 +2973,8 @@ fn two_machines_workspace_show() {
     let local = &f.machines.local;
     let there = local.json(&["workspace", "show", "box/workspace/personal:same"]);
     assert_eq!(
-        (there["id"].as_str(), there["machine"].as_str(), there["name"].as_str(), there["command"].as_str(), there["context"].as_str()),
-        (Some("box/workspace/personal:same"), Some(REMOTE), Some("There"), Some("codex"), Some("from There")),
+        (there["id"].as_str(), there["machine"].as_str(), there["name"].as_str(), there["permission"].as_str(), there["context"].as_str()),
+        (Some("box/workspace/personal:same"), Some(REMOTE), Some("There"), Some("full"), Some("from There")),
         "{there}"
     );
     assert_eq!(there["missing_mcps"], json!([]), "only-box resolves on the machine that has it");
@@ -3008,19 +3008,20 @@ fn manifest_of(scratch: &Scratch, dir: &str) -> String {
 fn two_machines_workspace_create() {
     let f = Workspaces::new();
     let (local, remote) = (&f.machines.local, &f.machines.remote);
-    let there = local.json(&["workspace", "create", "fresh", "--plugin", "personal", "--machine", REMOTE, "--name", "Fresh", "--command", "claude"]);
+    let there = local.json(&["workspace", "create", "fresh", "--plugin", "personal", "--machine", REMOTE, "--name", "Fresh", "--permission", "auto"]);
     assert_eq!((there["id"].as_str(), there["machine"].as_str(), there["name"].as_str()), (Some("box/workspace/personal:fresh"), Some(REMOTE), Some("Fresh")), "{there}");
     assert!(remote.path("config/plugins/personal/personal/workspaces/fresh/agent-workspace.yaml").is_file() && remote.path("config/plugins/personal/personal/workspaces/fresh/AGENTS.md").is_file());
+    assert!(manifest_of(remote, "fresh").contains("permission: auto"), "the level lands in the box's manifest");
     assert!(!local.path("config/plugins/personal/personal/workspaces/fresh").exists(), "the local machine got nothing");
 
-    let clash = local.run(&["workspace", "create", "same", "--plugin", "personal", "--machine", REMOTE, "--name", "Again", "--command", "claude"]);
+    let clash = local.run(&["workspace", "create", "same", "--plugin", "personal", "--machine", REMOTE, "--name", "Again"]);
     assert_eq!(clash.status.code(), Some(2), "the same dir exists on box: {}", stderr(&clash));
     assert!(manifest_of(remote, "same").contains("name: There"), "a refused create changes nothing");
 
-    let here = local.json(&["workspace", "create", "fresh", "--plugin", "personal", "--name", "Here too", "--command", "claude"]);
+    let here = local.json(&["workspace", "create", "fresh", "--plugin", "personal", "--name", "Here too"]);
     assert_eq!((here["id"].as_str(), here["machine"].as_str()), (Some("local/workspace/personal:fresh"), Some("local")), "{here}");
     assert!(manifest_of(remote, "fresh").contains("name: Fresh"), "the same dir name on both machines stays apart");
-    let nowhere = local.run(&["workspace", "create", "x", "--plugin", "personal", "--machine", "nowhere", "--name", "X", "--command", "claude"]);
+    let nowhere = local.run(&["workspace", "create", "x", "--plugin", "personal", "--machine", "nowhere", "--name", "X"]);
     assert_eq!(nowhere.status.code(), Some(3), "{}", stderr(&nowhere));
 }
 
@@ -3035,9 +3036,9 @@ fn two_machines_workspace_update() {
 
     let bare = local.run(&["workspace", "update", "same", "--name", "x"]);
     assert_eq!(bare.status.code(), Some(2), "{}", stderr(&bare));
-    let bad = local.run(&["workspace", "update", "box/workspace/personal:same", "--command", "claude {{ nope"]);
+    let bad = local.run(&["workspace", "update", "box/workspace/personal:same", "--permission", "reckless"]);
     assert_eq!(bad.status.code(), Some(2), "{}", stderr(&bad));
-    assert!(manifest_of(remote, "same").contains("command: codex"), "a refused update changes nothing");
+    assert!(manifest_of(remote, "same").contains("permission: full"), "a refused update changes nothing");
 }
 
 #[test]

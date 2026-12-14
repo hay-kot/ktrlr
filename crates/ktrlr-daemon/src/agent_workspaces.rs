@@ -14,14 +14,14 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use ::workspaces::manifest::{OnMissed, Schedule, WORKSPACE_VERSION, Workspace};
+use ::workspaces::manifest::{AgentExtras, AgentRules, OnMissed, Sandbox, Schedule, WORKSPACE_VERSION, Workspace};
 use ::workspaces::skills::RenderedSkill;
 use ::workspaces::store::{BUILT_IN_PLUGIN, MANIFEST_FILE, PLUGIN_WORKSPACES, PluginFolder, Store, WorkspaceStatus, is_watched_file};
 use ::workspaces::template;
 use ::workspaces::write::{create_workspace, write_workspace};
 use ktrlr_ops::Catalog;
 use ktrlr_ops::agent::workspaces::{
-    LibraryMcp, LibraryPackage, LibraryPreset, ScheduleIn, ScheduleRow, WorkspaceCreate, WorkspaceCreateIn, WorkspaceDelete, WorkspaceDeleteIn, WorkspaceDeleteOut, WorkspaceDetail, WorkspaceId,
+    LibraryMcp, LibraryPackage, ScheduleIn, ScheduleRow, WorkspaceAgent, WorkspaceCreate, WorkspaceCreateIn, WorkspaceDelete, WorkspaceDeleteIn, WorkspaceDeleteOut, WorkspaceDetail, WorkspaceId,
     WorkspaceLibrary, WorkspaceLibraryOut, WorkspaceList, WorkspaceListOut, WorkspaceRef, WorkspaceRow, WorkspaceShow, WorkspaceUpdate, WorkspaceUpdateIn,
 };
 use ktrlr_ops::core::machines::LOCAL;
@@ -38,19 +38,11 @@ use crate::{Inner, Router, State, lock};
 /// A save is several writes; one reload after the burst is enough.
 const DEBOUNCE: Duration = Duration::from_millis(200);
 
-/// What the loader reads: the enabled plugins, and the command overrides of `plugins.json`.
+/// What the loader reads: the enabled plugins.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Settings {
     /// The enabled plugins, whose workspaces load.
     plugins: Vec<PluginFolder>,
-    /// This machine's agent command per workspace key, from `overrides` in `plugins.json`.
-    commands: BTreeMap<String, String>,
-}
-
-impl Settings {
-    fn command(&self, status: &WorkspaceStatus, workspace: &Workspace) -> String {
-        self.commands.get(&status.dir).cloned().unwrap_or_else(|| workspace.command.clone())
-    }
 }
 
 struct Service {
@@ -130,7 +122,7 @@ fn set_job_state(inner: &Inner, rows: &mut [WorkspaceRow]) {
     }
 }
 
-fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings, shipped: &[RenderedSkill]) -> WorkspaceRow {
+fn row(status: &WorkspaceStatus, store: &Store, shipped: &[RenderedSkill]) -> WorkspaceRow {
     let id = WorkspaceId::new(LOCAL, &status.dir).to_string();
     let mut row = WorkspaceRow {
         id,
@@ -141,7 +133,8 @@ fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings, shipped: &[
         plugin: status.plugin.clone(),
         path: status.path.to_string_lossy().into_owned(),
         run_path: status.installed.then(|| status.run_path.to_string_lossy().into_owned()),
-        command: String::new(),
+        permission: None,
+        agent: WorkspaceAgent::default(),
         mcps: Vec::new(),
         skills: Vec::new(),
         schedules: Vec::new(),
@@ -155,7 +148,8 @@ fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings, shipped: &[
         if !workspace.name.is_empty() {
             row.name.clone_from(&workspace.name);
         }
-        row.command = settings.command(status, workspace);
+        row.permission = (!workspace.permission.is_empty()).then(|| workspace.permission.clone());
+        row.agent = agent_row(&workspace.agent);
         row.mcps.clone_from(&workspace.mcps);
         row.skills.clone_from(&workspace.skills);
         row.schedules = schedule_rows(workspace);
@@ -165,8 +159,8 @@ fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings, shipped: &[
     row
 }
 
-fn rows(store: &Store, settings: &Settings, shipped: &[RenderedSkill]) -> Vec<WorkspaceRow> {
-    store.statuses().map(|status| row(status, store, settings, shipped)).collect()
+fn rows(store: &Store, shipped: &[RenderedSkill]) -> Vec<WorkspaceRow> {
+    store.statuses().map(|status| row(status, store, shipped)).collect()
 }
 
 /// Ids whose row is new, gone or different.
@@ -225,8 +219,7 @@ fn reload_with(inner: &Arc<Inner>, publish: bool) {
 }
 
 fn wanted_watch(inner: &Arc<Inner>) -> (Settings, Vec<PathBuf>) {
-    let (plugins, commands) = (crate::plugins::workspace_folders(inner), crate::plugins::command_overrides(inner));
-    let mut settings = Settings { plugins, commands };
+    let mut settings = Settings { plugins: crate::plugins::workspace_folders(inner) };
     if inner.options.built_in_plugin {
         settings.plugins.extend(crate::built_in::folder(inner));
     }
@@ -263,18 +256,42 @@ fn update_watch(inner: &Arc<Inner>, wanted: Vec<PathBuf>, roots: &mut Option<Roo
     lock(&inner.workspaces.service).watched = Some(wanted);
 }
 
+/// Saves each version 6 manifest ktrlr may write as version 7, once. The file that results says what the loader already made of
+/// it in memory, so nothing a chat runs changes; the log line keeps the command the file had. A workspace ktrlr never writes (an
+/// external one, an installed plugin's, the built-in one) stays version 6 on disk and is converted at each load.
+///
+/// It runs inside a reload, which a write calls while it holds `write_guard`: a write in flight skips the save, and the write
+/// itself leaves a version 7 file.
+fn save_converted(inner: &Arc<Inner>, store: &Store) {
+    let Ok(_write) = inner.workspaces.write_guard.try_lock() else { return };
+    for status in store.statuses().filter(|status| !status.external && !status.installed && status.plugin.as_deref() != Some(BUILT_IN_PLUGIN)) {
+        let Some(command) = status.workspace.as_ref().and_then(|workspace| workspace.from_v6.as_ref()) else { continue };
+        let file = status.path.join(MANIFEST_FILE);
+        // Read again: the copy in the store may be older than an edit that came with this very reload.
+        let saved = ::workspaces::manifest::load_workspace(&file).and_then(|workspace| match workspace.from_v6 {
+            Some(_) => write_workspace(&file, &workspace),
+            None => Ok(()),
+        });
+        match saved {
+            Ok(()) => tracing::info!(workspace = %status.dir, file = %file.display(), %command, "saved the workspace as version 7: it names no agent now. Its command was kept in this line"),
+            Err(e) => tracing::warn!(workspace = %status.dir, file = %file.display(), error = %e, "cannot save the workspace as version 7; it stays version 6 and loads converted"),
+        }
+    }
+}
+
 fn read_workspaces(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
     let ws = &inner.workspaces;
+    let store = Store::new().with_plugins(&settings.plugins).with_ktrl(ws.ktrl.clone());
+    save_converted(inner, &store);
     let (all, changed, server_problems, skill_problems) = {
         let mut service = lock(&ws.service);
-        let store = Store::new().with_plugins(&settings.plugins).with_ktrl(ws.ktrl.clone());
         service.store = Some(store);
         if let Some(store) = &service.store
             && ws.refresh_shipped.swap(false, Ordering::SeqCst)
         {
             refresh_shipped(store, &ws.shipped);
         }
-        let all = service.store.as_ref().map(|store| rows(store, settings, &ws.shipped)).unwrap_or_default();
+        let all = service.store.as_ref().map(|store| rows(store, &ws.shipped)).unwrap_or_default();
         let changed = changed_ids(&service.rows, &all);
         service.settings = Some(settings.clone());
         service.rows.clone_from(&all);
@@ -470,21 +487,49 @@ pub(crate) fn chats_changed(inner: &Arc<Inner>, key: &str) {
 /// What a chat needs from its workspace: the folder and the agent command this machine runs there.
 pub(crate) struct ChatWorkspace {
     pub dir: PathBuf,
+    /// The command template of the chat's agent in this workspace (`template::workspace_command`).
     pub command: String,
+}
+
+/// The command template a chat of `workspace` runs with agent `agent`: the chat's own choice, else the machine's
+/// default agent (`agents.default`), as a session with no repo rule gets it. Fails when the workspace refuses that agent.
+fn chat_command(inner: &Arc<Inner>, id: &WorkspaceId, workspace: &Workspace, agent: Option<&str>) -> Result<String, RpcError> {
+    let agents = lock(&inner.config).agents.clone();
+    let name = agent.or(agents.default.as_deref()).unwrap_or(crate::agent_sessions::DEFAULT_AGENT);
+    let (line, identity) = crate::conversation::resolve_agent(&agents, name);
+    let driver = identity.as_ref().and_then(|identity| ::workspaces::driver::built_in(&identity.driver));
+    let known = identity.as_ref().map_or_else(|| ::workspaces::command::program(&line), |identity| identity.driver.clone());
+    let refused =
+        |why: String| RpcError::new(ErrorKind::Invalid, format!("workspace {id} does not run with agent {name}: {why}")).hint("pick another agent for the chat, or change the workspace's agent key");
+    if let Some(why) = workspace.agent.refusal(&known) {
+        return Err(refused(why));
+    }
+    // A profile named after its agent can run it inside something else: the agent's program is then a later word of its line.
+    let inside = |driver: &::workspaces::driver::Driver| ::workspaces::command::split_words(&line).iter().skip(1).any(|word| word.rsplit('/').next() == Some(driver.command.as_str()));
+    let wrapped = ::workspaces::driver::for_command(&line).is_none() && driver.is_some_and(inside);
+    if wrapped && workspace.agent.sandbox == Some(Sandbox::Incompatible) {
+        return Err(refused(format!("it does not work inside a sandbox, and {name} runs as {line}")));
+    }
+    template::workspace_command(&line, driver, &workspace.permission, workspace.agent.args(&known)).map_err(|e| refused(e.to_string()))
 }
 
 /// The workspace a chat starts in. With `generate`, its agent files are rewritten first, so a chat always starts on the current manifest.
 /// Nothing is written when the workspace is missing or broken.
-pub(crate) fn chat_workspace(inner: &Arc<Inner>, key: &str, generate: bool) -> Result<ChatWorkspace, RpcError> {
+pub(crate) fn chat_workspace(inner: &Arc<Inner>, key: &str, agent: Option<&str>, generate: bool) -> Result<ChatWorkspace, RpcError> {
     let id = WorkspaceId::new(LOCAL, key);
+    let workspace = {
+        let service = lock(&inner.workspaces.service);
+        service.store.as_ref().and_then(|store| store.status(key)).and_then(|status| status.workspace.clone())
+    };
+    // Resolved outside the service lock: it reads the config.
+    let command = workspace.as_ref().map(|workspace| chat_command(inner, &id, workspace, agent)).transpose()?;
     let service = lock(&inner.workspaces.service);
-    let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return Err(not_found(inner, &id)) };
+    let Some(store) = &service.store else { return Err(not_found(inner, &id)) };
     let status = store.status(key).ok_or_else(|| not_found(inner, &id))?;
-    let Some(workspace) = &status.workspace else {
+    let (Some(_), Some(command)) = (&status.workspace, command) else {
         let why = status.error.as_deref().unwrap_or("its manifest cannot be read");
         return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is not usable: {why}")));
     };
-    let command = settings.command(status, workspace);
     if !status.path.is_dir() {
         return Err(RpcError::new(ErrorKind::NotFound, format!("the folder of workspace {id} is gone: {}", status.path.display())));
     }
@@ -597,10 +642,10 @@ fn show(inner: &Arc<Inner>, input: &WorkspaceRef) -> Result<WorkspaceDetail, Rpc
     let id = canonical(inner, local_id(&input.workspace)?);
     let chats = chat_counts(&inner.state()).get(&id.key).copied().unwrap_or(0);
     let service = lock(&inner.workspaces.service);
-    let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return Err(not_found(inner, &id)) };
+    let Some(store) = &service.store else { return Err(not_found(inner, &id)) };
     let status = store.status(&id.key).ok_or_else(|| not_found(inner, &id))?;
     let missing = if status.workspace.is_some() { store.missing(&id.key, &inner.workspaces.shipped).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))? } else { Default::default() };
-    let mut row = row(status, store, settings, &inner.workspaces.shipped);
+    let mut row = row(status, store, &inner.workspaces.shipped);
     row.chats = chats;
     let context = status.workspace.as_ref().map(|w| w.context.clone()).unwrap_or_default();
     drop(service);
@@ -631,8 +676,26 @@ fn library(inner: &Arc<Inner>, machine: &str) -> Result<WorkspaceLibraryOut, Rpc
         ),
         None => (Vec::new(), Vec::new()),
     };
-    let presets = template::presets().iter().map(|p| LibraryPreset { id: p.id.to_owned(), label: p.label.to_owned(), command: p.command.to_owned() }).collect();
-    Ok(WorkspaceLibraryOut { machine: LOCAL.to_owned(), mcps, packages, presets })
+    let permissions = ::workspaces::permissions::LEVELS.iter().map(|level| (*level).to_owned()).collect();
+    let agents = ::workspaces::driver::built_ins().iter().map(|driver| driver.name.clone()).collect();
+    Ok(WorkspaceLibraryOut { machine: LOCAL.to_owned(), mcps, packages, permissions, agents })
+}
+
+fn agent_row(agent: &AgentRules) -> WorkspaceAgent {
+    WorkspaceAgent {
+        requires: agent.requires.clone(),
+        sandbox: agent.sandbox.map(|Sandbox::Incompatible| "incompatible".to_owned()),
+        extras: agent.extras.iter().map(|(name, extras)| (name.clone(), extras.args.clone())).collect(),
+    }
+}
+
+/// An agent with no arguments left has no entry: the file then holds no empty key.
+fn agent_rules(agent: &WorkspaceAgent) -> AgentRules {
+    AgentRules {
+        requires: agent.requires.clone(),
+        sandbox: agent.sandbox.as_ref().map(|_| Sandbox::Incompatible),
+        extras: agent.extras.iter().filter(|(_, args)| !args.is_empty()).map(|(name, args)| (name.clone(), AgentExtras { args: args.clone() })).collect(),
+    }
 }
 
 fn write_error(error: ::workspaces::Error) -> RpcError {
@@ -697,7 +760,8 @@ fn create(inner: &Arc<Inner>, input: &WorkspaceCreateIn) -> Result<WorkspaceRow,
     let workspace = Workspace {
         version: WORKSPACE_VERSION,
         name: input.name.clone(),
-        command: input.command.clone(),
+        permission: input.permission.clone().unwrap_or_default(),
+        agent: input.agent.as_ref().map(agent_rules).unwrap_or_default(),
         mcps: input.mcps.clone(),
         skills: input.skills.clone(),
         context: input.context.clone().unwrap_or_default(),
@@ -721,7 +785,7 @@ fn update(inner: &Arc<Inner>, input: &WorkspaceUpdateIn) -> Result<WorkspaceRow,
     };
     if plugin.as_deref() == Some(BUILT_IN_PLUGIN) {
         return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is built in: ktrlr writes it again at each start; nothing changed"))
-            .hint(format!("copy it into a plugin of yours with ktrl plugin copy workspace {0} --to <plugin>, or set this machine's command in plugins.json at overrides.{0:?}.command", id.key)));
+            .hint(format!("copy it into a plugin of yours with ktrl plugin copy workspace {0} --to <plugin>", id.key)));
     }
     if external {
         return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is external, so ktrlr reads it and never writes it")).hint("edit its agent-workspace.yaml in place"));
@@ -733,8 +797,11 @@ fn update(inner: &Arc<Inner>, input: &WorkspaceUpdateIn) -> Result<WorkspaceRow,
     if let Some(name) = &input.name {
         workspace.name.clone_from(name);
     }
-    if let Some(command) = &input.command {
-        workspace.command.clone_from(command);
+    if let Some(permission) = &input.permission {
+        workspace.permission.clone_from(permission);
+    }
+    if let Some(agent) = &input.agent {
+        workspace.agent = agent_rules(agent);
     }
     if let Some(mcps) = &input.mcps {
         workspace.mcps.clone_from(mcps);
@@ -1131,33 +1198,37 @@ mod tests {
 
     fn write_workspace(root: &Path, dir: &str, extra: &str) {
         std::fs::create_dir_all(root.join(dir)).unwrap();
-        std::fs::write(root.join(dir).join("agent-workspace.yaml"), format!("version: 6\nname: {dir} name\ncommand: claude {{{{ if .Prompt }}}}-- {{{{ .Prompt | shq }}}}{{{{ end }}}}\n{extra}"))
-            .unwrap();
+        std::fs::write(root.join(dir).join("agent-workspace.yaml"), format!("version: 7\nname: {dir} name\n{extra}")).unwrap();
     }
 
-    /// Plugin `p` with its workspaces in `<folder>/workspaces`, and the settings that load it.
-    fn plugin_p(folder: &Path, commands: BTreeMap<String, String>, more: Vec<PluginFolder>) -> (Store, Settings) {
+    /// Plugin `p` with its workspaces in `<folder>/workspaces`.
+    fn plugin_p(folder: &Path, more: Vec<PluginFolder>) -> Store {
         let mut plugins = vec![PluginFolder { plugin: "p".into(), folder: folder.to_path_buf(), outside: false, mcps: None, removed: Vec::new(), run_root: None }];
         plugins.extend(more);
-        (Store::new().with_plugins(&plugins), Settings { plugins, commands })
+        Store::new().with_plugins(&plugins)
     }
 
     #[test]
-    fn a_row_names_its_machine_and_an_outside_one_takes_this_machines_command() {
+    fn a_row_names_its_machine_and_holds_what_the_manifest_lets_and_tells_its_agent() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         write_workspace(&root.path().join("workspaces"), "home", "mcps: [nope]\nschedules:\n  - id: daily\n    cron: \"0 9 * * *\"\n    prompt: hi\n    on_missed: skip\n");
-        write_workspace(outside.path(), "gtm", "");
+        write_workspace(outside.path(), "gtm", "permission: full\nagent: { requires: [claude], sandbox: incompatible, extras: { claude: { args: [--settings, hooks.json] } } }\n");
         let gtm = PluginFolder { plugin: "gtm".into(), folder: outside.path().join("gtm"), outside: true, mcps: None, removed: Vec::new(), run_root: None };
-        let (store, settings) = plugin_p(root.path(), BTreeMap::from([("gtm:gtm".to_owned(), "codex".to_owned())]), vec![gtm]);
+        let store = plugin_p(root.path(), vec![gtm]);
 
-        let all = rows(&store, &settings, &[]);
+        let all = rows(&store, &[]);
         let home = all.iter().find(|r| r.key == "p:home").unwrap();
         assert!(home.problems.is_empty(), "{:?}", home.problems);
-        assert_eq!((home.id.as_str(), home.machine.as_str(), home.name.as_str(), home.external, home.command.starts_with("claude")), ("local/workspace/p:home", "local", "home name", false, true));
+        assert_eq!((home.id.as_str(), home.machine.as_str(), home.name.as_str(), home.external, home.permission.as_deref()), ("local/workspace/p:home", "local", "home name", false, None));
+        assert_eq!(home.agent, WorkspaceAgent::default());
         assert_eq!((home.schedules[0].id.as_str(), home.schedules[0].on_missed.as_str()), ("daily", "skip"));
         let external = all.iter().find(|r| r.external).unwrap();
-        assert_eq!((external.id.as_str(), external.command.as_str(), external.plugin.as_deref()), ("local/workspace/gtm:gtm", "codex", Some("gtm")));
+        assert_eq!((external.id.as_str(), external.permission.as_deref(), external.plugin.as_deref()), ("local/workspace/gtm:gtm", Some("full"), Some("gtm")));
+        let agent =
+            WorkspaceAgent { requires: vec!["claude".into()], sandbox: Some("incompatible".into()), extras: [("claude".to_owned(), vec!["--settings".to_owned(), "hooks.json".to_owned()])].into() };
+        assert_eq!(external.agent, agent);
+        assert_eq!(agent_row(&agent_rules(&agent)), agent, "an op's agent key and the manifest's are the same thing");
         assert_eq!(WorkspaceId::parse(&external.id).unwrap().key, external.key);
     }
 
@@ -1213,9 +1284,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("workspaces/bad")).unwrap();
         std::fs::write(root.path().join("workspaces/bad/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
-        let (store, settings) = plugin_p(root.path(), BTreeMap::new(), Vec::new());
-        let all = rows(&store, &settings, &[]);
-        assert_eq!((all[0].name.as_str(), all[0].command.as_str(), all[0].problems.len()), ("p:bad", "", 1));
+        let all = rows(&plugin_p(root.path(), Vec::new()), &[]);
+        assert_eq!((all[0].name.as_str(), all[0].permission.as_deref(), all[0].problems.len()), ("p:bad", None, 1));
     }
 
     #[test]
@@ -1224,17 +1294,11 @@ mod tests {
         let dir = root.path().join("workspaces");
         write_workspace(&dir, "a", "");
         write_workspace(&dir, "b", "");
-        let before = {
-            let (store, settings) = plugin_p(root.path(), BTreeMap::new(), Vec::new());
-            rows(&store, &settings, &[])
-        };
+        let before = rows(&plugin_p(root.path(), Vec::new()), &[]);
         std::fs::remove_dir_all(dir.join("a")).unwrap();
         write_workspace(&dir, "b", "mcps: [x]\n");
         write_workspace(&dir, "c", "");
-        let after = {
-            let (store, settings) = plugin_p(root.path(), BTreeMap::new(), Vec::new());
-            rows(&store, &settings, &[])
-        };
+        let after = rows(&plugin_p(root.path(), Vec::new()), &[]);
         assert_eq!(changed_ids(&before, &after), ["local/workspace/p:a", "local/workspace/p:b", "local/workspace/p:c"]);
         assert!(changed_ids(&after, &after).is_empty());
     }

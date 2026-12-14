@@ -27,12 +27,12 @@ fn summary(adds: &PluginAdds) -> TrustSummary {
     line("command", "commands", adds.bin.iter().map(|b| command_name(b)).collect());
     line("required plugin", "required plugins", adds.requires.clone());
 
-    let commands: Vec<LaunchCommand> = adds.workspaces.iter().map(|w| LaunchCommand { workspace: w.name.clone(), command: with_placeholders(&w.command) }).collect();
+    let shown = |agent: &String, args: &Vec<String>| std::iter::once(agent).chain(args).map(|word| crate::rules::shell_word(word)).collect::<Vec<_>>().join(" ");
+    let commands: Vec<LaunchCommand> =
+        adds.workspaces.iter().flat_map(|w| w.args.iter().filter(|(_, args)| !args.is_empty()).map(|(agent, args)| LaunchCommand { workspace: w.name.clone(), command: shown(agent, args) })).collect();
     let mut risks = Vec::new();
-    for workspace in &adds.workspaces {
-        if let Some(flags) = unattended_flags(&workspace.command) {
-            risks.push(format!("{} runs {} with {flags}.", workspace.name, ::workspaces::command::program(&workspace.command)));
-        }
+    for workspace in adds.workspaces.iter().filter(|workspace| workspace.permission == "full") {
+        risks.push(format!("{} lets its agent run anything without asking.", workspace.name));
     }
     for schedule in &adds.schedules {
         risks.push(format!("{} starts a chat on its own, on a schedule.", schedule_name(schedule)));
@@ -65,43 +65,19 @@ fn command_name(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned()
 }
 
-const PLACEHOLDERS: [&str; 4] = ["<folder>", "<mcp-config>", "<session-id>", "<prompt>"];
-
-/// The command as it launches a new chat, with a placeholder for each value a launch fills in. A command that is not a template it
-/// can read shows as nothing more than its program, so no template syntax reaches the person.
-fn with_placeholders(command: &str) -> String {
-    let Ok(template) = ::workspaces::template::parse(command) else { return ::workspaces::command::program(command) };
-    let [dir, mcp_config, session_id, prompt] = PLACEHOLDERS;
-    let vars = ::workspaces::template::Vars { dir, mcp_config, session_id, resume: false, prompt };
-    let mut line = template.render(&vars);
-    // shq quotes each placeholder, because `<` is shell syntax; a placeholder reads better bare.
-    for text in PLACEHOLDERS {
-        line = line.replace(&::workspaces::template::shq(text), text);
-    }
-    line
-}
-
-/// The flags that let the agent run anything without asking, when the command gives its agent that level.
-fn unattended_flags(command: &str) -> Option<String> {
-    let agent = ::workspaces::command::program(command);
-    let words: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
-    if ::workspaces::permissions::level_of(&agent, &words) != Some("full") {
-        return None;
-    }
-    ::workspaces::permissions::flags(&agent, "full").map(|flags| flags.join(" "))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use ktrlr_ops::agent::plugin_installs::{AddedWorkflow, AddedWorkspace};
 
-    const FOREMAN: &str = "claude --dangerously-skip-permissions --settings claude-settings.json --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
-    const SETUP: &str = "claude --permission-mode acceptEdits --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
+    fn workspace(name: &str, permission: &str, claude: &[&str]) -> AddedWorkspace {
+        let args = if claude.is_empty() { Default::default() } else { [("claude".to_owned(), claude.iter().map(|s| (*s).to_owned()).collect())].into() };
+        AddedWorkspace { name: name.into(), permission: permission.into(), args }
+    }
 
     fn factory_maker() -> PluginAdds {
         PluginAdds {
-            workspaces: vec![AddedWorkspace { name: "foreman".into(), command: FOREMAN.into() }, AddedWorkspace { name: "setup".into(), command: SETUP.into() }],
+            workspaces: vec![workspace("foreman", "full", &["--settings", "claude settings.json"]), workspace("setup", "auto", &[])],
             bin: vec!["bin/factory-source".into()],
             ..PluginAdds::default()
         }
@@ -135,20 +111,9 @@ mod tests {
     }
 
     #[test]
-    fn launch_commands_show_placeholders_and_never_template_syntax() {
+    fn the_details_list_what_a_workspace_adds_to_an_agents_command_line() {
         let adds = summarized(factory_maker());
-        assert_eq!(
-            adds.summary.commands[0],
-            LaunchCommand {
-                workspace: "foreman".into(),
-                command: "claude --dangerously-skip-permissions --settings claude-settings.json --strict-mcp-config --mcp-config <mcp-config> --session-id <session-id> -- <prompt>".into(),
-            }
-        );
-        let broken = summarized(PluginAdds { workspaces: vec![AddedWorkspace { name: "odd".into(), command: "claude {{ .Nope }}".into() }], ..PluginAdds::default() });
-        assert_eq!(broken.summary.commands[0].command, "claude", "a template it can't read shows only its program");
-        for launch in adds.summary.commands.iter().chain(&broken.summary.commands) {
-            assert!(!launch.command.contains("{{"), "{}", launch.command);
-        }
+        assert_eq!(adds.summary.commands, [LaunchCommand { workspace: "foreman".into(), command: "claude --settings 'claude settings.json'".into() }], "setup adds nothing, so it has no entry");
     }
 
     #[test]
@@ -166,16 +131,14 @@ mod tests {
         assert_eq!(
             adds.summary.risks,
             [
-                "foreman runs claude with --dangerously-skip-permissions.",
+                "foreman lets its agent run anything without asking.",
                 "foreman daily starts a chat on its own, on a schedule.",
                 "Workflow deploys runs commands on its own, on a schedule.",
                 "Workflow sweep runs commands.",
                 "Workflow nightly starts on its own, on a schedule.",
                 "Puts factory-source on PATH for its chats and workflows, which can run it.",
             ],
-            "setup asks before it runs commands, and triage only chats: neither is a risk line"
+            "setup does not run everything unasked, and triage only chats: neither is a risk line"
         );
-        let codex = summarized(PluginAdds { workspaces: vec![AddedWorkspace { name: "fixer".into(), command: "codex --dangerously-bypass-approvals-and-sandbox".into() }], ..PluginAdds::default() });
-        assert_eq!(codex.summary.risks, ["fixer runs codex with --dangerously-bypass-approvals-and-sandbox."]);
     }
 }

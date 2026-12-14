@@ -775,7 +775,6 @@ fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
 // ---- Step 1 -------------------------------------------------------------------------------------------------------------------
 
 fn step_one(inner: &Arc<Inner>, ids: &[IdMove], skipped: &mut Vec<Skip>) -> Result<(), RpcError> {
-    let mut workspaces = Vec::new();
     for id in ids {
         match id.kind {
             Kinds::Workflow => {
@@ -789,13 +788,12 @@ fn step_one(inner: &Arc<Inner>, ids: &[IdMove], skipped: &mut Vec<Skip>) -> Resu
                     crate::agent_workspaces::Rekeyed::Skipped(why) => skipped.push(Skip { id: id.to.clone(), why: format!("{why}; its old records stay under {}", id.from), waits: false }),
                 }
                 crate::pieces::move_job_switches(inner, PieceKind::Workspace, &id.from, &id.to)?;
-                workspaces.push((id.from.clone(), id.to.clone()));
             }
             // The app moves a mod's data and a layout's clicks from the id map.
             Kinds::Mod | Kinds::Layout => {}
         }
     }
-    crate::plugins::rename_overrides(inner, &workspaces)
+    Ok(())
 }
 
 // ---- Step 2 -------------------------------------------------------------------------------------------------------------------
@@ -809,7 +807,6 @@ fn move_loose(inner: &Arc<Inner>, target: &Taker, piece: &LooseMove, plan: &Plan
             let to_dir = target.folder.join(::workspaces::store::PLUGIN_WORKSPACES).join(name);
             crate::agent_workspaces::move_loose_workspace(inner, (key, dir), (&to, &to_dir))?;
             crate::pieces::move_job_switches(inner, PieceKind::Workspace, key, &to)?;
-            crate::plugins::rename_overrides(inner, &[(key.clone(), to)])?;
             rename_library_refs(&to_dir, plan);
             Ok(())
         }

@@ -116,14 +116,14 @@ fn render(template: &Template, dir: &Path, agent_session_id: &str, resume: bool,
 /// The workspace command a chat runs, unrendered.
 pub(crate) fn command(inner: &Arc<Inner>, session: &Session) -> Result<String, RpcError> {
     let key = session.workspace.clone().ok_or_else(|| RpcError::new(ErrorKind::Conflict, format!("chat {} has no workspace", session.id)))?;
-    Ok(agent_workspaces::chat_workspace(inner, &key, false)?.command)
+    Ok(agent_workspaces::chat_workspace(inner, &key, session.launch.agent.as_deref(), false)?.command)
 }
 
 /// A chat's command rendered for conversation `id`, with no prompt. The bool says whether the line names the conversation already;
 /// a workspace command without `{{ .SessionID }}` leaves that to the caller.
 pub(crate) fn agent_line(inner: &Arc<Inner>, session: &Session, id: &str, resume: bool) -> Result<(String, bool), RpcError> {
     let key = session.workspace.clone().ok_or_else(|| RpcError::new(ErrorKind::Conflict, format!("chat {} has no workspace", session.id)))?;
-    let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, false)?;
+    let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, session.launch.agent.as_deref(), false)?;
     let template = parse_command(&command, &key)?;
     Ok((render(&template, &dir, id, resume, ""), template.supports_resume()))
 }
@@ -131,7 +131,7 @@ pub(crate) fn agent_line(inner: &Arc<Inner>, session: &Session, id: &str, resume
 /// Checks what a create can check without writing anything: the workspace exists and has a usable command, and the name is free.
 pub(crate) fn check(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<(), RpcError> {
     let key = local_key(inner, spec.workspace.as_deref().unwrap_or_default())?;
-    let target = agent_workspaces::chat_workspace(inner, &key, false)?;
+    let target = agent_workspaces::chat_workspace(inner, &key, spec.agent.as_deref(), false)?;
     parse_command(&target.command, &key)?;
     inner.state().sessions.claim_name(&spec.name, None).map_err(store_error)?;
     Ok(())
@@ -140,12 +140,18 @@ pub(crate) fn check(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<(), RpcErr
 /// Starts a chat and answers it active, with its terminal. Nothing is saved when the workspace or the terminal fails.
 pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionView, RpcError> {
     let key = local_key(inner, spec.workspace.as_deref().unwrap_or_default())?;
-    let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, true)?;
+    let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, spec.agent.as_deref(), true)?;
     let template = parse_command(&command, &key)?;
     let identity = crate::conversation::identity_of(&command);
     let identity = identity.as_ref();
     let agent_session_id = (!crate::conversation::agent_picks_its_id(identity)).then(sessions::new_uuid);
-    let line = render(&template, &dir, agent_session_id.as_deref().unwrap_or_default(), false, spec.prompt.as_deref().unwrap_or_default());
+    let prompt = spec.prompt.as_deref().unwrap_or_default();
+    // An agent ktrlr has no driver for gets no prompt on its line: a scheduled chat would start it idle with nobody watching.
+    if !prompt.is_empty() && !template.supports_prompt() && !crate::conversation::opens_in_conversation(inner, identity) {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("the chat's agent ({}) takes no prompt when it starts in a terminal", ::workspaces::command::program(&command)))
+            .hint("start the chat with an agent ktrlr has a driver for, or without a prompt"));
+    }
+    let line = render(&template, &dir, agent_session_id.as_deref().unwrap_or_default(), false, prompt);
 
     let session = {
         let mut state = inner.state();
@@ -158,7 +164,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         let owner = agent_key(identity, &command);
         let filed = agent_session_id.iter().map(|id| (owner.clone(), Value::String(id.clone()))).collect();
         Picked { id: agent_session_id, resume: false, owner, filed }.keep(&mut session);
-        session.launch = Launch { agent: None, identity: None, terminals: Vec::new(), commands: Default::default(), branch: None };
+        session.launch = Launch { agent: spec.agent.clone(), identity: None, terminals: Vec::new(), commands: Default::default(), branch: None };
         state.sessions.save(&session).map_err(store_error)?;
         session
     };
@@ -211,7 +217,7 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
         return Err(wrong_state(session));
     }
     let key = session.workspace.clone().ok_or_else(|| RpcError::new(ErrorKind::Conflict, format!("chat {} has no workspace", session.id)))?;
-    let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, true)?;
+    let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, session.launch.agent.as_deref(), true)?;
     let template = parse_command(&command, &key)?;
 
     // A chat in the conversation view resumes through its agent's adapter, whatever the workspace's terminal line can do.
@@ -277,7 +283,7 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
 /// one, as `start` decides.
 pub(crate) fn revive_line(inner: &Arc<Inner>, session: &Session) -> Result<(String, Option<String>), RpcError> {
     let key = session.workspace.clone().ok_or_else(|| RpcError::new(ErrorKind::Conflict, format!("chat {} has no workspace", session.id)))?;
-    let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, true)?;
+    let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, session.launch.agent.as_deref(), true)?;
     let template = parse_command(&command, &key)?;
     let identity = crate::conversation::identity_of(&command);
     let picked = pick_conversation(inner, session, identity.as_ref(), &command, &dir, template.supports_resume());

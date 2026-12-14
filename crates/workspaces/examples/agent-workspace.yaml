@@ -1,12 +1,17 @@
-version: 6
+version: 7
 name: Home Assistant
-# The whole invocation that starts the agent.
-command: claude --permission-mode acceptEdits
+# How much the agent may do without asking: ask, auto or full.
+permission: auto
 mcps:
   - playwright
   - home-assistant
 skills:
   - infra
+# What only one agent takes. The machine that runs a chat picks the agent.
+agent:
+  extras:
+    claude:
+      args: ["--settings", "claude-hooks.json"]
 # Rendered at the end of the generated AGENTS.gen.md on every open.
 context: |
   Rooms follow the floor plan names in Home Assistant. Ask before changing an

@@ -51,13 +51,38 @@ pub const DIR: &str = "Folder name";
 pub const PATH: &str = "Folder path";
 pub const PATH_PLACEHOLDER: &str = "/absolute/path/to/a/folder/with/agent-workspace.yaml";
 pub const NAME: &str = "Name";
-pub const PRESET: &str = "Agent";
-pub const COMMAND: &str = "Command";
+pub const PERMISSION: &str = "Permissions";
+pub const PERMISSION_OWN: &str = "Agent's own setting";
+pub const PERMISSION_OWN_ABOUT: &str = "Whatever the agent is set to on the machine that runs the chat";
+pub const NO_SANDBOX: &str = "Does not run inside a sandbox.";
+
+/// A permission level as the select names it: the daemon's word, capitalised.
+pub fn permission_label(level: &str) -> String {
+    let mut letters = level.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
+/// What a level lets the agent do. A level this build has no words for shows its name alone.
+pub fn permission_about(level: &str) -> &'static str {
+    match level {
+        "ask" => "Asks before it edits files or runs commands",
+        "auto" => "Edits files on its own and asks before it runs commands",
+        "full" => "Runs anything without asking",
+        _ => "",
+    }
+}
+
+pub fn works_with(agents: &[String]) -> String {
+    format!("Works with {} only.", agents.join(", "))
+}
+
+pub fn agent_gets(agent: &str, args: &[String]) -> String {
+    format!("{agent} also gets {}", args.join(" "))
+}
 pub const MCPS: &str = "MCP servers";
 pub const SKILLS: &str = "Skill packages";
 pub const CONTEXT: &str = "Context";
 pub const PROBLEMS: &str = "Problems";
-pub const CUSTOM: &str = "Custom";
 pub const NO_MCPS: &str = "This machine has no MCP servers to pick.";
 pub const NO_SKILLS: &str = "This machine has no skill packages to pick.";
 
@@ -66,11 +91,8 @@ pub const DISCARD: &str = "Discard";
 pub const UNSAVED: &str = "Unsaved changes";
 pub const SETTINGS: &str = "Settings";
 pub const CHATS: &str = "Chats";
-pub const CHATS_ABOUT: &str = "The chats this workspace started. A new one starts with the agent and tools below.";
+pub const CHATS_ABOUT: &str = "The chats this workspace started. A new one starts with the permissions and tools below.";
 pub const NEW_CHAT: &str = "New chat";
-pub const CUSTOMISE_COMMAND: &str = "Customise command";
-pub const HIDE_COMMAND: &str = "Hide command";
-pub const COMMAND_HINT: &str = "A Go template: {{ .MCPConfig }}, {{ .SessionID }}, {{ .Resume }} and {{ .Prompt }} fill in when a chat starts.";
 pub const FILTER_TOOLS: &str = "Filter tools";
 pub const OWN_TOOLS: &str = "Other";
 pub const NO_MATCH: &str = "Nothing matches the filter.";
@@ -107,7 +129,7 @@ pub const EXISTING_FOLDER: &str = "Existing folder";
 pub const SCHEDULES: &str = "Schedules";
 pub const SCHEDULES_ABOUT: &str = "Prompts it starts a chat with on its own, on a timer.";
 
-pub const WORKSPACE_ABOUT: &str = "Its name and the agent a chat in it starts.";
+pub const WORKSPACE_ABOUT: &str = "Its name and how much its agent may do without asking. The machine that runs a chat picks the agent.";
 pub const INSTRUCTIONS: &str = "Instructions";
 pub const INSTRUCTIONS_ABOUT: &str = "Standing instructions for the agent, written to the workspace's AGENTS.md.";
 pub const TOOLS: &str = "Tools";

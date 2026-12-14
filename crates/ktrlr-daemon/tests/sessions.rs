@@ -2703,11 +2703,102 @@ fn plugin_workspaces_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config(
     conn.call("plugin.add", json!({"path": outside.join("gtm").to_str().unwrap()})).unwrap();
     let external_id = "local/workspace/gtm:gtm";
     wait_until("the outside workspace to list", || workspace_ids(&mut conn).contains(&external_id.to_owned()));
+}
 
-    std::fs::write(h.paths.config_home.join("plugins.json"), json!({"plugins": {"gtm": {"enabled": true}}, "overrides": {"gtm:gtm": {"command": "codex"}}}).to_string()).unwrap();
-    // The write above is not atomic: a reload that reads the file empty switches gtm back to its default for a moment, so its
-    // workspace is briefly not there.
-    wait_until("this machine's command override to apply", || conn.call("workspace.show", json!({"workspace": external_id})).is_ok_and(|shown| shown["command"] == "codex"));
+/// Phase 3 of the agent drivers (t-j142p9rx): Hive's version 6 manifests name their agent's whole command line. One in a
+/// plugin of the person's own is saved once as version 7; one ktrlr never writes loads converted and stays as it is; and a
+/// command with no version 7 form leaves its file alone and says why on its row.
+#[test]
+fn a_version_6_manifest_is_saved_as_version_7_where_ktrlr_may_write_it() {
+    const ORCHESTRATION: &str = "claude --dangerously-skip-permissions --settings claude-hooks.json --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
+    let v6 = |name: &str, command: &str| format!("version: 6\nname: {name}\ncommand: {}\nmcps: [playwright]\n", json!(command));
+    let mut outside = PathBuf::new();
+    let h = Harness::start_seeded(|paths, _| {
+        let own = personal(&paths.config_home).join("workspaces");
+        for (dir, command) in [("orchestration", ORCHESTRATION), ("wrapped", "srt claude --verbose")] {
+            std::fs::create_dir_all(own.join(dir)).unwrap();
+            std::fs::write(own.join(dir).join("agent-workspace.yaml"), v6(dir, command)).unwrap();
+        }
+        outside = paths.config_home.join("elsewhere/gtm");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("agent-workspace.yaml"), v6("gtm", ORCHESTRATION)).unwrap();
+    });
+    let mut conn = h.conn();
+    conn.call("plugin.add", json!({"path": outside.to_str().unwrap()})).unwrap();
+    wait_until("the outside workspace to list", || workspace_ids(&mut conn).contains(&"local/workspace/gtm:gtm".to_owned()));
+    let own = personal(&h.paths.config_home).join("workspaces");
+    let read = |dir: &Path| std::fs::read_to_string(dir.join("agent-workspace.yaml")).unwrap();
+
+    wait_until("the own workspace's file to be saved", || read(&own.join("orchestration")).contains("version: 7"));
+    let saved = read(&own.join("orchestration"));
+    assert!(saved.contains("version: 7") && saved.contains("permission: full") && saved.contains("playwright") && !saved.contains("command:") && !saved.contains("strict"), "{saved}");
+    let agent = json!({"extras": {"claude": ["--settings", "claude-hooks.json"]}});
+    for id in ["local/workspace/personal:orchestration", "local/workspace/gtm:gtm"] {
+        let shown = conn.call("workspace.show", json!({"workspace": id})).unwrap();
+        assert_eq!((shown["permission"].clone(), shown["agent"].clone(), shown["problems"].clone()), (json!("full"), agent.clone(), json!([])), "{shown}");
+    }
+    assert_eq!(read(&outside), v6("gtm", ORCHESTRATION), "ktrlr never writes an outside workspace");
+
+    let wrapped = conn.call("workspace.show", json!({"workspace": "local/workspace/personal:wrapped"})).unwrap();
+    let problem = wrapped["problems"][0].as_str().unwrap();
+    assert!(problem.contains("cannot become a version 7 workspace") && problem.contains("srt claude --verbose"), "{wrapped}");
+    assert_eq!(read(&own.join("wrapped")), v6("wrapped", "srt claude --verbose"), "a command with no version 7 form stays in its file");
+}
+
+/// Phase 3 of the agent drivers (t-j142p9rx): a chat picks its agent as a session does, its own choice first and then the
+/// machine's default, and the workspace adds its permission level and that agent's extra arguments. A workspace can refuse
+/// an agent, or an agent that runs inside a wrapper.
+#[test]
+fn a_chat_runs_the_agent_its_machine_resolves_at_the_workspaces_level_with_that_agents_extras() {
+    let h = Harness::start_seeded(|paths, _| {
+        let own = personal(&paths.config_home).join("workspaces");
+        let extras = "agent:\n  extras:\n    claude: { args: [--settings, 'my hooks.json'] }\n    codex: { args: [-m, o9] }\n";
+        for (dir, more) in [("open", format!("permission: full\n{extras}")), ("picky", "agent: { requires: [claude] }\n".to_owned()), ("bare", "agent: { sandbox: incompatible }\n".to_owned())] {
+            std::fs::create_dir_all(own.join(dir)).unwrap();
+            std::fs::write(own.join(dir).join("agent-workspace.yaml"), format!("version: 7\nname: {dir}\n{more}")).unwrap();
+        }
+        let agents = json!({"default": "codex", "profiles": {"pi": {"command": "srt pi"}}});
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": agents}).to_string()).unwrap();
+    });
+    let mut conn = h.conn();
+    let mut chat = |name: &str, workspace: &str, agent: Option<&str>| {
+        let mut params = json!({"name": name, "workspace": format!("local/workspace/personal:{workspace}")});
+        if let Some(agent) = agent {
+            params["agent"] = json!(agent);
+        }
+        conn.call("session.create", params)
+    };
+    let line_of = |h: &Harness, session: &Value| {
+        let id = bare(session["id"].as_str().unwrap()).to_owned();
+        launched_line(&h.fake.terminals().into_iter().find(|t| t.labels.get("ktrlr.session").is_some_and(|s| *s == id)).unwrap())
+    };
+
+    let default = chat("by default", "open", None).unwrap();
+    let line = line_of(&h, &default);
+    assert!(
+        line.starts_with("codex ") && line.contains(" --dangerously-bypass-approvals-and-sandbox ") && line.contains(" -m o9"),
+        "the machine's default agent, at the workspace's level, with its own extras: {line}"
+    );
+    assert!(!line.contains("--settings"), "claude's extras are not codex's: {line}");
+    assert_eq!(default["launch"]["agent"], Value::Null);
+
+    let chosen = chat("chosen", "open", Some("claude")).unwrap();
+    let line = line_of(&h, &chosen);
+    assert!(line.starts_with("claude ") && line.contains(" --dangerously-skip-permissions --mcp-config ") && line.contains(" --settings 'my hooks.json' --session-id "), "{line}");
+    assert!(!line.contains("strict") && !line.contains("o9"), "{line}");
+    assert_eq!(chosen["launch"]["agent"], "claude", "the chat keeps its choice for the next start");
+
+    let refused = chat("refused", "picky", None).unwrap_err();
+    assert_eq!(kind(&refused), "invalid");
+    assert!(message(&refused).contains("works with claude only") && message(&refused).contains("codex"), "{refused}");
+    assert!(chat("allowed", "picky", Some("claude")).is_ok());
+
+    let boxed = chat("boxed", "bare", Some("pi")).unwrap_err();
+    assert!(message(&boxed).contains("does not work inside a sandbox") && message(&boxed).contains("srt pi"), "{boxed}");
+    assert!(line_of(&h, &chat("boxed elsewhere", "open", Some("pi")).unwrap()).starts_with("srt pi "), "a wrapper is fine where the workspace does not refuse it");
+    let unknown = h.conn().call("session.create", json!({"name": "unknown", "workspace": "local/workspace/personal:open", "agent": "aider --yes", "prompt": "go"})).unwrap_err();
+    assert!(message(&unknown).contains("takes no prompt"), "{unknown}");
+    assert_eq!(h.conn().call("session.list", json!({})).unwrap()["sessions"].as_array().unwrap().len(), 4, "a refused chat saves nothing");
 }
 
 #[test]
@@ -2736,7 +2827,7 @@ fn workspace_ops_read_a_plugin_and_refuse_a_bare_or_unlinked_id() {
 
     let library = conn.call("workspace.library", json!({"machine": "local"})).unwrap();
     assert!(library["mcps"].as_array().unwrap().iter().any(|m| m["id"] == "playwright" && m["shipped"] == true && m["transport"] == "stdio"), "{library}");
-    assert!(library["presets"].as_array().unwrap().iter().any(|p| p["id"] == "claude-auto"));
+    assert_eq!((library["permissions"].clone(), library["agents"].clone()), (json!(["ask", "auto", "full"]), json!(["claude", "codex", "pi"])), "{library}");
 }
 
 #[test]
@@ -2749,7 +2840,7 @@ fn a_fresh_home_gets_the_ktrlr_workspace_from_the_built_in_plugin_and_deleting_i
     assert_eq!((shown["name"].as_str(), shown["plugin"].as_str(), shown["path"].as_str()), (Some("Ktrlr"), Some("ktrlr"), folder.to_str()), "{shown}");
     assert_eq!((shown["mcps"].clone(), shown["skills"].clone()), (json!(["ktrl"]), json!(["ktrlr"])), "{shown}");
     assert_eq!((shown["missing_mcps"].clone(), shown["missing_packages"].clone(), shown["problems"].clone()), (json!([]), json!([]), json!([])), "{shown}");
-    assert!(!shown["command"].as_str().unwrap().contains("dangerously"), "autonomy is ask: {shown}");
+    assert_eq!((shown["permission"].as_str(), shown["agent"].clone()), (Some("ask"), json!({})), "autonomy is ask, for any agent: {shown}");
     assert!(std::fs::read_to_string(folder.join("AGENTS.md")).unwrap().contains("Autonomy is \"ask\""));
     assert!(!root.join("ktrlr").exists() && !root.join(".ktrlr-seeded").exists(), "nothing is seeded into the root");
     assert!(!std::fs::read_to_string(root.join("skills.yml")).unwrap_or_default().contains("ktrlr"), "the packages are the built-in plugin's");
@@ -2934,7 +3025,7 @@ fn a_chat_create_that_cannot_work_saves_nothing() {
     let broken = conn.call("session.create", json!({"name": "b", "workspace": "local/workspace/personal:broken"})).unwrap_err();
     assert_eq!(kind(&broken), "invalid");
     assert!(broken["message"].as_str().unwrap().contains("local/workspace/personal:broken"), "{broken}");
-    for (field, value) in [("remote", json!("git@host:a/b.git")), ("path", json!(folder)), ("agent", json!("codex")), ("no_agent", json!(true)), ("terminal", json!(["x"])), ("clone", json!("full"))] {
+    for (field, value) in [("remote", json!("git@host:a/b.git")), ("path", json!(folder)), ("no_agent", json!(true)), ("terminal", json!(["x"])), ("clone", json!("full"))] {
         let mut params = json!({"name": "c", "workspace": "local/workspace/personal:home"});
         params[field] = value;
         let refused = conn.call("session.create", params).unwrap_err();
@@ -3004,16 +3095,18 @@ fn a_stopped_chat_resumes_only_when_the_agent_holds_its_conversation() {
     assert_eq!(argv_flag(&chat_terminals(&h)[0], "--resume"), second);
 }
 
-/// A chat's agent is its workspace's command, which can name another agent between two starts (t-qrs9u7e5: pi was
-/// started on claude's id, made an empty session under it, and its own conversation was left behind).
+/// A chat with no agent of its own runs the machine's default agent, which can be another one between two starts
+/// (t-qrs9u7e5: pi was started on claude's id, made an empty session under it, and its own conversation was left behind).
 #[test]
-fn a_chat_whose_workspace_changes_agent_starts_each_agent_on_its_own_conversation() {
-    const PI_COMMAND: &str = "pi --approve --session-id {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
+fn a_chat_whose_agent_changes_starts_each_agent_on_its_own_conversation() {
     let h = chat_harness();
     let mut conn = h.conn();
-    let restart = |conn: &mut Conn, id: &str, command: &str| {
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let mut restart = |conn: &mut Conn, id: &str, agent: &str| {
         conn.call("session.stop", json!({"session": id})).unwrap();
-        conn.call("workspace.update", json!({"workspace": "local/workspace/personal:home", "command": command})).unwrap();
+        std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": {"default": agent}}).to_string()).unwrap();
+        sub.event_matching(|kind, _| kind == "config.changed");
         conn.call("session.start", json!({"session": id})).unwrap()
     };
     let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap();
@@ -3026,7 +3119,7 @@ fn a_chat_whose_workspace_changes_agent_starts_each_agent_on_its_own_conversatio
     let pi_sessions = h.paths.data_home.join("pi/sessions").join(format!("--{}--", folder.to_string_lossy().trim_start_matches('/').replace('/', "-")));
     std::fs::create_dir_all(&pi_sessions).unwrap();
 
-    let started = restart(&mut conn, &id, PI_COMMAND);
+    let started = restart(&mut conn, &id, "pi");
     let pis = started["agent_session_id"].as_str().unwrap().to_owned();
     assert_ne!(pis, claudes, "claude's conversation is not pi's");
     assert!(started["props"]["ktrlr.note"].as_str().unwrap().contains("new conversation"), "{started}");
@@ -3034,12 +3127,12 @@ fn a_chat_whose_workspace_changes_agent_starts_each_agent_on_its_own_conversatio
     assert!(line.starts_with("pi ") && !line.contains(&claudes), "{line}");
     assert_eq!(argv_flag(&chat_terminals(&h)[0], "--session-id"), pis);
 
-    let back = restart(&mut conn, &id, CHAT_COMMAND);
+    let back = restart(&mut conn, &id, "claude");
     assert_eq!(back["agent_session_id"], claudes.as_str(), "claude comes back to its own conversation");
     assert_eq!(argv_flag(&chat_terminals(&h)[0], "--resume"), claudes);
 
     std::fs::write(pi_sessions.join(format!("2026-12-14T00-00-00-000Z_{pis}.jsonl")), "{}").unwrap();
-    let again = restart(&mut conn, &id, PI_COMMAND);
+    let again = restart(&mut conn, &id, "pi");
     assert_eq!(again["agent_session_id"], pis.as_str(), "pi comes back to its own conversation");
     assert!(again["props"].get("ktrlr.note").is_none(), "{again}");
     assert_eq!(argv_flag(&chat_terminals(&h)[0], "--session-id"), pis);
@@ -3061,7 +3154,8 @@ fn a_chat_stays_active_until_its_last_agent_exits() {
         let claude = executable(&paths.config_home.join("bin/claude"), STUB_CLAUDE);
         let dir = paths.config_home.join("workspaces/cv");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Cv\ncommand: {}\n", json!(claude.to_string_lossy()))).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), "version: 7\nname: Cv\n").unwrap();
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": {"profiles": {"claude": {"command": claude.to_string_lossy()}}}}).to_string()).unwrap();
     });
     let mut conn = h.conn();
     let pi = executable(&h.paths.config_home.join("bin/pi"), STUB_PI);
@@ -3205,7 +3299,7 @@ fn workspace_create_writes_the_folder_lists_it_and_refuses_what_is_invalid() {
     let row = conn
         .call(
             "workspace.create",
-            json!({"plugin": "personal", "machine": "local", "dir": "plan", "name": "Plan", "command": PROMPT_COMMAND, "mcps": ["playwright"], "context": "Be brief.", "schedules": [schedule]}),
+            json!({"plugin": "personal", "machine": "local", "dir": "plan", "name": "Plan", "permission": "auto", "agent": {"requires": ["claude"], "extras": {"claude": ["--settings", "hooks.json"], "pi": []}}, "mcps": ["playwright"], "context": "Be brief.", "schedules": [schedule]}),
         )
         .unwrap();
     assert_eq!((row["id"].as_str(), row["name"].as_str(), row["external"].as_bool(), row["chats"].as_u64()), (Some("local/workspace/personal:plan"), Some("Plan"), Some(false), Some(0)), "{row}");
@@ -3215,44 +3309,45 @@ fn workspace_create_writes_the_folder_lists_it_and_refuses_what_is_invalid() {
     let folder = root_of(&h).join("plan");
     assert_eq!(std::fs::read_to_string(folder.join("AGENTS.md")).unwrap().lines().next(), Some("# Plan"), "an AGENTS.md stub, which generate then points at AGENTS.gen.md");
     assert!(folder.join("AGENTS.gen.md").is_file() && folder.join(".mcp.json").is_file(), "create generates the agent files");
-    assert!(std::fs::read_to_string(folder.join("agent-workspace.yaml")).unwrap().contains("version: 6"));
+    let written = std::fs::read_to_string(folder.join("agent-workspace.yaml")).unwrap();
+    assert!(written.contains("version: 7") && written.contains("permission: auto") && !written.contains("command") && !written.contains("pi"), "{written}");
+    assert_eq!((row["permission"].clone(), row["agent"].clone()), (json!("auto"), json!({"requires": ["claude"], "extras": {"claude": ["--settings", "hooks.json"]}})), "{row}");
     assert_eq!(workspace_ids(&mut conn), ["local/workspace/personal:plan"], "the next read sees the write");
     let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/personal:plan"})).unwrap();
     assert_eq!(shown["context"], "Be brief.");
     let event = sub.event_matching(|kind, data| kind == "workspace.changed" && data["ids"] == json!(["local/workspace/personal:plan"]));
     assert_eq!(event["workspaces"][0]["id"], "local/workspace/personal:plan");
 
-    let unplaced = conn.call("workspace.create", json!({"dir": "elsewhere", "name": "Elsewhere", "command": PROMPT_COMMAND})).unwrap_err();
+    let unplaced = conn.call("workspace.create", json!({"dir": "elsewhere", "name": "Elsewhere"})).unwrap_err();
     assert_eq!(kind(&unplaced), "invalid");
     assert!(message(&unplaced).contains("name the plugin to make it in"), "{unplaced}");
-    let again = conn.call("workspace.create", json!({"plugin": "personal", "dir": "plan", "name": "Plan", "command": PROMPT_COMMAND})).unwrap_err();
+    let again = conn.call("workspace.create", json!({"plugin": "personal", "dir": "plan", "name": "Plan"})).unwrap_err();
     assert_eq!(kind(&again), "invalid");
     assert!(message(&again).contains("already exists"), "{again}");
     for bad in ["../escape", "a/b", ".shared", ""] {
-        let error = conn.call("workspace.create", json!({"plugin": "personal", "dir": bad, "name": "X", "command": PROMPT_COMMAND})).unwrap_err();
+        let error = conn.call("workspace.create", json!({"plugin": "personal", "dir": bad, "name": "X"})).unwrap_err();
         assert_eq!(kind(&error), "invalid", "{bad:?}: {error}");
     }
-    let template = conn.call("workspace.create", json!({"plugin": "personal", "dir": "badcmd", "name": "X", "command": "claude {{ nope"})).unwrap_err();
-    assert_eq!(kind(&template), "invalid");
-    assert!(message(&template).contains("command"), "{template}");
-    let cron =
-        conn.call("workspace.create", json!({"plugin": "personal", "dir": "badcron", "name": "X", "command": PROMPT_COMMAND, "schedules": [{"id": "s", "cron": "nope", "prompt": "p"}]})).unwrap_err();
+    for (bad, needle) in [(json!({"permission": "yolo"}), "permission"), (json!({"agent": {"sandbox": "maybe"}}), "sandbox")] {
+        let mut params = json!({"plugin": "personal", "dir": "badkey", "name": "X"});
+        params.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        let refused = conn.call("workspace.create", params).unwrap_err();
+        assert_eq!(kind(&refused), "invalid", "{refused}");
+        assert!(message(&refused).contains(needle), "{refused}");
+    }
+    let cron = conn.call("workspace.create", json!({"plugin": "personal", "dir": "badcron", "name": "X", "schedules": [{"id": "s", "cron": "nope", "prompt": "p"}]})).unwrap_err();
     assert_eq!(kind(&cron), "invalid");
     assert!(message(&cron).contains("schedule"), "{cron}");
     let folders: Vec<String> = std::fs::read_dir(root_of(&h)).unwrap().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(folders, ["plan"], "a refused create leaves no folder");
-    assert_eq!(
-        kind(&conn.call("workspace.create", json!({"plugin": "personal", "machine": "box", "dir": "x", "name": "X", "command": PROMPT_COMMAND})).unwrap_err()),
-        "not_found",
-        "box is no linked machine"
-    );
+    assert_eq!(kind(&conn.call("workspace.create", json!({"plugin": "personal", "machine": "box", "dir": "x", "name": "X"})).unwrap_err()), "not_found", "box is no linked machine");
 }
 
 #[test]
 fn workspace_update_changes_the_manifest_and_refuses_external_broken_and_invalid() {
     let h = Harness::start();
     let mut conn = h.conn();
-    conn.call("workspace.create", json!({"plugin": "personal", "dir": "plan", "name": "Plan", "command": PROMPT_COMMAND, "skills": ["infra"]})).unwrap();
+    conn.call("workspace.create", json!({"plugin": "personal", "dir": "plan", "name": "Plan", "skills": ["infra"]})).unwrap();
     let manifest = root_of(&h).join("plan/agent-workspace.yaml");
 
     let row = conn.call("workspace.update", json!({"workspace": "local/workspace/personal:plan", "name": "Planner", "mcps": ["playwright"], "context": "Ask first.", "schedules": [{"id": "daily", "cron": "0 9 * * *", "prompt": "hi"}]})).unwrap();
@@ -3269,7 +3364,7 @@ fn workspace_update_changes_the_manifest_and_refuses_external_broken_and_invalid
     assert_eq!((cleared["mcps"].clone(), cleared["schedules"].clone()), (json!([]), json!([])));
 
     let before = std::fs::read_to_string(&manifest).unwrap();
-    let invalid = conn.call("workspace.update", json!({"workspace": "local/workspace/personal:plan", "command": "claude {{ nope"})).unwrap_err();
+    let invalid = conn.call("workspace.update", json!({"workspace": "local/workspace/personal:plan", "permission": "yolo"})).unwrap_err();
     assert_eq!(kind(&invalid), "invalid");
     assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before, "a refused update writes nothing");
     assert_eq!(kind(&conn.call("workspace.update", json!({"workspace": "local/workspace/personal:plan"})).unwrap_err()), "invalid", "a field is needed");
@@ -4464,14 +4559,14 @@ fn shared_and_each_agent_workspace_are_drive_projects_without_a_folder_made_by_h
     let mut sub = subscribe_after_startup(&h, json!(["drive", "config"]));
     wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/personal"]);
 
-    conn.call("workspace.create", json!({"plugin": "personal", "dir": "plan", "name": "Plan", "command": PROMPT_COMMAND})).unwrap();
+    conn.call("workspace.create", json!({"plugin": "personal", "dir": "plan", "name": "Plan"})).unwrap();
     wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/personal--plan", "local/drive/personal"]);
     sub.event_matching(|kind, event| kind == "drive.changed" && event["project"].is_null() && event["paths"] == json!(["*"]));
 
     let outside = tempfile::tempdir().unwrap();
     workspace_folder(outside.path(), "gtm", "GTM");
     conn.call("plugin.add", json!({"path": outside.path().join("gtm").to_str().unwrap()})).unwrap();
-    conn.call("workspace.create", json!({"plugin": "personal", "dir": "later", "name": "Later", "command": PROMPT_COMMAND})).unwrap();
+    conn.call("workspace.create", json!({"plugin": "personal", "dir": "later", "name": "Later"})).unwrap();
     wait_for_drive_projects(
         &mut conn,
         &["local/drive/shared", "local/drive/workspaces/gtm--gtm", "local/drive/workspaces/personal--later", "local/drive/workspaces/personal--plan", "local/drive/personal"],
@@ -5032,7 +5127,7 @@ fn a_drive_write_after_a_root_edit_lands_in_the_new_root() {
 fn a_workspace_write_retried_with_the_same_op_id_runs_once() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let create = json!({"machine": "local", "plugin": "personal", "dir": "retry", "name": "Retry", "command": PROMPT_COMMAND, "op_id": "aaaaaaaa-2222-4333-8444-555555555555"});
+    let create = json!({"machine": "local", "plugin": "personal", "dir": "retry", "name": "Retry", "op_id": "aaaaaaaa-2222-4333-8444-555555555555"});
     let first = conn.call("workspace.create", create.clone()).unwrap();
     let again = conn.call("workspace.create", create).unwrap();
     assert_eq!(first, again, "a lost reply's retry gets the first reply, not 'the folder exists'");
@@ -8025,8 +8120,7 @@ fn moving_a_workspace_into_a_plugin_keeps_its_schedule_switch_and_a_copy_takes_o
     let h = Harness::start();
     let mut conn = h.conn();
     let schedule = json!({"id": "daily", "cron": "0 9 * * *", "prompt": "check in", "on_missed": "skip"});
-    conn.call("workspace.create", json!({"plugin": "personal", "machine": "local", "dir": "notes", "name": "Notes", "command": CHAT_COMMAND, "context": "Be brief.", "schedules": [schedule]}))
-        .unwrap();
+    conn.call("workspace.create", json!({"plugin": "personal", "machine": "local", "dir": "notes", "name": "Notes", "context": "Be brief.", "schedules": [schedule]})).unwrap();
     assert_eq!(job_row(&mut conn, "schedule:personal:notes#daily")["on"], true);
     let root = personal(&h.paths.config_home).join("workspaces");
     std::fs::write(root.join("notes/notes.md"), "mine\n").unwrap();
@@ -9682,7 +9776,8 @@ fn an_extra_agent_tab_in_a_chat_keeps_its_own_command_when_its_view_changes() {
         let claude = executable(&paths.config_home.join("bin/claude"), STUB_CLAUDE);
         let dir = paths.config_home.join("workspaces/cv");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Cv\ncommand: {}\n", json!(claude.to_string_lossy()))).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), "version: 7\nname: Cv\n").unwrap();
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": {"profiles": {"claude": {"command": claude.to_string_lossy()}}}}).to_string()).unwrap();
     });
     let mut conn = h.conn();
     let (claude, pi) = (h.paths.config_home.join("bin/claude"), executable(&h.paths.config_home.join("bin/pi"), STUB_PI));
@@ -12239,16 +12334,16 @@ fn a_workspace_chat_moves_to_the_conversation_view_keeps_its_flags_and_goes_back
     let h = Harness::start_seeded(|paths, _| {
         let bin = paths.config_home.join("bin");
         let claude = executable(&bin.join("claude"), STUB_CLAUDE);
-        let command = format!("{} --settings claude-hooks.json {{{{ if .Resume }}}}--resume{{{{ else }}}}--session-id{{{{ end }}}} {{{{ .SessionID }}}}", claude.display());
         let dir = personal(&paths.config_home).join("workspaces/home");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Home\ncommand: {}\n", json!(command))).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), "version: 7\nname: Home\nagent: { extras: { claude: { args: [--settings, claude-hooks.json] } } }\n").unwrap();
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": {"profiles": {"claude": {"command": claude.to_string_lossy()}}}}).to_string()).unwrap();
     });
     let mut conn = h.conn();
     let created = conn.call("session.create", json!({"name": "Manager", "workspace": "local/workspace/personal:home"})).unwrap();
     let id = bare(created["id"].as_str().unwrap()).to_owned();
     let conversation = created["agent_session_id"].as_str().unwrap().to_owned();
-    assert_eq!(created["launch"]["agent"], Value::Null, "the record names no agent: the manifest does");
+    assert_eq!(created["launch"]["agent"], Value::Null, "the record names no agent: the machine's default runs");
 
     let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     assert_eq!((switched["view"].as_str(), switched["agent"].as_str()), (Some("conversation"), Some("claude")), "{switched}");
@@ -12277,10 +12372,10 @@ fn a_codex_chat_takes_its_thread_from_the_app_server_and_goes_back_to_its_termin
     let h = Harness::start_seeded(|paths, _| {
         let bin = paths.config_home.join("bin");
         let codex = executable(&bin.join("codex"), STUB_CODEX);
-        let command = format!("{} --ask-for-approval on-request {{{{ if .Resume }}}}resume {{{{ .SessionID }}}}{{{{ end }}}}", codex.display());
         let dir = paths.config_home.join("workspaces/cx");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Cx\ncommand: {}\n", json!(command))).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), "version: 7\nname: Cx\npermission: auto\n").unwrap();
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": {"default": "codex", "profiles": {"codex": {"command": codex.to_string_lossy()}}}}).to_string()).unwrap();
     });
     let mut conn = h.conn();
     let created = conn.call("session.create", json!({"name": "Codex chat", "workspace": "local/workspace/personal:cx"})).unwrap();
@@ -12296,7 +12391,7 @@ fn a_codex_chat_takes_its_thread_from_the_app_server_and_goes_back_to_its_termin
     conn.call("conversation.answer", json!({"session": id, "request": "0", "allow": true})).unwrap();
     conversation_until(&mut conn, &id, |v| v["status"] == "idle");
     let args = std::fs::read_to_string(h.paths.config_home.join("bin/codex.args")).unwrap();
-    assert!(args.contains("--ask-for-approval on-request") && args.trim_end().ends_with("app-server") && !args.contains("{{"), "the workspace command, rendered: {args}");
+    assert!(args.contains("--ask-for-approval on-request") && args.trim_end().ends_with("app-server") && !args.contains("{{"), "the workspace's level as codex's flags: {args}");
 
     let folder = created["path"].as_str().unwrap();
     let day = h.paths.data_home.join("codex/sessions/2026/12/08");
@@ -12306,10 +12401,11 @@ fn a_codex_chat_takes_its_thread_from_the_app_server_and_goes_back_to_its_termin
     assert_eq!(back["view"], "terminal", "{back}");
     let agents = chat_terminals(&h);
     assert_eq!(agents.len(), 1, "the agent terminal is back");
-    assert!(agents[0].argv.last().unwrap().contains("--ask-for-approval on-request resume th-1"), "{:?}", agents[0].argv);
+    let line = agents[0].argv.last().unwrap();
+    assert!(line.contains("--ask-for-approval on-request") && line.contains("resume th-1"), "{line}");
 }
 
-/// A daemon whose workspace `cv` runs `stub` as `program`, with `agents.open_in` opening that program in the
+/// A daemon whose default agent is `program`, run by `stub`, with a workspace `cv` and `agents.open_in` opening that program in the
 /// conversation view. The stub sits in the config home's `bin`.
 fn conversation_chat_harness(program: &str, stub: &str) -> Harness {
     let (program, stub) = (program.to_owned(), stub.to_owned());
@@ -12317,8 +12413,9 @@ fn conversation_chat_harness(program: &str, stub: &str) -> Harness {
         let agent = executable(&paths.config_home.join("bin").join(&program), &stub);
         let dir = paths.config_home.join("workspaces/cv");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Cv\ncommand: {}\n", json!(agent.to_string_lossy()))).unwrap();
-        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": {"open_in": {program: "conversation"}}}).to_string()).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), "version: 7\nname: Cv\n").unwrap();
+        let agents = json!({"default": program, "profiles": {program.clone(): {"command": agent.to_string_lossy()}}, "open_in": {program.clone(): "conversation"}});
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": agents}).to_string()).unwrap();
     })
 }
 
@@ -13099,9 +13196,7 @@ fn external_workspaces_move_into_plugin_entries_with_their_chats_schedules_tags_
     }
 
     let orch = conn.call("workspace.show", json!({"workspace": "local/workspace/ktrlr-orchestrator:ktrlr-orchestrator"})).unwrap();
-    assert_eq!((orch["chats"].as_u64(), orch["command"].as_str(), orch["tags"].clone()), (Some(3), Some("codex"), json!(["project/ktrlr"])), "{orch}");
-    let gtm = conn.call("workspace.show", json!({"workspace": "local/workspace/ktrlr-gtm:ktrlr-gtm"})).unwrap();
-    assert_eq!(gtm["command"], "pi", "an override keyed by a folder name follows every folder of that name, as before");
+    assert_eq!((orch["chats"].as_u64(), orch["permission"].as_str(), orch["tags"].clone()), (Some(3), Some("ask"), json!(["project/ktrlr"])), "{orch}");
     let ktrlr = conn.call("workspace.show", json!({"workspace": "local/workspace/personal:ktrlr"})).unwrap();
     assert_eq!(ktrlr["chats"].as_u64(), Some(1), "a root workspace keeps its chats under its new key");
 
@@ -13131,10 +13226,7 @@ fn external_workspaces_move_into_plugin_entries_with_their_chats_schedules_tags_
     wait_until("the scheduler to list product-scout", || !conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty());
     let scout = schedule_row(&mut conn, "product-scout");
     assert_eq!((scout["workspace"].as_str(), scout["on"].as_bool()), (Some("local/workspace/recipinned-gtm:recipinned-gtm"), Some(true)), "{scout}");
-    assert_eq!(
-        switches["overrides"],
-        json!({"ktrlr-orchestrator:ktrlr-orchestrator": {"command": "codex"}, "ktrlr-gtm:ktrlr-gtm": {"command": "pi"}, "recipinned-gtm:recipinned-gtm": {"command": "pi"}})
-    );
+    assert_eq!((switches.get("overrides"), daemon_json.get("agents")), (None, None), "this machine's commands are dropped, and two agents make no default: {switches} {daemon_json}");
 
     let backups = migration_backups(&h);
     let [backup] = backups.iter().filter(|folder| folder.to_string_lossy().ends_with("plugins-workspaces")).collect::<Vec<_>>()[..] else { panic!("one external-workspaces backup: {backups:?}") };
@@ -13145,6 +13237,31 @@ fn external_workspaces_move_into_plugin_entries_with_their_chats_schedules_tags_
     assert_eq!(old, 3, "the copy is from before the move");
     let marker = std::fs::read_to_string(backup.join("migration.json")).unwrap();
     assert!(marker.contains("rel/path") && marker.contains("moved_keys"), "{marker}");
+    let marker: Value = serde_json::from_str(&marker).unwrap();
+    let dropped = marker["done"]["dropped_command_overrides"].as_array().unwrap();
+    assert!(dropped.contains(&json!({"workspace": orchestrator, "command": "codex"})) && dropped.contains(&json!({"workspace": "gtm", "command": "pi"})), "what the commands said is kept: {marker}");
+}
+
+/// Phase 3 of the agent drivers (t-j142p9rx, approval #313): a version 7 workspace names no agent, so this machine's command
+/// for a workspace goes. What it said is kept in the migration's report, and the one agent they all ran becomes the default.
+#[test]
+fn command_overrides_are_dropped_with_a_report_and_their_one_agent_becomes_the_default() {
+    let h = Harness::start_seeded(|paths, _| {
+        std::fs::create_dir_all(&paths.config_home).unwrap();
+        let overrides = json!({"personal:home": {"command": "codex --dangerously-bypass-approvals-and-sandbox"}, "personal:notes": {"command": "codex"}});
+        std::fs::write(paths.config_home.join("plugins.json"), json!({"plugins": {"lab": {"enabled": false}}, "overrides": overrides}).to_string()).unwrap();
+    });
+    let read = |file: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(h.paths.config_home.join(file)).unwrap()).unwrap() };
+    let switches = read("plugins.json");
+    assert_eq!((switches.get("overrides"), &switches["plugins"]["lab"]["enabled"]), (None, &json!(false)), "only the overrides go: {switches}");
+    assert_eq!(read("daemon.json")["agents"]["default"], "codex");
+    let backups = migration_backups(&h);
+    let [backup] = &backups[..] else { panic!("one backup: {backups:?}") };
+    assert!(std::fs::read_to_string(backup.join("plugins.json")).unwrap().contains("dangerously-bypass"), "the copy is from before the drop");
+    let marker: Value = serde_json::from_str(&std::fs::read_to_string(backup.join("migration.json")).unwrap()).unwrap();
+    assert_eq!(marker["done"]["default_agent"], json!(["codex"]), "{marker}");
+    assert_eq!(marker["done"]["dropped_command_overrides"][0], json!({"workspace": "personal:home", "command": "codex --dangerously-bypass-approvals-and-sandbox"}), "{marker}");
+    assert_eq!(h.conn().call("rules.resolve", json!({"remote": "acme/api"})).unwrap()["agent"]["name"], "codex", "the running daemon has the default already");
 }
 
 #[test]
@@ -13172,7 +13289,7 @@ fn a_second_start_changes_nothing_and_a_listed_folder_keeps_its_plugin_name() {
     let OldHome { orchestrator, .. } = home.unwrap();
     let mut conn = h.conn();
     let orch = conn.call("workspace.show", json!({"workspace": "local/workspace/orchestration:orchestration"})).unwrap();
-    assert_eq!((orch["chats"].as_u64(), orch["command"].as_str()), (Some(3), Some("codex")), "this Mac's rows follow the synced entry: {orch}");
+    assert_eq!((orch["chats"].as_u64(), orch["permission"].as_str()), (Some(3), Some("ask")), "this Mac's rows follow the synced entry: {orch}");
     let scope = conn.call("memory.list", json!({"scope": "workspace/orchestration:orchestration"})).unwrap();
     assert_eq!(scope["memories"].as_array().unwrap().len(), 1);
     let left: i64 =
@@ -13960,10 +14077,11 @@ fn real_chat_and_tab(program: &str) {
     let mut conn = h.conn();
     open_in_live(&h, json!({program: "conversation"}));
 
-    let workspace = conn.call("workspace.create", json!({"plugin": "personal", "machine": "local", "dir": format!("ws-{program}"), "name": "Real", "command": path.to_string_lossy()})).unwrap();
+    let workspace = conn.call("workspace.create", json!({"plugin": "personal", "machine": "local", "dir": format!("ws-{program}"), "name": "Real"})).unwrap();
     let workspace = workspace["id"].as_str().unwrap().to_owned();
     let prompt = "Remember the word heliotrope. Reply with only the word pong. Use no tools.";
-    let chat = create(&mut conn, json!({"name": format!("chat-{program}"), "workspace": workspace, "prompt": prompt})).unwrap_or_else(|e| panic!("{program}: the chat was not created: {e}"));
+    let chat = create(&mut conn, json!({"name": format!("chat-{program}"), "workspace": workspace, "agent": path.to_string_lossy(), "prompt": prompt}))
+        .unwrap_or_else(|e| panic!("{program}: the chat was not created: {e}"));
     let chat = chat["id"].as_str().unwrap().to_owned();
     let me = json!({"session": chat});
     let first = until(&mut conn, me.clone(), "the chat's first turn", &replied(1));

@@ -46,7 +46,7 @@ fn document<T: JsonSchema>(file: &str, title: &str, description: &str) -> Value 
 pub fn agent_workspace_schema() -> Value {
     let mut schema =
         document::<crate::manifest::Workspace>("agent-workspace.schema.json", "ktrlr agent workspace", "An agent-workspace.yaml: one agent workspace in a plugin's workspaces/<name>/ folder.");
-    require(&mut schema, "", &["version", "name", "command"]);
+    require(&mut schema, "", &["version", "name"]);
     require(&mut schema, "/$defs/Schedule", &["id", "cron", "prompt"]);
     schema
 }
@@ -79,7 +79,7 @@ mod tests {
         let schema = agent_workspace_schema();
         let mut keys: Vec<&str> = schema["properties"].as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["command", "context", "mcp_servers", "mcps", "name", "schedules", "skills", "version"]);
+        assert_eq!(keys, ["agent", "context", "mcp_servers", "mcps", "name", "permission", "schedules", "skills", "version"]);
         assert_eq!(schema["additionalProperties"], false);
     }
 }

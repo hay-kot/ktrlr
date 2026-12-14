@@ -1,5 +1,5 @@
 //! The workspace editor as a pane (`{ "view": "workspace", "props": { "workspace": id } }`):
-//! an agent workspace's name, command, MCP servers, skill packages and context,
+//! an agent workspace's name, permission level, MCP servers, skill packages and context,
 //! saved through `workspace.update`. With `props.machine` and no workspace it
 //! makes one (`workspace.create`), or with `props.existing` registers a folder
 //! (`workspace.add`), and then shows the new workspace. The daemon owns
@@ -94,8 +94,7 @@ enum Field {
     Dir,
     Path,
     Name,
-    Preset,
-    Command,
+    Permission,
     /// The filter over the MCP and skill lists.
     Filter,
     /// The switch of a checklist row, by its place in the list.
@@ -147,13 +146,12 @@ pub struct WorkspaceView {
     plugins_load: Load,
     /// Every machine's own plugins, as `plugin.list` gave them: (machine, name).
     plugin_rows: Vec<(String, String)>,
-    preset: Entity<Select>,
+    permission: Entity<Select>,
+    /// The level the select shows: the manifest's, or the person's pick. Empty: the agent's own setting.
+    permission_level: String,
     dir: Entity<InputState>,
     path: Entity<InputState>,
     name: Entity<InputState>,
-    command: Entity<TextareaState>,
-    /// The command editor shows: the person asked, or the command is no preset's.
-    command_open: bool,
     tool_filter: Entity<InputState>,
     /// The filter's text, lowercased, kept so the row lists need no context to read it.
     tool_query: String,
@@ -189,15 +187,10 @@ impl WorkspaceView {
     pub fn new(backend: Arc<dyn Backend>, target: Target, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let machines = cx.new(|cx| Select::new("ws-machine", window, cx));
         let plugin = cx.new(|cx| PluginPicker::new("ws-plugin", LOCAL_MACHINE, window, cx));
-        let preset = cx.new(|cx| {
-            let mut select = Select::new("ws-preset", window, cx);
-            select.set_placeholder("Loading\u{2026}", cx);
-            select
-        });
+        let permission = cx.new(|cx| Select::new("ws-permission", window, cx));
         let dir = cx.new(|cx| InputState::new(window, cx).placeholder("Named after the workspace"));
         let path = cx.new(|cx| InputState::new(window, cx).placeholder(strings::PATH_PLACEHOLDER));
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name the workspace"));
-        let command = cx.new(|cx| TextareaState::new(window, cx).placeholder("The agent command, for example claude").rows(6));
         let tool_filter = cx.new(|cx| InputState::new(window, cx).placeholder(strings::FILTER_TOOLS));
         let context = cx.new(|cx| TextareaState::new(window, cx).placeholder("Standing instructions for the agent. They become its AGENTS.md.").rows(8));
         let changed = |this: &mut Self, event: &InputEvent, cx: &mut Context<Self>| {
@@ -209,7 +202,7 @@ impl WorkspaceView {
         let mut subscriptions = vec![
             cx.subscribe_in(&machines, window, |this, _, SelectEvent::Change(item), window, cx| this.machine_picked(item.value.to_string(), window, cx)),
             cx.subscribe_in(&plugin, window, |this, _, PluginPickEvent::New { machine, name, title }, window, cx| this.make_plugin(machine.clone(), name.clone(), title.clone(), window, cx)),
-            cx.subscribe_in(&preset, window, |this, _, SelectEvent::Change(item), window, cx| this.preset_picked(item, window, cx)),
+            cx.subscribe_in(&permission, window, |this, _, SelectEvent::Change(item), _, cx| this.permission_picked(item, cx)),
             cx.subscribe_in(&dir, window, move |this, _, event: &InputEvent, _, cx| changed(this, event, cx)),
             cx.subscribe_in(&path, window, move |this, _, event: &InputEvent, _, cx| changed(this, event, cx)),
             cx.subscribe_in(&name, window, move |this, _, event: &InputEvent, _, cx| changed(this, event, cx)),
@@ -217,13 +210,6 @@ impl WorkspaceView {
             cx.subscribe_in(&tool_filter, window, |this, state, event: &InputEvent, _, cx| {
                 if let InputEvent::Change = event {
                     this.tool_query = state.read(cx).value().trim().to_lowercase();
-                    cx.notify();
-                }
-            }),
-            cx.subscribe_in(&command, window, |this, _, event: &InputEvent, _, cx| {
-                if let InputEvent::Change = event {
-                    this.failure = None;
-                    this.sync_preset(cx);
                     cx.notify();
                 }
             }),
@@ -255,12 +241,11 @@ impl WorkspaceView {
             remembered_plugins: BTreeMap::new(),
             plugins_load: Load::Loading,
             plugin_rows: Vec::new(),
-            preset,
+            permission,
+            permission_level: String::new(),
             dir,
             path,
             name,
-            command,
-            command_open: false,
             tool_filter,
             tool_query: String::new(),
             context,
@@ -512,20 +497,9 @@ impl WorkspaceView {
         }
     }
 
-    /// The preset whose command the text is, if any.
-    fn chosen_preset(&self, cx: &App) -> Option<&data::Preset> {
-        let current = self.command.read(cx).value().trim().to_owned();
-        self.library.presets.iter().find(|p| p.command.trim() == current)
-    }
-
-    /// The command editor shows when the person opened it, and always for a command that is no preset's, once the presets are known.
-    fn command_shown(&self, cx: &App) -> bool {
-        self.command_open || (self.library_load == Load::Ready(()) && self.chosen_preset(cx).is_none())
-    }
-
     fn apply_detail(&mut self, detail: Detail, window: &mut Window, cx: &mut Context<Self>) {
         self.name.update(cx, |s, cx| s.set_value(detail.name.clone(), window, cx));
-        self.command.update(cx, |s, cx| s.set_value(detail.command.clone(), window, cx));
+        self.permission_level.clone_from(&detail.permission);
         self.context.update(cx, |s, cx| s.set_value(detail.context.clone(), window, cx));
         self.mcps = detail.mcps.clone();
         self.skills = detail.skills.clone();
@@ -534,7 +508,7 @@ impl WorkspaceView {
         if let Some(id) = self.schedule_to_open.take() {
             self.open_schedule(&id, window, cx);
         }
-        self.sync_preset(cx);
+        self.sync_permission(cx);
     }
 
     /// The library is the machine's: what one machine offers says nothing about another.
@@ -546,7 +520,7 @@ impl WorkspaceView {
             window,
             cx,
             move |b| b.library(&asked),
-            move |this, result, window, cx| {
+            move |this, result, _, cx| {
                 if this.machine != machine {
                     return;
                 }
@@ -554,16 +528,10 @@ impl WorkspaceView {
                     Ok(library) => {
                         this.library = library;
                         this.library_load = Load::Ready(());
-                        if this.mode != Mode::Edit
-                            && this.command.read(cx).value().trim().is_empty()
-                            && let Some(first) = this.library.presets.first().map(|p| p.command.clone())
-                        {
-                            this.command.update(cx, |s, cx| s.set_value(first, window, cx));
-                        }
                     }
                     Err(failure) => this.library_load = Load::Failed(failure.message.into()),
                 }
-                this.sync_preset(cx);
+                this.sync_permission(cx);
                 cx.notify();
             },
         );
@@ -581,7 +549,7 @@ impl WorkspaceView {
     fn form(&self, cx: &App) -> Form {
         Form {
             name: self.name.read(cx).value().trim().to_owned(),
-            command: self.command.read(cx).value().trim().to_owned(),
+            permission: self.permission_level.clone(),
             mcps: self.mcps.clone(),
             skills: self.skills.clone(),
             context: self.context.read(cx).value().to_string(),
@@ -601,8 +569,8 @@ impl WorkspaceView {
         }
         let form = self.form(cx);
         match self.mode {
-            Mode::Edit => !form.name.is_empty() && !form.command.is_empty() && self.detail.as_ref().is_some_and(|d| data::update_input(d, &form).is_some()) && !self.schedules_blocked(cx),
-            Mode::Create => !form.name.is_empty() && !form.command.is_empty() && !self.effective_dir(&form, cx).is_empty() && self.plugin.read(cx).chosen().is_some(),
+            Mode::Edit => !form.name.is_empty() && self.detail.as_ref().is_some_and(|d| data::update_input(d, &form).is_some()) && !self.schedules_blocked(cx),
+            Mode::Create => !form.name.is_empty() && !self.effective_dir(&form, cx).is_empty() && self.plugin.read(cx).chosen().is_some(),
             Mode::Add => !self.path.read(cx).value().trim().is_empty(),
         }
     }
@@ -735,31 +703,26 @@ impl WorkspaceView {
         self.machines.update(cx, |select, cx| select.set_selected(selected, cx));
     }
 
-    /// The preset whose command the text holds, else Custom.
-    fn sync_preset(&mut self, cx: &mut Context<Self>) {
-        let current = self.command.read(cx).value().trim().to_owned();
-        let mut items: Vec<SelectItem> = self.library.presets.iter().map(preset_item).collect();
-        items.push(SelectItem::new("", strings::CUSTOM).icon(Icon::Code));
-        let chosen = self.library.presets.iter().find(|p| p.command.trim() == current).map_or("", |p| p.id.as_str()).to_owned();
-        let selected = items.iter().find(|i| i.value.as_ref() == chosen).cloned();
-        let placeholder = if self.library_load == Load::Loading { "Loading\u{2026}" } else { "Pick an agent" };
-        self.preset.update(cx, |select, cx| {
+    /// "The agent's own setting" is no level and comes first; then the levels the machine's daemon offers. A level the
+    /// manifest holds stays in the list while the library loads, or when this daemon does not offer it.
+    fn sync_permission(&mut self, cx: &mut Context<Self>) {
+        let level = |level: &String| SelectItem::new(level.clone(), strings::permission_label(level)).detail(strings::permission_about(level));
+        let mut items = vec![SelectItem::new("", strings::PERMISSION_OWN).detail(strings::PERMISSION_OWN_ABOUT)];
+        items.extend(self.library.permissions.iter().map(level));
+        if !items.iter().any(|item| item.value.as_ref() == self.permission_level) {
+            items.push(level(&self.permission_level));
+        }
+        let selected = items.iter().find(|item| item.value.as_ref() == self.permission_level).cloned();
+        self.permission.update(cx, |select, cx| {
             select.set_items(items, cx);
             select.set_selected(selected, cx);
-            select.set_placeholder(placeholder, cx);
         });
     }
 
-    fn preset_picked(&mut self, item: &SelectItem, window: &mut Window, cx: &mut Context<Self>) {
+    fn permission_picked(&mut self, item: &SelectItem, cx: &mut Context<Self>) {
         self.failure = None;
-        match self.library.presets.iter().find(|p| p.id == item.value.as_ref()).map(|p| p.command.clone()) {
-            Some(command) => self.command.update(cx, |s, cx| s.set_value(command, window, cx)),
-            None => {
-                self.command_open = true;
-                self.command.read(cx).focus_handle(cx).focus(window, cx);
-            }
-        }
-        self.sync_preset(cx);
+        self.permission_level = item.value.to_string();
+        self.sync_permission(cx);
         cx.notify();
     }
 
@@ -778,7 +741,7 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn fields(&self, cx: &App) -> Vec<Field> {
+    fn fields(&self) -> Vec<Field> {
         let mut fields = Vec::new();
         if self.mode != Mode::Edit && self.many_machines() {
             fields.push(Field::Machine);
@@ -791,10 +754,7 @@ impl WorkspaceView {
             fields.push(Field::Plugin);
             fields.push(Field::Dir);
         }
-        fields.extend([Field::Name, Field::Preset]);
-        if self.command_shown(cx) {
-            fields.push(Field::Command);
-        }
+        fields.extend([Field::Name, Field::Permission]);
         fields.push(Field::Filter);
         fields.extend((0..self.mcp_rows().len()).map(|i| Field::Toggle(Pick::Mcp, i)));
         fields.extend((0..self.skill_rows().len()).map(|i| Field::Toggle(Pick::Skill, i)));
@@ -806,11 +766,10 @@ impl WorkspaceView {
         match field {
             Field::Machine => self.machines.read(cx).focus_handle().clone(),
             Field::Plugin => self.plugin.read(cx).focus_handle(cx),
-            Field::Preset => self.preset.read(cx).focus_handle().clone(),
+            Field::Permission => self.permission.read(cx).focus_handle().clone(),
             Field::Dir => self.dir.read(cx).focus_handle(cx),
             Field::Path => self.path.read(cx).focus_handle(cx),
             Field::Name => self.name.read(cx).focus_handle(cx),
-            Field::Command => self.command.read(cx).focus_handle(cx),
             Field::Filter => self.tool_filter.read(cx).focus_handle(cx),
             Field::Context => self.context.read(cx).focus_handle(cx),
             Field::Toggle(pick, at) => {
@@ -825,20 +784,20 @@ impl WorkspaceView {
     }
 
     fn focused_field(&self, window: &Window, cx: &App) -> Option<Field> {
-        self.fields(cx).into_iter().find(|f| match f {
+        self.fields().into_iter().find(|f| match f {
             Field::Machine => self.machines.read(cx).has_focus(window, cx),
             Field::Plugin => self.plugin.read(cx).has_focus(window, cx),
-            Field::Preset => self.preset.read(cx).has_focus(window, cx),
+            Field::Permission => self.permission.read(cx).has_focus(window, cx),
             other => self.focus_handle_of(*other, cx).is_focused(window),
         })
     }
 
     fn move_focus(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
-        for select in [&self.machines, &self.preset] {
+        for select in [&self.machines, &self.permission] {
             select.update(cx, |s, cx| s.close(window, cx));
         }
         self.plugin.update(cx, |p, cx| p.close_list(window, cx));
-        let fields = self.fields(cx);
+        let fields = self.fields();
         let target = match self.focused_field(window, cx).and_then(|f| fields.iter().position(|x| *x == f)) {
             Some(at) if backwards => fields[(at + fields.len() - 1) % fields.len()],
             Some(at) => fields[(at + 1) % fields.len()],
@@ -869,7 +828,7 @@ impl WorkspaceView {
             return false;
         }
         self.plugin.update(cx, |p, cx| p.handle_key(keystroke, window, cx))
-            || [self.machines.clone(), self.preset.clone()].into_iter().any(|select| select.update(cx, |s, cx| s.handle_key(keystroke, window, cx)))
+            || [self.machines.clone(), self.permission.clone()].into_iter().any(|select| select.update(cx, |s, cx| s.handle_key(keystroke, window, cx)))
     }
 
     fn checklist(&self, group: &'static str, pick: Pick, rows: Vec<Check>, empty: &'static str, load: &Load, cx: &mut Context<Self>) -> Div {
@@ -1066,44 +1025,19 @@ impl WorkspaceView {
         Some(Section::new("ws-section-chats", strings::CHATS, strings::CHATS_ABOUT, row))
     }
 
-    /// The agent's command: folded behind Customise command while it is a preset's, a monospace editor otherwise.
-    fn command_block(&self, focused: bool, cx: &mut Context<Self>) -> Div {
-        let link = |id: &'static str, label: &'static str, open: bool, cx: &mut Context<Self>| {
+    /// What the manifest's `agent` key says, under the level: read here, edited in the file.
+    fn agent_notes(&self) -> Option<impl IntoElement> {
+        let notes = &self.detail.as_ref()?.agent_notes;
+        (!notes.is_empty()).then(|| {
             div()
-                .id(id)
-                .flex_none()
-                .cursor_pointer()
-                .text_size(z(tokens::text::BODY))
-                .text_color(c("accent"))
-                .hover(|s| s.underline())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.command_open = open;
-                    if open {
-                        this.command.read(cx).focus_handle(cx).focus(window, cx);
-                    }
-                    cx.notify();
-                }))
-                .child(label)
-        };
-        if !self.command_shown(cx) {
-            let text = self.command.read(cx).value().to_string();
-            return div()
+                .debug_selector(|| "ws-agent-notes".into())
                 .flex()
-                .items_center()
-                .gap(z(10.0))
-                .min_w_0()
-                .child(link("ws-command-open", strings::CUSTOMISE_COMMAND, true, cx))
-                .child(div().min_w_0().truncate().font_family(ui::mono()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(text));
-        }
-        let foldable = self.command_open && self.chosen_preset(cx).is_some();
-        div().flex().flex_col().gap(z(6.0)).child(div().id("ws-command").font_family(ui::mono()).child(text_area_field(strings::COMMAND, false, &self.command, focused, 132.0))).child(
-            div()
-                .flex()
-                .items_start()
-                .gap(z(12.0))
-                .child(div().flex_1().min_w_0().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(strings::COMMAND_HINT))
-                .when(foldable, |d| d.child(link("ws-command-hide", strings::HIDE_COMMAND, false, cx))),
-        )
+                .flex_col()
+                .gap(z(2.0))
+                .text_size(z(tokens::text::DETAIL))
+                .text_color(c("dim"))
+                .children(notes.iter().map(|note| div().min_w_0().child(note.clone())))
+        })
     }
 }
 
@@ -1137,12 +1071,10 @@ impl Render for WorkspaceView {
                 s.set_disabled(!editable, cx);
             });
         }
-        for area in [&self.command, &self.context] {
-            area.update(cx, |s, cx| {
-                s.set_editor_style(ui::input_style());
-                s.set_disabled(!editable, cx);
-            });
-        }
+        self.context.update(cx, |s, cx| {
+            s.set_editor_style(ui::input_style());
+            s.set_disabled(!editable, cx);
+        });
         self.tool_filter.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         for edit in &self.schedule_edits {
             for (input, fixed) in [(&edit.id, edit.saved), (&edit.name, false), (&edit.cron, false), (&edit.at, false), (&edit.minute, false), (&edit.day, false)] {
@@ -1156,10 +1088,9 @@ impl Render for WorkspaceView {
                 s.set_disabled(!editable, cx);
             });
         }
-        self.preset.update(cx, |s, cx| s.set_disabled(reason.clone(), cx));
+        self.permission.update(cx, |s, cx| s.set_disabled(reason.clone(), cx));
         let focused = |field: Field| self.focus_handle_of(field, cx).is_focused(window);
-        let (dir_focused, path_focused, name_focused, command_focused, context_focused) =
-            (focused(Field::Dir), focused(Field::Path), focused(Field::Name), focused(Field::Command), focused(Field::Context));
+        let (dir_focused, path_focused, name_focused, context_focused) = (focused(Field::Dir), focused(Field::Path), focused(Field::Name), focused(Field::Context));
         let band = match (&self.failure, &self.load) {
             (Some(failure), _) => Some(error_band(failure.message.clone(), Some(failure.hint.clone().into()))),
             (None, Load::Failed(message)) => Some(error_band(message.clone(), None)),
@@ -1201,7 +1132,6 @@ impl Render for WorkspaceView {
                 .into_any_element()
         });
         let chats = self.chats_section(cx);
-        let command = self.command_block(command_focused, cx);
         let (all_mcps, all_skills) = (self.all_mcp_rows(), self.all_skill_rows());
         let on = |rows: &[Check]| rows.iter().filter(|r| r.checked).count();
         let (mcp_label, skill_label) = (strings::counted(strings::MCPS, on(&all_mcps), all_mcps.len()), strings::counted(strings::SKILLS, on(&all_skills), all_skills.len()));
@@ -1225,7 +1155,7 @@ impl Render for WorkspaceView {
                 .when(self.mode == Mode::Create, |d| d.child(form_field(strings::PLUGIN, false, self.plugin.clone())))
                 .when(self.mode == Mode::Create, |d| d.child(text_field(strings::DIR, true, &self.dir, dir_focused)))
                 .child(text_field(strings::NAME, false, &self.name, name_focused))
-                .child(div().flex().flex_col().gap(z(10.0)).child(form_field(strings::PRESET, false, self.preset.clone())).child(command));
+                .child(div().flex().flex_col().gap(z(8.0)).child(form_field(strings::PERMISSION, false, self.permission.clone())).children(self.agent_notes()));
             sections.push(Section::new("ws-section-workspace", strings::WORKSPACE_LABEL, strings::WORKSPACE_ABOUT, fields));
             let filter = div()
                 .flex()
@@ -1279,25 +1209,12 @@ impl Render for WorkspaceView {
     }
 }
 
-/// A preset wears its program's mark; the terminal icon stands in for a command the programs table does not know.
-fn preset_item(preset: &data::Preset) -> SelectItem {
-    let item = SelectItem::new(preset.id.clone(), preset.label.clone()).detail(preset.command.clone());
-    let argv: Vec<String> = preset.command.split_whitespace().map(str::to_owned).collect();
-    let program = crate::programs::of(None, &argv);
-    // The table's fallback row for an unlisted command is keyed "program" and carries a generic icon.
-    match program["icon"].as_str().filter(|i| !i.is_empty() && program["key"] != "program") {
-        Some(path) => item.program_icon(path.to_owned(), program["tint"].as_bool().unwrap_or(true)),
-        None => item.icon(Icon::Terminal),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::data::ScheduleSpec;
-    use super::data::{McpOption, PackageOption, Preset};
-    use super::{Backend, Check, Detail, Failure, Field, Library, Mode, Pick, Schedule, Target, WorkspaceView, checks, preset_item};
-    use crate::ui::Icon;
+    use super::data::{McpOption, PackageOption};
+    use super::{Backend, Check, Detail, Failure, Field, Library, Mode, Pick, Schedule, Target, WorkspaceView, checks};
     use gpui::{AppContext as _, Bounds, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, px, size};
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
@@ -1310,7 +1227,8 @@ mod tests {
             name: key.into(),
             external,
             path: format!("/ws/{key}"),
-            command: "claude".into(),
+            permission: "ask".into(),
+            agent_notes: vec!["claude also gets --settings hooks.json".into()],
             mcps: vec!["dns".into(), "gone".into()],
             skills: vec!["ops".into()],
             problems: vec!["skill package ops is not defined".into()],
@@ -1325,7 +1243,7 @@ mod tests {
         Library {
             mcps: vec![McpOption { id: "dns".into(), transport: "stdio".into(), shipped: true }, McpOption { id: "git".into(), transport: "http".into(), shipped: false }],
             packages: vec![PackageOption { name: "ops".into(), skills: vec!["a".into(), "b".into()] }],
-            presets: vec![Preset { id: "claude".into(), label: "Claude".into(), command: "claude".into() }, Preset { id: "codex".into(), label: "Codex".into(), command: "codex --x".into() }],
+            permissions: vec!["ask".into(), "auto".into(), "full".into()],
         }
     }
 
@@ -1505,38 +1423,33 @@ mod tests {
         view.update_in(cx, |v, window, cx| {
             v.toggle(super::Pick::Mcp, "git", cx);
             v.toggle(super::Pick::Skill, "ops", cx);
-            v.command.update(cx, |s, cx| s.set_value("codex --x", window, cx));
+            v.permission_picked(&crate::ui::SelectItem::new("full", "Full"), cx);
             v.context.update(cx, |s, cx| s.set_value("", window, cx));
             v.submit(window, cx);
         });
         cx.run_until_parked();
         let second = updated.lock().unwrap()[1].clone();
-        assert_eq!(second, json!({ "workspace": "local/workspace/homelab", "command": "codex --x", "mcps": ["dns", "gone", "git"], "skills": [], "context": "" }));
+        assert_eq!(second, json!({ "workspace": "local/workspace/homelab", "permission": "full", "mcps": ["dns", "gone", "git"], "skills": [], "context": "" }));
     }
 
+    /// A workspace says how much its agent may do, never which agent: the select lists "the agent's own setting" and
+    /// then the levels the machine's daemon offers.
     #[gpui::test]
-    fn picking_a_preset_fills_the_command_and_the_command_picks_the_preset(cx: &mut TestAppContext) {
+    fn the_permission_select_lists_the_agents_own_setting_and_the_daemons_levels(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, Fake::default(), edit("local/workspace/homelab"));
-        let selected = |view: &Entity<WorkspaceView>, cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).preset.read(cx).selected().map(|i| i.value.to_string()));
-        assert_eq!(selected(&view, cx).as_deref(), Some("claude"));
-        view.update_in(cx, |v, window, cx| v.command.update(cx, |s, cx| s.set_value("my-agent --go", window, cx)));
-        view.update_in(cx, |v, _, cx| v.sync_preset(cx));
-        assert_eq!(selected(&view, cx).as_deref(), Some(""), "a command no preset has is Custom");
-        let marks = cx.read(|cx| view.read(cx).preset.read(cx).selected().map(|i| (i.program_icon.clone(), i.icon)));
-        assert_eq!(marks, Some((None, Some(Icon::Code))), "Custom keeps the generic icon");
-        let codex = crate::ui::SelectItem::new("codex", "Codex");
-        view.update_in(cx, |v, window, cx| v.preset_picked(&codex, window, cx));
-        assert_eq!(cx.read(|cx| view.read(cx).command.read(cx).value().to_string()), "codex --x");
-        assert_eq!(selected(&view, cx).as_deref(), Some("codex"));
-    }
-
-    #[test]
-    fn a_preset_of_a_known_agent_wears_its_mark_and_an_unknown_one_the_generic_icon() {
-        let known = preset_item(&Preset { id: "claude".into(), label: "Claude".into(), command: "claude --x".into() });
-        assert_eq!(known.program_icon.as_ref().map(|(p, _)| p.as_ref()), Some("icons/claude.svg"));
-        assert_eq!(known.icon, None);
-        let custom = preset_item(&Preset { id: "mine".into(), label: "Mine".into(), command: "my-agent --go".into() });
-        assert_eq!((custom.program_icon, custom.icon), (None, Some(Icon::Terminal)));
+        let selected = |view: &Entity<WorkspaceView>, cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).permission.read(cx).selected().map(|i| (i.value.to_string(), i.label.to_string())));
+        assert_eq!(selected(&view, cx), Some(("ask".to_owned(), "Ask".to_owned())), "the manifest's level");
+        let own = crate::ui::SelectItem::new("", "");
+        view.update_in(cx, |v, _, cx| v.permission_picked(&own, cx));
+        assert_eq!(selected(&view, cx), Some((String::new(), "Agent's own setting".to_owned())));
+        assert_eq!(cx.read(|cx| view.read(cx).form(cx).permission.clone()), "", "no level is what the save clears the key with");
+        view.update_in(cx, |v, _, cx| {
+            v.permission_level = "careful".into();
+            v.sync_permission(cx);
+        });
+        assert_eq!(selected(&view, cx), Some(("careful".to_owned(), "Careful".to_owned())), "a level this daemon does not list still shows");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ws-agent-notes").is_some(), "what the manifest gives one agent shows under the level");
     }
 
     #[gpui::test]
@@ -1566,7 +1479,7 @@ mod tests {
         cx.run_until_parked();
         assert!(updated.lock().unwrap().is_empty(), "no save for an external workspace");
         assert_eq!(cx.read(|cx| view.read(cx).mcps.clone()), ["dns", "gone"], "its checklist does not toggle");
-        assert!(cx.read(|cx| view.read(cx).preset.read(cx).selected().is_some()), "the fields still show their values");
+        assert!(cx.read(|cx| view.read(cx).permission.read(cx).selected().is_some()), "the fields still show their values");
     }
 
     /// A Run now the machine did not answer may have started the chat: Run now again on that schedule repeats its key,
@@ -1624,7 +1537,7 @@ mod tests {
         let (created, libraries) = (backend.created.clone(), backend.libraries.clone());
         let (view, cx) = open(cx, backend, Target::Create { machine: Some("box".into()), existing: false });
         assert_eq!(*libraries.lock().unwrap(), ["box"], "the picks are the chosen machine's");
-        assert_eq!(cx.read(|cx| view.read(cx).command.read(cx).value().to_string()), "claude", "the first preset fills an empty command");
+        assert_eq!(cx.read(|cx| view.read(cx).permission.read(cx).selected().map(|i| i.value.to_string())).as_deref(), Some(""), "a new workspace leaves the level to the agent");
         assert!(!cx.read(|cx| view.read(cx).ready(cx)), "a name is needed");
         view.update_in(cx, |v, window, cx| v.name.update(cx, |s, cx| s.set_value("GTM plan", window, cx)));
         assert!(cx.read(|cx| view.read(cx).ready(cx)), "the box's only plugin is chosen");
@@ -1638,7 +1551,7 @@ mod tests {
             v.submit(window, cx);
         });
         cx.run_until_parked();
-        assert_eq!(*created.lock().unwrap(), vec![json!({ "machine": "box", "plugin": "lab", "dir": "gtm-plan", "name": "GTM plan", "command": "claude", "mcps": ["git"], "skills": [] })]);
+        assert_eq!(*created.lock().unwrap(), vec![json!({ "machine": "box", "plugin": "lab", "dir": "gtm-plan", "name": "GTM plan", "mcps": ["git"], "skills": [] })]);
         assert_eq!(cx.read(|cx| (view.read(cx).mode, view.read(cx).id.clone())), (Mode::Edit, Some("box/workspace/gtm-plan".to_owned())));
         assert_eq!(cx.read(|cx| view.read(cx).detail.as_ref().map(|d| d.machine.clone())).as_deref(), Some("box"));
     }
@@ -2110,9 +2023,9 @@ mod tests {
     #[gpui::test]
     fn tab_reaches_each_mcp_and_skill_switch_and_space_flips_it(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, Fake::default(), edit("local/workspace/homelab"));
-        let fields = cx.read(|cx| view.read(cx).fields(cx));
+        let fields = cx.read(|cx| view.read(cx).fields());
         let at = |f: Field| fields.iter().position(|x| *x == f).unwrap();
-        assert!(!fields.contains(&Field::Command), "a preset's command stays folded");
+        assert!(at(Field::Name) < at(Field::Permission) && at(Field::Permission) < at(Field::Filter), "the level follows the name");
         assert!(at(Field::Filter) < at(Field::Toggle(Pick::Mcp, 0)) && at(Field::Toggle(Pick::Skill, 0)) < at(Field::Context), "the switches sit between the filter and the context");
         view.update_in(cx, |v, window, cx| v.focus_handle_of(Field::Filter, cx).focus(window, cx));
         cx.simulate_keystrokes("tab");

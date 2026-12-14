@@ -15,14 +15,27 @@
 
 ### Chats
 
+#### Features
+
+- A workspace says how much its agent may do, and the machine that runs a chat picks the agent. `agent-workspace.yaml` is now version 7: `permission` is `ask`, `auto` or `full`, or left out for the agent's own setting, and the `command` template is gone. A chat runs the agent you name when you create it, else the machine's default agent, so one workspace works with claude, codex or pi. `agent.extras` gives one agent extra arguments, `agent.requires` limits a workspace to the agents it names, and `agent.sandbox: incompatible` refuses a sandboxed agent. The workspace editor has a Permissions select where the Agent preset and the command box were. Try it: `ktrl session create plan --workspace <workspace> --agent codex`
+
 #### Improvements
 
-- The Claude presets for a workspace no longer pass `--strict-mcp-config`, so a workspace's MCP servers add to the ones you set up for Claude yourself. A workspace whose command still carries the flag keeps it until you remove it.
+- A version 6 workspace still loads. Ktrlr reads the permission level and the extra arguments out of its command and saves the file as version 7 when it is in one of your own plugins. An installed or outside-path plugin's file is never written. A command Ktrlr cannot read leaves the file alone, and the workspace lists as broken with the reason.
+- A workspace no longer passes `--strict-mcp-config` to Claude, so its MCP servers add to the ones you set up for Claude yourself.
+- [Backend only] `workspace.create` and `workspace.update` take `permission` and `agent` and no `command`. `workspace.library` lists `permissions` and `agents` and no presets. `session.create` takes `agent` for a chat.
 
 #### Fixes
 
-- A chat whose workspace changed to another agent starts that agent on its own conversation. The chat keeps the last conversation of each agent, so a change back to the first agent resumes where it stopped. An agent with no conversation in the chat takes its newest one in the workspace folder that no chat or session holds, else it starts a new one. Before, the new agent got the old agent's conversation id: pi made an empty session under Claude's id and its own conversation was left behind.
+- A chat whose agent changed starts that agent on its own conversation. The chat keeps the last conversation of each agent, so a change back to the first agent resumes where it stopped. An agent with no conversation in the chat takes its newest one in the workspace folder that no chat or session holds, else it starts a new one. Before, the new agent got the old agent's conversation id: pi made an empty session under Claude's id and its own conversation was left behind.
 - The x on a chat's or session's main agent row closes only that agent while another agent runs in a terminal beside it, and the chat stays active until its last agent exits. Before, the x stopped the whole chat and ended the other agent in the middle of its turn. When the main agent runs in the Conversation View, its x still stops everything, and now asks "Stop every agent?" first.
+
+### Plugins
+
+#### Improvements
+
+- The per-machine command overrides in `plugins.json` are gone, because a workspace has no command any more. At the next start the daemon removes them, backs the file up under `migrations/` in the data folder, and logs each one it dropped. When every override named the same agent and the machine has no default agent, that agent becomes the default.
+- The trust prompt for a plugin says when a workspace lets its agent run anything without asking, and lists the arguments a workspace adds to an agent's command.
 
 ## [0.1.308] - 2026-12-14
 

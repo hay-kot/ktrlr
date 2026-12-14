@@ -31086,18 +31086,30 @@
             "type": "object"
           },
           "AddedWorkspace": {
-            "description": "A workspace an installed plugin brings, and the agent command it starts.",
+            "description": "A workspace an installed plugin brings, with what it lets and tells its agent.",
             "properties": {
-              "command": {
-                "type": "string"
+              "args": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "default": {},
+                "description": "The extra arguments it gives each agent, by driver name.",
+                "type": "object"
               },
               "name": {
+                "type": "string"
+              },
+              "permission": {
+                "default": "",
+                "description": "ask, auto or full; empty when the workspace leaves it to the agent's own setting.",
                 "type": "string"
               }
             },
             "required": [
-              "name",
-              "command"
+              "name"
             ],
             "type": "object"
           },
@@ -31257,7 +31269,7 @@
             "description": "What a plugin adds, as the person reads it before they trust its source: every screen and command that asks for trust shows this.",
             "properties": {
               "commands": {
-                "description": "Each workspace's launch command, its template filled with placeholders such as `<prompt>`.",
+                "description": "The arguments a workspace adds to an agent's command line, one entry per workspace and agent: `claude --settings hooks.json`.",
                 "items": {
                   "$ref": "#/$defs/LaunchCommand"
                 },
@@ -32209,18 +32221,30 @@
             "type": "object"
           },
           "AddedWorkspace": {
-            "description": "A workspace an installed plugin brings, and the agent command it starts.",
+            "description": "A workspace an installed plugin brings, with what it lets and tells its agent.",
             "properties": {
-              "command": {
-                "type": "string"
+              "args": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "default": {},
+                "description": "The extra arguments it gives each agent, by driver name.",
+                "type": "object"
               },
               "name": {
+                "type": "string"
+              },
+              "permission": {
+                "default": "",
+                "description": "ask, auto or full; empty when the workspace leaves it to the agent's own setting.",
                 "type": "string"
               }
             },
             "required": [
-              "name",
-              "command"
+              "name"
             ],
             "type": "object"
           },
@@ -32598,7 +32622,7 @@
             "description": "What a plugin adds, as the person reads it before they trust its source: every screen and command that asks for trust shows this.",
             "properties": {
               "commands": {
-                "description": "Each workspace's launch command, its template filled with placeholders such as `<prompt>`.",
+                "description": "The arguments a workspace adds to an agent's command line, one entry per workspace and agent: `claude --settings hooks.json`.",
                 "items": {
                   "$ref": "#/$defs/LaunchCommand"
                 },
@@ -36640,18 +36664,30 @@
             "type": "object"
           },
           "AddedWorkspace": {
-            "description": "A workspace an installed plugin brings, and the agent command it starts.",
+            "description": "A workspace an installed plugin brings, with what it lets and tells its agent.",
             "properties": {
-              "command": {
-                "type": "string"
+              "args": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "default": {},
+                "description": "The extra arguments it gives each agent, by driver name.",
+                "type": "object"
               },
               "name": {
+                "type": "string"
+              },
+              "permission": {
+                "default": "",
+                "description": "ask, auto or full; empty when the workspace leaves it to the agent's own setting.",
                 "type": "string"
               }
             },
             "required": [
-              "name",
-              "command"
+              "name"
             ],
             "type": "object"
           },
@@ -36916,7 +36952,7 @@
             "description": "What a plugin adds, as the person reads it before they trust its source: every screen and command that asks for trust shows this.",
             "properties": {
               "commands": {
-                "description": "Each workspace's launch command, its template filled with placeholders such as `<prompt>`.",
+                "description": "The arguments a workspace adds to an agent's command line, one entry per workspace and agent: `claude --settings hooks.json`.",
                 "items": {
                   "$ref": "#/$defs/LaunchCommand"
                 },
@@ -37056,18 +37092,30 @@
             "type": "object"
           },
           "AddedWorkspace": {
-            "description": "A workspace an installed plugin brings, and the agent command it starts.",
+            "description": "A workspace an installed plugin brings, with what it lets and tells its agent.",
             "properties": {
-              "command": {
-                "type": "string"
+              "args": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "default": {},
+                "description": "The extra arguments it gives each agent, by driver name.",
+                "type": "object"
               },
               "name": {
+                "type": "string"
+              },
+              "permission": {
+                "default": "",
+                "description": "ask, auto or full; empty when the workspace leaves it to the agent's own setting.",
                 "type": "string"
               }
             },
             "required": [
-              "name",
-              "command"
+              "name"
             ],
             "type": "object"
           },
@@ -37512,7 +37560,7 @@
             "description": "What a plugin adds, as the person reads it before they trust its source: every screen and command that asks for trust shows this.",
             "properties": {
               "commands": {
-                "description": "Each workspace's launch command, its template filled with placeholders such as `<prompt>`.",
+                "description": "The arguments a workspace adds to an agent's command line, one entry per workspace and agent: `claude --settings hooks.json`.",
                 "items": {
                   "$ref": "#/$defs/LaunchCommand"
                 },
@@ -37658,18 +37706,30 @@
             "type": "object"
           },
           "AddedWorkspace": {
-            "description": "A workspace an installed plugin brings, and the agent command it starts.",
+            "description": "A workspace an installed plugin brings, with what it lets and tells its agent.",
             "properties": {
-              "command": {
-                "type": "string"
+              "args": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "default": {},
+                "description": "The extra arguments it gives each agent, by driver name.",
+                "type": "object"
               },
               "name": {
+                "type": "string"
+              },
+              "permission": {
+                "default": "",
+                "description": "ask, auto or full; empty when the workspace leaves it to the agent's own setting.",
                 "type": "string"
               }
             },
             "required": [
-              "name",
-              "command"
+              "name"
             ],
             "type": "object"
           },
@@ -37769,7 +37829,7 @@
             "description": "What a plugin adds, as the person reads it before they trust its source: every screen and command that asks for trust shows this.",
             "properties": {
               "commands": {
-                "description": "Each workspace's launch command, its template filled with placeholders such as `<prompt>`.",
+                "description": "The arguments a workspace adds to an agent's command line, one entry per workspace and agent: `claude --settings hooks.json`.",
                 "items": {
                   "$ref": "#/$defs/LaunchCommand"
                 },
@@ -52309,7 +52369,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Agents are the main callers, so there is one op for one session or many: never loop over a single create for a list. For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, branch, agent, no_agent, prompt, terminal, props, tags, machine); the top-level session fields must then be absent. From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\",\"tags\":[\"batch-1\"]},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\",\"tags\":[\"batch-1\",\"flaky\"]}]\nEOF`. Flags still work for one session. With workspace (an id from workspace.list) the session is a chat, not a checkout: no repository, no clone and no run. It starts on the workspace's machine, in the workspace's folder, as one agent terminal that runs the workspace's command (or in the conversation view, with prompt its first message, when agents.open_in opens that agent there), and the call answers with the active session (kind chat). The chat has no shell behind the agent: when the agent exits the chat is stopped, and session.start resumes the agent's conversation when it can. workspace cannot be combined with remote, path, clone, branch, agent, no_agent or terminal. Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), or use the folder at path, then start the agent and the shell terminals in it. branch starts the checkout on an existing branch of remote instead (a pull request's head), tracking origin/<branch>; it wins over the rules' branch_template, and the retry of a failed create keeps it. Every terminal gets KTRLR_SESSION set to <machine_id>/<session id>, so ktrl calls from inside act for the session on its own machine only. The input is checked and the name taken before anything else: those errors answer at once. For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent, terminal name or tag) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). For a list the answer is {batch_id, results}: one result per entry with index, name, status (creating, active, failed or skipped), session, run_id and error. The batch is one run (kind session.batch, id batch_id) with a step per session; each session also has its own session.create run, and `run.list --batch <batch_id>` lists them. The sessions are created one after another in order. After 3 failures the rest are skipped: they end failed with the error \"skipped: the batch stopped after 3 failures\", and their runs are cancelled. Follow a run with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. A failed session keeps its name and any partial checkout: `ktrl run retry <run_id>` repeats the create on it (the first message is not sent again), and session.delete removes it. Cancel a creating session with run.cancel. With wait the call holds until the run ends and answers the active session, or the error that failed the create; for a list it holds until the batch run ends and answers every result with its final status.",
+      "guidance": "Agents are the main callers, so there is one op for one session or many: never loop over a single create for a list. For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, branch, agent, no_agent, prompt, terminal, props, tags, machine); the top-level session fields must then be absent. From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\",\"tags\":[\"batch-1\"]},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\",\"tags\":[\"batch-1\",\"flaky\"]}]\nEOF`. Flags still work for one session. With workspace (an id from workspace.list) the session is a chat, not a checkout: no repository, no clone and no run. It starts on the workspace's machine, in the workspace's folder, as one agent terminal that runs the workspace's command (or in the conversation view, with prompt its first message, when agents.open_in opens that agent there), and the call answers with the active session (kind chat). The chat has no shell behind the agent: when the agent exits the chat is stopped, and session.start resumes the agent's conversation when it can. workspace cannot be combined with remote, path, clone, branch, no_agent or terminal. Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), or use the folder at path, then start the agent and the shell terminals in it. branch starts the checkout on an existing branch of remote instead (a pull request's head), tracking origin/<branch>; it wins over the rules' branch_template, and the retry of a failed create keeps it. Every terminal gets KTRLR_SESSION set to <machine_id>/<session id>, so ktrl calls from inside act for the session on its own machine only. The input is checked and the name taken before anything else: those errors answer at once. For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent, terminal name or tag) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). For a list the answer is {batch_id, results}: one result per entry with index, name, status (creating, active, failed or skipped), session, run_id and error. The batch is one run (kind session.batch, id batch_id) with a step per session; each session also has its own session.create run, and `run.list --batch <batch_id>` lists them. The sessions are created one after another in order. After 3 failures the rest are skipped: they end failed with the error \"skipped: the batch stopped after 3 failures\", and their runs are cancelled. Follow a run with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. A failed session keeps its name and any partial checkout: `ktrl run retry <run_id>` repeats the create on it (the first message is not sent again), and session.delete removes it. Cancel a creating session with run.cancel. With wait the call holds until the run ends and answers the active session, or the error that failed the create; for a list it holds until the batch run ends and answers every result with its final status.",
       "input_schema": {
         "$defs": {
           "CloneStrategy": {
@@ -52422,7 +52482,7 @@
                 "type": "array"
               },
               "workspace": {
-                "description": "An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, branch, agent, no_agent or terminal.",
+                "description": "An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the agent given here, else the machine's default agent, at the workspace's permission level. It cannot be combined with remote, path, clone, branch, no_agent or terminal.",
                 "type": [
                   "string",
                   "null"
@@ -52545,7 +52605,7 @@
             "type": "boolean"
           },
           "workspace": {
-            "description": "An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, branch, agent, no_agent or terminal.",
+            "description": "An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the agent given here, else the machine's default agent, at the workspace's permission level. It cannot be combined with remote, path, clone, branch, no_agent or terminal.",
             "type": [
               "string",
               "null"
@@ -67164,7 +67224,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Make the folder dir in the workspaces/ folder of plugin, one of that machine's own plugins, write its agent-workspace.yaml (version 6) and an AGENTS.md that holds the name, then generate its agent files. Fails with kind invalid, and writes nothing, when the folder exists, when dir is not one plain name, when plugin is missing, does not load or is not in the machine's own collection, or when the manifest is invalid (the command template, a schedule). The message names the problem. Answer with the workspace as workspace.list shows it.",
+      "guidance": "Make the folder dir in the workspaces/ folder of plugin, one of that machine's own plugins, write its agent-workspace.yaml (version 7) and an AGENTS.md that holds the name, then generate its agent files. Fails with kind invalid, and writes nothing, when the folder exists, when dir is not one plain name, when plugin is missing, does not load or is not in the machine's own collection, or when the manifest is invalid (the permission level, a schedule). The message names the problem. Answer with the workspace as workspace.list shows it.",
       "input_schema": {
         "$defs": {
           "ScheduleIn": {
@@ -67206,13 +67266,50 @@
               "prompt"
             ],
             "type": "object"
+          },
+          "WorkspaceAgent": {
+            "description": "A workspace's `agent` key: which agents may run its chats, and the arguments only one of them takes.",
+            "properties": {
+              "extras": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "description": "Per agent, by driver name: the arguments only that agent takes, one per entry.",
+                "type": "object"
+              },
+              "requires": {
+                "description": "The agents the workspace works with, by driver name (claude, codex, pi). A chat with another agent does not start. Empty: any agent.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "sandbox": {
+                "description": "`incompatible`: a chat whose agent runs inside a sandbox wrapper does not start.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
-          "command": {
-            "description": "The agent command template, for example the claude preset from workspace.library.",
-            "type": "string"
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorkspaceAgent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What depends on the agent: requires, sandbox and extras, as JSON input only."
           },
           "context": {
             "description": "The standing prose for the agent, which becomes part of its AGENTS.gen.md.",
@@ -67242,6 +67339,13 @@
             "description": "The name to show.",
             "type": "string"
           },
+          "permission": {
+            "description": "How much the agent may do without asking: ask, auto or full. Left out, the agent's own setting on the machine decides.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "plugin": {
             "description": "The plugin to make it in: one of the machine's own plugins (`plugin.list`). The folder is `<plugin folder>/workspaces/<dir>` and the key `<plugin>:<dir>`. Required: without it the call fails with kind invalid.",
             "type": [
@@ -67268,8 +67372,7 @@
         },
         "required": [
           "dir",
-          "name",
-          "command"
+          "name"
         ],
         "title": "WorkspaceCreateIn",
         "type": "object"
@@ -67337,19 +67440,50 @@
               "on_missed"
             ],
             "type": "object"
+          },
+          "WorkspaceAgent": {
+            "description": "A workspace's `agent` key: which agents may run its chats, and the arguments only one of them takes.",
+            "properties": {
+              "extras": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "description": "Per agent, by driver name: the arguments only that agent takes, one per entry.",
+                "type": "object"
+              },
+              "requires": {
+                "description": "The agents the workspace works with, by driver name (claude, codex, pi). A chat with another agent does not start. Empty: any agent.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "sandbox": {
+                "description": "`incompatible`: a chat whose agent runs inside a sandbox wrapper does not start.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "$ref": "#/$defs/WorkspaceAgent",
+            "default": {},
+            "description": "What depends on the agent that runs a chat. The workspace never names the agent: the chat's machine picks it."
+          },
           "chats": {
             "description": "Chats in this workspace. Counted from the sessions table once chats exist.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
-          },
-          "command": {
-            "description": "The agent command template. An external workspace shows this machine's override when daemon.json sets one.",
-            "type": "string"
           },
           "external": {
             "description": "Outside the root and read-only here: an external workspace, or the workspace at the top of a plugin's outside path.",
@@ -67378,6 +67512,13 @@
           "path": {
             "description": "The workspace folder, on its machine.",
             "type": "string"
+          },
+          "permission": {
+            "description": "How much the workspace lets its agent do without asking: ask, auto or full. Absent: the agent's own setting on the machine decides.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "plugin": {
             "description": "The plugin whose folder holds it. Absent for the root's own workspaces.",
@@ -67429,7 +67570,6 @@
           "name",
           "external",
           "path",
-          "command",
           "mcps",
           "skills",
           "schedules",
@@ -67500,7 +67640,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with the options of that machine's workspace root: the MCP servers from the shipped catalogue and its mcps.yaml, the skill packages of its skills.yml with the skills each selects, and the command presets. A workspace's mcps and skills name entries of this list.",
+      "guidance": "Answer with the options of that machine's workspace root: the MCP servers from the shipped catalogue and its mcps.yaml, the skill packages of its skills.yml with the skills each selects, the permission levels, and the agents it has a driver for. A workspace's mcps and skills name entries of this list.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -67556,30 +67696,17 @@
               "skills"
             ],
             "type": "object"
-          },
-          "LibraryPreset": {
-            "properties": {
-              "command": {
-                "description": "The agent command template the preset copies into a manifest.",
-                "type": "string"
-              },
-              "id": {
-                "type": "string"
-              },
-              "label": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "label",
-              "command"
-            ],
-            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agents": {
+            "description": "The agents this machine has a driver for, which `agent.requires` and `agent.extras` name.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "machine": {
             "type": "string"
           },
@@ -67595,9 +67722,10 @@
             },
             "type": "array"
           },
-          "presets": {
+          "permissions": {
+            "description": "The permission levels a workspace can ask for, most careful first.",
             "items": {
-              "$ref": "#/$defs/LibraryPreset"
+              "type": "string"
             },
             "type": "array"
           }
@@ -67606,12 +67734,13 @@
           "machine",
           "mcps",
           "packages",
-          "presets"
+          "permissions",
+          "agents"
         ],
         "title": "WorkspaceLibraryOut",
         "type": "object"
       },
-      "summary": "List the MCP servers, skill packages and command presets a workspace can use on a machine",
+      "summary": "List the MCP servers, skill packages, permission levels and agents a workspace can use on a machine",
       "toolset": "workspaces"
     },
     {
@@ -67783,17 +67912,48 @@
             "format": "date-time",
             "type": "string"
           },
+          "WorkspaceAgent": {
+            "description": "A workspace's `agent` key: which agents may run its chats, and the arguments only one of them takes.",
+            "properties": {
+              "extras": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "description": "Per agent, by driver name: the arguments only that agent takes, one per entry.",
+                "type": "object"
+              },
+              "requires": {
+                "description": "The agents the workspace works with, by driver name (claude, codex, pi). A chat with another agent does not start. Empty: any agent.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "sandbox": {
+                "description": "`incompatible`: a chat whose agent runs inside a sandbox wrapper does not start.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "WorkspaceRow": {
             "properties": {
+              "agent": {
+                "$ref": "#/$defs/WorkspaceAgent",
+                "default": {},
+                "description": "What depends on the agent that runs a chat. The workspace never names the agent: the chat's machine picks it."
+              },
               "chats": {
                 "description": "Chats in this workspace. Counted from the sessions table once chats exist.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "command": {
-                "description": "The agent command template. An external workspace shows this machine's override when daemon.json sets one.",
-                "type": "string"
               },
               "external": {
                 "description": "Outside the root and read-only here: an external workspace, or the workspace at the top of a plugin's outside path.",
@@ -67822,6 +67982,13 @@
               "path": {
                 "description": "The workspace folder, on its machine.",
                 "type": "string"
+              },
+              "permission": {
+                "description": "How much the workspace lets its agent do without asking: ask, auto or full. Absent: the agent's own setting on the machine decides.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "plugin": {
                 "description": "The plugin whose folder holds it. Absent for the root's own workspaces.",
@@ -67873,7 +68040,6 @@
               "name",
               "external",
               "path",
-              "command",
               "mcps",
               "skills",
               "schedules",
@@ -67907,7 +68073,7 @@
         "title": "WorkspaceListOut",
         "type": "object"
       },
-      "summary": "List agent workspaces with their command, MCP servers, skills and schedules",
+      "summary": "List agent workspaces with their permission level, MCP servers, skills and schedules",
       "toolset": "workspaces"
     },
     {
@@ -67990,19 +68156,50 @@
               "on_missed"
             ],
             "type": "object"
+          },
+          "WorkspaceAgent": {
+            "description": "A workspace's `agent` key: which agents may run its chats, and the arguments only one of them takes.",
+            "properties": {
+              "extras": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "description": "Per agent, by driver name: the arguments only that agent takes, one per entry.",
+                "type": "object"
+              },
+              "requires": {
+                "description": "The agents the workspace works with, by driver name (claude, codex, pi). A chat with another agent does not start. Empty: any agent.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "sandbox": {
+                "description": "`incompatible`: a chat whose agent runs inside a sandbox wrapper does not start.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "$ref": "#/$defs/WorkspaceAgent",
+            "default": {},
+            "description": "What depends on the agent that runs a chat. The workspace never names the agent: the chat's machine picks it."
+          },
           "chats": {
             "description": "Chats in this workspace. Counted from the sessions table once chats exist.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
-          },
-          "command": {
-            "description": "The agent command template. An external workspace shows this machine's override when daemon.json sets one.",
-            "type": "string"
           },
           "context": {
             "description": "The workspace's context text, which becomes its AGENTS.md.",
@@ -68049,6 +68246,13 @@
           "path": {
             "description": "The workspace folder, on its machine.",
             "type": "string"
+          },
+          "permission": {
+            "description": "How much the workspace lets its agent do without asking: ask, auto or full. Absent: the agent's own setting on the machine decides.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "plugin": {
             "description": "The plugin whose folder holds it. Absent for the root's own workspaces.",
@@ -68100,7 +68304,6 @@
           "name",
           "external",
           "path",
-          "command",
           "mcps",
           "skills",
           "schedules",
@@ -68160,15 +68363,50 @@
               "prompt"
             ],
             "type": "object"
+          },
+          "WorkspaceAgent": {
+            "description": "A workspace's `agent` key: which agents may run its chats, and the arguments only one of them takes.",
+            "properties": {
+              "extras": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "description": "Per agent, by driver name: the arguments only that agent takes, one per entry.",
+                "type": "object"
+              },
+              "requires": {
+                "description": "The agents the workspace works with, by driver name (claude, codex, pi). A chat with another agent does not start. Empty: any agent.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "sandbox": {
+                "description": "`incompatible`: a chat whose agent runs inside a sandbox wrapper does not start.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
-          "command": {
-            "type": [
-              "string",
-              "null"
-            ]
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorkspaceAgent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Replaces the whole agent key (requires, sandbox, extras), as JSON input only. An empty object clears it."
           },
           "context": {
             "description": "Replaces the context. An empty text clears it.",
@@ -68188,6 +68426,13 @@
             ]
           },
           "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "permission": {
+            "description": "ask, auto or full. An empty text clears it, so the agent's own setting decides.",
             "type": [
               "string",
               "null"
@@ -68287,19 +68532,50 @@
               "on_missed"
             ],
             "type": "object"
+          },
+          "WorkspaceAgent": {
+            "description": "A workspace's `agent` key: which agents may run its chats, and the arguments only one of them takes.",
+            "properties": {
+              "extras": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "description": "Per agent, by driver name: the arguments only that agent takes, one per entry.",
+                "type": "object"
+              },
+              "requires": {
+                "description": "The agents the workspace works with, by driver name (claude, codex, pi). A chat with another agent does not start. Empty: any agent.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "sandbox": {
+                "description": "`incompatible`: a chat whose agent runs inside a sandbox wrapper does not start.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "$ref": "#/$defs/WorkspaceAgent",
+            "default": {},
+            "description": "What depends on the agent that runs a chat. The workspace never names the agent: the chat's machine picks it."
+          },
           "chats": {
             "description": "Chats in this workspace. Counted from the sessions table once chats exist.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
-          },
-          "command": {
-            "description": "The agent command template. An external workspace shows this machine's override when daemon.json sets one.",
-            "type": "string"
           },
           "external": {
             "description": "Outside the root and read-only here: an external workspace, or the workspace at the top of a plugin's outside path.",
@@ -68328,6 +68604,13 @@
           "path": {
             "description": "The workspace folder, on its machine.",
             "type": "string"
+          },
+          "permission": {
+            "description": "How much the workspace lets its agent do without asking: ask, auto or full. Absent: the agent's own setting on the machine decides.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "plugin": {
             "description": "The plugin whose folder holds it. Absent for the root's own workspaces.",
@@ -68379,7 +68662,6 @@
           "name",
           "external",
           "path",
-          "command",
           "mcps",
           "skills",
           "schedules",

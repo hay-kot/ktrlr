@@ -367,10 +367,52 @@ fn template_word(word: &String) -> String {
 /// flags, the MCP file, the conversation and the prompt. A resume that differs from a new start in single words
 /// branches on those words only, which is the text Hive ships.
 fn command_template(driver: &Driver, level: Option<&str>) -> String {
+    launch_template(driver, driver.command.clone(), level, &[])
+}
+
+/// A literal argument as template text: shell-quoted, with nothing in it the template would read as an action.
+fn literal_word(word: &str) -> Result<String, Error> {
+    if word.contains("{{") {
+        return Err(Error::invalid(format!("an argument cannot hold {{{{: {word}")));
+    }
+    let plain = !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
+    Ok(if plain { word.to_owned() } else { shq(word) })
+}
+
+/// The command template a version 7 workspace's chat runs with one agent: the agent's own line (`head`, a profile's
+/// command with its flags), the workspace's permission level, the MCP file, the workspace's extra arguments for that
+/// agent, then the conversation and the prompt. `driver` is None for a program ktrlr has no driver for, which gets
+/// its line and the extras and nothing else. A level the agent has no flags for is an error, but an agent with no
+/// levels at all (pi) ignores the workspace's.
+pub fn workspace_command(head: &str, driver: Option<&Driver>, level: &str, extras: &[String]) -> Result<String, Error> {
+    let extras = extras.iter().map(|word| literal_word(word)).collect::<Result<Vec<_>, _>>()?;
+    let Some(driver) = driver else { return Ok(std::iter::once(head.to_owned()).chain(extras).collect::<Vec<_>>().join(" ")) };
+    let level = (!level.is_empty() && !driver.permissions.is_empty()).then_some(level);
+    if let Some(level) = level.filter(|level| driver.permission(level).is_none()) {
+        return Err(Error::invalid(format!("{} has no permission level {level}", driver.name)));
+    }
+    let mut head = head.to_owned();
+    if level.is_some() {
+        // The workspace's level replaces the one the agent's own line carries.
+        for flags in driver.permissions.values().filter(|flags| !flags.is_empty()) {
+            let (words, mut drop) = (driver::shell_word_ranges(&head), Vec::new());
+            let texts: Vec<&str> = words.iter().map(|range| &head[range.clone()]).collect();
+            drop.resize(words.len(), false);
+            if let Some(at) = (0..texts.len().saturating_sub(flags.len() - 1)).find(|at| texts[*at..*at + flags.len()].iter().zip(flags).all(|(have, want)| have == want)) {
+                drop[at..at + flags.len()].fill(true);
+                head = driver::cut_words(&head, &words, &drop);
+            }
+        }
+    }
+    Ok(launch_template(driver, head, level, &extras))
+}
+
+fn launch_template(driver: &Driver, head: String, level: Option<&str>, extras: &[String]) -> String {
     let join = |words: &[String]| words.iter().map(template_word).collect::<Vec<_>>().join(" ");
-    let mut parts = vec![driver.command.clone()];
+    let mut parts = vec![head];
     parts.extend(level.and_then(|level| driver.permission(level)).into_iter().flatten().map(template_word));
     parts.extend(driver.mcp.args.iter().map(template_word));
+    parts.extend(extras.iter().cloned());
     let (new, resume) = (&driver.session.new, &driver.session.resume);
     if driver.session.id == IdSource::Ktrlr && new.len() == resume.len() {
         parts.extend(new.iter().zip(resume).map(|(new, resume)| if new == resume { template_word(new) } else { if_else(".Resume", &template_word(resume), Some(&template_word(new))) }));
@@ -479,6 +521,26 @@ mod tests {
             }
         }
         assert_eq!(checked, 7 * 4);
+    }
+
+    /// A version 7 workspace with a level and no extras runs what the preset of that level ran.
+    #[test]
+    fn a_workspace_command_is_the_agents_line_the_level_the_extras_and_what_the_driver_adds() {
+        for preset in presets() {
+            let (name, level) = preset.id.split_once('-').unwrap_or((&preset.id, ""));
+            let driver = driver::built_in(name).unwrap();
+            assert_eq!(workspace_command(&driver.command, Some(driver), level, &[]).unwrap(), preset.command, "{}", preset.id);
+        }
+        let claude = driver::built_in("claude");
+        let extras = ["--settings".to_owned(), "my hooks.json".to_owned()];
+        let line = workspace_command("claude-nightly --model opus --dangerously-skip-permissions", claude, "auto", &extras).unwrap();
+        assert_eq!(render(&line, true, "go"), "claude-nightly --model opus --permission-mode acceptEdits --mcp-config '/w/home lab/.mcp.json' --settings 'my hooks.json' --resume abc-123 -- 'go'");
+        let kept = workspace_command("claude --dangerously-skip-permissions", claude, "", &[]).unwrap();
+        assert!(kept.starts_with("claude --dangerously-skip-permissions --mcp-config"), "no level in the workspace leaves the agent's own: {kept}");
+        let pi = workspace_command("pi", driver::built_in("pi"), "full", &[]).unwrap();
+        assert_eq!(pi, presets().iter().find(|p| p.id == "pi").unwrap().command, "pi has no levels and ignores the workspace's");
+        assert_eq!(workspace_command("aider --yes", None, "full", &["-x".to_owned()]).unwrap(), "aider --yes -x");
+        assert!(workspace_command("claude", claude, "auto", &["{{ .Dir }}".to_owned()]).is_err());
     }
 
     #[test]

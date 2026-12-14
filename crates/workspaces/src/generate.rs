@@ -298,7 +298,7 @@ mod tests {
     use super::*;
 
     fn workspace() -> Workspace {
-        Workspace { dir: "demo".into(), version: 6, name: "Demo".into(), command: "claude".into(), ..Workspace::default() }
+        Workspace { dir: "demo".into(), version: 7, name: "Demo".into(), ..Workspace::default() }
     }
 
     fn servers() -> BTreeMap<String, Server> {
