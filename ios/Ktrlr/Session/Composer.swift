@@ -41,6 +41,7 @@ struct Composer: View {
     private static let controlsHeight: CGFloat = 44
     private static let chipHeight: CGFloat = 32
     private static let edge: CGFloat = 16
+    private static let modelKeeps = 6
     static let thumbSize: CGFloat = 56
 
     private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -133,19 +134,16 @@ struct Composer: View {
         .scrollClipDisabled()
     }
 
-    /// The controls row: + first, then the chips, which scroll sideways on a narrow phone instead of cutting their words, and room for
-    /// the round button after them.
+    /// The controls row: + first, then the chips, and room for the round button after them. When the chips are wider than the row the
+    /// model's words end in an ellipsis first, down to `modelKeeps` letters, because the mode is the one that says what the agent may
+    /// do. Only then do the mode's words shorten too. The menus still list the full names.
     private var chips: some View {
         HStack(spacing: 10) {
             plusButton
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    if pickers.showsModel { modelChip }
-                    if pickers.showsMode { modeChip }
-                }
-            }
-            .scrollBounceBehavior(.basedOnSize)
+            if pickers.showsModel { modelChip }
+            if pickers.showsMode { modeChip.layoutPriority(1) }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, Self.edge - 2)
         .padding(.trailing, 8 + Self.controlsHeight + 6)
         .frame(height: Self.controlsHeight)
@@ -191,7 +189,7 @@ struct Composer: View {
                 }
             }
         } label: {
-            chipLabel(pickers.modelLabel, tone: "dim")
+            chipLabel(pickers.modelLabel, tone: "dim", keeps: Self.modelKeeps)
         }
         .accessibilityLabel("Model")
         .accessibilityValue(pickers.modelLabel)
@@ -219,10 +217,16 @@ struct Composer: View {
         }
     }
 
-    private func chipLabel(_ words: String, tone: String) -> some View {
+    private func chipLabel(_ words: String, tone: String, keeps: Int? = nil) -> some View {
         HStack(spacing: 6) {
-            Text(words).lineLimit(1).fixedSize()
-            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+            ZStack(alignment: .leading) {
+                // A hidden copy of the shortest form the words may take: it is the floor of the chip's width.
+                if let keeps, words.count > keeps + 1 {
+                    Text(words.prefix(keeps) + "\u{2026}").lineLimit(1).fixedSize().hidden()
+                }
+                Text(words).lineLimit(1).truncationMode(.tail)
+            }
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).fixedSize()
         }
         .font(.footnote.weight(.medium))
         .foregroundStyle(theme.color(tone))

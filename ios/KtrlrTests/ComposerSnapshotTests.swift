@@ -4,11 +4,12 @@ import XCTest
 
 @testable import Ktrlr
 
-/// Draws the composer at rest and focused on an iPhone 17 Pro width in the dark theme. The checks are on the drawn size; the pictures
+/// Draws the composer at rest and focused on an iPhone 17 Pro width in the dark theme, and its chips on an iPhone SE width too. The checks are on the drawn size; the pictures
 /// are written only when COMPOSER_SNAPSHOTS names a folder (pass it as TEST_RUNNER_COMPOSER_SNAPSHOTS), for a person to look at.
 @MainActor
 final class ComposerSnapshotTests: XCTestCase {
-    private let width: CGFloat = 402
+    private var width: CGFloat = 402
+    private let narrowWidth: CGFloat = 375
 
     private func pickers(model: String, mode: String, risky: Bool) -> ComposerPickers {
         var p = ComposerPickers()
@@ -72,6 +73,15 @@ final class ComposerSnapshotTests: XCTestCase {
         let rest = height(bare(text: "", expanded: false, pickers: words))
         let focused = height(bare(text: "", expanded: true, pickers: words))
         XCTAssertGreaterThanOrEqual(focused - rest, 60, "the card has a roomy text area and a full controls row")
+    }
+
+    func testALongModelChipLeavesTheModeChipWhole() {
+        let words = pickers(model: "GPT Demo \u{b7} Medium", mode: "Default", risky: false)
+        draw(composer(text: "", expanded: true, pickers: words), name: "long-model")
+        width = narrowWidth
+        draw(composer(text: "", expanded: true, pickers: words), name: "long-model-narrow")
+        let risky = pickers(model: "GPT Demo \u{b7} Medium", mode: "Bypass permissions", risky: true)
+        draw(composer(text: "", expanded: true, pickers: risky), name: "long-model-long-mode-narrow")
     }
 
     func testTheChipWordsAreShort() {
