@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use ::workspaces::driver::{self, Conversation, Driver};
 use ktrlr_proto::RpcError;
 use serde_json::Value;
 
@@ -62,12 +63,16 @@ pub(crate) trait AgentAdapter: Sync {
         None
     }
 
-    /// Flags and options that take a value in the next word, so that word is never read as a flag.
-    fn valued_options(&self) -> &'static [&'static str];
-
     /// The words of `line` and which of them carry a continue, resume or session flag, the agent's own conversation
     /// selector. Words after `--` and values of other options are never flags.
-    fn resume_words(&self, line: &str) -> (Vec<Range<usize>>, Vec<bool>);
+    fn resume_words(&self, line: &str) -> (Vec<Range<usize>>, Vec<bool>) {
+        self.driver().unwrap_or_else(driver::plain).selector_words(line)
+    }
+
+    /// The agent's driver: its command line as data. None for an agent that has none yet (the ACP agents).
+    fn driver(&self) -> Option<&'static Driver> {
+        driver::built_in(self.name())
+    }
 
     /// `line` set to run in the agent's terminal on the conversation `id`.
     fn terminal_line(&self, line: &str, id: &str) -> String;
@@ -75,11 +80,6 @@ pub(crate) trait AgentAdapter: Sync {
     /// The line that starts a new conversation under `id` chosen up front, for the agents that take one.
     fn fresh_line(&self, _line: &str, _id: &str) -> Option<String> {
         None
-    }
-
-    /// Flags the agent's terminal launch always carries, whatever the person's command leaves out.
-    fn terminal_flags(&self) -> &'static [&'static str] {
-        &[]
     }
 
     /// Whether the agent names its own conversation id, so the id a session holds is only the agent's once its
@@ -327,7 +327,7 @@ pub(super) fn structured_line(
     Ok(match session.kind {
         sessions::Kind::Code => build(&adapter.with_settings(&crate::agent_sessions::wired(inner, command), settings, true), id, resume),
         sessions::Kind::Chat => match crate::chats::agent_line(inner, session, id, resume)? {
-            (line, true) => format!("{} {flags}", adapter.with_settings(&line, settings, true)),
+            (line, true) => super::built_line(adapter.driver().unwrap_or_else(driver::plain), &adapter.with_settings(&line, settings, true), Conversation::Unset, &super::words(flags)),
             (line, false) => build(&adapter.with_settings(&line, settings, true), id, resume),
         },
     })
@@ -399,7 +399,7 @@ mod tests {
         let line = "pi --continue --session abc --model x --session-id=1 --resume -p hi";
         assert_eq!(super::super::resume_flags_in(line, "pi"), ["--continue", "--session", "abc", "--session-id=1", "--resume"]);
         assert_eq!(super::super::resume_flags_in("pi --model --continue", "pi"), Vec::<String>::new());
-        assert_eq!(super::super::without_resume_flags(line, Agent::Pi), "pi --model x -p hi");
+        assert_eq!(driver::built_in("pi").unwrap().without_selectors(line), "pi --model x -p hi");
     }
 
     #[test]

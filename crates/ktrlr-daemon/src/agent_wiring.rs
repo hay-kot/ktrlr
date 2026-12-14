@@ -11,7 +11,8 @@ use ::workspaces::skills::RenderedSkill;
 use serde_json::json;
 
 use crate::config::AgentWiring;
-use crate::conversation::{Agent, insert_after_program};
+use ::workspaces::driver::{self, Launch, Wiring};
+
 use crate::rules::shell_word;
 
 /// The skills a session agent gets: the ktrl command line per toolset, the fences its replies can draw, and the MCP
@@ -20,23 +21,32 @@ fn session_skill(slug: &str, mcp: bool) -> bool {
     slug.starts_with("ktrl-") || slug == "ktrlr-render" || (mcp && slug == "ktrlr-mcp")
 }
 
-/// `command` with the wiring of its program added, and the files those flags name written under `dir`.
-/// A program with no wiring, or wiring that is all off, gets `command` back unchanged.
+/// `command` with the wiring of its program added, and the files those arguments name written under `dir`.
+/// The driver says which arguments (`mcp.session_args`, `skills.session_args`). A program with no driver, or wiring
+/// that is all off, gets `command` back unchanged.
 pub(crate) fn wired(command: &str, wiring: &BTreeMap<String, AgentWiring>, dir: &Path, ktrl: &Path, skills: &[RenderedSkill]) -> io::Result<String> {
     let program = crate::agent_sessions::agent_name(command);
     let Some(w) = wiring.get(&program).copied().filter(|w| w.mcp || w.skills) else { return Ok(command.to_owned()) };
+    let Some(driver) = driver::built_in(&program) else { return Ok(command.to_owned()) };
     let skills: Vec<&RenderedSkill> = skills.iter().filter(|s| w.skills && session_skill(&s.slug, w.mcp)).collect();
-    let flags = match program.as_str() {
-        "claude" => claude(&dir.join("claude"), w, ktrl, &skills)?,
-        "codex" if w.mcp => codex(ktrl),
-        "pi" => pi(&dir.join("pi"), &skills)?,
-        _ => Vec::new(),
-    };
-    Ok(std::iter::once(command.trim_end().to_owned()).chain(flags).collect::<Vec<_>>().join(" "))
+    let folder = dir.join(&driver.name);
+    if driver.takes_plugin() {
+        claude_plugin(&folder, w, ktrl, &skills)?;
+    }
+    let mut skill_dirs = Vec::new();
+    if driver.takes_each_skill() {
+        let root = folder.join("skills");
+        write_skills(&root, &skills)?;
+        skill_dirs = skills.iter().map(|s| root.join(&s.slug).to_string_lossy().into_owned()).collect();
+    }
+    let wiring = Wiring { mcp: w.mcp, skills: w.skills, plugin_dir: &folder.to_string_lossy(), skill_dirs: &skill_dirs, ktrl: &ktrl.to_string_lossy() };
+    let launch = Launch { line: Some(command), wiring, ..Launch::default() };
+    Ok(launch.build(driver).map_err(io::Error::other)?.line(shell_word))
 }
 
-/// One plugin folder carries both: `.mcp.json` for the server and `skills/` for the skills (`--plugin-dir`).
-fn claude(plugin: &Path, w: AgentWiring, ktrl: &Path, skills: &[&RenderedSkill]) -> io::Result<Vec<String>> {
+/// One plugin folder carries both: `.mcp.json` for the server and `skills/` for the skills. The layout is claude's
+/// (`--plugin-dir`), the one agent that takes a plugin.
+fn claude_plugin(plugin: &Path, w: AgentWiring, ktrl: &Path, skills: &[&RenderedSkill]) -> io::Result<()> {
     fs::create_dir_all(plugin.join(".claude-plugin"))?;
     write_if_changed(&plugin.join(".claude-plugin/plugin.json"), &json!({"name": "ktrlr", "description": "ktrl's tools and skills for ktrlr sessions"}).to_string())?;
     let mcp = plugin.join(".mcp.json");
@@ -45,24 +55,7 @@ fn claude(plugin: &Path, w: AgentWiring, ktrl: &Path, skills: &[&RenderedSkill])
     } else {
         remove_file(&mcp)?;
     }
-    write_skills(&plugin.join("skills"), skills)?;
-    Ok(vec!["--plugin-dir".into(), shell_word(&plugin.to_string_lossy())])
-}
-
-/// codex filters the environment of an MCP server: `env_vars` lets the session's token through, so `ktrl mcp` acts as
-/// the session.
-fn codex(ktrl: &Path) -> Vec<String> {
-    let command = serde_json::to_string(&ktrl.to_string_lossy()).expect("a string is JSON");
-    [format!("mcp_servers.ktrl.command={command}"), r#"mcp_servers.ktrl.args=["mcp"]"#.to_owned(), r#"mcp_servers.ktrl.env_vars=["KTRLR_SESSION","KTRLR_TOKEN"]"#.to_owned()]
-        .into_iter()
-        .flat_map(|setting| ["-c".to_owned(), shell_word(&setting)])
-        .collect()
-}
-
-fn pi(dir: &Path, skills: &[&RenderedSkill]) -> io::Result<Vec<String>> {
-    let root = dir.join("skills");
-    write_skills(&root, skills)?;
-    Ok(skills.iter().flat_map(|s| ["--skill".to_owned(), shell_word(&root.join(&s.slug).to_string_lossy())]).collect())
+    write_skills(&plugin.join("skills"), skills)
 }
 
 /// Makes `root` hold exactly `skills`, one `<slug>/SKILL.md` each.
@@ -102,21 +95,15 @@ fn remove_file(path: &Path) -> io::Result<()> {
     }
 }
 
-/// `line` with the ktrlr session plugin, when it starts claude in a terminal: its SessionStart hook reports the id of
-/// the conversation each start, `/clear` and `/resume` lands on (`ktrl hook claude-session-start`, then
-/// `conversation.adopt`), so the agent's place keeps following its conversation (resume model, t-c1l39iu1). The conversation view needs none: claude's stream tells
-/// it. The flag goes right after the program word, before any prompt, and it is not `agent_wiring`'s to turn off,
-/// because nothing else tells ktrlr the new id. A plugin that cannot be written leaves the line as it is.
-pub(crate) fn with_session_hooks(line: &str, dir: &Path, ktrl: &Path) -> String {
-    if Agent::of(line) != Some(Agent::Claude) {
-        return line.to_owned();
-    }
+/// Writes the ktrlr session plugin and answers its folder, for a driver whose terminal start loads one
+/// (`terminal.hooks_args`, claude). Its SessionStart hook reports the id of the conversation each start, `/clear` and
+/// `/resume` lands on (`ktrl hook claude-session-start`, then `conversation.adopt`), so the agent's place keeps
+/// following its conversation (resume model, t-c1l39iu1). The conversation view needs none: claude's stream tells it.
+/// It is not `agent_wiring`'s to turn off, because nothing else tells ktrlr the new id.
+pub(crate) fn session_hooks(dir: &Path, ktrl: &Path) -> io::Result<PathBuf> {
     let plugin = dir.join("claude-session");
-    if let Err(e) = session_plugin(&plugin, ktrl) {
-        tracing::warn!(error = %e, "cannot write the claude session plugin; a /clear in the terminal goes unseen");
-        return line.to_owned();
-    }
-    insert_after_program(line, &format!("--plugin-dir {}", shell_word(&plugin.to_string_lossy())))
+    session_plugin(&plugin, ktrl)?;
+    Ok(plugin)
 }
 
 fn session_plugin(plugin: &Path, ktrl: &Path) -> io::Result<()> {
@@ -174,15 +161,17 @@ mod tests {
     #[test]
     fn a_claude_terminal_gets_the_session_plugin_whose_hook_reports_every_start() {
         let dir = tempfile::tempdir().unwrap();
-        let plugin = dir.path().join("claude-session");
-        let line = with_session_hooks("/opt/claude --resume c-1", dir.path(), Path::new("/opt/k trl"));
+        let plugin = session_hooks(dir.path(), Path::new("/opt/k trl")).unwrap();
+        assert_eq!(plugin, dir.path().join("claude-session"));
+        let with_session_hooks = |line: &str| crate::conversation::driver_of(line).map_or(line.to_owned(), |driver| crate::conversation::terminal_start(driver, line, Some(&plugin)));
+        let line = with_session_hooks("/opt/claude --resume c-1");
         assert_eq!(line, format!("/opt/claude --plugin-dir {} --resume c-1", shell_word(&plugin.to_string_lossy())));
         let hooks: serde_json::Value = serde_json::from_str(&fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap()).unwrap();
         assert_eq!(hooks["hooks"]["SessionStart"][0], json!({"hooks": [{"type": "command", "command": "'/opt/k trl' hook claude-session-start"}]}));
         assert!(plugin.join(".claude-plugin/plugin.json").is_file());
-        assert_eq!(with_session_hooks("codex --no-daemon", dir.path(), Path::new("/k")), "codex --no-daemon", "only claude has the hook");
+        assert_eq!(with_session_hooks("codex --no-daemon"), "codex --no-daemon", "only claude has the hook");
         // t-135x278v: the hook went by the program's exact name, while the terminal flags beside it ignore case.
-        assert_eq!(with_session_hooks("/Applications/Claude", dir.path(), Path::new("/k")), format!("/Applications/Claude --plugin-dir {}", shell_word(&plugin.to_string_lossy())));
+        assert_eq!(with_session_hooks("/Applications/Claude"), format!("/Applications/Claude --plugin-dir {}", shell_word(&plugin.to_string_lossy())));
     }
 
     #[test]

@@ -7,11 +7,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use ::workspaces::driver::{self, Conversation, Driver};
 use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, TodoStep, ToolCall, ToolKind, ToolStatus};
 use ktrlr_proto::RpcError;
 use serde_json::{Value, json};
@@ -25,12 +25,16 @@ use super::{Agent, Inner, ModelNews, Settings, Signal, Slot, Transcript};
 /// The line that runs `agent` (the session's codex command, wired) as an app server. codex parses its root flags before
 /// the subcommand, so the command's `-c` overrides (the ktrl MCP wiring) still apply.
 pub(crate) fn line(agent: &str) -> String {
-    format!("{} app-server", super::without_resume_flags(agent, super::Agent::Codex))
+    super::built_line(driver(), agent, Conversation::Fresh, &super::words("app-server"))
+}
+
+fn driver() -> &'static Driver {
+    driver::built_in("codex").expect("the codex driver ships")
 }
 
 /// The line that runs `agent` in its terminal on thread `id`.
 pub(crate) fn terminal_line(agent: &str, id: &str) -> String {
-    format!("{} resume {id}", super::without_resume_flags(agent, super::Agent::Codex))
+    super::built_line(driver(), agent, Conversation::Resume(id), &[])
 }
 
 /// codex's home: `CODEX_HOME`, else `~/.codex`.
@@ -625,13 +629,6 @@ impl AgentAdapter for Adapter {
         "codex"
     }
 
-    /// A plain `codex` joins the user's shared app-server daemon, which keeps the environment of the terminal that
-    /// first started it: its tools see that terminal's `HC_TERMINAL_ID` and no `KTRLR_SESSION`, so they act for another
-    /// session (herdr #657, t-t1cq8vq9; seen on codex-cli 0.174.0).
-    fn terminal_flags(&self) -> &'static [&'static str] {
-        &["--no-daemon"]
-    }
-
     fn history_from_process(&self) -> bool {
         true
     }
@@ -718,39 +715,6 @@ impl AgentAdapter for Adapter {
         command_mode(command)
     }
 
-    fn valued_options(&self) -> &'static [&'static str] {
-        &["-c", "--config", "-m", "--model", "-p", "--profile", "-C", "--cd", "-s", "--sandbox", "-a", "--ask-for-approval", "-i", "--image", "--add-dir", "--enable", "--disable", "--local-provider"]
-    }
-
-    fn resume_words(&self, line: &str) -> (Vec<Range<usize>>, Vec<bool>) {
-        let words = super::shell_word_ranges(line);
-        let text = |i: usize| &line[words[i].clone()];
-        let mut drop = vec![false; words.len()];
-        let valued = self.valued_options();
-        let mut i = 0;
-        let mut subcommand_seen = false;
-        let mut after_resume = false;
-        while i < words.len() {
-            let word = text(i);
-            if word == "--" {
-                break;
-            }
-            if valued.contains(&word) {
-                i += 1;
-            } else if after_resume && matches!(word, "--last" | "--all") {
-                drop[i] = true;
-            } else if i > 0 && !word.starts_with('-') && !subcommand_seen {
-                subcommand_seen = true;
-                after_resume = word == "resume";
-                drop[i] = after_resume;
-            } else if after_resume && !word.starts_with('-') {
-                drop[i] = true;
-            }
-            i += 1;
-        }
-        (words, drop)
-    }
-
     fn terminal_line(&self, line: &str, id: &str) -> String {
         terminal_line(line, id)
     }
@@ -760,7 +724,8 @@ impl AgentAdapter for Adapter {
     /// codex 0.174 has no one-shot fork, and `exec resume` appends the run to the rollout even with `--ephemeral`
     /// (tested live), so the daemon cuts the rollout back after it.
     fn summary_line(&self, line: &str, id: &str, prompt: &str, _file: Option<&std::path::Path>, _scratch: &std::path::Path) -> Option<String> {
-        Some(format!("{} exec resume {id} --skip-git-repo-check -c 'sandbox_mode=\"read-only\"' {}", super::without_resume_flags(line, Agent::Codex), super::shell_word(prompt)))
+        let run = ["exec", "resume", id, "--skip-git-repo-check", "-c", "sandbox_mode=\"read-only\"", prompt].map(str::to_owned);
+        Some(super::built_line(driver(), line, Conversation::Fresh, &run))
     }
 
     fn names_own_thread(&self) -> bool {
@@ -1069,7 +1034,7 @@ mod tests {
 
     #[test]
     fn a_profiles_resume_subcommand_never_reaches_ktrlrs() {
-        let drop = |line: &str| super::super::without_resume_flags(line, super::super::Agent::Codex);
+        let drop = |line: &str| driver().without_selectors(line);
         assert_eq!(drop("codex resume"), "codex");
         assert_eq!(drop("codex resume --last"), "codex");
         assert_eq!(drop("codex resume abc-123 --x"), "codex --x");

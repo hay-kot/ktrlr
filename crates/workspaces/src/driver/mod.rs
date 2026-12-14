@@ -8,13 +8,15 @@
 //! plugin syncs, and the generator and the permission table read them where no plugin store exists.
 
 mod build;
+mod selectors;
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
 
-pub use build::{Built, Conversation, Launch, Wiring, Word, after_program};
+pub use build::{Built, Conversation, InTerminal, Launch, Wiring, Word};
+pub use selectors::{Selector, SelectorValue, cut_words, shell_word_ranges};
 
 use crate::error::Error;
 use crate::permissions::LEVELS;
@@ -74,6 +76,8 @@ pub enum EnvRefs {
 #[serde(rename_all = "kebab-case")]
 pub enum Trust {
     Claude,
+    Codex,
+    Pi,
     #[default]
     None,
 }
@@ -87,6 +91,18 @@ pub struct Session {
     pub resume: Vec<String>,
     /// The first message, always last on the line.
     pub prompt: Vec<String>,
+    /// What a person's own command line may hold that picks a conversation. A start that picks one drops them.
+    pub selectors: Vec<Selector>,
+}
+
+/// What only a start in the agent's own terminal carries, right after the program word.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TerminalArgs {
+    /// Flags the line gets unless it has them already.
+    pub args: Vec<String>,
+    /// What loads the integration's hooks that report the conversation. Placeholder: `{hooks_dir}`.
+    pub hooks_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -129,6 +145,8 @@ pub struct Driver {
     #[serde(default)]
     pub session: Session,
     #[serde(default)]
+    pub terminal: TerminalArgs,
+    #[serde(default)]
     pub mcp: Mcp,
     #[serde(default)]
     pub skills: Skills,
@@ -140,6 +158,9 @@ pub struct Driver {
     /// The flags of each permission level the agent has (`permissions::LEVELS`).
     #[serde(default)]
     pub permissions: BTreeMap<String, Vec<String>>,
+    /// Options whose value is the next word, so that word is never read as a flag or a subcommand.
+    #[serde(default)]
+    pub valued_options: Vec<String>,
 }
 
 const NO_PLACEHOLDERS: &[&str] = &[];
@@ -169,7 +190,15 @@ impl Driver {
         if let Some(level) = self.permissions.keys().find(|level| !LEVELS.contains(&level.as_str())) {
             return fail(format!("permissions.{level} is not a level; the levels are {}", LEVELS.join(", ")));
         }
-        let groups: [(&str, &[String], &[&str]); 6] = [
+        if self.session.selectors.iter().any(|selector| selector.flags.is_empty() && selector.subcommand.is_none()) {
+            return fail("a session.selectors entry needs flags or a subcommand".to_owned());
+        }
+        if self.session.selectors.iter().filter(|selector| selector.subcommand.is_some()).count() > 1 {
+            return fail("session.selectors can hold one subcommand".to_owned());
+        }
+        let groups: [(&str, &[String], &[&str]); 8] = [
+            ("terminal.args", &self.terminal.args, NO_PLACEHOLDERS),
+            ("terminal.hooks_args", &self.terminal.hooks_args, &["hooks_dir"]),
             ("session.new", &self.session.new, &["session_id"]),
             ("session.resume", &self.session.resume, &["session_id"]),
             ("session.prompt", &self.session.prompt, &["prompt"]),
@@ -190,6 +219,16 @@ impl Driver {
     /// The flags of permission `level`. None: the agent has no such level.
     pub fn permission(&self, level: &str) -> Option<&[String]> {
         self.permissions.get(level).map(Vec::as_slice)
+    }
+
+    /// Whether the session wiring rides on one plugin folder (`{plugin_dir}`), which the caller writes.
+    pub fn takes_plugin(&self) -> bool {
+        holds(&self.mcp.session_args, "plugin_dir") || holds(&self.skills.session_args, "plugin_dir")
+    }
+
+    /// Whether the session wiring names each skill's folder (`{skill_dir}`).
+    pub fn takes_each_skill(&self) -> bool {
+        holds(&self.skills.session_args, "skill_dir")
     }
 
     /// Whether a new start and a resume are the same line: the agent opens the conversation with that id or creates it.
@@ -248,6 +287,13 @@ static BUILT_IN: LazyLock<Vec<Driver>> = LazyLock::new(|| {
         .into()
 });
 
+static PLAIN: LazyLock<Driver> = LazyLock::new(|| Driver { version: VERSION, ..Driver::default() });
+
+/// The driver of a program ktrlr has none for: its line as the person wrote it, and nothing ktrlr could add.
+pub fn plain() -> &'static Driver {
+    &PLAIN
+}
+
 /// The drivers this build ships, sorted by name.
 pub fn built_ins() -> &'static [Driver] {
     &BUILT_IN
@@ -289,6 +335,8 @@ mod tests {
             ("version: 1\nname: x\ncommand: x\nsession: { new: ['{prompt}'] }\n", "session.new cannot hold {prompt}"),
             ("version: 1\nname: x\ncommand: x\npermissions: { full: ['{dir}'] }\n", "its placeholders: none"),
             ("version: 1\nname: x\ncommand: x\nflavour: mint\n", "flavour"),
+            ("version: 1\nname: x\ncommand: x\nsession: { selectors: [{ value: required }] }\n", "needs flags or a subcommand"),
+            ("version: 1\nname: x\ncommand: x\nterminal: { args: ['{hooks_dir}'] }\n", "terminal.args cannot hold {hooks_dir}"),
         ] {
             let message = Driver::parse(bad).unwrap_err().to_string();
             assert!(message.contains(needle), "{bad}: {message}");

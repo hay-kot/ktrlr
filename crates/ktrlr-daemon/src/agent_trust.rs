@@ -28,11 +28,12 @@ enum Program {
 
 impl Program {
     fn of(command: &str) -> Option<Self> {
-        match ::workspaces::command::program(command).as_str() {
-            "claude" => Some(Self::Claude),
-            "codex" => Some(Self::Codex),
-            "pi" => Some(Self::Pi),
-            _ => None,
+        use ::workspaces::driver::Trust;
+        match ::workspaces::driver::for_command(command)?.trust {
+            Trust::Claude => Some(Self::Claude),
+            Trust::Codex => Some(Self::Codex),
+            Trust::Pi => Some(Self::Pi),
+            Trust::None => None,
         }
     }
 

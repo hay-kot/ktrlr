@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use ::workspaces::driver::{self, Launch};
 use ktrlr_ops::agent::rules::{AgentProfile, AgentSource, AgentsConfig, MatchedRule, ResolvedAgent, Rule, RuleTerminal, RulesResolveOut};
 use ktrlr_ops::agent::sessions::{CopyOnWrite, valid_terminal_name};
 use sessions::remote;
@@ -77,9 +78,9 @@ pub fn agent_command(agents: &AgentsConfig, name: &str) -> String {
 }
 
 fn profile_command(profile: &AgentProfile) -> String {
-    let env = profile.env.iter().map(|(key, value)| format!("{key}={}", shell_word(value)));
-    let flags = profile.flags.iter().map(|flag| shell_word(flag));
-    env.chain(std::iter::once(profile.command.trim().to_owned())).chain(flags).collect::<Vec<_>>().join(" ")
+    let env = profile.env.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+    let launch = Launch { line: Some(&profile.command), env, flags: &profile.flags, ..Launch::default() };
+    launch.build(driver::plain()).expect("a build fails only over a permission level, and none is asked").line(shell_word)
 }
 
 /// A word for the line the login shell runs: PowerShell's quoting on Windows (`powershell.rs`), POSIX elsewhere.

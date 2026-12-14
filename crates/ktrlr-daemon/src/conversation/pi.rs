@@ -6,10 +6,10 @@
 //! `confirm` and `input` dialogs (`docs/rpc-extension-ui.md`) show as the question card, as an `ask_person` tool item.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ::workspaces::driver::{self, Conversation, Driver};
 use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModelChoice, QUESTION_TOOL, ToolCall, ToolKind, ToolStatus};
 use ktrlr_proto::RpcError;
 use serde_json::{Value, json};
@@ -28,12 +28,16 @@ pub(crate) const STRUCTURED_FLAGS: &str = "--mode rpc";
 /// The line that runs `agent` (the session's pi command) in structured mode on conversation `id`. pi opens the
 /// folder's session with that id, or creates it, so a fresh start and a resume are the same line.
 pub(crate) fn line(agent: &str, id: &str) -> String {
-    format!("{} {STRUCTURED_FLAGS}", terminal_line(agent, id))
+    super::built_line(driver(), agent, Conversation::Resume(id), &super::words(STRUCTURED_FLAGS))
+}
+
+fn driver() -> &'static Driver {
+    driver::built_in("pi").expect("the pi driver ships")
 }
 
 /// The line that runs `agent` in its terminal on conversation `id`.
 pub(crate) fn terminal_line(agent: &str, id: &str) -> String {
-    format!("{} --session-id {id}", super::without_resume_flags(agent, super::Agent::Pi))
+    super::built_line(driver(), agent, Conversation::Resume(id), &[])
 }
 
 /// The model and thinking level a pi command line starts with.
@@ -889,14 +893,6 @@ impl AgentAdapter for Adapter {
         command_choice(command)
     }
 
-    fn valued_options(&self) -> &'static [&'static str] {
-        &["--model", "--thinking", "--mode", "--name", "-n", "--session-dir", "--provider", "--api-key", "--system-prompt", "--append-system-prompt", "--fork", "--export"]
-    }
-
-    fn resume_words(&self, line: &str) -> (Vec<Range<usize>>, Vec<bool>) {
-        super::session_flag_words(line, self.valued_options(), true)
-    }
-
     fn terminal_line(&self, line: &str, id: &str) -> String {
         terminal_line(line, id)
     }
@@ -910,8 +906,8 @@ impl AgentAdapter for Adapter {
     /// into the scratch folder, which goes after the run. `--fork` takes the file: with `--session-dir` pi would look
     /// for an id there.
     fn summary_line(&self, line: &str, _id: &str, prompt: &str, file: Option<&Path>, scratch: &Path) -> Option<String> {
-        let (file, scratch) = (super::shell_word(&file?.to_string_lossy()), super::shell_word(&scratch.to_string_lossy()));
-        Some(format!("{} --fork {file} --session-dir {scratch} --no-tools -p {}", super::without_resume_flags(line, Agent::Pi), super::shell_word(prompt)))
+        let run = ["--fork", &file?.to_string_lossy(), "--session-dir", &scratch.to_string_lossy(), "--no-tools", "-p", prompt].map(str::to_owned);
+        Some(super::built_line(driver(), line, Conversation::Fresh, &run))
     }
 
     fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn FoldApi>), RpcError> {
@@ -1292,7 +1288,7 @@ mod tests {
 
     #[test]
     fn a_profiles_own_conversation_flags_never_reach_ktrlrs() {
-        let drop = |line: &str| super::super::without_resume_flags(line, super::super::Agent::Pi);
+        let drop = |line: &str| driver().without_selectors(line);
         assert_eq!(drop("pi --continue --x"), "pi --x");
         assert_eq!(drop("pi -c"), "pi");
         assert_eq!(drop("pi --resume --x"), "pi --x");

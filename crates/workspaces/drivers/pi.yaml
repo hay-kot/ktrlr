@@ -9,6 +9,11 @@ session:
   new: ["--session-id", "{session_id}"]
   resume: ["--session-id", "{session_id}"]
   prompt: ["--", "{prompt}"]
+  selectors:
+    - { flags: ["--continue", "-c"] }
+    # pi's --resume takes no value in the next word.
+    - { flags: ["--resume", "-r"], value: inline }
+    - { flags: ["--session-id", "--session"], value: required }
 
 mcp:
   # pi reads claude's format, but only from a project it trusts: --approve trusts it for the run.
@@ -21,3 +26,7 @@ skills:
   session_args: ["--skill", "{skill_dir}"]
 
 instructions: AGENTS.md
+trust: pi
+
+valued_options:
+  ["--model", "--thinking", "--mode", "--name", "-n", "--session-dir", "--provider", "--api-key", "--system-prompt", "--append-system-prompt", "--fork", "--export"]

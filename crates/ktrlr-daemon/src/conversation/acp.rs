@@ -99,10 +99,6 @@ impl AgentAdapter for Program {
         (None, None)
     }
 
-    fn valued_options(&self) -> &'static [&'static str] {
-        &[]
-    }
-
     /// The program's resume flag and its value.
     fn resume_words(&self, line: &str) -> (Vec<Range<usize>>, Vec<bool>) {
         let words = super::shell_word_ranges(line);

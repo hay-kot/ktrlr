@@ -9,9 +9,11 @@ use crate::error::Error;
 /// Which conversation the line picks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Conversation<'a> {
-    /// The line picks none: the agent starts whatever it starts by default.
+    /// ktrlr picks none: the line stays as the person wrote it, their own selectors included.
     #[default]
     Unset,
+    /// A new conversation whose id the agent or its protocol names: the person's selectors go, and nothing is added.
+    Fresh,
     /// A new conversation under this id (`session.new`).
     New(&'a str),
     /// The conversation with this id, which the agent has kept (`session.resume`).
@@ -32,15 +34,23 @@ pub struct Wiring<'a> {
     pub ktrl: &'a str,
 }
 
+/// A start in the agent's own terminal.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InTerminal<'a> {
+    /// The folder of the integration's hooks, which the caller wrote. None: the terminal starts without them.
+    pub hooks_dir: Option<&'a str>,
+}
+
 /// Everything a start decides. `build` adds each part in a fixed order:
-/// env, the command, `flags`, the permission level, the workspace's MCP file, the session wiring, `extras`, the
-/// conversation, `mode_args`, and the prompt last.
+/// env, the command, the terminal's own arguments, `flags`, the permission level, the workspace's MCP file, the
+/// session wiring, `extras`, the conversation, `mode_args`, and the prompt last.
 #[derive(Debug, Clone, Default)]
 pub struct Launch<'a> {
     /// The command as the person wrote it, in place of the driver's: a program with any arguments, env assignments
     /// and quoting of their own. It reaches the shell as written.
     pub line: Option<&'a str>,
     pub env: BTreeMap<String, String>,
+    pub terminal: Option<InTerminal<'a>>,
     /// The person's flags for this agent.
     pub flags: &'a [String],
     /// A level of `permissions::LEVELS`. The driver must have it.
@@ -100,7 +110,13 @@ impl Built {
 
 impl Launch<'_> {
     pub fn build(&self, driver: &Driver) -> Result<Built, Error> {
-        let mut words = vec![Word::Raw(self.line.unwrap_or(&driver.command).trim().to_owned())];
+        let line = self.line.unwrap_or(&driver.command).trim();
+        let line = if self.conversation == Conversation::Unset { line.to_owned() } else { driver.without_selectors(line) };
+        let lead = self.terminal.map(|terminal| terminal_args(driver, &line, terminal)).unwrap_or_default();
+        let mut words = match after_program(&line).filter(|_| !lead.is_empty()) {
+            Some((program, rest)) => std::iter::once(Word::Raw(program.to_owned())).chain(lead.into_iter().map(Word::Arg)).chain([Word::Raw(rest.trim().to_owned())]).collect(),
+            None => vec![Word::Raw(line)],
+        };
         let mut add = |group: Vec<String>| words.extend(group.into_iter().map(Word::Arg));
 
         add(self.flags.to_vec());
@@ -118,7 +134,7 @@ impl Launch<'_> {
         add(self.wired(driver));
         add(self.extras.to_vec());
         match self.conversation {
-            Conversation::Unset => {}
+            Conversation::Unset | Conversation::Fresh => {}
             Conversation::New(id) => add(fill(&driver.session.new, &[("session_id", id)])),
             Conversation::Resume(id) => add(fill(&driver.session.resume, &[("session_id", id)])),
         }
@@ -166,8 +182,16 @@ fn fill(group: &[String], values: &[(&str, &str)]) -> Vec<String> {
     group.iter().map(|word| expand(word, values)).collect()
 }
 
-/// The program word of a person's line and what follows it, for a caller that puts arguments right after the program.
-pub fn after_program(line: &str) -> Option<(&str, &str)> {
+/// What goes right after the program word, before any subcommand: the driver's terminal flags the line lacks, then
+/// the hooks.
+fn terminal_args(driver: &Driver, line: &str, terminal: InTerminal) -> Vec<String> {
+    let missing = driver.terminal.args.iter().filter(|flag| !line.split_whitespace().any(|word| word == *flag)).cloned();
+    let hooks = terminal.hooks_dir.map(|dir| fill(&driver.terminal.hooks_args, &[("hooks_dir", dir)])).unwrap_or_default();
+    missing.chain(hooks).collect()
+}
+
+/// The program word of a person's line and what follows it.
+fn after_program(line: &str) -> Option<(&str, &str)> {
     let word = program_word(line)?;
     let end = word.as_ptr() as usize - line.as_ptr() as usize + word.len();
     Some(line.split_at(end))
@@ -247,6 +271,29 @@ mod tests {
         let codex = built_in("codex").unwrap();
         assert_eq!(Launch { conversation: Conversation::New("made-up"), ..Launch::default() }.build(codex).unwrap().argv(), ["codex"]);
         assert_eq!(Launch { conversation: Conversation::Resume("t-9"), ..Launch::default() }.build(codex).unwrap().argv(), ["codex", "resume", "t-9"]);
+    }
+
+    #[test]
+    fn a_terminal_start_puts_its_arguments_right_after_the_program() {
+        let start = |agent: &str, line: &'static str, hooks_dir: Option<&'static str>| {
+            Launch { line: Some(line), terminal: Some(InTerminal { hooks_dir }), ..Launch::default() }.build(built_in(agent).unwrap()).unwrap().line(quote)
+        };
+        assert_eq!(start("codex", "codex", None), "codex --no-daemon");
+        assert_eq!(start("codex", "FOO='a b' /opt/bin/codex -c k=v resume --last", None), "FOO='a b' /opt/bin/codex --no-daemon -c k=v resume --last");
+        assert_eq!(start("codex", "codex --no-daemon --yolo", Some("/h")), "codex --no-daemon --yolo", "a line that has the flag keeps it once, and codex has no hooks");
+        assert_eq!(start("claude", "/opt/claude --resume c-1", Some("/d/claude session")), "/opt/claude --plugin-dir '/d/claude session' --resume c-1");
+        assert_eq!(start("claude", "claude --x", None), "claude --x");
+        assert_eq!(start("pi", "pi", Some("/h")), "pi");
+    }
+
+    #[test]
+    fn picking_a_conversation_drops_the_persons_own_selectors() {
+        let on = |agent: &str, line: &'static str, conversation| Launch { line: Some(line), conversation, ..Launch::default() }.build(built_in(agent).unwrap()).unwrap().line(quote);
+        assert_eq!(on("claude", "claude --continue --x", Conversation::New("id1")), "claude --x --session-id id1");
+        assert_eq!(on("claude", "claude --continue --x", Conversation::Unset), "claude --continue --x");
+        assert_eq!(on("codex", "codex resume --last -c k=v", Conversation::Fresh), "codex -c k=v");
+        assert_eq!(on("codex", "codex resume --last -c k=v", Conversation::Resume("t-1")), "codex -c k=v resume t-1");
+        assert_eq!(on("pi", "pi --continue", Conversation::Resume("c1")), "pi --session-id c1");
     }
 
     #[test]

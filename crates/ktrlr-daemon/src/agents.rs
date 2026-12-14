@@ -51,7 +51,7 @@ fn resume_warning(program: &str, profile: &AgentProfile) -> Option<String> {
 
 fn wiring_of(wiring: &std::collections::BTreeMap<String, config::AgentWiring>, command: &str) -> AgentWiringInfo {
     let program = crate::agent_sessions::agent_name(command);
-    let can = config::WIRABLE.iter().find(|(name, _)| *name == program).map(|(_, can)| *can);
+    let can = config::wirable().into_iter().find(|(name, _)| *name == program).map(|(_, can)| can);
     let current = wiring.get(&program).copied().unwrap_or_default();
     AgentWiringInfo { mcp: can.is_some_and(|c| c.mcp), skills: can.is_some_and(|c| c.skills), current: WiringFlags { mcp: current.mcp, skills: current.skills } }
 }

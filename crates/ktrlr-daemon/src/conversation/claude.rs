@@ -3,11 +3,11 @@
 //! ones the Agent SDK reads, and anything else is skipped, so a newer claude degrades to fewer items.
 
 use std::collections::BTreeMap;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use ::workspaces::driver::{self, Conversation, Driver};
 use ktrlr_ops::agent::conversation::{
     BackgroundStatus, BackgroundTask, CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, TodoStep, ToolCall, ToolKind, ToolStatus,
 };
@@ -28,13 +28,17 @@ pub(crate) const STRUCTURED_FLAGS: &str = "-p --input-format stream-json --outpu
 
 /// The line that runs `agent` (the session's claude command) in structured mode on conversation `id`.
 pub(crate) fn line(agent: &str, id: &str, resume: bool) -> String {
-    let flag = if resume { "--resume" } else { "--session-id" };
-    format!("{} {flag} {id} {STRUCTURED_FLAGS}", super::without_resume_flags(agent, super::Agent::Claude))
+    let conversation = if resume { Conversation::Resume(id) } else { Conversation::New(id) };
+    super::built_line(driver(), agent, conversation, &super::words(STRUCTURED_FLAGS))
+}
+
+fn driver() -> &'static Driver {
+    driver::built_in("claude").expect("the claude driver ships")
 }
 
 /// The line that runs `agent` in its terminal on conversation `id`.
 pub(crate) fn terminal_line(agent: &str, id: &str) -> String {
-    format!("{} --resume {id}", super::without_resume_flags(agent, super::Agent::Claude))
+    super::built_line(driver(), agent, Conversation::Resume(id), &[])
 }
 
 /// claude's permission modes (`claude --help`; `manual` is its other name for `default`).
@@ -1494,46 +1498,19 @@ impl AgentAdapter for Adapter {
         command_mode(command)
     }
 
-    fn valued_options(&self) -> &'static [&'static str] {
-        &[
-            "--model",
-            "--effort",
-            "--permission-mode",
-            "--append-system-prompt",
-            "--system-prompt",
-            "--add-dir",
-            "--mcp-config",
-            "--settings",
-            "--allowedTools",
-            "--allowed-tools",
-            "--disallowedTools",
-            "--disallowed-tools",
-            "--name",
-            "-n",
-            "--agent",
-            "--plugin-dir",
-            "--output-format",
-            "--input-format",
-            "--fallback-model",
-        ]
-    }
-
-    fn resume_words(&self, line: &str) -> (Vec<Range<usize>>, Vec<bool>) {
-        super::session_flag_words(line, self.valued_options(), false)
-    }
-
     fn terminal_line(&self, line: &str, id: &str) -> String {
         terminal_line(line, id)
     }
 
     fn fresh_line(&self, line: &str, id: &str) -> Option<String> {
-        Some(format!("{} --session-id {id}", super::without_resume_flags(line, Agent::Claude)))
+        Some(super::built_line(driver(), line, Conversation::New(id), &[]))
     }
 
     /// A fork of the conversation that is never saved, with no tools: the original file does not change and the
     /// resume list gains no entry. `--tools` takes a list, so it goes last.
     fn summary_line(&self, line: &str, id: &str, prompt: &str, _file: Option<&Path>, _scratch: &Path) -> Option<String> {
-        Some(format!("{} --resume {id} --fork-session --no-session-persistence -p {} --tools ''", super::without_resume_flags(line, Agent::Claude), super::shell_word(prompt)))
+        let run = ["--fork-session", "--no-session-persistence", "-p", prompt, "--tools", ""].map(str::to_owned);
+        Some(super::built_line(driver(), line, Conversation::Resume(id), &run))
     }
 
     fn sets_mode_live(&self) -> bool {
@@ -2285,7 +2262,7 @@ mod tests {
 
     #[test]
     fn a_profiles_own_conversation_flags_never_reach_ktrlrs() {
-        let drop = |line: &str| super::super::without_resume_flags(line, super::super::Agent::Claude);
+        let drop = |line: &str| driver().without_selectors(line);
         assert_eq!(drop("claude --continue --x"), "claude --x");
         assert_eq!(drop("claude -c"), "claude");
         assert_eq!(drop("claude --resume abc --x"), "claude --x");

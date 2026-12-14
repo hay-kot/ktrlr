@@ -63,6 +63,7 @@ use crate::{Caller, Inner, Router, State, lock};
 // The lines built here run in the login shell, as a profile's line does (`agent_sessions::command_argv`): PowerShell on
 // Windows, so they quote the same way. Model ids carry brackets (`claude-opus-4-8[1m]`), which a shell reads as a glob.
 use crate::rules::shell_word;
+use ::workspaces::driver::{self, Driver, IdSource, InTerminal, Launch, cut_words, shell_word_ranges};
 
 /// How often a growing text item goes out while it streams. A turn streams hundreds of deltas; clients only need to keep up with reading.
 const STREAM_PUBLISH: Duration = Duration::from_millis(50);
@@ -302,57 +303,6 @@ fn without_overrides(line: &str, flags: &[&str], key: &str) -> String {
     cut_words(line, &words, &drop)
 }
 
-fn cut_words(line: &str, words: &[std::ops::Range<usize>], drop: &[bool]) -> String {
-    let mut out = String::new();
-    let mut kept_end = 0;
-    for (range, dropped) in words.iter().zip(drop) {
-        if *dropped {
-            out.push_str(line[kept_end..range.start].trim_end());
-            kept_end = range.end;
-        }
-    }
-    out.push_str(&line[kept_end..]);
-    out.trim_end().to_owned()
-}
-
-/// The words of `line` as a shell splits them: a quoted span with spaces stays inside its word.
-fn shell_word_ranges(line: &str) -> Vec<std::ops::Range<usize>> {
-    let mut words = Vec::new();
-    let mut start = None;
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for (i, c) in line.char_indices() {
-        if let Some(q) = quote {
-            if c == q && (q == '\'' || !escaped) {
-                quote = None;
-            }
-            escaped = q == '"' && c == '\\' && !escaped;
-            continue;
-        }
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match (c.is_whitespace(), start) {
-            (true, Some(s)) => {
-                words.push(s..i);
-                start = None;
-            }
-            (false, None) => start = Some(i),
-            _ => {}
-        }
-        match c {
-            '\'' | '"' => quote = Some(c),
-            '\\' => escaped = true,
-            _ => {}
-        }
-    }
-    if let Some(s) = start {
-        words.push(s..line.len());
-    }
-    words
-}
-
 impl Agent {
     /// The adapter for an agent program's name, whatever the session kind.
     pub(crate) fn named(program: &str) -> Option<Agent> {
@@ -365,52 +315,9 @@ impl Agent {
     }
 }
 
-/// claude's and pi's resume words: `--continue`, `-c`, `--resume` (claude's takes an optional value, pi's has none),
-/// `--session-id`, and for pi `--session`.
-pub(crate) fn session_flag_words(line: &str, valued: &[&str], is_pi: bool) -> (Vec<std::ops::Range<usize>>, Vec<bool>) {
-    let words = shell_word_ranges(line);
-    let text = |i: usize| &line[words[i].clone()];
-    let mut drop = vec![false; words.len()];
-    let mut i = 0;
-    while i < words.len() {
-        let word = text(i);
-        if word == "--" {
-            break;
-        }
-        let name = word.split_once('=').map_or(word, |(name, _)| name);
-        let has_value = word.contains('=');
-        if matches!(word, "--continue" | "-c") {
-            drop[i] = true;
-        } else if matches!(name, "--resume" | "-r") && !(has_value && name == "-r") {
-            drop[i] = true;
-            // claude's value is optional and pi has none; a following flag or the end is no value.
-            if !is_pi && !has_value && words.get(i + 1).is_some_and(|_| !text(i + 1).starts_with('-')) {
-                drop[i + 1] = true;
-                i += 1;
-            }
-        } else if name == "--session-id" || (is_pi && name == "--session") {
-            drop[i] = true;
-            if !has_value && i + 1 < words.len() {
-                drop[i + 1] = true;
-                i += 1;
-            }
-        } else if valued.contains(&word) {
-            i += 1;
-        }
-        i += 1;
-    }
-    (words, drop)
-}
-
-/// `line` without the flags that pick a conversation (`--continue`, `-c`, `--resume`, `--session-id`; for codex
-/// a `resume` subcommand), which ktrlr sets itself. The agent refuses two of them ("--session-id cannot be
-/// combined with --continue"). Everything else stays byte for byte.
-pub(crate) fn without_resume_flags(line: &str, agent: Agent) -> String {
-    let (words, drop) = agent.adapter().resume_words(line);
-    cut_words(line, &words, &drop)
-}
-
-/// The flags `without_resume_flags` would drop from a profile's command, as written.
+/// The words of a profile's command that pick a conversation (`--continue`, `-c`, `--resume`, `--session-id`; for codex
+/// a `resume` subcommand), which ktrlr sets itself, as written. A start drops them: the agent refuses two of them
+/// ("--session-id cannot be combined with --continue").
 pub(crate) fn resume_flags_in(line: &str, program: &str) -> Vec<String> {
     let Some(agent) = Agent::named(program) else { return Vec::new() };
     let (words, drop) = agent.adapter().resume_words(line);
@@ -840,7 +747,11 @@ pub(crate) fn no_view(program: &str) -> Option<String> {
 /// Whether the agent picks its conversation id itself (codex's thread, an ACP agent's `session/new`). ktrlr then holds
 /// no id for it until the agent reports one: an id ktrlr made up names nothing the agent has, and resuming it fails.
 pub(crate) fn agent_picks_its_id(command: &str) -> bool {
-    matches!(Agent::of(command), Some(Agent::Codex | Agent::Acp(_)))
+    match Agent::of(command) {
+        Some(Agent::Acp(_)) => true,
+        Some(agent) => driver::built_in(agent.as_str()).is_some_and(|driver| driver.session.id == IdSource::Agent),
+        None => false,
+    }
 }
 
 pub(crate) fn opens_in_conversation(inner: &Inner, command: &str) -> bool {
@@ -1513,36 +1424,56 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     Ok(address)
 }
 
-/// The line an agent terminal runs: `line` with ktrlr's session hooks (`agent_wiring::with_session_hooks`) and the flags
-/// its agent's terminal launch always carries.
+/// The driver of the agent a command line runs. None for an agent that has none yet (the ACP agents) and for any other
+/// program.
+pub(crate) fn driver_of(line: &str) -> Option<&'static Driver> {
+    driver::built_in(Agent::of(line)?.as_str())
+}
+
+/// The argument words of a flag string ktrlr wrote itself.
+pub(crate) fn words(flags: &str) -> Vec<String> {
+    flags.split_whitespace().map(str::to_owned).collect()
+}
+
+fn line_of(driver: &Driver, launch: &Launch) -> String {
+    launch.build(driver).expect("a build fails only over a permission level, and none is asked").line(shell_word)
+}
+
+/// `line` (a person's agent command, or a chat's rendered agent line) set on `conversation`, with `mode_args` after it.
+pub(crate) fn built_line(driver: &Driver, line: &str, conversation: driver::Conversation, mode_args: &[String]) -> String {
+    line_of(driver, &Launch { line: Some(line), conversation, mode_args, ..Launch::default() })
+}
+
+/// The line an agent terminal runs: `line` with what its driver puts right after the program word for a terminal, the
+/// flags the line lacks and ktrlr's session hooks (`agent_wiring::session_hooks`). A line that runs no agent with a
+/// driver stays as it is.
 pub(crate) fn terminal_launch(inner: &Inner, line: &str) -> String {
-    let hooked = match std::env::current_exe() {
-        Ok(ktrl) => crate::agent_wiring::with_session_hooks(line, &crate::agent_wiring::dir(&inner.options.paths.data_home), &ktrl),
+    let Some(driver) = driver_of(line) else { return line.to_owned() };
+    let hooks = if driver.terminal.hooks_args.is_empty() { None } else { session_hooks_dir(inner) };
+    terminal_start(driver, line, hooks.as_deref())
+}
+
+/// The folder of ktrlr's session hooks, written. A plugin that cannot be written starts the terminal without it.
+fn session_hooks_dir(inner: &Inner) -> Option<PathBuf> {
+    let ktrl = match std::env::current_exe() {
+        Ok(ktrl) => ktrl,
         Err(e) => {
             tracing::warn!("cannot find the ktrl binary for the agent's session hooks: {e}");
-            line.to_owned()
+            return None;
         }
     };
-    with_terminal_flags(&hooked)
-}
-
-/// `line` with the flags its agent's terminal launch always carries (`AgentAdapter::terminal_flags`) put after the
-/// program word, each one the line leaves out. A line that runs no agent ktrlr knows stays as it is.
-pub(crate) fn with_terminal_flags(line: &str) -> String {
-    let Some(agent) = Agent::of(line) else { return line.to_owned() };
-    let missing: Vec<&str> = agent.adapter().terminal_flags().iter().copied().filter(|flag| !line.split_whitespace().any(|w| w == *flag)).collect();
-    if missing.is_empty() {
-        return line.to_owned();
+    match crate::agent_wiring::session_hooks(&crate::agent_wiring::dir(&inner.options.paths.data_home), &ktrl) {
+        Ok(dir) => Some(dir),
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot write the claude session plugin; a /clear in the terminal goes unseen");
+            None
+        }
     }
-    insert_after_program(line, &missing.join(" "))
 }
 
-/// `line` with `text` right after its program word, before any subcommand or prompt. A line with no program word stays
-/// as it is.
-pub(crate) fn insert_after_program(line: &str, text: &str) -> String {
-    let Some(word) = ::workspaces::command::program_word(line) else { return line.to_owned() };
-    let end = word.as_ptr() as usize - line.as_ptr() as usize + word.len();
-    format!("{} {text}{}", &line[..end], &line[end..])
+pub(crate) fn terminal_start(driver: &Driver, line: &str, hooks_dir: Option<&Path>) -> String {
+    let hooks_dir = hooks_dir.map(Path::to_string_lossy);
+    line_of(driver, &Launch { line: Some(line), terminal: Some(InTerminal { hooks_dir: hooks_dir.as_deref() }), ..Launch::default() })
 }
 
 /// The line that runs `command` in its terminal on conversation `id` again. None when `command` runs no agent ktrlr
@@ -2662,7 +2593,7 @@ fn new_conversation(inner: &Arc<Inner>, input: ConversationNewIn) -> Result<Conv
 }
 
 /// `conversation.adopt`: the calling agent terminal runs conversation `id` (claude's start, /clear or /resume, reported by
-/// the SessionStart hook `agent_wiring::with_session_hooks` installs), so its place holds that id from now on (resume model,
+/// the SessionStart hook `agent_wiring::session_hooks` installs), so its place holds that id from now on (resume model,
 /// t-c1l39iu1 slice f). The terminal is named by core's id, which `HC_TERMINAL_ID` gives without the machine.
 ///
 /// The caller need not prove itself with `KTRLR_TOKEN`: a terminal opened on a running session (an extra agent, one
@@ -2735,6 +2666,7 @@ mod tests {
 
     #[test]
     fn a_codex_terminal_starts_without_the_shared_app_server_daemon() {
+        let with_terminal_flags = |line: &str| driver_of(line).map_or(line.to_owned(), |driver| terminal_start(driver, line, None));
         assert_eq!(with_terminal_flags("codex"), "codex --no-daemon");
         assert_eq!(with_terminal_flags("FOO='a b' /opt/bin/codex -c k=v resume --last"), "FOO='a b' /opt/bin/codex --no-daemon -c k=v resume --last", "after the program word, before its subcommand");
         assert_eq!(with_terminal_flags("codex --no-daemon --yolo"), "codex --no-daemon --yolo", "a line that has the flag keeps it once");

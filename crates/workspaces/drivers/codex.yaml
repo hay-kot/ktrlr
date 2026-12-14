@@ -8,6 +8,14 @@ session:
   id: agent
   resume: ["resume", "{session_id}"]
   prompt: ["--", "{prompt}"]
+  selectors:
+    - { subcommand: resume, flags: ["--last", "--all"] }
+
+terminal:
+  # A plain `codex` joins the user's shared app-server daemon, which keeps the environment of the terminal that
+  # first started it: its tools see that terminal's HC_TERMINAL_ID and no KTRLR_SESSION, so they act for another
+  # session (herdr #657, t-t1cq8vq9; seen on codex-cli 0.174.0).
+  args: ["--no-daemon"]
 
 mcp:
   format: codex-toml
@@ -28,6 +36,10 @@ skills:
   dir: .agents/skills
 
 instructions: AGENTS.md
+trust: codex
+
+valued_options:
+  ["-c", "--config", "-m", "--model", "-p", "--profile", "-C", "--cd", "-s", "--sandbox", "-a", "--ask-for-approval", "-i", "--image", "--add-dir", "--enable", "--disable", "--local-provider"]
 
 permissions:
   ask: []

@@ -8,6 +8,15 @@ session:
   new: ["--session-id", "{session_id}"]
   resume: ["--resume", "{session_id}"]
   prompt: ["--", "{prompt}"]
+  # What a person's own command may carry to pick a conversation. ktrlr picks it, and claude refuses two of them.
+  selectors:
+    - { flags: ["--continue", "-c"] }
+    - { flags: ["--resume", "-r"], value: optional }
+    - { flags: ["--session-id"], value: required }
+
+terminal:
+  # The plugin whose SessionStart hook tells ktrlr which conversation a start, /clear or /resume lands on.
+  hooks_args: ["--plugin-dir", "{hooks_dir}"]
 
 mcp:
   format: claude-json
@@ -23,6 +32,27 @@ skills:
 
 instructions: CLAUDE.md
 trust: claude
+
+valued_options:
+  - "--model"
+  - "--effort"
+  - "--permission-mode"
+  - "--append-system-prompt"
+  - "--system-prompt"
+  - "--add-dir"
+  - "--mcp-config"
+  - "--settings"
+  - "--allowedTools"
+  - "--allowed-tools"
+  - "--disallowedTools"
+  - "--disallowed-tools"
+  - "--name"
+  - "-n"
+  - "--agent"
+  - "--plugin-dir"
+  - "--output-format"
+  - "--input-format"
+  - "--fallback-model"
 
 permissions:
   ask: []

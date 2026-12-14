@@ -12,7 +12,7 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::json;
 
-use crate::config::{AgentWiring, WIRABLE};
+use crate::config::{AgentWiring, wirable};
 use crate::{Inner, Router, lock};
 
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -98,7 +98,7 @@ fn core(inner: &Arc<Inner>) -> Check {
 
 fn wiring(wiring: &std::collections::BTreeMap<String, AgentWiring>, programs: &[(String, String)]) -> Vec<Check> {
     let mut out = Vec::new();
-    for (agent, can) in WIRABLE {
+    for (agent, can) in wirable() {
         let w = wiring.get(agent).copied().unwrap_or_default();
         let used = programs.iter().any(|(_, p)| p == agent);
         let id = format!("wiring:{agent}");

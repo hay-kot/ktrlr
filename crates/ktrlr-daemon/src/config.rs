@@ -106,23 +106,24 @@ pub struct AgentWiring {
     pub skills: bool,
 }
 
-/// What each agent program can be given per session: claude takes both through one plugin, codex only the MCP server
-/// (its skills come from files in the checkout), pi only skills. pi has MCP built in (checked on pi 1.8.0), but it reads
-/// servers only from `~/.pi/agent/mcp.json` or a trusted project's `.pi/mcp.json`, with no flag for one run, and ktrlr
-/// never writes either. The ACP
-/// agents take the MCP server in `session/new`, so only in the conversation view: their CLIs add none from flags.
-pub const WIRABLE: [(&str, AgentWiring); 6] = [
-    ("claude", AgentWiring { mcp: true, skills: true }),
-    ("codex", AgentWiring { mcp: true, skills: false }),
-    ("pi", AgentWiring { mcp: false, skills: true }),
-    ("gemini", AgentWiring { mcp: true, skills: false }),
-    ("copilot", AgentWiring { mcp: true, skills: false }),
-    ("opencode", AgentWiring { mcp: true, skills: false }),
-];
+/// The ACP agents take the MCP server in `session/new`, so only in the conversation view: their CLIs add none from
+/// flags.
+const ACP_WIRABLE: [&str; 3] = ["gemini", "copilot", "opencode"];
+
+/// What each agent program can be given per session, which its driver says with `mcp.session_args` and
+/// `skills.session_args`: claude takes both through one plugin, codex only the MCP server (its skills come from files
+/// in the checkout), pi only skills. pi has MCP built in (checked on pi 1.8.0), but it reads servers only from
+/// `~/.pi/agent/mcp.json` or a trusted project's `.pi/mcp.json`, with no flag for one run, and ktrlr never writes
+/// either.
+pub fn wirable() -> Vec<(&'static str, AgentWiring)> {
+    let drivers = ::workspaces::driver::built_ins().iter().map(|d| (d.name.as_str(), AgentWiring { mcp: !d.mcp.session_args.is_empty(), skills: !d.skills.session_args.is_empty() }));
+    drivers.chain(ACP_WIRABLE.map(|name| (name, AgentWiring { mcp: true, skills: false }))).collect()
+}
 
 pub fn check_wiring(agent: &str, wiring: AgentWiring) -> Result<(), String> {
-    let Some((_, can)) = WIRABLE.iter().find(|(name, _)| *name == agent) else {
-        let names: Vec<&str> = WIRABLE.iter().map(|(name, _)| *name).collect();
+    let wirable = wirable();
+    let Some((_, can)) = wirable.iter().find(|(name, _)| *name == agent) else {
+        let names: Vec<&str> = wirable.iter().map(|(name, _)| *name).collect();
         return Err(format!("agent_wiring.{agent}: ktrlr can wire {}", names.join(", ")));
     };
     if wiring.mcp && !can.mcp {
