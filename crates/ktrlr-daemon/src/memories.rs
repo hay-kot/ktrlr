@@ -14,7 +14,7 @@ use ktrlr_ops::core::memory::{
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Value, json};
 
-use crate::agent_sessions::{agent_name, resolve};
+use crate::agent_sessions::resolve;
 use crate::errors::store_error;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -61,7 +61,7 @@ pub(crate) fn caller_author(state: &State, caller: Option<&Caller>) -> Author {
     let user = state.user.clone();
     match caller {
         Some(caller) if caller.verified && caller.foreign_machine.is_none() => match resolve(state, &caller.id) {
-            Ok(session) => Author { kind: AuthorKind::Agent, agent: session.launch.agent.as_deref().map(|command| agent_name(command).to_lowercase()).unwrap_or_default(), session: session.id, user },
+            Ok(session) => Author { kind: AuthorKind::Agent, agent: crate::conversation::author_name(&session).unwrap_or_default(), session: session.id, user },
             Err(_) => Author { kind: AuthorKind::Agent, agent: String::new(), session: caller.id.clone(), user },
         },
         Some(caller) => Author { kind: AuthorKind::Human, agent: String::new(), session: caller.id.clone(), user },

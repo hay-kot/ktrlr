@@ -122,8 +122,12 @@ fn real_and_given(folder: &str) -> Vec<String> {
 
 /// The agent programs whose records this daemon lists, and the ACP agents that said they can list and load.
 fn listable(inner: &Inner) -> Vec<String> {
-    let mut programs: Vec<String> =
-        ["claude", "codex", "pi"].into_iter().filter(|name| Agent::named(name).and_then(|agent| agent.adapter().store(inner)).is_some_and(|store| store.lists())).map(str::to_owned).collect();
+    let mut programs: Vec<String> = ::workspaces::driver::built_ins()
+        .iter()
+        .map(|driver| driver.name.as_str())
+        .filter(|name| Agent::named(name).and_then(|agent| agent.adapter().store(inner)).is_some_and(|store| store.lists()))
+        .map(str::to_owned)
+        .collect();
     programs.extend(inner.acp_capabilities.listable_programs());
     programs
 }

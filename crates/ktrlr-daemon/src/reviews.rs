@@ -17,7 +17,7 @@ use reviews::{CommentKind, ListFilter, NewComment, NewDraftComment, NewReview, R
 use serde_json::{Value, json};
 use sessions::{Kind, Session, git};
 
-use crate::agent_sessions::{agent_name, resolve, target};
+use crate::agent_sessions::{resolve, target};
 use crate::diff::git_error;
 use crate::errors::store_error;
 use crate::terminals::{send_text, shown};
@@ -295,7 +295,7 @@ fn target_session(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ReviewPut
 fn authorship(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ReviewPutIn) -> (String, Option<String>) {
     let proven = caller.filter(|c| c.verified && c.foreign_machine.is_none()).and_then(|c| resolve(&inner.state(), &c.id).ok());
     match proven {
-        Some(session) => (session.launch.agent.as_deref().map(|command| agent_name(command).to_lowercase()).unwrap_or_else(|| input.agent_text()), Some(session.id)),
+        Some(session) => (crate::conversation::author_name(&session).unwrap_or_else(|| input.agent_text()), Some(session.id)),
         None => (input.agent_text(), None),
     }
 }

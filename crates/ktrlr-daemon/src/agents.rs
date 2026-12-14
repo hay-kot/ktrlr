@@ -29,7 +29,7 @@ fn levels_of(command: &str) -> Vec<AgentLevel> {
 /// The profile that runs `command`: the one named like it, else the first that runs it.
 fn profile_for(agents: &AgentsConfig, command: &str) -> Option<DetectedProfile> {
     let (name, profile) = agents.profiles.get_key_value(command).filter(|(_, p)| p.command == command).or_else(|| agents.profiles.iter().find(|(_, p)| p.command == command))?;
-    let program = crate::agent_sessions::agent_name(&profile.command);
+    let program = crate::conversation::agent_key(agents, name);
     Some(DetectedProfile {
         name: name.clone(),
         command: profile.command.clone(),
@@ -74,11 +74,12 @@ fn detect(inner: &Inner, input: AgentDetectIn) -> Result<AgentDetectOut, RpcErro
         .commands
         .into_iter()
         .zip(found)
-        .map(|(command, found)| DetectedAgent {
-            levels: levels_of(&command),
+        .map(|(command, found)| (crate::conversation::agent_key(&agents, &command), command, found))
+        .map(|(key, command, found)| DetectedAgent {
+            levels: levels_of(&key),
             profile: profile_for(&agents, &command),
-            wiring: wiring_of(&wiring, &command),
-            view: view_of(&agents, &command),
+            wiring: wiring_of(&wiring, &key),
+            view: view_of(&agents, &key),
             switch: switch_from.as_deref().and_then(|from| {
                 let identity = |name: &str| crate::conversation::resolve_agent(&agents, name).1;
                 crate::conversation::swap::offered_how(identity(from).as_ref(), identity(&command).as_ref())
@@ -99,7 +100,9 @@ pub(crate) fn updated_profile(agents: &AgentsConfig, input: &AgentSetIn) -> Resu
         profile.command = command.trim().to_owned();
     }
     if let Some(level) = &input.level {
-        let program = crate::agent_sessions::agent_name(&profile.command);
+        let mut with = agents.clone();
+        with.profiles.insert(name.to_owned(), profile.clone());
+        let program = crate::conversation::agent_key(&with, name);
         let Some(wanted) = ::workspaces::permissions::flags(&program, level) else {
             return Err(RpcError::new(ErrorKind::Invalid, format!("{program} has no permission levels")).hint("levels exist for claude and codex; set flags in daemon.json for others"));
         };

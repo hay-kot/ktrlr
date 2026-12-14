@@ -603,6 +603,19 @@ pub(crate) fn resolve_agent(agents: &ktrlr_ops::agent::rules::AgentsConfig, name
     (command, identity)
 }
 
+/// The name agent `name` (a profile or a command line) goes by in the settings kept per agent (`agents.open_in`,
+/// `agent_wiring`, the permission levels): its driver's, else its program's.
+pub(crate) fn agent_key(agents: &ktrlr_ops::agent::rules::AgentsConfig, name: &str) -> String {
+    let (command, identity) = resolve_agent(agents, name);
+    identity.map_or_else(|| program(&command), |identity| identity.driver)
+}
+
+/// The name a session's own agent signs a review or a memory with.
+pub(crate) fn author_name(session: &Session) -> Option<String> {
+    let command = session.launch.agent.as_deref()?;
+    Some(terminal_name(agent_identity(session, command).as_ref(), command).to_lowercase())
+}
+
 /// What a session's own agent runs. A record older than `Launch::identity` says it by its command. So does a chat: its
 /// agent is its workspace's command, which can change under it.
 pub(crate) fn agent_identity(session: &Session, command: &str) -> Option<Identity> {
