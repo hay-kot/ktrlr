@@ -1,0 +1,41 @@
+#!/bin/sh
+# The iOS app's tests, as `mise run test` runs them on a Mac:
+#
+#   scripts/mobile-tests
+#
+# The Rust core's tests (crates/ktrlr-mobile, its own workspace), then the Swift unit tests on the simulator. The core's tests
+# run the repo's ktrl and scripted daemons, so a desktop change that breaks the phone fails here and not on Hayden's phone.
+#
+# KTRLR_MOBILE_TESTS picks how much runs: `all` (default), `rust` (no Xcode needed) or `none`. Without Xcode, its iOS
+# simulator or the rust target for it, the Swift tests are skipped with a line that says why. KTRLR_SIM picks the simulator.
+set -eu
+cd "$(dirname "$0")/.."
+
+want=${KTRLR_MOBILE_TESTS:-all}
+case $want in
+  all|rust) ;;
+  none) echo "mobile-tests: skipped (KTRLR_MOBILE_TESTS=none)"; exit 0 ;;
+  *) echo "mobile-tests: KTRLR_MOBILE_TESTS is all, rust or none, not $want" >&2; exit 2 ;;
+esac
+
+# tests/ssh_terminal.rs runs the repo's ktrl (core stdio), which trim deletes.
+scripts/cargo build --locked -p ktrl
+scripts/cargo test --manifest-path crates/ktrlr-mobile/Cargo.toml
+
+[ "$want" = all ] || { echo "mobile-tests: Swift tests skipped (KTRLR_MOBILE_TESTS=rust)"; exit 0; }
+missing=
+if ! xcodebuild -version >/dev/null 2>&1; then
+  missing="no Xcode"
+elif ! sh scripts/ios-sim udid >/dev/null 2>&1; then
+  missing="no simulator named ${KTRLR_SIM:-iPhone 17 Pro}"
+elif ! rustup target list --installed 2>/dev/null | grep -qx aarch64-apple-ios-sim; then
+  missing="no rust target aarch64-apple-ios-sim"
+fi
+if [ -n "$missing" ]; then
+  echo "mobile-tests: Swift tests SKIPPED: $missing (ios/README.md, Prerequisites)"
+  exit 0
+fi
+
+sh scripts/ios-core
+nice -n 10 xcodebuild test -quiet -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination "$(sh scripts/ios-sim destination)" -derivedDataPath ios/build
+echo "mobile-tests: the Rust and Swift tests passed"

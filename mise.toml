@@ -81,6 +81,8 @@ run = [
   # a row in docs/ktrl-protocol.md, or a stale docs/commands.md, fails.
   "bun scripts/docs.ts check",
   '[ "$(uname)" != Linux ] || nice -n 10 bash scripts/test-base',
+  # The iOS app has its own cargo workspace and an Xcode project, so nothing above builds or tests it.
+  '[ "$(uname)" != Darwin ] || sh scripts/mobile-tests',
 ]
 run_windows = [
   "bun install --frozen-lockfile",
@@ -256,7 +258,7 @@ description = "The Ktrlr Cloud container image (deploy/cloud/Dockerfile), built 
 usage = 'arg "[tag]" default="ktrlr-cloud:dev"'
 run = """nice -n 10 docker build -f deploy/cloud/Dockerfile --build-arg CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS --build-arg VERSION=$(sed -n 's/^version = "\\(.*\\)"/\\1/p' Cargo.toml | head -1) -t "$usage_tag" ."""
 
-# The iOS core has its own workspace, so `mise run test` does not run its tests.
+# `mise run test` runs these on a Mac through scripts/mobile-tests, with the Swift tests after them.
 [tasks.mobile-test]
 description = "The iOS core's Rust tests"
 depends = ["git-setup"]

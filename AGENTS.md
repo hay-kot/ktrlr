@@ -59,7 +59,7 @@ Commit subjects are lowercase conventional commits (`fix: ...`, `feat: ...`). Ad
 
 - `mise run build`: debug build.
 - `mise run fmt`: formats the workspace with the Rust toolchain `mise.toml` pins, so every checkout formats the same way. `mise run fmt-check` checks it, and the pre-push hook runs it. Never run `cargo fmt --all`: it formats `vendor/`.
-- `mise run test`: Bun script tests plus the Rust tests. On macOS and Windows it skips the `ktrlr-shell` tests, as CI does, because some of them fail there and predate the fork.
+- `mise run test`: Bun script tests plus the Rust tests. On macOS and Windows it skips the `ktrlr-shell` tests, as CI does, because some of them fail there and predate the fork. On a Mac it ends with the iOS app's tests (`scripts/mobile-tests`): the `ktrlr-mobile` Rust tests, then the Swift unit tests on the simulator. `KTRLR_MOBILE_TESTS=rust` leaves the Swift tests out and `=none` both; without Xcode, its simulator or the rust simulator target the Swift tests skip themselves and say so (`ios/README.md`, "Recipes").
 - `mise run install`: release build, installed with the platform installer.
 - `mise run cloud-image`: the Ktrlr Cloud container image (`deploy/cloud/Dockerfile`), built locally as `ktrlr-cloud:dev`. Docker builds load the machine too: build one at a time.
 - `mise run target-size`: how much disk this checkout's `target/` takes.
