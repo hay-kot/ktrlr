@@ -26,7 +26,7 @@
 
 #### Improvements
 
-- A version 6 workspace still loads. Ktrlr reads the permission level and the extra arguments out of its command and saves the file as version 7 when it is in one of your own plugins. An installed or outside-path plugin's file is never written. A command Ktrlr cannot read leaves the file alone, and the workspace lists as broken with the reason.
+- A version 6 workspace still loads. Ktrlr reads the permission level and the extra arguments out of its command each time it loads, and leaves the file as it is, so a machine with an older Ktrlr that reads the same synced file keeps working. An edit through the workspace editor or `workspace.update` saves it as version 7. A command Ktrlr cannot read leaves the file alone, and the workspace lists as broken with the reason.
 - A workspace no longer passes `--strict-mcp-config` to Claude, so its MCP servers add to the ones you set up for Claude yourself.
 - [Backend only] `workspace.create` and `workspace.update` take `permission` and `agent` and no `command`. `workspace.library` lists `permissions` and `agents` and no presets. `session.create` takes `agent` for a chat.
 

@@ -179,7 +179,7 @@ pub struct Workspace {
     /// The `command` of the version 6 file this was read from, which the conversion replaced. None for a version 7 file.
     #[serde(skip)]
     pub from_v6: Option<String>,
-    /// The manifest version. Must be 7. ktrlr still reads a version 6 file and saves it as version 7.
+    /// The manifest version. Must be 7. ktrlr still reads a version 6 file, and saves it as version 7 only when the workspace is edited.
     #[serde(default)]
     #[schemars(extend("const" = 7))]
     pub version: u32,

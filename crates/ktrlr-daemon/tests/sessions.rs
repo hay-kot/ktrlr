@@ -2705,11 +2705,12 @@ fn plugin_workspaces_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config(
     wait_until("the outside workspace to list", || workspace_ids(&mut conn).contains(&external_id.to_owned()));
 }
 
-/// Phase 3 of the agent drivers (t-j142p9rx): Hive's version 6 manifests name their agent's whole command line. One in a
-/// plugin of the person's own is saved once as version 7; one ktrlr never writes loads converted and stays as it is; and a
-/// command with no version 7 form leaves its file alone and says why on its row.
+/// Phase 3 of the agent drivers (t-j142p9rx): Hive's version 6 manifests name their agent's whole command line. Every one
+/// loads converted in memory and stays version 6 on disk, because another machine may read the same synced file with an
+/// older ktrlr that refuses version 7 (t-9blvwyq4). Only an edit through workspace.update writes it as version 7. A command
+/// with no version 7 form says why on its row.
 #[test]
-fn a_version_6_manifest_is_saved_as_version_7_where_ktrlr_may_write_it() {
+fn a_version_6_manifest_loads_converted_and_becomes_version_7_only_when_edited() {
     const ORCHESTRATION: &str = "claude --dangerously-skip-permissions --settings claude-hooks.json --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
     let v6 = |name: &str, command: &str| format!("version: 6\nname: {name}\ncommand: {}\nmcps: [playwright]\n", json!(command));
     let mut outside = PathBuf::new();
@@ -2729,15 +2730,17 @@ fn a_version_6_manifest_is_saved_as_version_7_where_ktrlr_may_write_it() {
     let own = personal(&h.paths.config_home).join("workspaces");
     let read = |dir: &Path| std::fs::read_to_string(dir.join("agent-workspace.yaml")).unwrap();
 
-    wait_until("the own workspace's file to be saved", || read(&own.join("orchestration")).contains("version: 7"));
-    let saved = read(&own.join("orchestration"));
-    assert!(saved.contains("version: 7") && saved.contains("permission: full") && saved.contains("playwright") && !saved.contains("command:") && !saved.contains("strict"), "{saved}");
     let agent = json!({"extras": {"claude": ["--settings", "claude-hooks.json"]}});
     for id in ["local/workspace/personal:orchestration", "local/workspace/gtm:gtm"] {
         let shown = conn.call("workspace.show", json!({"workspace": id})).unwrap();
         assert_eq!((shown["permission"].clone(), shown["agent"].clone(), shown["problems"].clone()), (json!("full"), agent.clone(), json!([])), "{shown}");
     }
+    assert_eq!(read(&own.join("orchestration")), v6("orchestration", ORCHESTRATION), "a load never writes the file");
     assert_eq!(read(&outside), v6("gtm", ORCHESTRATION), "ktrlr never writes an outside workspace");
+
+    conn.call("workspace.update", json!({"workspace": "local/workspace/personal:orchestration", "name": "Orchestration"})).unwrap();
+    let saved = read(&own.join("orchestration"));
+    assert!(saved.contains("version: 7") && saved.contains("permission: full") && saved.contains("playwright") && !saved.contains("command:") && !saved.contains("strict"), "{saved}");
 
     let wrapped = conn.call("workspace.show", json!({"workspace": "local/workspace/personal:wrapped"})).unwrap();
     let problem = wrapped["problems"][0].as_str().unwrap();

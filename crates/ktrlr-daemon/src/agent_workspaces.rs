@@ -256,33 +256,9 @@ fn update_watch(inner: &Arc<Inner>, wanted: Vec<PathBuf>, roots: &mut Option<Roo
     lock(&inner.workspaces.service).watched = Some(wanted);
 }
 
-/// Saves each version 6 manifest ktrlr may write as version 7, once. The file that results says what the loader already made of
-/// it in memory, so nothing a chat runs changes; the log line keeps the command the file had. A workspace ktrlr never writes (an
-/// external one, an installed plugin's, the built-in one) stays version 6 on disk and is converted at each load.
-///
-/// It runs inside a reload, which a write calls while it holds `write_guard`: a write in flight skips the save, and the write
-/// itself leaves a version 7 file.
-fn save_converted(inner: &Arc<Inner>, store: &Store) {
-    let Ok(_write) = inner.workspaces.write_guard.try_lock() else { return };
-    for status in store.statuses().filter(|status| !status.external && !status.installed && status.plugin.as_deref() != Some(BUILT_IN_PLUGIN)) {
-        let Some(command) = status.workspace.as_ref().and_then(|workspace| workspace.from_v6.as_ref()) else { continue };
-        let file = status.path.join(MANIFEST_FILE);
-        // Read again: the copy in the store may be older than an edit that came with this very reload.
-        let saved = ::workspaces::manifest::load_workspace(&file).and_then(|workspace| match workspace.from_v6 {
-            Some(_) => write_workspace(&file, &workspace),
-            None => Ok(()),
-        });
-        match saved {
-            Ok(()) => tracing::info!(workspace = %status.dir, file = %file.display(), %command, "saved the workspace as version 7: it names no agent now. Its command was kept in this line"),
-            Err(e) => tracing::warn!(workspace = %status.dir, file = %file.display(), error = %e, "cannot save the workspace as version 7; it stays version 6 and loads converted"),
-        }
-    }
-}
-
 fn read_workspaces(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
     let ws = &inner.workspaces;
     let store = Store::new().with_plugins(&settings.plugins).with_ktrl(ws.ktrl.clone());
-    save_converted(inner, &store);
     let (all, changed, server_problems, skill_problems) = {
         let mut service = lock(&ws.service);
         service.store = Some(store);

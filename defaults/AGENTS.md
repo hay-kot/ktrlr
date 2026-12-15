@@ -5388,8 +5388,8 @@ that does not exist): the daemon's problems in step 8 have the last word.
    level. `agent.requires: [claude]` refuses a chat with any other agent, and
    `agent.sandbox: incompatible` one whose agent runs inside a sandbox. A
    version 6 manifest (a `command` template) still loads: ktrlr reads the level
-   and the extra arguments out of the command and saves the file as version 7
-   when it is in one of your own plugins. A command it cannot read leaves the
+   and the extra arguments out of the command at each load and leaves the file
+   as it is; an edit (`workspace.update`) saves it as version 7. A command it cannot read leaves the
    file alone and lists the workspace as broken, with the reason.
    It loads as `<id>:<name>` (`local/workspace/lab:ops`). At each daemon start
    and each time the workspace opens, ktrlr generates the agent files beside
