@@ -80,7 +80,9 @@ mod tests {
         // A socket file left behind by an agent that quit: what 1Password's restart leaves.
         let stale = dir.path().join("stale.sock");
         drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
-        assert!(refusal(&stale).is_some());
+        // Another test thread that forks between the bind and the drop holds a copy of the listener until its child
+        // execs, so the socket answers for that moment. Wait for the copy to close.
+        test_support::wait_for("the stale socket to refuse", || refusal(&stale).is_some());
         assert!(refusal(&dir.path().join("missing.sock")).is_some());
     }
 }
