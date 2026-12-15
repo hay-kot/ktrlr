@@ -288,7 +288,7 @@
     },
     "version": {
       "const": 7,
-      "description": "The manifest version. Must be 7. ktrlr still reads a version 6 file and saves it as version 7.",
+      "description": "The manifest version. Must be 7. ktrlr still reads a version 6 file, and saves it as version 7 only when the workspace is edited.",
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
