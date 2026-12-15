@@ -34,6 +34,7 @@
 
 #### Fixes
 
+- When a chat's main agent ends while an agent tab runs beside it, that tab becomes the chat's main agent, so a message to the chat reaches it. Before, the chat stayed active with no main agent and could not start one.
 - A past conversation picked from a chat's history opens as an agent tab beside the chat's agent. Before, the app refused it with "session.open:agent does not apply to it".
 
 - A chat whose agent changed starts that agent on its own conversation. The chat keeps the last conversation of each agent, so a change back to the first agent resumes where it stopped. An agent with no conversation in the chat takes its newest one in the workspace folder that no chat or session holds, else it starts a new one. Before, the new agent got the old agent's conversation id: pi made an empty session under Claude's id and its own conversation was left behind.

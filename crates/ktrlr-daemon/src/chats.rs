@@ -257,6 +257,7 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
             s.path = folder;
             picked.keep(s);
             s.launch.identity.clone_from(&identity);
+            s.props.remove(crate::conversation::PROMOTED_PROP);
             crate::conversation::drop_stale_runs(&mut s.props, &command, identity.as_ref());
             match note {
                 Some(note) => drop(s.props.insert(NOTE_PROP.to_owned(), Value::String(note.to_owned()))),

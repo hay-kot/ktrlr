@@ -209,12 +209,17 @@ fn ended_agents(session: &Session, before: Option<&Vec<Terminal>>, now: Option<&
         .flatten()
         .filter(is_agent)
         .filter(|t| !live_now.iter().any(|n| n.address == t.address))
-        .map(|t| crate::agent_launches::Ended {
-            session: session.id.clone(),
-            address: t.address.clone(),
-            name: t.labels.get(TERMINAL_LABEL).cloned().unwrap_or_default(),
-            main_of_chat: session.kind == Kind::Chat && t.labels.get(AGENT_SLOT_LABEL).is_none_or(|slot| slot != EXTRA_AGENT_SLOT),
-            others_live: live_now.len(),
+        .map(|t| {
+            let main_of_chat = session.kind == Kind::Chat && t.labels.get(AGENT_SLOT_LABEL).is_none_or(|slot| slot != EXTRA_AGENT_SLOT);
+            let promote = main_of_chat.then(|| live_now.iter().find(|n| n.labels.get(AGENT_SLOT_LABEL).is_some_and(|s| s == EXTRA_AGENT_SLOT)).map(|n| (*n).clone())).flatten();
+            crate::agent_launches::Ended {
+                session: session.id.clone(),
+                address: t.address.clone(),
+                name: t.labels.get(TERMINAL_LABEL).cloned().unwrap_or_default(),
+                main_of_chat,
+                others_live: live_now.len(),
+                promote,
+            }
         })
         .collect()
 }

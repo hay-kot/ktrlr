@@ -3630,8 +3630,10 @@ unavailable (exit 5) with the reason and both paths.
   starts the chat's agent on that machine, at the workspace's permission level (ids come from
   `ktrl workspace list`; `workspace` names the machine, so leave `--machine`
   out). The agent is `--agent NAME` (a profile or agent of that machine), else that machine's `agents.default`, else claude; a workspace never names one. `workspace` cannot be combined with `--remote`, `--path`, `--clone`,
-  `--branch`, `--no-agent` or `--terminal`. A chat lives as long as one of its agents runs: when its
-  last agent exits the chat is `stopped`, and `ktrl session start` runs it again with
+  `--branch`, `--no-agent` or `--terminal`. A chat lives as long as one of its agents runs: when its main
+  agent ends while an agent tab runs beside it, that tab becomes the main agent
+  (its conversation and command; the `ktrlr.main_promoted` prop names it until
+  the chat starts again), and when its last agent exits the chat is `stopped`, and `ktrl session start` runs it again with
   `--resume` when the agent has the conversation, else as a new one (the
   session's `ktrlr.note` prop says so). `ktrl session delete` ends a chat and
   never touches the workspace folder. Session rows carry `kind` and

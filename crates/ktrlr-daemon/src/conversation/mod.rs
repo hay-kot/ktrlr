@@ -54,8 +54,8 @@ use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Map, Value, json};
 use sessions::view::{
-    AGENT_ADAPTER_LABEL, AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, AGENT_VARIANT_LABEL, AGENT_WRAPPER_LABEL, ENDING_VIEW_LABEL, EXTRA_AGENT_SLOT, Role,
-    TERMINAL_LABEL,
+    AGENT_ADAPTER_LABEL, AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, AGENT_VARIANT_LABEL, AGENT_WRAPPER_LABEL, ENDING_VIEW_LABEL, EXTRA_AGENT_SLOT,
+    MAIN_AGENT_SLOT, Role, TERMINAL_LABEL,
 };
 use sessions::{Identity, Kind, Session, State as SessionState};
 
@@ -761,13 +761,48 @@ impl Slot {
     /// Whether this is a chat's own agent, which runs its workspace's command. An agent tab opened beside it (a pi tab
     /// in a claude chat) runs its own command, as in any session (t-rnsmjq9c).
     pub(crate) fn runs_workspace_command(&self) -> bool {
-        self.session.kind == Kind::Chat && self.key.terminal.is_none()
+        runs_workspace_command(&self.session, &self.key)
     }
 
     /// The agent's name for a message: its driver's, else its command's program.
     fn program(&self) -> String {
         self.identity.as_ref().map_or_else(|| program(&self.command), |identity| identity.driver.clone())
     }
+}
+
+/// Whether conversation `key` of `session` runs the chat's workspace command: a chat's main agent, unless an extra agent
+/// took the main slot when the first one ended (`promote_extra`).
+fn runs_workspace_command(session: &Session, key: &ConvKey) -> bool {
+    session.kind == Kind::Chat && key.terminal.is_none() && !session.props.contains_key(PROMOTED_PROP)
+}
+
+/// The session prop set while a chat's main slot holds an agent that was an extra tab: it runs its own command, not the
+/// workspace's. `session.start` clears it, so a chat started again runs its workspace's agent.
+pub(crate) const PROMOTED_PROP: &str = "ktrlr.main_promoted";
+
+/// Makes the extra agent terminal `name` at `address` the main agent of chat `session`, after the main agent ended while
+/// it ran (t-0w3pw5yn): its terminal carries the main slot label, and its conversation id, settings and command move from
+/// its `props.conversations` entry into the main agent's fields. A send to the chat's main agent then reaches it.
+pub(crate) fn promote_extra(inner: &Arc<Inner>, session: &str, terminal: &Terminal) -> Result<(), RpcError> {
+    let name = terminal.labels.get(TERMINAL_LABEL).cloned().unwrap_or_default();
+    inner.terminals.label(&terminal.address, &Labels::from([(AGENT_SLOT_LABEL.to_owned(), MAIN_AGENT_SLOT.to_owned())]))?;
+    let command = terminal.labels.get(AGENT_COMMAND_LABEL).cloned().unwrap_or_else(|| terminal_program(&name));
+    let identity = terminal_identity(terminal);
+    let held = terminal.labels.get(AGENT_SESSION_LABEL).cloned();
+    agent_sessions::update_record(inner, session, None, |s| {
+        let entry = s.props.get_mut(CONVERSATIONS_PROP).and_then(Value::as_object_mut).and_then(|all| all.remove(&name)).and_then(|e| e.as_object().cloned()).unwrap_or_default();
+        for (field, prop) in SLOT_FIELDS {
+            match entry.get(field).filter(|v| v.is_string()) {
+                Some(value) => drop(s.props.insert(prop.to_owned(), value.clone())),
+                None => drop(s.props.remove(prop)),
+            }
+        }
+        keep_runs(&mut s.props, &command, identity.as_ref());
+        s.agent_session_id = entry.get(SLOT_ID_FIELD).and_then(Value::as_str).map(str::to_owned).or(held);
+        s.props.insert(PROMOTED_PROP.to_owned(), Value::String(name.clone()));
+    })?;
+    tracing::info!(session, terminal = %name, "the chat's main agent ended while another agent ran: that agent is the main agent now");
+    Ok(())
 }
 
 /// A command and what it runs.
@@ -824,6 +859,11 @@ fn slot(inner: &Arc<Inner>, session: &Session, terminal: Option<&str>, command: 
     };
     let seen = as_slot(session, &key);
     let own = (command.clone(), agent_identity(session, &command));
+    // A promoted main agent runs its own command, kept when it took the slot, never the workspace's.
+    let own = match kept_runs(&seen.props) {
+        Some(kept) if key.terminal.is_none() && seen.props.contains_key(PROMOTED_PROP) => kept,
+        _ => own,
+    };
     let (command, identity) = slot_runs(own, slot_terminal(&live, &key), kept_runs(&seen.props));
     Ok(Slot { session: seen, key, command, identity })
 }
@@ -1572,7 +1612,7 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     let session = as_slot(&record, &key);
     let settings = settings_of(&session);
     // The workspace's command is the chat's own agent's alone: an agent tab beside it runs its own command (t-rnsmjq9c).
-    let workspace_command = session.kind == Kind::Chat && key.terminal.is_none();
+    let workspace_command = runs_workspace_command(&session, &key);
     // A chat's agents take their tools from the workspace; a session's take ktrl's wiring at each start.
     let own = if session.kind == Kind::Code { agent_sessions::wired(inner, identity.as_ref(), &command) } else { command.clone() };
     let line = match (&session.agent_session_id, workspace_command) {

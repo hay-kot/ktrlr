@@ -3154,7 +3154,7 @@ fn a_chat_whose_agent_changes_starts_each_agent_on_its_own_conversation() {
 /// t-tzowuj8q: a chat lives as long as one of its agents does. Its own agent's exit leaves an agent tab beside it
 /// running, and the chat stops when the last one ends.
 #[test]
-fn a_chat_stays_active_until_its_last_agent_exits() {
+fn a_chat_stays_active_until_its_last_agent_exits_and_an_extra_takes_the_main_slot() {
     let h = Harness::start_seeded(|paths, _| {
         let claude = executable(&paths.config_home.join("bin/claude"), STUB_CLAUDE);
         let dir = paths.config_home.join("workspaces/cv");
@@ -3178,6 +3178,12 @@ fn a_chat_stays_active_until_its_last_agent_exits() {
     });
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["state"], "active", "pi still runs");
     let tab = live_agents(&h, "pi").pop().expect("the pi tab outlives the chat's own agent");
+    // t-0w3pw5yn: the pi tab takes the main slot, with its own conversation and command.
+    wait_until("the pi tab to take the main slot", || live_agents(&h, "pi").pop().is_some_and(|t| t.labels.get("ktrlr.agent_slot").is_some_and(|s| s == "main")));
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(shown["agent_session_id"], tab.labels["ktrlr.agent_session"].as_str(), "{shown}");
+    assert_eq!(shown["props"]["ktrlr.main_promoted"], "pi", "{shown}");
+    assert_eq!(shown["props"]["ktrlr.agent_driver"], "pi", "{shown}");
 
     h.fake.exit(&tab.address, 0);
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();

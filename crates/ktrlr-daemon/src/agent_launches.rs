@@ -59,10 +59,14 @@ pub(crate) struct Ended {
     pub name: String,
     pub main_of_chat: bool,
     pub others_live: usize,
+    /// The extra agent that takes a chat's main slot: set when the main agent left the live terminals (it exited or was
+    /// killed) while extras run. A terminal that herdr-core lost stays on the board (`EventKind::Lost`) until
+    /// `session.revive` brings its agent back in place, so it promotes nothing.
+    pub promote: Option<core_client::types::Terminal>,
 }
 
 /// Warns about the agents that ended badly. Reads core, so call it outside the state lock.
-pub(crate) fn ended(inner: &Inner, ended: Vec<Ended>) {
+pub(crate) fn ended(inner: &std::sync::Arc<Inner>, ended: Vec<Ended>) {
     for agent in ended {
         let launch = LAUNCHES.lock().ok().and_then(|mut launches| launches.as_mut()?.remove(&agent.address));
         if let Some((at, true)) = launch
@@ -73,6 +77,11 @@ pub(crate) fn ended(inner: &Inner, ended: Vec<Ended>) {
         }
         if agent.main_of_chat && agent.others_live > 0 {
             tracing::warn!(session = %agent.session, terminal = %agent.name, others = agent.others_live, "a chat's main agent ended while other agent terminals still run");
+        }
+        if let Some(next) = &agent.promote
+            && let Err(e) = crate::conversation::promote_extra(inner, &agent.session, next)
+        {
+            tracing::warn!(session = %agent.session, "cannot make the next agent the chat's main agent: {}", e.message);
         }
     }
 }
@@ -103,7 +112,7 @@ mod tests {
 
         let address = "local/t-launch-test";
         launched(inner, &spec("claude", Some("c-1"), "claude --resume c-1"), address);
-        ended(inner, vec![Ended { session: "s".into(), address: address.into(), name: "claude".into(), main_of_chat: true, others_live: 1 }]);
+        ended(inner, vec![Ended { session: "s".into(), address: address.into(), name: "claude".into(), main_of_chat: true, others_live: 1, promote: None }]);
         assert!(LAUNCHES.lock().unwrap().as_ref().is_some_and(|launches| !launches.contains_key(address)), "an ended terminal leaves the launch table");
         daemon.stop();
     }
