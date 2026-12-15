@@ -33,6 +33,8 @@ impl Validate for AgentCheckIn {
 pub struct DriverCheck {
     pub name: String,
     pub command: String,
+    /// The arguments that start the agent in a plain terminal on that machine, with its profile and settings.
+    pub launch: Vec<String>,
     pub found: Option<String>,
     pub integration: String,
     pub inherits: Vec<String>,

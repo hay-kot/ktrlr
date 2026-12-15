@@ -37,7 +37,9 @@ impl Registry {
     /// Resolves the effective driver files on one machine. Each input is a source label and YAML text.
     /// Machine files override plugin files, which override built-ins. A duplicate in one layer is an error.
     pub fn load(plugins: &[(&str, &str)], machine: &[(&str, &str)]) -> Result<Self, Error> {
-        let mut sources = layer(&[("built-in claude", BUILT_IN_FILES[0]), ("built-in codex", BUILT_IN_FILES[1]), ("built-in pi", BUILT_IN_FILES[2])])?;
+        let built_in: Vec<(String, &str)> = BUILT_IN_FILES.iter().map(|(name, text)| (format!("built-in {name}"), *text)).collect();
+        let built_in: Vec<(&str, &str)> = built_in.iter().map(|(label, text)| (label.as_str(), *text)).collect();
+        let mut sources = layer(&built_in)?;
         sources.extend(layer(plugins)?);
         sources.extend(layer(machine)?);
         let mut drivers = BTreeMap::new();

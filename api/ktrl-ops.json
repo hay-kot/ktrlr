@@ -429,6 +429,13 @@
               "integration": {
                 "type": "string"
               },
+              "launch": {
+                "description": "The arguments that start the agent in a plain terminal on that machine, with its profile and settings.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "name": {
                 "type": "string"
               },
@@ -457,6 +464,7 @@
             "required": [
               "name",
               "command",
+              "launch",
               "integration",
               "inherits",
               "variants",

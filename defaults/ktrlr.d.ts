@@ -129,10 +129,10 @@ export function readTextFile(path: string, options?: { on?: string | null }): Pr
  * Rejects on a stale snapshot; existing files are replaced atomically. */
 export function writeTextFile(path: string, text: string, expected: string | null): Promise<null>;
 
-/** The agents people can start from a menu (entries with `run` in programs.json), most picked
- *  first, and whether each is installed: asked of the shell agents start in (on another machine,
- *  `on`, its login/interactive shell when supported), at most once a minute per machine.
- *  Rejects if the check fails; failed checks are not cached. Start one with its `run` as `argv`. */
+/** The agents a machine can start: its daemon's agent drivers (`agent.check` on `on`, default this
+ *  machine), drawn with programs.json's names and icons, most picked first. `key` is the driver
+ *  name, `installed` says whether that machine has its program, and `run` starts it in a plain
+ *  terminal there. Asked at most once a minute per machine; rejects if the check fails. */
 export function knownAgents(options?: { on?: string | null }): Promise<(Program & { run: string[]; installed: boolean })[]>;
 
 /** Opens the system's folder picker (this machine). Resolves with the chosen folder, or null

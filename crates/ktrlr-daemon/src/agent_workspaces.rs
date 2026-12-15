@@ -663,7 +663,7 @@ fn library(inner: &Arc<Inner>, machine: &str) -> Result<WorkspaceLibraryOut, Rpc
         None => (Vec::new(), Vec::new()),
     };
     let permissions = ::workspaces::permissions::LEVELS.iter().map(|level| (*level).to_owned()).collect();
-    let agents = ::workspaces::driver::built_ins().iter().map(|driver| driver.name.clone()).collect();
+    let agents = inner.agent_drivers.registry().iter().map(|driver| driver.name.clone()).collect();
     Ok(WorkspaceLibraryOut { machine: LOCAL.to_owned(), mcps, packages, permissions, agents })
 }
 

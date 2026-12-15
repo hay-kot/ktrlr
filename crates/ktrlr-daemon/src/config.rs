@@ -116,7 +116,10 @@ const ACP_WIRABLE: [&str; 3] = ["gemini", "copilot", "opencode"];
 /// `~/.pi/agent/mcp.json` or a trusted project's `.pi/mcp.json`, with no flag for one run, and ktrlr never writes
 /// either.
 pub fn wirable() -> Vec<(&'static str, AgentWiring)> {
-    let drivers = ::workspaces::driver::built_ins().iter().map(|d| (d.name.as_str(), AgentWiring { mcp: !d.mcp.session_args.is_empty(), skills: !d.skills.session_args.is_empty() }));
+    let drivers = ::workspaces::driver::built_ins()
+        .iter()
+        .filter(|d| !ACP_WIRABLE.contains(&d.name.as_str()))
+        .map(|d| (d.name.as_str(), AgentWiring { mcp: !d.mcp.session_args.is_empty(), skills: !d.skills.session_args.is_empty() }));
     drivers.chain(ACP_WIRABLE.map(|name| (name, AgentWiring { mcp: true, skills: false }))).collect()
 }
 

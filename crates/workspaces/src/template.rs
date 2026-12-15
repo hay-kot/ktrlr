@@ -10,10 +10,12 @@
 //! `{{ if .X }}...{{ else }}...{{ end }}` (nested), and the `{{-` and `-}}`
 //! trim markers.
 
+#[cfg(test)]
 use std::sync::LazyLock;
 
 use crate::driver::{self, Driver, IdSource};
 use crate::error::Error;
+#[cfg(test)]
 use crate::permissions::LEVELS;
 
 /// The values a command renders against. Mirrors Hive's `LaunchData`.
@@ -344,8 +346,9 @@ fn agent_reopens_by_session_id(command: &str) -> bool {
     driver::for_command(command).is_some_and(Driver::reopens_by_id)
 }
 
-/// A starter command the workspace editor offers. Picking one copies the
-/// text into the manifest, where the user owns it.
+/// Hive's starter command for one driver and level. v6 manifests hold copies of these texts, so the tests keep them to
+/// prove the drivers still render and convert them.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preset {
     pub id: String,
@@ -366,6 +369,7 @@ fn template_word(word: &String) -> String {
 /// What `driver::Launch` builds for a workspace start at `level`, as a command template: the program, the level's
 /// flags, the MCP file, the conversation and the prompt. A resume that differs from a new start in single words
 /// branches on those words only, which is the text Hive ships.
+#[cfg(test)]
 fn command_template(driver: &Driver, level: Option<&str>) -> String {
     launch_template(driver, driver.command.clone(), level, &[])
 }
@@ -425,9 +429,16 @@ fn launch_template(driver: &Driver, head: String, level: Option<&str>, extras: &
     parts.join(" ")
 }
 
+/// The drivers Hive shipped presets for.
+#[cfg(test)]
+fn hive_drivers() -> impl Iterator<Item = &'static Driver> {
+    ["claude", "codex", "pi"].into_iter().map(|name| driver::built_in(name).expect("a Hive driver ships"))
+}
+
+#[cfg(test)]
 static PRESETS: LazyLock<Vec<Preset>> = LazyLock::new(|| {
     let mut presets = Vec::new();
-    for driver in driver::built_ins() {
+    for driver in hive_drivers() {
         let levels = LEVELS.iter().filter(|level| driver.permission(level).is_some());
         presets.extend(levels.map(|level| {
             let label = level[..1].to_uppercase() + &level[1..];
@@ -440,8 +451,8 @@ static PRESETS: LazyLock<Vec<Preset>> = LazyLock::new(|| {
     presets
 });
 
-/// The shipped presets: each built-in driver at each permission level it has, in Hive's order. "Custom" is the
-/// editor's own entry.
+/// Each built-in driver at each permission level it has, in Hive's order.
+#[cfg(test)]
 pub fn presets() -> &'static [Preset] {
     &PRESETS
 }
@@ -503,7 +514,7 @@ mod tests {
         use crate::driver::{Conversation, Launch};
 
         let mut checked = 0;
-        for driver in driver::built_ins() {
+        for driver in hive_drivers() {
             let levels: Vec<Option<&str>> = if driver.permissions.is_empty() { vec![None] } else { LEVELS.iter().copied().map(Some).collect() };
             for level in levels {
                 let id = level.map_or(driver.name.clone(), |level| format!("{}-{level}", driver.name));

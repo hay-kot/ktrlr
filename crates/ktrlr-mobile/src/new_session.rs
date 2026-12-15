@@ -1,7 +1,7 @@
 //! Starting a session from the phone, as the desktop's New session dialog does: a machine, then a repository (a code
 //! session) or an agent workspace (a chat), a name, an agent and a first prompt, sent as one `session.create`.
 //!
-//! The choices come from the daemon (`repo.list`, `workspace.list`, `agent.detect`), always for one machine: a path or a
+//! The choices come from the daemon (`repo.list`, `workspace.list`, `agent.check`), always for one machine: a path or a
 //! folder of another machine means nothing there. The phone never sets `clone` or a branch: the machine's repository rules
 //! decide them, and its `agents.default` (or a rule) decides the agent unless the person picks one.
 
@@ -297,62 +297,20 @@ fn rows<'a>(reply: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     reply[key].as_array().into_iter().flatten()
 }
 
-/// An agent the programs table can start: its key, its name and its command line.
-#[derive(Clone, Debug, PartialEq)]
-pub struct KnownAgent {
-    pub key: String,
-    pub name: String,
-    pub run: Vec<String>,
+/// The display names in the shipped programs table, by key. The daemon's drivers decide which agents exist.
+fn display_names() -> std::collections::HashMap<String, String> {
+    let table: Value = serde_json::from_str(PROGRAMS).unwrap_or_default();
+    table["programs"].as_object().into_iter().flatten().filter_map(|(key, entry)| Some((key.clone(), entry["name"].as_str()?.to_owned()))).collect()
 }
 
-/// The startable agents of the shipped programs table, in the table's order (the agents people pick most come first there).
-pub fn known_agents() -> Vec<KnownAgent> {
-    known_agents_in(PROGRAMS)
-}
-
-fn known_agents_in(table: &str) -> Vec<KnownAgent> {
-    #[derive(serde::Deserialize)]
-    struct Table {
-        #[serde(default)]
-        programs: Ordered,
-    }
-    #[derive(Default)]
-    struct Ordered(Vec<(String, Value)>);
-    impl<'de> serde::Deserialize<'de> for Ordered {
-        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            struct Visit;
-            impl<'de> serde::de::Visitor<'de> for Visit {
-                type Value = Ordered;
-                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                    f.write_str("a map of programs")
-                }
-                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Ordered, A::Error> {
-                    let mut entries = Vec::new();
-                    while let Some(entry) = map.next_entry::<String, Value>()? {
-                        entries.push(entry);
-                    }
-                    Ok(Ordered(entries))
-                }
-            }
-            deserializer.deserialize_map(Visit)
-        }
-    }
-    let Ok(table) = serde_json::from_str::<Table>(table) else { return Vec::new() };
-    table
-        .programs
-        .0
-        .into_iter()
-        .filter_map(|(key, entry)| {
-            let run: Vec<String> = entry["run"].as_array()?.iter().filter_map(Value::as_str).map(str::to_owned).collect();
-            (!run.is_empty()).then(|| KnownAgent { name: entry["name"].as_str().unwrap_or(&key).to_owned(), key, run })
-        })
+/// The machine's installed agent drivers from `agent.check`, by driver name, in the daemon's order. A session gets the
+/// driver name, so the machine resolves its own profile, settings and wrapper.
+pub fn decode_agents(reply: &Value, names: &std::collections::HashMap<String, String>) -> Vec<AgentChoice> {
+    rows(reply, "drivers")
+        .filter(|d| d["found"].as_str().is_some_and(|f| !f.is_empty()))
+        .filter_map(|d| d["name"].as_str())
+        .map(|key| AgentChoice { command: key.to_owned(), name: names.get(key).cloned().unwrap_or_else(|| key.to_owned()) })
         .collect()
-}
-
-/// The known agents whose program `agent.detect` found, in the table's order.
-pub fn decode_agents(reply: &Value, known: &[KnownAgent]) -> Vec<AgentChoice> {
-    let found: Vec<&str> = rows(reply, "agents").filter(|a| a["found"].as_str().is_some_and(|f| !f.is_empty())).filter_map(|a| a["command"].as_str()).collect();
-    known.iter().filter(|a| found.contains(&a.run[0].as_str())).map(|a| AgentChoice { command: a.run.join(" "), name: a.name.clone() }).collect()
 }
 
 /// The agent a session on `machine` gets when the person picks none, as `rules.resolve` names it.
@@ -370,14 +328,9 @@ impl Hub {
     /// Fails with `unavailable` only while the hub is not connected.
     pub async fn new_session_choices(&self, machine: String) -> Result<NewSessionChoices, HubError> {
         let client = self.inner().client().ok_or_else(not_connected)?;
-        let known = known_agents();
-        let mut commands: Vec<&str> = known.iter().map(|a| a.run[0].as_str()).collect();
-        commands.dedup();
-        let (repos, workspaces, agents) = tokio::join!(
-            client.call("repo.list", json!({"machine": machine})),
-            client.call("workspace.list", json!({"machine": machine})),
-            client.call("agent.detect", json!({"machine": machine, "commands": commands})),
-        );
+        let names = display_names();
+        let (repos, workspaces, agents) =
+            tokio::join!(client.call("repo.list", json!({"machine": machine})), client.call("workspace.list", json!({"machine": machine})), client.call("agent.check", json!({"machine": machine})),);
         let mut choices = NewSessionChoices { machine: machine.clone(), ..NewSessionChoices::default() };
         match repos {
             Ok(reply) => {
@@ -394,7 +347,7 @@ impl Hub {
             Err(error) => choices.workspaces_error = Some(error.message),
         }
         match agents {
-            Ok(reply) => choices.agents = decode_agents(&reply, &known),
+            Ok(reply) => choices.agents = decode_agents(&reply, &names),
             Err(error) => choices.agents_error = Some(error.message),
         }
         Ok(choices)
@@ -613,17 +566,10 @@ mod tests {
     }
 
     #[test]
-    fn agents_are_the_installed_ones_in_the_tables_order() {
-        let table = r#"{"programs": {"zed": {"name": "Zed", "run": ["zed"]}, "codex": {"name": "Codex", "run": ["codex", "--no-daemon"]}, "muse": {"name": "Muse"}, "claude": {"run": ["claude"]}}}"#;
-        let known = known_agents_in(table);
-        assert_eq!(known.iter().map(|a| a.key.as_str()).collect::<Vec<_>>(), ["zed", "codex", "claude"], "file order, and an entry with no run is no agent");
-        let reply = json!({"agents": [{"command": "claude", "found": "/bin/claude"}, {"command": "zed", "found": null}, {"command": "codex", "found": "/bin/codex"}]});
-        assert_eq!(decode_agents(&reply, &known), [AgentChoice { command: "codex --no-daemon".into(), name: "Codex".into() }, AgentChoice { command: "claude".into(), name: "claude".into() }]);
-    }
-
-    #[test]
-    fn the_shipped_table_lists_agents() {
-        assert!(known_agents().len() > 3, "defaults/programs.json has the startable agents");
+    fn agents_are_the_installed_drivers_with_their_display_names() {
+        let names = display_names();
+        let reply = json!({"drivers": [{"name": "claude", "found": "/bin/claude"}, {"name": "zed", "found": null}, {"name": "my-agent", "found": "/bin/a"}]});
+        assert_eq!(decode_agents(&reply, &names), [AgentChoice { command: "claude".into(), name: "Claude".into() }, AgentChoice { command: "my-agent".into(), name: "my-agent".into() }]);
     }
 
     #[test]

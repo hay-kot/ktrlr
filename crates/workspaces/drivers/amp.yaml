@@ -1,0 +1,4 @@
+version: 1
+name: amp
+command: amp
+integration: none

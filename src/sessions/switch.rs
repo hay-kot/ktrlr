@@ -25,7 +25,7 @@ impl Target {
 }
 
 /// The agents `detected` (an `agent.detect` answer made with `switch_from`) offers a switch to and that are installed,
-/// in the order of `startable` (`programs::startable`), which names and draws them.
+/// in the order of `startable` (`programs::machine_agents`), which names and draws them.
 pub fn targets(startable: &[Value], detected: &Value) -> Vec<Target> {
     let offered: Vec<&Value> = detected["agents"].as_array().into_iter().flatten().filter(|a| !a["found"].is_null() && a["switch"].is_string()).collect();
     startable
@@ -35,7 +35,7 @@ pub fn targets(startable: &[Value], detected: &Value) -> Vec<Target> {
             let offer = offered.iter().find(|a| a["command"].as_str() == run.first().copied())?;
             Some(Target {
                 name: program["name"].as_str().or(program["key"].as_str())?.to_owned(),
-                command: run.join(" "),
+                command: program["key"].as_str()?.to_owned(),
                 how: offer["switch"].as_str()?.to_owned(),
                 icon: program["icon"].as_str().filter(|i| !i.is_empty()).map(|i| (i.to_owned(), program["tint"].as_bool().unwrap_or(true))),
             })

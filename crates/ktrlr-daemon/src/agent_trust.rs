@@ -28,9 +28,9 @@ enum Program {
 }
 
 impl Program {
-    fn of(identity: Option<&Identity>) -> Option<Self> {
+    fn of(inner: &crate::Inner, identity: Option<&Identity>) -> Option<Self> {
         use ::workspaces::driver::Trust;
-        match ::workspaces::driver::built_in(&identity?.driver)?.trust {
+        match inner.agent_drivers.registry().get(&identity?.driver)?.trust {
             Trust::Claude => Some(Self::Claude),
             Trust::Codex => Some(Self::Codex),
             Trust::Pi => Some(Self::Pi),
@@ -70,7 +70,7 @@ pub(crate) fn config_file(config_dir: Option<&Path>) -> Option<PathBuf> {
 /// folder the daemon made: trusting lets the program load the folder's own config and hooks, which is the person's
 /// call for a folder of theirs. A failed write only brings the question back, so it is logged and the agent starts.
 pub(crate) fn trust_for(inner: &crate::Inner, identity: Option<&Identity>, dir: &Path) {
-    if let Some(program) = Program::of(identity) {
+    if let Some(program) = Program::of(inner, identity) {
         apply(inner, program, dir);
     }
 }
@@ -80,7 +80,7 @@ pub(crate) fn trust_for(inner: &crate::Inner, identity: Option<&Identity>, dir: 
 /// conversation view (where claude's structured mode skips it) meets it when the person switches it to a terminal
 /// (t-vmrnnwoa). A failed write only brings the question back, so it is logged and the agent starts anyway.
 pub(crate) fn trust_for_claude(inner: &crate::Inner, identity: Option<&Identity>, dir: &Path) {
-    if Program::of(identity) == Some(Program::Claude) {
+    if Program::of(inner, identity) == Some(Program::Claude) {
         apply(inner, Program::Claude, dir);
     }
 }

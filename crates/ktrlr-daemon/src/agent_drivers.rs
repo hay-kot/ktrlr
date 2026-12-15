@@ -182,6 +182,9 @@ fn check(inner: &Inner, input: AgentCheckIn) -> Result<AgentCheckOut, RpcError> 
         .zip(programs)
         .zip(found)
         .map(|((driver, command), found)| DriverCheck {
+            launch: crate::conversation::resolve_agent(inner, &agents, &driver.name)
+                .map(|(line, _)| ::workspaces::command::split_words(&crate::conversation::terminal_start(driver, &line, None)))
+                .unwrap_or_else(|_| vec![command.clone()]),
             name: driver.name.clone(),
             command,
             found,

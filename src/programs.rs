@@ -45,9 +45,6 @@ struct Entry {
     /// Other process names (or agents' 7501 app names) for this entry.
     #[serde(default, rename = "match", skip_serializing_if = "Vec::is_empty")]
     also: Vec<String>,
-    /// How to start it, for an agent people can start from a menu (`knownAgents()`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    run: Vec<String>,
 }
 
 impl Entry {
@@ -61,52 +58,98 @@ impl Entry {
         if !mine.also.is_empty() {
             self.also = mine.also;
         }
-        if !mine.run.is_empty() {
-            self.run = mine.run;
-        }
     }
 }
 
 /// The agents people pick most, first in menus; the rest follow by name.
 const AGENTS_FIRST: &[&str] = &["claude", "codex", "pi", "opencode", "cursor", "copilot", "amp", "gemini", "grok"];
 
-/// Every agent the table can start (entries with `run`), most picked first:
-/// `{ key, name, icon, tint, tile, color, run }`.
-pub fn startable() -> Vec<Value> {
-    TABLE.with(|t| {
-        let t = t.borrow();
-        let mut keys: Vec<&String> = t.programs.iter().filter(|(_, e)| !e.run.is_empty()).map(|(k, _)| k).collect();
-        keys.sort_by_key(|k| (AGENTS_FIRST.iter().position(|f| f == k).unwrap_or(AGENTS_FIRST.len()), k.to_string()));
-        keys.into_iter()
-            .map(|k| {
-                let e = &t.programs[k];
-                let mut v = shown(k, e, None, false, true);
-                v["run"] = json!(e.run);
-                v
-            })
-            .collect()
-    })
+/// Names, icons and tiles of every program, so a worker thread can draw a machine's agents (the table lives on the
+/// window thread).
+pub fn catalog() -> BTreeMap<String, Value> {
+    TABLE.with(|t| t.borrow().programs.iter().map(|(key, entry)| (key.clone(), shown(key, entry, None, false, true))).collect())
 }
 
-/// Which of `commands` a machine (`on`, default this one) can start: its daemon's
-/// `agent.detect`, which asks the login shell agents start in there.
-pub fn installed(commands: &[String], on: Option<&str>) -> Result<Vec<String>, String> {
-    if commands.is_empty() {
-        return Ok(Vec::new());
-    }
-    // Windows runs no ktrl daemon yet (src/daemon.rs), here or on a machine: the app asks that shell itself.
-    let asked = if cfg!(windows) && on.is_none() { None } else { Some(detect(commands, on)) };
-    match asked {
-        Some(Ok(found)) => Ok(found),
-        Some(Err(e)) if !cfg!(windows) && on.is_none() => Err(e),
-        _ => installed_by_shell(commands, on),
-    }
+/// The agents `on` (default this machine) can start, most picked first: that machine's agent drivers (`agent.check`),
+/// drawn with `catalog`. `run` starts one in a plain terminal there and `installed` says whether it has the program.
+pub fn machine_agents(on: Option<&str>, catalog: &BTreeMap<String, Value>) -> Result<Vec<Value>, String> {
+    // Windows runs no ktrl daemon yet (src/daemon.rs): the app checks the shipped drivers in this computer's shell.
+    let reply = if cfg!(windows) && on.is_none() { shipped_drivers()? } else { crate::daemon::call("agent.check", json!({ "machine": on.unwrap_or("local") })).map_err(|e| e.to_string())? };
+    Ok(agent_rows(&reply, catalog))
 }
 
-fn detect(commands: &[String], on: Option<&str>) -> Result<Vec<String>, String> {
-    let reply = crate::daemon::call("agent.detect", json!({ "commands": commands, "machine": on.unwrap_or("local") })).map_err(|e| e.to_string())?;
-    let agents = reply["agents"].as_array().ok_or("agent.detect answered without agents")?;
-    Ok(agents.iter().filter(|a| !a["found"].is_null()).filter_map(|a| a["command"].as_str().map(str::to_owned)).collect())
+/// A machine's `agent.check` answer as menu rows: drawn with `catalog`, most picked first.
+pub fn agent_rows(reply: &Value, catalog: &BTreeMap<String, Value>) -> Vec<Value> {
+    let mut rows: Vec<Value> = reply["drivers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|driver| {
+            let key = driver["name"].as_str()?;
+            let mut row = catalog.get(key).cloned().unwrap_or_else(|| {
+                let mut generic = catalog.get("agent").cloned().unwrap_or_else(|| json!({ "tint": true, "shell": false, "agent": true }));
+                generic["name"] = json!(key);
+                generic
+            });
+            row["key"] = json!(key);
+            row["run"] = driver["launch"].clone();
+            row["installed"] = json!(driver["found"].as_str().is_some_and(|found| !found.is_empty()));
+            Some(row)
+        })
+        .collect();
+    rows.sort_by_key(|row| {
+        let key = row["key"].as_str().unwrap_or_default().to_owned();
+        (AGENTS_FIRST.iter().position(|first| *first == key).unwrap_or(AGENTS_FIRST.len()), key)
+    });
+    rows
+}
+
+/// The daemon's built-in drivers, for the Windows check. `shipped_drivers_match_the_daemons` keeps the list whole.
+const SHIPPED_DRIVERS: &[&str] = &[
+    include_str!("../crates/workspaces/drivers/amp.yaml"),
+    include_str!("../crates/workspaces/drivers/antigravity.yaml"),
+    include_str!("../crates/workspaces/drivers/claude.yaml"),
+    include_str!("../crates/workspaces/drivers/codex.yaml"),
+    include_str!("../crates/workspaces/drivers/copilot.yaml"),
+    include_str!("../crates/workspaces/drivers/crush.yaml"),
+    include_str!("../crates/workspaces/drivers/cursor.yaml"),
+    include_str!("../crates/workspaces/drivers/dsh-tui.yaml"),
+    include_str!("../crates/workspaces/drivers/gemini.yaml"),
+    include_str!("../crates/workspaces/drivers/grok.yaml"),
+    include_str!("../crates/workspaces/drivers/hermes.yaml"),
+    include_str!("../crates/workspaces/drivers/kimi.yaml"),
+    include_str!("../crates/workspaces/drivers/kiro.yaml"),
+    include_str!("../crates/workspaces/drivers/omp.yaml"),
+    include_str!("../crates/workspaces/drivers/opencode.yaml"),
+    include_str!("../crates/workspaces/drivers/pi.yaml"),
+    include_str!("../crates/workspaces/drivers/pig.yaml"),
+    include_str!("../crates/workspaces/drivers/qoder.yaml"),
+];
+
+fn shipped_drivers() -> Result<Value, String> {
+    #[derive(Deserialize)]
+    struct Terminal {
+        #[serde(default)]
+        args: Vec<String>,
+    }
+    #[derive(Deserialize)]
+    struct Driver {
+        name: String,
+        command: String,
+        #[serde(default)]
+        terminal: Option<Terminal>,
+    }
+    let drivers: Vec<Driver> = SHIPPED_DRIVERS.iter().map(|text| serde_yaml::from_str(text).map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
+    let commands: Vec<String> = drivers.iter().map(|driver| driver.command.clone()).collect();
+    let found = installed_by_shell(&commands, None)?;
+    let rows: Vec<Value> = drivers
+        .into_iter()
+        .map(|driver| {
+            let launch: Vec<String> = std::iter::once(driver.command.clone()).chain(driver.terminal.map(|t| t.args).unwrap_or_default()).collect();
+            json!({ "name": driver.name, "launch": launch, "found": found.contains(&driver.command).then_some(driver.command) })
+        })
+        .collect();
+    Ok(json!({ "drivers": rows }))
 }
 
 /// The app's own check, for machines with no daemon to ask (Windows).
@@ -430,6 +473,27 @@ mod tests {
     }
 
     #[test]
+    fn a_machines_drivers_are_drawn_with_the_table_most_picked_first() {
+        let catalog = catalog();
+        let reply = json!({"drivers": [
+            {"name": "my-agent", "launch": ["my-agent"], "found": null},
+            {"name": "codex", "launch": ["codex", "--no-daemon"], "found": "/bin/codex"},
+            {"name": "claude", "launch": ["claude"], "found": "/bin/claude"},
+        ]});
+        let rows = agent_rows(&reply, &catalog);
+        assert_eq!(rows.iter().map(|r| r["key"].as_str().unwrap()).collect::<Vec<_>>(), ["claude", "codex", "my-agent"]);
+        assert_eq!((rows[1]["name"].as_str(), rows[1]["run"].clone(), rows[1]["installed"].as_bool()), (Some("Codex"), json!(["codex", "--no-daemon"]), Some(true)));
+        assert_eq!((rows[2]["name"].as_str(), rows[2]["installed"].as_bool()), (Some("my-agent"), Some(false)));
+    }
+
+    #[test]
+    fn shipped_drivers_match_the_daemons() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/workspaces/drivers");
+        let files = std::fs::read_dir(dir).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "yaml")).count();
+        assert_eq!(SHIPPED_DRIVERS.len(), files, "add the new driver file to SHIPPED_DRIVERS");
+    }
+
+    #[test]
     fn agents_shells_tools_and_what_interpreters_run() {
         assert_eq!(key(Some("claude-code"), &["/bin/zsh"]), "claude");
         assert_eq!(key(Some("grok-build"), &["/bin/zsh"]), "grok");
@@ -439,7 +503,6 @@ mod tests {
         assert_eq!(key(Some("agent"), &[]), "cursor");
         assert_eq!(key(Some("cursor-agent"), &[]), "cursor");
         assert_eq!(key(Some("newagent"), &[]), "agent");
-        assert!(startable().iter().any(|a| a["key"] == "cursor" && a["run"] == json!(["agent"])));
         // A person's own key still beats a built-in `match` (python matches python3).
         let mut personal = t();
         personal.programs.insert("python3".into(), Entry { name: Some("Project Python".into()), ..Entry::default() });

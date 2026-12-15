@@ -1,0 +1,4 @@
+version: 1
+name: copilot
+command: copilot
+integration: acp

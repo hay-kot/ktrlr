@@ -223,7 +223,7 @@ impl Backend for DaemonBackend {
 
     fn agents(&self, machine: &str) -> Result<Vec<Agent>, String> {
         let on = (machine != LOCAL_MACHINE).then(|| machine.to_owned());
-        let known = crate::mods::known_agents(on, crate::programs::startable())?;
+        let known = crate::mods::known_agents(on, crate::programs::catalog())?;
         Ok(known
             .as_array()
             .into_iter()
@@ -231,7 +231,8 @@ impl Backend for DaemonBackend {
             .filter(|a| a["installed"] == true)
             .map(|a| Agent {
                 name: a["name"].as_str().or(a["key"].as_str()).unwrap_or_default().to_owned(),
-                command: a["run"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
+                // The driver name: the machine resolves its own profile, settings and wrapper for it.
+                command: a["key"].as_str().unwrap_or_default().to_owned(),
                 icon: a["icon"].as_str().filter(|i| !i.is_empty()).map(|i| (i.to_owned(), a["tint"].as_bool().unwrap_or(true))),
             })
             .collect())

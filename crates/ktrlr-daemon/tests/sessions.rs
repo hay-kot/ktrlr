@@ -2830,7 +2830,9 @@ fn workspace_ops_read_a_plugin_and_refuse_a_bare_or_unlinked_id() {
 
     let library = conn.call("workspace.library", json!({"machine": "local"})).unwrap();
     assert!(library["mcps"].as_array().unwrap().iter().any(|m| m["id"] == "playwright" && m["shipped"] == true && m["transport"] == "stdio"), "{library}");
-    assert_eq!((library["permissions"].clone(), library["agents"].clone()), (json!(["ask", "auto", "full"]), json!(["claude", "codex", "pi"])), "{library}");
+    assert_eq!(library["permissions"].clone(), json!(["ask", "auto", "full"]), "{library}");
+    let agents = library["agents"].as_array().unwrap();
+    assert!(["claude", "codex", "pi", "cursor", "gemini"].iter().all(|name| agents.contains(&json!(name))), "every driver this machine loads: {library}");
 }
 
 #[test]

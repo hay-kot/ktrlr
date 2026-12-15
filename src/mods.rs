@@ -1871,33 +1871,25 @@ fn run_remote_with(machine: &str, command: &str, args: &[String], opts: ExecOpti
 }
 
 /// The agents a machine can start (`knownAgents()`), asked at most once a minute.
-pub(crate) fn known_agents(on: Option<String>, list: Vec<Value>) -> Result<Value, String> {
-    known_agents_with(on, list, crate::programs::installed)
+pub(crate) fn known_agents(on: Option<String>, catalog: std::collections::BTreeMap<String, Value>) -> Result<Value, String> {
+    known_agents_with(on, |on| crate::programs::machine_agents(on, &catalog))
 }
 
-fn known_agents_with(on: Option<String>, list: Vec<Value>, installed: impl Fn(&[String], Option<&str>) -> Result<Vec<String>, String>) -> Result<Value, String> {
-    type InstalledCache = std::collections::HashMap<Option<String>, (std::time::Instant, Vec<String>, Vec<String>)>;
-    static SEEN: std::sync::Mutex<Option<InstalledCache>> = std::sync::Mutex::new(None);
-    let commands: Vec<String> = list.iter().filter_map(|a| a["run"][0].as_str().map(str::to_owned)).collect();
-    let cached = SEEN.lock().ok().and_then(|s| s.as_ref()?.get(&on).filter(|(at, checked, _)| at.elapsed().as_secs() < 60 && checked == &commands).map(|(_, _, v)| v.clone()));
-    let have = if let Some(cached) = cached {
-        cached
-    } else {
-        let found = installed(&commands, on.as_deref())?;
-        if let Ok(mut s) = SEEN.lock() {
-            s.get_or_insert_with(std::collections::HashMap::new).insert(on.clone(), (std::time::Instant::now(), commands, found.clone()));
+fn known_agents_with(on: Option<String>, fetch: impl Fn(Option<&str>) -> Result<Vec<Value>, String>) -> Result<Value, String> {
+    type Cache = std::collections::HashMap<Option<String>, (std::time::Instant, Vec<Value>)>;
+    static SEEN: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
+    let cached = SEEN.lock().ok().and_then(|s| s.as_ref()?.get(&on).filter(|(at, _)| at.elapsed().as_secs() < 60).map(|(_, rows)| rows.clone()));
+    let rows = match cached {
+        Some(rows) => rows,
+        None => {
+            let rows = fetch(on.as_deref())?;
+            if let Ok(mut s) = SEEN.lock() {
+                s.get_or_insert_with(std::collections::HashMap::new).insert(on, (std::time::Instant::now(), rows.clone()));
+            }
+            rows
         }
-        found
     };
-    Ok(Value::Array(
-        list.into_iter()
-            .map(|mut a| {
-                let run = a["run"][0].as_str().unwrap_or_default().to_owned();
-                a["installed"] = json!(have.contains(&run));
-                a
-            })
-            .collect(),
-    ))
+    Ok(Value::Array(rows))
 }
 
 /// A text file on this machine (or inside the active WSL distribution).
@@ -2151,7 +2143,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .async_function("knownAgents", |a| {
             let on = opt_str(a.get(0), "on");
             // The table is loaded on the window thread; workers have only defaults.
-            let list = crate::programs::startable();
+            let list = crate::programs::catalog();
             let (tx, rx) = async_channel::bounded(1);
             std::thread::spawn(move || {
                 let _ = tx.send_blocking(known_agents(on, list));
@@ -3552,20 +3544,17 @@ mod tests {
         set_shown_copies(Default::default());
     }
 
-    #[cfg(unix)]
     #[test]
-    fn known_agents_uses_snapshot_and_refreshes_changed_commands() {
-        let fake = |commands: &[String], _: Option<&str>| -> Result<Vec<String>, String> { Ok(commands.iter().filter(|c| *c == "printf").cloned().collect()) };
-        let snapshot = vec![json!({"key": "claude", "run": ["ktrlr_issue57_not_installed"]})];
-        let first = std::thread::spawn(move || known_agents_with(None, snapshot, fake)).join().unwrap().unwrap();
-        assert_eq!(first[0]["run"], json!(["ktrlr_issue57_not_installed"]));
-        assert_eq!(first[0]["installed"], false);
-        let snapshot = vec![json!({"key": "claude", "run": ["printf"]}), json!({"key": "claude-alt", "run": ["printf"]})];
-        let next = std::thread::spawn(move || known_agents_with(None, snapshot, fake)).join().unwrap().unwrap();
-        assert_eq!(next.as_array().unwrap().len(), 2);
-        assert_eq!(next[0]["installed"], true);
-        assert_eq!(next[1]["key"], "claude-alt");
-        assert_eq!(next[1]["installed"], true);
+    fn known_agents_asks_each_machine_once_a_minute() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let fetch = |on: Option<&str>| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(vec![json!({"key": on.unwrap_or("local"), "installed": true})])
+        };
+        let machine = Some("known-agents-cache-test".to_owned());
+        assert_eq!(known_agents_with(machine.clone(), fetch).unwrap()[0]["key"], "known-agents-cache-test");
+        known_agents_with(machine, fetch).unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

@@ -607,9 +607,7 @@ pub(crate) fn resolve_agent_with_wrapper(inner: &Inner, agents: &ktrlr_ops::agen
     let registry = inner.agent_drivers.registry();
     let (driver_name, variant_name) = name.split_once(':').map_or((name, None), |(base, variant)| (base, Some(variant)));
     let settings = agents.settings.get(driver_name);
-    if let Some(driver) = registry.get(driver_name)
-        && (variant_name.is_some() || settings.is_some() || driver::built_in(driver_name) != Some(driver))
-    {
+    if let Some(driver) = registry.get(driver_name) {
         let (_, variant) = registry.select(name).map_err(|error| RpcError::new(ErrorKind::Invalid, error.to_string()))?;
         let profile = agents.profiles.get(driver_name).map(|_| crate::rules::agent_command(agents, driver_name));
         let command = Launch {
@@ -622,19 +620,17 @@ pub(crate) fn resolve_agent_with_wrapper(inner: &Inner, agents: &ktrlr_ops::agen
         .map_err(|error| RpcError::new(ErrorKind::Invalid, error.to_string()))?
         .line(shell_word);
         let mut identity = Identity::of(driver_name);
-        identity.adapter = Some(
-            match driver.integration {
-                driver::Integration::Claude => "claude",
-                driver::Integration::Codex => "codex",
-                driver::Integration::Pi => "pi",
-                driver::Integration::Acp => Agent::named(&program(&command))
-                    .filter(|agent| matches!(agent, Agent::Acp(_)))
-                    .ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("agent driver {driver_name:?} needs a supported ACP executable")))?
-                    .as_str(),
-                driver::Integration::None => "none",
-            }
-            .to_owned(),
-        );
+        let adapter = match driver.integration {
+            driver::Integration::Claude => "claude",
+            driver::Integration::Codex => "codex",
+            driver::Integration::Pi => "pi",
+            driver::Integration::Acp => Agent::named(&program(&command))
+                .filter(|agent| matches!(agent, Agent::Acp(_)))
+                .ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("agent driver {driver_name:?} needs a supported ACP executable")))?
+                .as_str(),
+            driver::Integration::None => "none",
+        };
+        identity.adapter = (adapter != driver_name).then(|| adapter.to_owned());
         identity.variant = variant_name.map(str::to_owned);
         let mut identity = Some(identity);
         crate::agent_wrappers::choose(inner, &mut identity, wrap.or(settings.and_then(|s| s.wrap.as_deref())))?;

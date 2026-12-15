@@ -321,9 +321,28 @@ pub(crate) fn holds(words: &[String], placeholder: &str) -> bool {
     words.iter().any(|word| placeholders(word).contains(&placeholder))
 }
 
-const BUILT_IN_FILES: [&str; 3] = [include_str!("../../drivers/claude.yaml"), include_str!("../../drivers/codex.yaml"), include_str!("../../drivers/pi.yaml")];
+pub(crate) const BUILT_IN_FILES: [(&str, &str); 18] = [
+    ("amp", include_str!("../../drivers/amp.yaml")),
+    ("antigravity", include_str!("../../drivers/antigravity.yaml")),
+    ("claude", include_str!("../../drivers/claude.yaml")),
+    ("codex", include_str!("../../drivers/codex.yaml")),
+    ("copilot", include_str!("../../drivers/copilot.yaml")),
+    ("crush", include_str!("../../drivers/crush.yaml")),
+    ("cursor", include_str!("../../drivers/cursor.yaml")),
+    ("dsh-tui", include_str!("../../drivers/dsh-tui.yaml")),
+    ("gemini", include_str!("../../drivers/gemini.yaml")),
+    ("grok", include_str!("../../drivers/grok.yaml")),
+    ("hermes", include_str!("../../drivers/hermes.yaml")),
+    ("kimi", include_str!("../../drivers/kimi.yaml")),
+    ("kiro", include_str!("../../drivers/kiro.yaml")),
+    ("omp", include_str!("../../drivers/omp.yaml")),
+    ("opencode", include_str!("../../drivers/opencode.yaml")),
+    ("pi", include_str!("../../drivers/pi.yaml")),
+    ("pig", include_str!("../../drivers/pig.yaml")),
+    ("qoder", include_str!("../../drivers/qoder.yaml")),
+];
 
-static BUILT_IN: LazyLock<Vec<Driver>> = LazyLock::new(|| BUILT_IN_FILES.map(|text| Driver::parse(text).unwrap_or_else(|e| panic!("a built-in driver does not load: {e}"))).into());
+static BUILT_IN: LazyLock<Vec<Driver>> = LazyLock::new(|| BUILT_IN_FILES.map(|(_, text)| Driver::parse(text).unwrap_or_else(|e| panic!("a built-in driver does not load: {e}"))).into());
 
 static PLAIN: LazyLock<Driver> = LazyLock::new(|| Driver { version: VERSION, ..Driver::default() });
 
@@ -353,7 +372,11 @@ mod tests {
 
     #[test]
     fn the_built_in_drivers_load_sorted_by_name() {
-        assert_eq!(built_ins().iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["claude", "codex", "pi"]);
+        let names: Vec<&str> = built_ins().iter().map(|d| d.name.as_str()).collect();
+        assert!(names.is_sorted() && names.len() == BUILT_IN_FILES.len() && names.contains(&"cursor"), "{names:?}");
+        assert!(BUILT_IN_FILES.iter().all(|(file, text)| Driver::parse(text).unwrap().name == *file));
+        assert_eq!(built_in("cursor").unwrap().command, "agent");
+        assert_eq!(built_in("gemini").unwrap().integration, Integration::Acp);
         assert_eq!(built_in("codex").unwrap().session.id, IdSource::Agent);
         assert!(built_in("pi").unwrap().reopens_by_id() && !built_in("claude").unwrap().reopens_by_id() && !built_in("codex").unwrap().reopens_by_id());
         assert_eq!(for_command("FOO=1 /usr/local/bin/Claude --x").map(|d| d.name.as_str()), Some("claude"));

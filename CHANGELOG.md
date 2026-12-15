@@ -11,6 +11,7 @@
 
 #### Improvements
 
+- The agent menus, the new session dialog, the Switch agent menu and the iPhone app list the agents the session's machine has drivers for, including your own drivers, and start them by driver name, so that machine's profile, settings and wrapper apply. Ktrlr ships drivers for Cursor, Gemini, Copilot, OpenCode, Amp, Grok and the other agents the menus listed before. `run` in `programs.json` is gone: that file only sets names and icons now.
 - A session remembers which agent its command runs. An agent profile named `claude`, `codex` or `pi` whose command is another binary, such as a nightly build or a script around it, keeps that agent's Conversation View, resume and ktrl wiring.
 
 #### Fixes

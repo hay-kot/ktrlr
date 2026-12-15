@@ -2763,18 +2763,14 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
   View's model chip draws it in its own colors in place of `icon` (claude
   has the orange Claude spark, `icons/claude-mark.svg`).
 - `match`: other process names (or agents' `app` names) for the entry.
-- `run`: how to start it (`["agent"]` for Cursor), for agents people start
-  from a menu: `knownAgents()` lists the entries with one, and whether this
-  machine (or another) has them installed. For example, override
-  `"claude": { "run": ["my-claude"] }` or add
-  `"claude-alt": { "name": "Claude (alt)", "icon": "icons/claude.svg", "run": ["my-claude-alt"] }`
-  inside `programs`. Use programs or shell functions, not aliases (the launcher
-  does not expand them). On macOS both checks and the menu launcher load login profiles before
-  running the agent and leaves an interactive login shell when it ends.
-  Codex starts as `codex --no-daemon`, from the menu and in every session or
-  chat terminal the daemon starts, even when the command leaves the flag out:
-  a shared Codex daemon runs a session's tools with the identity of the
-  terminal that first started it.
+- Which agents people can start comes from each machine's agent drivers,
+  not from this table: `knownAgents()` asks that machine's daemon
+  (`agent.check`) and draws each driver with its entry here (a driver with no
+  entry uses `agent`). Add an agent with a driver file under `agents/`
+  (Agents, below). Codex starts as `codex --no-daemon`, from the menu and in
+  every session or chat terminal the daemon starts, even when the command
+  leaves the flag out: a shared Codex daemon runs a session's tools with the
+  identity of the terminal that first started it.
   An explicit key still wins over another entry's `match`, so a personal
   `"python3": { "name": "…" }` keeps its name; only the generic `agent`
   fallback yields to a `match` (Cursor's process is `agent`).
@@ -3301,10 +3297,10 @@ All of it is in `ktrlr.d.ts`. In short:
   and end it with `spawnKill(id)`. It ends with the copy too. This computer only.
   `hc(args)` (`hc read <t>` gives a terminal's text),
   `home()`, `appHome()`, `playSound("done" | "blocked" | file)`.
-  `knownAgents({ on })`: the agents people can start (programs.json's
-  `run`), most picked first, each `installed` or not there (asked of the
-  shell agents start in; a remote Unix machine's login/interactive shell when supported);
-  rejects if the check fails (failed checks are not cached); start one with `argv: agent.run`.
+  `knownAgents({ on })`: the agents that machine's daemon has drivers for
+  (`agent.check`), most picked first, each `installed` or not there; `key`
+  is the driver name to give `session.create`; rejects if the check fails;
+  start one in a plain terminal with `argv: agent.run`.
   `pickFolder({ prompt })`: the system's folder picker (here only),
   resolves with the folder or null.
   `pickFiles({ prompt, multiple })`: the system's file picker (here only),

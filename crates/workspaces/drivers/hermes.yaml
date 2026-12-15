@@ -1,0 +1,4 @@
+version: 1
+name: hermes
+command: hermes
+integration: none

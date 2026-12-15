@@ -3245,15 +3245,23 @@ impl AppWindow {
 
     /// Asks the session's machine which agents the session can switch to, then opens them as a menu.
     fn open_switch_picker(&mut self, session: &str, machine: String, from: String, window: &mut Window, cx: &mut Context<Self>) {
-        let startable = crate::programs::startable();
-        let commands: Vec<String> = startable.iter().filter_map(|a| a["run"][0].as_str().map(str::to_owned)).collect();
-        let params = json!({ "commands": commands, "machine": machine, "switch_from": from });
+        let catalog = crate::programs::catalog();
         let calls = self.session_calls.clone();
         let session = session.to_owned();
+        let on = machine.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let reply = cx.background_executor().spawn(async move { calls.lifecycle("agent.detect", params) }).await;
+            let reply = cx
+                .background_executor()
+                .spawn(async move {
+                    let drivers = calls.lifecycle("agent.check", json!({ "machine": on }))?;
+                    let startable = crate::programs::agent_rows(&drivers, &catalog);
+                    let commands: Vec<String> = startable.iter().filter_map(|a| a["run"][0].as_str().map(str::to_owned)).collect();
+                    let params = json!({ "commands": commands, "machine": on, "switch_from": from });
+                    calls.lifecycle("agent.detect", params).map(|detected| (startable, detected))
+                })
+                .await;
             let _ = this.update_in(cx, |this, window, cx| match reply {
-                Ok(detected) => {
+                Ok((startable, detected)) => {
                     let targets = crate::sessions::switch::targets(&startable, &detected);
                     if targets.is_empty() {
                         let body = format!("No other agent that ktrlr can switch to is installed on {machine}.");
@@ -25316,7 +25324,16 @@ export default class Probe extends View { render() { return div().child("probe")
         assert_eq!((&row_menu["menu"], &row_menu["space"], &row_menu["refuses"]), (&json!("space"), &json!("s-2"), &json!(["session.switch"])));
         view.update_in(cx, |this, window, cx| this.run_as("session.menu", json!({ "session": "nope" }), false, window, cx));
 
-        // Without `to`: the daemon's list for the session's machine, the session's own agent asked about, only what it offers.
+        // Without `to`: the machine's drivers, the session's own agent asked about, only what it offers.
+        fake.answer(
+            "agent.check",
+            json!({ "machine": "box", "drivers": [
+                { "name": "claude", "launch": ["claude"], "found": "/bin/claude" },
+                { "name": "codex", "launch": ["codex", "--no-daemon"], "found": "/bin/codex" },
+                { "name": "gemini", "launch": ["gemini"], "found": "/bin/gemini" },
+                { "name": "pi", "launch": ["pi"], "found": null },
+            ] }),
+        );
         fake.answer(
             "agent.detect",
             json!({ "machine": "box", "agents": [
@@ -25329,16 +25346,17 @@ export default class Probe extends View { render() { return div().child("probe")
         assert_eq!(run(&view, cx, json!({ "session": "s-1" }))["pending"], true);
         cx.run_until_parked();
         let calls = fake.calls.lock().unwrap().clone();
-        assert_eq!(calls.len(), 1, "{calls:?}");
-        assert_eq!(calls[0].0, "agent.detect");
-        assert_eq!((&calls[0].1["machine"], &calls[0].1["switch_from"]), (&json!("box"), &json!("claude --model opus")));
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!((calls[0].0.as_str(), &calls[0].1["machine"]), ("agent.check", &json!("box")));
+        assert_eq!(calls[1].0, "agent.detect");
+        assert_eq!((&calls[1].1["machine"], &calls[1].1["switch_from"]), (&json!("box"), &json!("claude --model opus")));
         let menu = props(&view, cx).pop().expect("the picker opens");
         assert_eq!(menu["menu"], "items");
         let rows: Vec<(String, String, String)> =
             menu["items"].as_array().unwrap().iter().map(|r| (r["label"].as_str().unwrap().into(), r["hint"].as_str().unwrap().into(), r["args"]["to"].as_str().unwrap().into())).collect();
         assert_eq!(
             rows,
-            [("Codex".into(), "keeps the conversation".into(), "codex --no-daemon".into()), ("Gemini".into(), "sends a summary".into(), "gemini".into())],
+            [("Codex".into(), "keeps the conversation".into(), "codex".into()), ("Gemini".into(), "sends a summary".into(), "gemini".into())],
             "installed, offered, not the session's own agent"
         );
         assert_eq!(menu["items"][0]["command"], "session.switch");
@@ -25388,7 +25406,7 @@ export default class Probe extends View { render() { return div().child("probe")
         *fake.fail.lock().unwrap() = None;
         assert_eq!(run(&view, cx, json!({ "pane": "pa" }))["pending"], true);
         cx.run_until_parked();
-        assert_eq!(fake.calls.lock().unwrap()[0].0, "agent.detect");
+        assert_eq!(fake.calls.lock().unwrap()[0].0, "agent.check");
         view.update(cx, |this, _| this.set_pane_content("pa", super::Content::View { view: "conversation".into(), props: json!({ "session": "s-1", "terminal": "claude-2" }) }));
         assert!(run(&view, cx, json!({ "pane": "pa" }))["error"].as_str().is_some_and(|e| e.contains("beside")));
         view.update(cx, |this, cx| this.publish_model(cx));

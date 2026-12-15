@@ -1,0 +1,4 @@
+version: 1
+name: kiro
+command: kiro-cli
+integration: none
