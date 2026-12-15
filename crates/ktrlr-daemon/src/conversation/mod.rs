@@ -54,7 +54,8 @@ use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Map, Value, json};
 use sessions::view::{
-    AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, AGENT_VARIANT_LABEL, AGENT_WRAPPER_LABEL, ENDING_VIEW_LABEL, EXTRA_AGENT_SLOT, Role, TERMINAL_LABEL,
+    AGENT_ADAPTER_LABEL, AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, AGENT_VARIANT_LABEL, AGENT_WRAPPER_LABEL, ENDING_VIEW_LABEL, EXTRA_AGENT_SLOT, Role,
+    TERMINAL_LABEL,
 };
 use sessions::{Identity, Kind, Session, State as SessionState};
 
@@ -184,7 +185,8 @@ impl Agent {
 
     /// The adapter of the agent a stored identity names, if it has one.
     pub(crate) fn stored(identity: Option<&Identity>) -> Option<Agent> {
-        Self::named(&identity?.driver)
+        let identity = identity?;
+        Self::named(identity.adapter.as_deref().unwrap_or(&identity.driver))
     }
 
     /// The one place that picks an agent's behaviour by variant.
@@ -546,21 +548,22 @@ impl ConvKey {
 const COMMAND_PROP: &str = "ktrlr.agent_command";
 /// What that command runs (`Identity`), kept beside it.
 const DRIVER_PROP: &str = "ktrlr.agent_driver";
+const ADAPTER_PROP: &str = "ktrlr.agent_adapter";
 const VARIANT_PROP: &str = "ktrlr.agent_variant";
 const WRAPPER_PROP: &str = "ktrlr.agent_wrapper";
 /// The props that say what a slot's agent runs: a slot that takes another agent drops them all.
-pub(crate) const RUNS_PROPS: [&str; 4] = [COMMAND_PROP, DRIVER_PROP, VARIANT_PROP, WRAPPER_PROP];
+pub(crate) const RUNS_PROPS: [&str; 5] = [COMMAND_PROP, DRIVER_PROP, ADAPTER_PROP, VARIANT_PROP, WRAPPER_PROP];
 
 fn identity_in(props: &Map<String, Value>) -> Option<Identity> {
     let text = |prop: &str| props.get(prop).and_then(Value::as_str).map(str::to_owned);
-    Some(Identity { driver: text(DRIVER_PROP)?, variant: text(VARIANT_PROP), wrapper: text(WRAPPER_PROP) })
+    Some(Identity { driver: text(DRIVER_PROP)?, adapter: text(ADAPTER_PROP), variant: text(VARIANT_PROP), wrapper: text(WRAPPER_PROP) })
 }
 
 fn keep_runs(props: &mut Map<String, Value>, command: &str, identity: Option<&Identity>) {
     RUNS_PROPS.iter().for_each(|prop| drop(props.remove(*prop)));
     props.insert(COMMAND_PROP.to_owned(), Value::String(command.to_owned()));
     let Some(identity) = identity else { return };
-    for (prop, value) in [(DRIVER_PROP, Some(&identity.driver)), (VARIANT_PROP, identity.variant.as_ref()), (WRAPPER_PROP, identity.wrapper.as_ref())] {
+    for (prop, value) in [(DRIVER_PROP, Some(&identity.driver)), (ADAPTER_PROP, identity.adapter.as_ref()), (VARIANT_PROP, identity.variant.as_ref()), (WRAPPER_PROP, identity.wrapper.as_ref())] {
         if let Some(value) = value {
             props.insert(prop.to_owned(), Value::String(value.clone()));
         }
@@ -570,7 +573,7 @@ fn keep_runs(props: &mut Map<String, Value>, command: &str, identity: Option<&Id
 /// The labels that carry `identity` on an agent terminal.
 pub(crate) fn identity_labels(identity: Option<&Identity>) -> Vec<(String, String)> {
     let Some(identity) = identity else { return Vec::new() };
-    [(AGENT_DRIVER_LABEL, Some(&identity.driver)), (AGENT_VARIANT_LABEL, identity.variant.as_ref()), (AGENT_WRAPPER_LABEL, identity.wrapper.as_ref())]
+    [(AGENT_DRIVER_LABEL, Some(&identity.driver)), (AGENT_ADAPTER_LABEL, identity.adapter.as_ref()), (AGENT_VARIANT_LABEL, identity.variant.as_ref()), (AGENT_WRAPPER_LABEL, identity.wrapper.as_ref())]
         .into_iter()
         .filter_map(|(label, value)| Some((label.to_owned(), value?.clone())))
         .collect()
@@ -581,7 +584,7 @@ pub(crate) fn identity_labels(identity: Option<&Identity>) -> Vec<(String, Strin
 pub(crate) fn terminal_identity(terminal: &Terminal) -> Option<Identity> {
     let label = |key: &str| terminal.labels.get(key).cloned();
     match label(AGENT_DRIVER_LABEL) {
-        Some(driver) => Some(Identity { driver, variant: label(AGENT_VARIANT_LABEL), wrapper: label(AGENT_WRAPPER_LABEL) }),
+        Some(driver) => Some(Identity { driver, adapter: label(AGENT_ADAPTER_LABEL), variant: label(AGENT_VARIANT_LABEL), wrapper: label(AGENT_WRAPPER_LABEL) }),
         None => identity_of(&label(AGENT_COMMAND_LABEL).or_else(|| label(TERMINAL_LABEL).map(|name| terminal_program(&name)))?),
     }
 }
@@ -596,7 +599,45 @@ pub(crate) fn identity_of(command: &str) -> Option<Identity> {
 /// The command of agent `name` (a profile's, else `name` as a command line) and what it runs. A profile whose
 /// command's program ktrlr does not know (a renamed binary, a command inside a wrapper) runs the agent the profile is
 /// named after.
-pub(crate) fn resolve_agent(agents: &ktrlr_ops::agent::rules::AgentsConfig, name: &str) -> (String, Option<Identity>) {
+pub(crate) fn resolve_agent(inner: &Inner, agents: &ktrlr_ops::agent::rules::AgentsConfig, name: &str) -> Result<(String, Option<Identity>), RpcError> {
+    let registry = inner.agent_drivers.registry();
+    let (driver_name, variant_name) = name.split_once(':').map_or((name, None), |(base, variant)| (base, Some(variant)));
+    let settings = agents.settings.get(driver_name);
+    if let Some(driver) = registry.get(driver_name)
+        && (variant_name.is_some() || settings.is_some() || driver::built_in(driver_name) != Some(driver))
+    {
+        let (_, variant) = registry.select(name).map_err(|error| RpcError::new(ErrorKind::Invalid, error.to_string()))?;
+        let profile = agents.profiles.get(driver_name).map(|_| crate::rules::agent_command(agents, driver_name));
+        let command = Launch {
+            line: profile.as_deref(),
+            flags: settings.map_or(&[], |settings| settings.flags.as_slice()),
+            permission: settings.and_then(|settings| settings.permission.as_deref()),
+            ..Launch::default()
+        }
+        .build_variant(driver, variant)
+        .map_err(|error| RpcError::new(ErrorKind::Invalid, error.to_string()))?
+        .line(shell_word);
+        let mut identity = Identity::of(driver_name);
+        identity.adapter = Some(
+            match driver.integration {
+                driver::Integration::Claude => "claude",
+                driver::Integration::Codex => "codex",
+                driver::Integration::Pi => "pi",
+                driver::Integration::Acp => Agent::named(&program(&command))
+                    .filter(|agent| matches!(agent, Agent::Acp(_)))
+                    .ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("agent driver {driver_name:?} needs a supported ACP executable")))?
+                    .as_str(),
+                driver::Integration::None => "none",
+            }
+            .to_owned(),
+        );
+        identity.variant = variant_name.map(str::to_owned);
+        return Ok((command, Some(identity)));
+    }
+    Ok(legacy_agent(agents, name))
+}
+
+fn legacy_agent(agents: &ktrlr_ops::agent::rules::AgentsConfig, name: &str) -> (String, Option<Identity>) {
     let command = crate::rules::agent_command(agents, name);
     let named = || agents.profiles.contains_key(name).then(|| Agent::named(name)).flatten().map(|agent| Identity::of(agent.as_str()));
     let identity = identity_of(&command).or_else(named);
@@ -606,7 +647,7 @@ pub(crate) fn resolve_agent(agents: &ktrlr_ops::agent::rules::AgentsConfig, name
 /// The name agent `name` (a profile or a command line) goes by in the settings kept per agent (`agents.open_in`,
 /// `agent_wiring`, the permission levels): its driver's, else its program's.
 pub(crate) fn agent_key(agents: &ktrlr_ops::agent::rules::AgentsConfig, name: &str) -> String {
-    let (command, identity) = resolve_agent(agents, name);
+    let (command, identity) = legacy_agent(agents, name);
     identity.map_or_else(|| program(&command), |identity| identity.driver)
 }
 
@@ -616,13 +657,9 @@ pub(crate) fn author_name(session: &Session) -> Option<String> {
     Some(terminal_name(agent_identity(session, command).as_ref(), command).to_lowercase())
 }
 
-/// What a session's own agent runs. A record older than `Launch::identity` says it by its command. So does a chat: its
-/// agent is its workspace's command, which can change under it.
+/// What a session's own agent runs. A record older than `Launch::identity` says it by its command.
 pub(crate) fn agent_identity(session: &Session, command: &str) -> Option<Identity> {
-    match (session.kind, &session.launch.identity) {
-        (Kind::Code, Some(identity)) => Some(identity.clone()),
-        _ => identity_of(command),
-    }
+    session.launch.identity.clone().or_else(|| identity_of(command))
 }
 
 /// The name an agent's terminal goes by: its driver's, so a renamed binary's tab still reads as its agent, else its
@@ -632,13 +669,14 @@ pub(crate) fn terminal_name(identity: Option<&Identity>, command: &str) -> Strin
 }
 
 /// An extra agent's fields in its `props.conversations` entry, with the main agent's prop each stands for.
-const SLOT_FIELDS: [(&str, &str); 8] = [
+const SLOT_FIELDS: [(&str, &str); 9] = [
     ("view", VIEW_PROP),
     ("mode", MODE_PROP),
     ("model", MODEL_PROP),
     ("effort", EFFORT_PROP),
     ("command", COMMAND_PROP),
     ("driver", DRIVER_PROP),
+    ("adapter", ADAPTER_PROP),
     ("variant", VARIANT_PROP),
     ("wrapper", WRAPPER_PROP),
 ];
@@ -885,16 +923,22 @@ pub(crate) fn no_view(program: &str) -> Option<String> {
 /// `agents.open_in` says so for its program, and ktrlr has a view for it.
 /// Whether the agent picks its conversation id itself (codex's thread, an ACP agent's `session/new`). ktrlr then holds
 /// no id for it until the agent reports one: an id ktrlr made up names nothing the agent has, and resuming it fails.
-pub(crate) fn agent_picks_its_id(identity: Option<&Identity>) -> bool {
-    match Agent::stored(identity) {
-        Some(Agent::Acp(_)) => true,
-        Some(agent) => driver::built_in(agent.as_str()).is_some_and(|driver| driver.session.id == IdSource::Agent),
-        None => false,
+pub(crate) fn agent_picks_its_id(inner: &Inner, identity: Option<&Identity>) -> bool {
+    let Some(identity) = identity else { return false };
+    if matches!(Agent::stored(Some(identity)), Some(Agent::Acp(_))) {
+        return true;
     }
+    inner.agent_drivers.registry().get(&identity.driver).is_some_and(|driver| driver.session.id == IdSource::Agent)
 }
 
 pub(crate) fn opens_in_conversation(inner: &Inner, identity: Option<&Identity>) -> bool {
-    Agent::stored(identity).is_some_and(|agent| crate::lock(&inner.config).agents.open_in.get(agent.as_str()) == Some(&AgentView::Conversation))
+    let Some(identity) = identity else { return false };
+    Agent::stored(Some(identity)).is_some_and(|agent| {
+        let config = crate::lock(&inner.config);
+        let view = &config.agents.open_in;
+        let explicit = config.agents.settings.get(&identity.driver).and_then(|settings| settings.open_in);
+        explicit.or_else(|| view.get(&identity.driver).or_else(|| view.get(agent.as_str())).copied()) == Some(AgentView::Conversation)
+    })
 }
 
 /// Whether the session's main agent runs in the conversation view: a process is up for its conversation. A stop ends
@@ -1583,6 +1627,7 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
 }
 
 /// The driver of a stored identity. None for an agent that has none yet (the ACP agents).
+#[cfg(test)]
 pub(crate) fn driver_for(identity: Option<&Identity>) -> Option<&'static Driver> {
     driver::built_in(&identity?.driver)
 }
@@ -1605,7 +1650,8 @@ pub(crate) fn built_line(driver: &Driver, line: &str, conversation: driver::Conv
 /// flags the line lacks and ktrlr's session hooks (`agent_wiring::session_hooks`). A line that runs no agent with a
 /// driver stays as it is.
 pub(crate) fn terminal_launch(inner: &Inner, identity: Option<&Identity>, line: &str) -> String {
-    let Some(driver) = driver_for(identity) else { return line.to_owned() };
+    let registry = inner.agent_drivers.registry();
+    let Some(driver) = identity.and_then(|identity| registry.get(&identity.driver)) else { return line.to_owned() };
     let hooks = if driver.terminal.hooks_args.is_empty() { None } else { session_hooks_dir(inner) };
     terminal_start(driver, line, hooks.as_deref())
 }
@@ -1637,22 +1683,30 @@ pub(crate) fn terminal_start(driver: &Driver, line: &str, hooks_dir: Option<&Pat
 /// knows, or the agent has no transcript of `id`, so the caller starts a new conversation instead.
 pub(crate) fn resume_line(inner: &Inner, session: &Session, identity: Option<&Identity>, command: &str, id: &str) -> Option<String> {
     let agent = Agent::stored(identity)?;
-    has_transcript(inner, session, agent, id).then(|| agent.adapter().terminal_line(command, id))
+    if !has_transcript(inner, session, agent, id) {
+        return None;
+    }
+    let registry = inner.agent_drivers.registry();
+    Some(match identity.and_then(|i| registry.get(&i.driver)) {
+        Some(driver) => built_line(driver, command, driver::Conversation::Resume(id), &[]),
+        None => agent.adapter().terminal_line(command, id),
+    })
 }
 
 /// The line that starts a new conversation of `command` under `id`, for an agent that takes its id up front (claude,
 /// pi). None for any other program.
-pub(crate) fn fresh_line(identity: Option<&Identity>, command: &str, id: &str) -> Option<String> {
-    Agent::stored(identity)?.adapter().fresh_line(command, id)
+pub(crate) fn fresh_line(inner: &Inner, identity: Option<&Identity>, command: &str, id: &str) -> Option<String> {
+    let registry = inner.agent_drivers.registry();
+    let driver = registry.get(&identity?.driver)?;
+    (driver.session.id == IdSource::Ktrlr && !driver.session.new.is_empty()).then(|| built_line(driver, command, driver::Conversation::New(id), &[]))
 }
 
 /// The line an extra agent terminal starts with, and the conversation id it gives the agent: claude and pi start a new
 /// conversation under a new id, so its conversation view never resumes another agent's in the same folder. None for
 /// any other program: codex picks its own thread id.
-pub(crate) fn launch_line(identity: Option<&Identity>, command: &str) -> Option<(String, String)> {
-    let agent = Agent::stored(identity)?;
+pub(crate) fn launch_line(inner: &Inner, identity: Option<&Identity>, command: &str) -> Option<(String, String)> {
     let id = sessions::new_uuid();
-    Some((agent.adapter().fresh_line(command, &id)?, id))
+    Some((fresh_line(inner, identity, command, &id)?, id))
 }
 
 /// Moves the agent transcripts of `chats` from where the agent filed them for working folder `from` to where it files them for
@@ -2754,7 +2808,7 @@ fn new_conversation(inner: &Arc<Inner>, input: ConversationNewIn) -> Result<Conv
     if let Some(conversation) = inner.state().conversations.by_key.remove(&slot.key) {
         stop_process(conversation.process);
     }
-    let fresh = (!agent_picks_its_id(slot.identity.as_ref())).then(sessions::new_uuid);
+    let fresh = (!agent_picks_its_id(inner, slot.identity.as_ref())).then(sessions::new_uuid);
     update_slot(inner, &slot.key, |_, held| *held = fresh)?;
     let terminal = slot.key.terminal.clone();
     if session.state == SessionState::Active {

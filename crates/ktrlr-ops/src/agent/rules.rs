@@ -63,10 +63,26 @@ pub struct AgentsConfig {
     /// The profile (or command line) a session gets when session.create and the rules name none. Default: claude.
     pub default: Option<String>,
     pub profiles: BTreeMap<String, AgentProfile>,
+    /// Machine preferences keyed by driver name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, DriverSettings>,
     /// Per agent program (`claude`, `gemini`): the view a newly started agent of it opens in, in a new session or a
     /// new tab. `terminal`, the default, is never written. A started agent keeps the view it was left in.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub open_in: BTreeMap<String, AgentView>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct DriverSettings {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_in: Option<AgentView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wire: Option<super::agents::WiringFlags>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

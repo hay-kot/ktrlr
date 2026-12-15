@@ -239,6 +239,11 @@ pub(crate) fn workspace_folders(inner: &Inner) -> Vec<::workspaces::store::Plugi
         .collect()
 }
 
+pub(crate) fn agent_driver_folders(inner: &Inner) -> Vec<PathBuf> {
+    let view = lock(&inner.plugins.view);
+    view.registry.plugins.iter().filter(|plugin| !plugin.folder.as_os_str().is_empty() && is_enabled(&view, plugin)).map(|plugin| plugin.folder.join("agents")).collect()
+}
+
 /// Where the workspaces of installed plugin `id` run on this machine: `plugin-state/<id>/workspaces`. Its path stays the same across
 /// updates, so a chat that ended before an update still resumes in its folder.
 pub(crate) fn run_root(inner: &Inner, id: &str) -> PathBuf {

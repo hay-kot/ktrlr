@@ -16,12 +16,12 @@ type Render = fn(&BTreeMap<String, Server>) -> Result<Vec<u8>, Error>;
 /// every workspace, whichever agent the command starts, so a command that
 /// names the file of an agent this build has never heard of still receives
 /// the workspace's declared servers.
-pub(crate) struct Wiring {
+pub(crate) struct Wiring<'a> {
     /// The driver the file is for.
-    pub agent: &'static str,
+    pub agent: &'a str,
     pub env_refs: EnvRefs,
     /// Relative to the workspace directory.
-    pub file: &'static str,
+    pub file: &'a str,
     pub render: Render,
     /// Whether the generator owns the file's whole parent directory and
     /// removes anything else in it. `.pi/` also holds the user's own pi
@@ -31,23 +31,27 @@ pub(crate) struct Wiring {
 
 /// The MCP file of every driver that has one, in the order they are written:
 /// sorted by driver name (claude, codex, pi).
-pub(crate) fn wirings() -> Vec<Wiring> {
-    let wiring = |driver: &'static Driver| {
-        let render: Render = match driver.mcp.format {
-            McpFormat::ClaudeJson => render_mcp_json,
-            McpFormat::CodexToml => render_codex_toml,
-            McpFormat::None => return None,
-        };
-        Some(Wiring { agent: &driver.name, env_refs: driver.mcp.env_refs, file: &driver.mcp.file, render, owns_dir: driver.mcp.owns_dir })
-    };
-    driver::built_ins().iter().filter_map(wiring).collect()
+pub(crate) fn wirings<'a>(drivers: impl IntoIterator<Item = &'a Driver>) -> Vec<Wiring<'a>> {
+    drivers
+        .into_iter()
+        .filter_map(|driver| {
+            let render: Render = match driver.mcp.format {
+                McpFormat::ClaudeJson => render_mcp_json,
+                McpFormat::CodexToml => render_codex_toml,
+                McpFormat::None => return None,
+            };
+            // Only a shipped layout can reconcile its whole directory. A user driver can name an authored directory.
+            let owns_dir = driver.mcp.owns_dir && driver::built_in(&driver.name).is_some_and(|original| original.mcp.file == driver.mcp.file && original.mcp.owns_dir);
+            Some(Wiring { agent: &driver.name, env_refs: driver.mcp.env_refs, file: &driver.mcp.file, render, owns_dir })
+        })
+        .collect()
 }
 
 /// Where the generator installs a workspace's skills: each driver's skills
 /// folder, once, in driver order.
-pub(crate) fn skill_dirs() -> Vec<&'static str> {
+pub(crate) fn skill_dirs<'a>(drivers: impl IntoIterator<Item = &'a Driver>) -> Vec<&'a str> {
     let mut dirs: Vec<&str> = Vec::new();
-    for dir in driver::built_ins().iter().map(|driver| driver.skills.dir.as_str()).filter(|dir| !dir.is_empty()) {
+    for dir in drivers.into_iter().map(|driver| driver.skills.dir.as_str()).filter(|dir| !dir.is_empty()) {
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
@@ -220,9 +224,9 @@ mod tests {
 
     #[test]
     fn the_drivers_give_the_files_and_folders_the_generator_writes() {
-        let files: Vec<(&str, &str, bool)> = wirings().iter().map(|w| (w.agent, w.file, w.owns_dir)).collect();
+        let files: Vec<(&str, &str, bool)> = wirings(driver::built_ins()).iter().map(|w| (w.agent, w.file, w.owns_dir)).collect();
         assert_eq!(files, [("claude", ".mcp.json", false), ("codex", ".codex/config.toml", true), ("pi", ".pi/mcp.json", false)]);
-        assert_eq!(skill_dirs(), [".claude/skills", ".agents/skills"]);
+        assert_eq!(skill_dirs(driver::built_ins()), [".claude/skills", ".agents/skills"]);
     }
 
     #[test]

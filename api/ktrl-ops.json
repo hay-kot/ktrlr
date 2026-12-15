@@ -385,6 +385,120 @@
     },
     {
       "effect": "read",
+      "guidance": "Reads the target machine's active drivers, inheritance, capabilities and executable paths without starting an agent. Reports a refused configuration edit separately from the last good drivers.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose drivers and executables to check.",
+            "type": "string"
+          },
+          "name": {
+            "description": "A driver name or driver:variant. Omit to check all drivers.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "AgentCheckIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "agent.check",
+      "output_schema": {
+        "$defs": {
+          "DriverCheck": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "found": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "inherits": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "integration": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "permissions": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "session_mcp": {
+                "type": "boolean"
+              },
+              "session_skills": {
+                "type": "boolean"
+              },
+              "variants": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "workspace_mcp": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "command",
+              "integration",
+              "inherits",
+              "variants",
+              "permissions",
+              "workspace_mcp",
+              "session_mcp",
+              "session_skills"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "drivers": {
+            "items": {
+              "$ref": "#/$defs/DriverCheck"
+            },
+            "type": "array"
+          },
+          "error": {
+            "description": "A refused edit, if the machine is using its last good driver files.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "drivers"
+        ],
+        "title": "AgentCheckOut",
+        "type": "object"
+      },
+      "summary": "Check resolved agent drivers and their executables",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
       "guidance": "Looks for every program in one login shell on that machine, as a session's terminal there would find it. found is None for a program that is not installed. Use it to offer only the agents a machine can run. Each answer also lists the permission levels the agent has with their flags, and the profile that machine's daemon.json already has for it (with its level and whether it is the default). wiring says whether it can take the ktrl tools (mcp) and skills, and what agent.wire has set. With switch_from (the agent command of a session), switch says how session.switch would move that session's conversation to the agent: transcript or handoff, and None for the session's own agent or one with no conversation view.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -618,19 +732,18 @@
             ]
           },
           "WiringFlags": {
+            "additionalProperties": false,
             "description": "Whether sessions get the ktrl MCP server and the ktrl-* skills.",
             "properties": {
               "mcp": {
+                "default": false,
                 "type": "boolean"
               },
               "skills": {
+                "default": false,
                 "type": "boolean"
               }
             },
-            "required": [
-              "mcp",
-              "skills"
-            ],
             "type": "object"
           }
         },
@@ -655,6 +768,99 @@
         "type": "object"
       },
       "summary": "Find which agent programs are installed on a machine",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Builds an agent command on its target machine without starting the agent or writing workspace files. Give a workspace key to include its permission and per-agent extras. Secret caller variables are not included.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "A driver name or driver:variant.",
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine that would start the agent.",
+            "type": "string"
+          },
+          "workspace": {
+            "description": "Workspace key on the selected machine. Omit to render a plain session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "title": "AgentRenderIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "agent.render",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "argv": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cwd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "driver": {
+            "type": "string"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Assignments from the launch configuration, not the daemon's inherited environment or caller token.",
+            "type": "object"
+          },
+          "files": {
+            "description": "Configuration files that contribute to the workspace launch or supply generated files.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "layers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "variant": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "driver",
+          "argv",
+          "env",
+          "files",
+          "layers"
+        ],
+        "title": "AgentRenderOut",
+        "type": "object"
+      },
+      "summary": "Preview the command for an agent driver",
       "toolset": "sessions"
     },
     {
@@ -52822,6 +53028,13 @@
           "Identity": {
             "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
             "properties": {
+              "adapter": {
+                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "driver": {
                 "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
                 "type": "string"
@@ -53877,6 +54090,13 @@
           "Identity": {
             "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
             "properties": {
+              "adapter": {
+                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "driver": {
                 "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
                 "type": "string"
@@ -54914,6 +55134,13 @@
           "Identity": {
             "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
             "properties": {
+              "adapter": {
+                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "driver": {
                 "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
                 "type": "string"
@@ -56004,6 +56231,13 @@
           "Identity": {
             "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
             "properties": {
+              "adapter": {
+                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "driver": {
                 "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
                 "type": "string"
@@ -57290,6 +57524,13 @@
           "Identity": {
             "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
             "properties": {
+              "adapter": {
+                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "driver": {
                 "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
                 "type": "string"
@@ -58133,6 +58374,13 @@
           "Identity": {
             "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
             "properties": {
+              "adapter": {
+                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "driver": {
                 "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
                 "type": "string"
@@ -58976,6 +59224,13 @@
           "Identity": {
             "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
             "properties": {
+              "adapter": {
+                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "driver": {
                 "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
                 "type": "string"
@@ -59856,6 +60111,13 @@
           "Identity": {
             "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
             "properties": {
+              "adapter": {
+                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "driver": {
                 "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
                 "type": "string"
@@ -60788,6 +61050,13 @@
           "Identity": {
             "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
             "properties": {
+              "adapter": {
+                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "driver": {
                 "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
                 "type": "string"
@@ -61649,6 +61918,13 @@
           "Identity": {
             "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
             "properties": {
+              "adapter": {
+                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "driver": {
                 "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
                 "type": "string"

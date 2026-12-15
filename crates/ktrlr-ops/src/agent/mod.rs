@@ -9,6 +9,7 @@ pub mod cloud;
 pub mod conversation;
 pub mod diff;
 pub mod drive;
+pub mod driver_ops;
 pub mod memory;
 pub mod pieces;
 pub mod plugin_bindings;

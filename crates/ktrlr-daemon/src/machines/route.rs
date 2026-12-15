@@ -199,6 +199,8 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         | "daemon.paths"
         | "debug.stats"
         | "debug.profile"
+        | "agent.check"
+        | "agent.render"
         | "agent.detect"
         | "agent.set"
         | "agent.wire"

@@ -3589,6 +3589,7 @@ unavailable (exit 5) with the reason and both paths.
   a session of a matching repo its agent, branch, copied files and terminals
   with no flags. `ktrl rules resolve --remote acme/app [--machine box]` shows
   what applies and which rules matched.
+- `ktrl agent check [name] [--machine box]` checks the target machine's driver files and executable paths. `ktrl agent render --agent <name[:variant]> [--workspace <key>] [--machine box]` previews launch arguments without running the agent. Custom driver YAML goes under `agents/` in the daemon's config home or an enabled plugin, with the config home taking precedence. Use `agents.settings.<name>` in `daemon.json` for `flags`, `permission`, `open_in`, and `wire`.
 - `ktrl agent detect claude codex pi [--machine box]` says which agent
   programs that machine's login shell finds, with each one's permission levels
   and flags the profile that machine's `daemon.json` already has for it, and what

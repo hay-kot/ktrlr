@@ -4,6 +4,7 @@
 
 mod actions;
 mod agent_alerts;
+mod agent_drivers;
 mod agent_sessions;
 mod agent_trust;
 mod agent_wiring;
@@ -172,6 +173,7 @@ pub fn all_handlers(router: &mut Router) {
     drive_table::drive_table_handlers(router);
     file_watch::handlers(router);
     agents::agent_handlers(router);
+    agent_drivers::handlers(router);
     repo_folders::repo_folder_handlers(router);
     repo_checkout::repo_checkout_handlers(router);
     setup_check::setup_handlers(router);
@@ -352,6 +354,7 @@ struct Inner {
     conversation_groups: conversation::group::Groups,
     /// What each ACP agent's `initialize` said it can do, by program and command line (`conversation::acp_list`).
     acp_capabilities: conversation::acp_list::CapabilityCache,
+    agent_drivers: agent_drivers::Runtime,
     op_ids: op_ids::OpIds,
     workspaces: agent_workspaces::Workspaces,
     plugins: plugins::Runtime,
@@ -480,6 +483,7 @@ impl Daemon {
             forwards: Default::default(),
             conversation_groups: Default::default(),
             acp_capabilities: Default::default(),
+            agent_drivers: Default::default(),
         };
         let inner = Arc::new(inner);
         let reach = Arc::downgrade(&inner);
@@ -512,6 +516,7 @@ impl Daemon {
         review_standing::start(&inner);
         // Plugins first: the workspace loader reads the enabled plugins' folders.
         plugins::start(&inner);
+        agent_drivers::start(&inner);
         plugin_updates::start(&inner);
         // Before the loader's first read, so moved workspaces list under their new keys with their chats from the start.
         plugin_migrate::run(&inner);

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::catalog::{CatalogueEntry, Server, Transport, catalogue};
 use crate::error::Error;
 use crate::fsx::valid_dir_name;
-use crate::generate::{GenerateInput, Outcome, generate};
+use crate::generate::{GenerateInput, Outcome};
 use crate::gocompat::go_quote;
 use crate::library::{McpLibrary, McpServer};
 use crate::manifest::{Workspace, load_workspace};
@@ -266,6 +266,10 @@ impl Store {
     /// workspace still opens with what it can resolve, and the failure is
     /// reported in `problems`.
     pub fn open(&self, key: &str, shipped: &[RenderedSkill]) -> Result<Outcome, Error> {
+        self.open_for(key, shipped, &crate::driver::built_ins().iter().collect::<Vec<_>>())
+    }
+
+    pub fn open_for(&self, key: &str, shipped: &[RenderedSkill], drivers: &[&crate::driver::Driver]) -> Result<Outcome, Error> {
         // The folder comes from the status, so the name check only guards a
         // key that would be joined onto the root.
         let Some(status) = self.statuses.get(key) else {
@@ -288,7 +292,7 @@ impl Store {
         if status.installed {
             prepare_run_folder(&status.path, &status.run_path)?;
         }
-        let mut outcome = generate(&GenerateInput { dir: &status.run_path, workspace, servers: &servers.servers, skills: &skills.skills })?;
+        let mut outcome = crate::generate::generate_for(&GenerateInput { dir: &status.run_path, workspace, servers: &servers.servers, skills: &skills.skills }, drivers)?;
         outcome.missing_packages = skills.missing;
         outcome.missing_mcps = servers.missing;
         outcome.problems.splice(0..0, servers.problems.into_iter().chain(skills.problems));

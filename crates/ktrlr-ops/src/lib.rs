@@ -337,6 +337,8 @@ impl Catalog {
                 info::<agent::agents::AgentSet>(),
                 info::<agent::agents::AgentWire>(),
                 info::<agent::agents::AgentViewSet>(),
+                info::<agent::driver_ops::AgentCheck>(),
+                info::<agent::driver_ops::AgentRender>(),
                 info::<agent::setup::SetupCheck>(),
                 info::<core::pins::PinAdd>(),
                 info::<core::pins::PinRemove>(),

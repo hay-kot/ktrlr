@@ -56,16 +56,20 @@ pub struct Outcome {
 /// its bytes differ. A skill directory the generator did not install is left
 /// as it is.
 pub fn generate(input: &GenerateInput) -> Result<Outcome, Error> {
+    generate_for(input, &crate::driver::built_ins().iter().collect::<Vec<_>>())
+}
+
+pub(crate) fn generate_for(input: &GenerateInput, drivers: &[&crate::driver::Driver]) -> Result<Outcome, Error> {
     let mut outcome = Outcome::default();
 
     if let Some(problem) = generate_agents_files(input.dir, &input.workspace.name, &input.workspace.context)? {
         outcome.problems.push(problem);
     }
 
-    outcome.problems.extend(generate_mcp_files(input.dir, input.servers)?);
+    outcome.problems.extend(generate_mcp_files(input.dir, input.servers, drivers)?);
 
     let skill_files = skill_tree(input.skills)?;
-    for skills in skill_dirs() {
+    for skills in skill_dirs(drivers.iter().copied()) {
         outcome.problems.extend(reconcile_skills(&input.dir.join(Path::new(skills).components().collect::<PathBuf>()), &skill_files)?);
     }
 
@@ -80,9 +84,10 @@ pub fn generate(input: &GenerateInput) -> Result<Outcome, Error> {
 /// whichever file its CLI reads, so generating all of them is what lets an
 /// agent this build has never heard of still receive the declared servers.
 /// Answers the servers an agent's file had to leave out, and why.
-fn generate_mcp_files(dir: &Path, servers: &BTreeMap<String, Server>) -> Result<Vec<String>, Error> {
+fn generate_mcp_files(dir: &Path, servers: &BTreeMap<String, Server>, drivers: &[&crate::driver::Driver]) -> Result<Vec<String>, Error> {
     let mut problems = Vec::new();
-    for wiring in &wirings() {
+    let mut rendered = BTreeMap::new();
+    for wiring in wirings(drivers.iter().copied()) {
         let mut expressed = BTreeMap::new();
         for (id, server) in servers {
             match express(Agent { name: wiring.agent, refs: wiring.env_refs }, server) {
@@ -93,18 +98,38 @@ fn generate_mcp_files(dir: &Path, servers: &BTreeMap<String, Server>) -> Result<
             }
         }
         let content = (wiring.render)(&expressed)?;
-        let file = Path::new(wiring.file);
+        match rendered.entry(wiring.file) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert((content, wiring.owns_dir));
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                let (previous, owns_dir) = entry.get_mut();
+                if *previous != content {
+                    return Err(Error::invalid(format!("different agent drivers generate incompatible MCP config at {}", wiring.file)));
+                }
+                *owns_dir |= wiring.owns_dir;
+            }
+        }
+    }
+    let mut owned = BTreeMap::<PathBuf, BTreeMap<String, Vec<u8>>>::new();
+    for (file, (_, owns_dir)) in &rendered {
+        if *owns_dir && let Some(parent) = Path::new(file).parent() {
+            owned.entry(parent.to_owned()).or_default();
+        }
+    }
+    for (file, (content, _)) in rendered {
+        let file = Path::new(file);
         let tree_dir = file.parent().filter(|p| !p.as_os_str().is_empty());
 
-        // A wiring that owns its subdirectory has it reconciled like the
-        // skills trees, so nothing stale survives in it.
-        if let (true, Some(tree_dir)) = (wiring.owns_dir, tree_dir) {
+        if let Some(target) = tree_dir.and_then(|tree| owned.get_mut(tree)) {
             let name = file.file_name().expect("a wiring file has a name");
-            let target = BTreeMap::from([(name.to_string_lossy().into_owned(), content)]);
-            reconcile_tree(&dir.join(tree_dir), &target)?;
-            continue;
+            target.insert(name.to_string_lossy().into_owned(), content);
+        } else {
+            write_if_different(&dir.join(file), &content)?;
         }
-        write_if_different(&dir.join(file), &content)?;
+    }
+    for (folder, target) in owned {
+        reconcile_tree(&dir.join(folder), &target)?;
     }
     Ok(problems)
 }

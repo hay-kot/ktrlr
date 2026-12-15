@@ -4,6 +4,10 @@
 
 ### Sessions
 
+#### Features
+
+- [CLI only] Define custom agent drivers and named variants. A driver can inherit Claude, Codex or Pi launch options, or run its own executable in a terminal. `ktrl agent check` reports the drivers on a machine, and `ktrl agent render --agent <name>` previews an agent's launch arguments.
+
 #### Improvements
 
 - A session remembers which agent its command runs. An agent profile named `claude`, `codex` or `pi` whose command is another binary, such as a nightly build or a script around it, keeps that agent's Conversation View, resume and ktrl wiring.

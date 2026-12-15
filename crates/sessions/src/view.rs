@@ -32,6 +32,7 @@ pub const AGENT_COMMAND_LABEL: &str = "ktrlr.agent_command";
 /// On an agent terminal: what its command runs (`Identity`), as the daemon resolved it when it started the terminal.
 /// A terminal whose command runs no agent ktrlr knows has none.
 pub const AGENT_DRIVER_LABEL: &str = "ktrlr.agent_driver";
+pub const AGENT_ADAPTER_LABEL: &str = "ktrlr.agent_adapter";
 pub const AGENT_VARIANT_LABEL: &str = "ktrlr.agent_variant";
 pub const AGENT_WRAPPER_LABEL: &str = "ktrlr.agent_wrapper";
 /// On an agent terminal the daemon is about to end because its agent moved to the conversation view: `conversation`.

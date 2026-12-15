@@ -489,19 +489,23 @@ pub(crate) struct ChatWorkspace {
     pub dir: PathBuf,
     /// The command template of the chat's agent in this workspace (`template::workspace_command`).
     pub command: String,
+    pub identity: Option<sessions::Identity>,
+    pub mcp_file: PathBuf,
 }
 
 /// The command template a chat of `workspace` runs with agent `agent`: the chat's own choice, else the machine's
 /// default agent (`agents.default`), as a session with no repo rule gets it. Fails when the workspace refuses that agent.
-fn chat_command(inner: &Arc<Inner>, id: &WorkspaceId, workspace: &Workspace, agent: Option<&str>) -> Result<String, RpcError> {
+fn chat_command(inner: &Arc<Inner>, id: &WorkspaceId, workspace: &Workspace, agent: Option<&str>) -> Result<(String, Option<sessions::Identity>), RpcError> {
     let agents = lock(&inner.config).agents.clone();
     let name = agent.or(agents.default.as_deref()).unwrap_or(crate::agent_sessions::DEFAULT_AGENT);
-    let (line, identity) = crate::conversation::resolve_agent(&agents, name);
-    let driver = identity.as_ref().and_then(|identity| ::workspaces::driver::built_in(&identity.driver));
+    let (line, identity) = crate::conversation::resolve_agent(inner, &agents, name)?;
+    let registry = inner.agent_drivers.registry();
+    let driver = identity.as_ref().and_then(|identity| registry.get(&identity.driver));
     let known = identity.as_ref().map_or_else(|| ::workspaces::command::program(&line), |identity| identity.driver.clone());
     let refused =
         |why: String| RpcError::new(ErrorKind::Invalid, format!("workspace {id} does not run with agent {name}: {why}")).hint("pick another agent for the chat, or change the workspace's agent key");
-    if let Some(why) = workspace.agent.refusal(&known) {
+    let bases = || registry.bases(&known);
+    if let Some(why) = workspace.agent.refusal(&known).filter(|_| bases().all(|base| workspace.agent.refusal(base).is_some())) {
         return Err(refused(why));
     }
     // A profile named after its agent can run it inside something else: the agent's program is then a later word of its line.
@@ -510,7 +514,9 @@ fn chat_command(inner: &Arc<Inner>, id: &WorkspaceId, workspace: &Workspace, age
     if wrapped && workspace.agent.sandbox == Some(Sandbox::Incompatible) {
         return Err(refused(format!("it does not work inside a sandbox, and {name} runs as {line}")));
     }
-    template::workspace_command(&line, driver, &workspace.permission, workspace.agent.args(&known)).map_err(|e| refused(e.to_string()))
+    let extras = std::iter::once(known.as_str()).chain(bases()).find_map(|name| workspace.agent.extras.get(name)).map_or(&[][..], |extra| extra.args.as_slice());
+    let command = template::workspace_command(&line, driver, &workspace.permission, extras).map_err(|e| refused(e.to_string()))?;
+    Ok((command, identity))
 }
 
 /// The workspace a chat starts in. With `generate`, its agent files are rewritten first, so a chat always starts on the current manifest.
@@ -526,7 +532,7 @@ pub(crate) fn chat_workspace(inner: &Arc<Inner>, key: &str, agent: Option<&str>,
     let service = lock(&inner.workspaces.service);
     let Some(store) = &service.store else { return Err(not_found(inner, &id)) };
     let status = store.status(key).ok_or_else(|| not_found(inner, &id))?;
-    let (Some(_), Some(command)) = (&status.workspace, command) else {
+    let (Some(_), Some((command, identity))) = (&status.workspace, command) else {
         let why = status.error.as_deref().unwrap_or("its manifest cannot be read");
         return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is not usable: {why}")));
     };
@@ -534,8 +540,12 @@ pub(crate) fn chat_workspace(inner: &Arc<Inner>, key: &str, agent: Option<&str>,
         return Err(RpcError::new(ErrorKind::NotFound, format!("the folder of workspace {id} is gone: {}", status.path.display())));
     }
     let dir = status.run_path.clone();
+    let registry = inner.agent_drivers.registry();
+    let mcp_file = identity.as_ref().and_then(|identity| registry.get(&identity.driver)).map(|driver| driver.mcp.file.as_str()).filter(|file| !file.is_empty()).unwrap_or(".mcp.json");
+    let mcp_file = dir.join(mcp_file);
     if generate {
-        let outcome = store.open(key, &inner.workspaces.shipped).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("workspace {id} cannot be opened: {e}")))?;
+        let outcome =
+            store.open_for(key, &inner.workspaces.shipped, &registry.iter().collect::<Vec<_>>()).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("workspace {id} cannot be opened: {e}")))?;
         for problem in &outcome.problems {
             tracing::warn!(workspace = %id, %problem, "workspace opened with a problem");
         }
@@ -543,7 +553,7 @@ pub(crate) fn chat_workspace(inner: &Arc<Inner>, key: &str, agent: Option<&str>,
     if !dir.is_dir() {
         return Err(RpcError::new(ErrorKind::NotFound, format!("the run folder of workspace {id} is gone: {}", dir.display())).hint("open the workspace to make it again"));
     }
-    Ok(ChatWorkspace { dir, command })
+    Ok(ChatWorkspace { dir, command, identity, mcp_file })
 }
 
 /// A workspace the scheduler reads, with its schedules.
@@ -739,7 +749,7 @@ fn written(inner: &Arc<Inner>, key: &str) -> Result<WorkspaceRow, RpcError> {
     reload(inner);
     let generated = {
         let service = lock(&inner.workspaces.service);
-        service.store.as_ref().map(|store| store.open(key, &inner.workspaces.shipped))
+        service.store.as_ref().map(|store| store.open_for(key, &inner.workspaces.shipped, &inner.agent_drivers.registry().iter().collect::<Vec<_>>()))
     };
     let mut row = row_of(inner, key)?;
     match generated {

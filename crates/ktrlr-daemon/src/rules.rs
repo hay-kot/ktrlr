@@ -205,6 +205,14 @@ pub fn validate(rules: &[Rule], agents: &AgentsConfig) -> Result<(), String> {
             return Err(format!("agents.profiles.{name}.env has the name {key:?}: use letters, digits and _, not starting with a digit"));
         }
     }
+    for (name, settings) in &agents.settings {
+        if name.is_empty() || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_')) {
+            return Err(format!("agents.settings has the driver name {name:?}: use lowercase letters, digits, - and _"));
+        }
+        if let Some(level) = settings.permission.as_deref().filter(|level| !::workspaces::permissions::LEVELS.contains(level)) {
+            return Err(format!("agents.settings.{name}.permission {level:?} is not ask, auto or full"));
+        }
+    }
     if agents.default.as_deref().is_some_and(|d| d.trim().is_empty()) {
         return Err("agents.default is empty".into());
     }
@@ -241,7 +249,7 @@ pub fn validate(rules: &[Rule], agents: &AgentsConfig) -> Result<(), String> {
     Ok(())
 }
 
-fn valid_env_name(name: &str) -> bool {
+pub(crate) fn valid_env_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
@@ -410,7 +418,7 @@ mod tests {
         let two = vec![RuleTerminal { name: "a".into(), command: None }, RuleTerminal { name: "a".into(), command: None }];
         assert!(bad(Rule { terminals: Some(two), ..rule("") }).contains("named twice"));
         assert!(bad(Rule { terminals: Some(vec![RuleTerminal { name: "a b".into(), command: None }]), ..rule("") }).contains("terminals[0]"));
-        let broken = AgentsConfig { profiles: BTreeMap::from([("x".into(), AgentProfile { command: " ".into(), flags: vec![], env: BTreeMap::new() })]), default: None, open_in: BTreeMap::new() };
+        let broken = AgentsConfig { profiles: BTreeMap::from([("x".into(), AgentProfile { command: " ".into(), flags: vec![], env: BTreeMap::new() })]), ..AgentsConfig::default() };
         assert!(validate(&[], &broken).unwrap_err().contains("agents.profiles.x.command"));
         assert!(validate(&[rule("grafana/*"), Rule { copy: vec![".env".into()], ..rule("") }], &agents).is_ok());
     }

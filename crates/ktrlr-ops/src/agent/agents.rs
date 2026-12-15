@@ -76,6 +76,7 @@ pub struct DetectedProfile {
 
 /// Whether sessions get the ktrl MCP server and the ktrl-* skills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct WiringFlags {
     pub mcp: bool,
     pub skills: bool,

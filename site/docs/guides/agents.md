@@ -25,6 +25,30 @@ Each answer gives `found` (null when missing), the permission levels with flags,
 
 To start an agent that ktrlr does not list, give its command line to a session: `ktrl session create fix-it --path ~/code/api --agent "my-agent --flag"`.
 
+## Define a custom driver
+
+Put a YAML file under `agents/` in the daemon's config folder or an enabled plugin. A config-folder driver takes precedence over a plugin driver with the same name. For a CLI that is compatible with a built-in agent, inherit its driver and change the fields you need:
+
+```yaml
+version: 1
+name: work-claude
+inherit: claude
+command: /opt/work/bin/claude
+variants:
+  fast:
+    flags: [--model, sonnet]
+```
+
+For a terminal-only agent, give the driver its executable in `command` and set `integration: none` instead of inheriting. `command` names a single executable, not a shell command. Put extra arguments in `agents.settings.<name>.flags` in `daemon.json`, alongside optional `permission`, `open_in`, and `wire` settings. Driver and settings edits apply without restarting the daemon. A session already running keeps its launch.
+
+```sh
+ktrl agent check work-claude
+ktrl agent render --agent work-claude:fast
+ktrl session create fix-it --path ~/code/api --agent work-claude:fast
+```
+
+Use `--machine box` to check or render on another machine. Add `--workspace <key>` to `agent render` to include workspace permission and extra arguments.
+
 ## Set the default agent and its permission level
 
 In the welcome, pick a permission level for each agent. The circle beside an agent makes it the default for new sessions. To see the welcome again, pick **Help > Welcome to Ktrlr** on macOS, or **Welcome** in the command palette.

@@ -290,7 +290,7 @@ fn matches_query(row: &PastConversation, words: &[String]) -> bool {
 pub(super) fn history(inner: &Arc<Inner>, input: ConversationHistoryIn) -> Result<ConversationHistoryOut, RpcError> {
     let session = resolve(&inner.state(), &input.session)?;
     let (command, identity) = match &input.agent {
-        Some(agent) => super::resolve_agent(&crate::lock(&inner.config).agents, agent.trim()),
+        Some(agent) => super::resolve_agent(inner, &crate::lock(&inner.config).agents, agent.trim())?,
         None => {
             let command = agent_command(inner, &session)?;
             let identity = super::agent_identity(&session, &command);
@@ -338,7 +338,7 @@ fn acp_history(inner: &Arc<Inner>, session: &Session, acp: &'static super::acp::
     let own = super::agent_identity(session, &session_command).is_some_and(|identity| identity.driver == acp.name);
     // A full command as `agent` (the one `session.open` takes) is the line to probe, unless the session's own agent is this program.
     let command = match &input.agent {
-        Some(given) if !own => super::resolve_agent(&crate::lock(&inner.config).agents, given.trim()).0,
+        Some(given) if !own => super::resolve_agent(inner, &crate::lock(&inner.config).agents, given.trim())?.0,
         _ => session_command.clone(),
     };
     let base = if command == session_command {

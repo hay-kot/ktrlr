@@ -56,6 +56,8 @@ fn without_tests(path: &Path) -> Option<String> {
 
 /// Ops whose target address already carries the machine (`box/t7`).
 const ADDRESSED: &[(&str, &str)] = &[
+    ("agent.check", "The target daemon checks its own driver files and executable paths."),
+    ("agent.render", "The target daemon renders its own driver, settings and workspace files."),
     ("memory.copy", "the id carries the machine it copies from (`box/mem-1a2b3c4d`), and `to` names the machine it copies to"),
     ("memory.delete", "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it"),
     ("memory.edit", "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it"),

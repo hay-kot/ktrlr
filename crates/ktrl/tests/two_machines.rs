@@ -1245,6 +1245,40 @@ fn is_git(found: &str) -> bool {
     std::path::Path::new(found).file_stem().is_some_and(|stem| stem == "git")
 }
 
+fn driver_pair() -> Machines {
+    let machines = Machines::new();
+    for (scratch, command) in [(&machines.local, "not-installed-here"), (&machines.remote, "git")] {
+        std::fs::create_dir_all(scratch.path("config/agents")).unwrap();
+        scratch.write_file("config/agents/example.yaml", &format!("version: 1\nname: example\ncommand: {command}\nvariants: {{ tag: {{ flags: ['--version'] }} }}\n"));
+    }
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+    machines
+}
+
+#[test]
+fn two_machines_agent_check() {
+    let machines = driver_pair();
+    let here = machines.local.json(&["agent", "check", "example"]);
+    assert_eq!(here["drivers"][0]["command"], "not-installed-here", "{here}");
+    assert!(here["drivers"][0]["found"].is_null(), "{here}");
+    let there = machines.local.json(&["agent", "check", "example:tag", "--machine", REMOTE]);
+    assert_eq!(there["machine"], REMOTE, "{there}");
+    assert_eq!(there["drivers"][0]["variants"], json!(["tag"]), "{there}");
+    assert!(there["drivers"][0]["found"].as_str().is_some_and(is_git), "{there}");
+}
+
+#[test]
+fn two_machines_agent_render() {
+    let machines = driver_pair();
+    let here = machines.local.json(&["agent", "render", "--agent", "example:tag"]);
+    assert_eq!(here["argv"], json!(["not-installed-here", "--version"]), "{here}");
+    let there = machines.local.json(&["agent", "render", "--agent", "example:tag", "--machine", REMOTE]);
+    assert_eq!(there["machine"], REMOTE, "{there}");
+    assert_eq!(there["argv"], json!(["git", "--version"]), "{there}");
+}
+
 #[test]
 fn two_machines_agent_detect() {
     let machines = Machines::new();

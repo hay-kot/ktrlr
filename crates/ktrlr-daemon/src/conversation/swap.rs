@@ -31,7 +31,7 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result
     let Some(from) = slot.agent() else {
         return Err(invalid(format!("session {} runs {}, which has no conversation to read", session.id, slot.program())).hint(format!("Ktrlr has one for {VIEW_AGENTS}")));
     };
-    let (target, target_identity) = resolve_agent(&crate::lock(&inner.config).agents, input.to.trim());
+    let (target, target_identity) = resolve_agent(inner, &crate::lock(&inner.config).agents, input.to.trim())?;
     let Some(to) = Agent::stored(target_identity.as_ref()) else {
         return Err(invalid(format!("{} is not an agent ktrlr knows", program(&target))).hint(format!("name one of {VIEW_AGENTS}")));
     };

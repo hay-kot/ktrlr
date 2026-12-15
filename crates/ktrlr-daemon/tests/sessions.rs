@@ -9856,6 +9856,44 @@ fn a_renamed_binary_under_an_agents_profile_keeps_the_agents_behaviour() {
     assert!(args.contains("stream-json"), "the conversation view runs the nightly binary over claude's protocol: {args}");
 }
 
+#[test]
+fn custom_drivers_launch_with_their_own_identity_and_optional_conversation_adapter() {
+    let h = Harness::start_seeded(|paths, _| {
+        let drivers = paths.config_home.join("agents");
+        std::fs::create_dir_all(&drivers).unwrap();
+        std::fs::write(drivers.join("nightly.yaml"), "version: 1\nname: nightly\ninherit: claude\ncommand: cl-nightly\nvariants: { fast: { flags: ['--model', 'sonnet'] } }\n").unwrap();
+        std::fs::write(drivers.join("notifier.yaml"), "version: 1\nname: notifier\ncommand: notify-agent\nintegration: none\n").unwrap();
+    });
+    let mut conn = h.conn();
+    for (name, driver, adapter, binary) in [("nightly:fast", "nightly", "claude", "cl-nightly"), ("notifier", "notifier", "none", "notify-agent")] {
+        let id = create_id(&mut conn, json!({"name": driver, "path": h.folder(driver), "agent": name}));
+        let shown = conn.call("session.show", json!({"session": id})).unwrap();
+        assert_eq!(shown["launch"]["identity"]["driver"], driver);
+        assert_eq!(shown["launch"]["identity"]["adapter"], adapter);
+        assert_eq!(shown["launch"]["identity"]["variant"].as_str(), name.split_once(':').map(|(_, v)| v));
+        let agents = live_agents(&h, driver);
+        let [agent] = agents.as_slice() else { panic!("one {driver} terminal: {agents:?}") };
+        let line = launched_line(agent);
+        assert!(line.contains(binary), "expected {binary:?} in {line}");
+        assert_eq!(line.contains("--model sonnet --session-id"), adapter == "claude", "{line}");
+        assert_eq!(shown["terminals"][0]["conversation"], adapter != "none", "{shown}");
+    }
+
+    let mut events = h.conn();
+    events.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    std::fs::write(
+        h.paths.config_home.join("daemon.json"),
+        json!({"agents": {"settings": {"nightly": {"flags": ["--verbose"], "permission": "auto", "open_in": "terminal", "wire": {"mcp": true}}}}}).to_string(),
+    )
+    .unwrap();
+    let data = events.event_matching(|_, data| data["file"] == "daemon.json");
+    assert!(data["error"].is_null(), "{data}");
+    create_id(&mut conn, json!({"name": "settings", "path": h.folder("settings"), "agent": "nightly:fast"}));
+    let line = live_agents(&h, "nightly").iter().map(launched_line).find(|line| line.contains("--verbose")).expect("the new command includes the edited flags");
+    assert!(line.contains("--verbose --model sonnet --permission-mode acceptEdits"), "{line}");
+    assert!(line.contains("wiring/nightly"), "{line}");
+}
+
 /// t-nyvg39kn: a client replaces what it holds with a `conversation.changed` event's items. The status changes of a turn
 /// carry none, so a feed made of the item events keeps the message, the tool call and the reply, and ends idle.
 #[test]

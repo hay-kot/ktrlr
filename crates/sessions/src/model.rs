@@ -254,6 +254,9 @@ impl Kind {
 pub struct Identity {
     /// The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.
     pub driver: String,
+    /// The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<String>,
     /// The driver's named variant the agent started as.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
@@ -264,7 +267,7 @@ pub struct Identity {
 
 impl Identity {
     pub fn of(driver: &str) -> Identity {
-        Identity { driver: driver.to_owned(), variant: None, wrapper: None }
+        Identity { driver: driver.to_owned(), adapter: None, variant: None, wrapper: None }
     }
 }
 

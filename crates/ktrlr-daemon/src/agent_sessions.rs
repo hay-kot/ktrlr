@@ -851,11 +851,11 @@ fn main_agent_line(inner: &Inner, session: &Session, identity: Option<&Identity>
         if let Some(line) = crate::conversation::resume_line(inner, session, identity, command, id) {
             return (line, Some(id.to_owned()));
         }
-        if let Some(line) = crate::conversation::fresh_line(identity, command, id) {
+        if let Some(line) = crate::conversation::fresh_line(inner, identity, command, id) {
             return (line, Some(id.to_owned()));
         }
     }
-    match crate::conversation::launch_line(identity, command) {
+    match crate::conversation::launch_line(inner, identity, command) {
         Some((line, id)) => (line, Some(id)),
         None => (command.to_owned(), held.map(str::to_owned)),
     }
@@ -877,13 +877,35 @@ pub(crate) fn wired(inner: &Arc<Inner>, identity: Option<&Identity>, agent: &str
 /// The agent's command with this machine's `agent_wiring` added. Wiring that cannot be written starts the agent
 /// without it: a session that runs beats one that fails over its extras.
 fn wired_agent(inner: &Arc<Inner>, identity: Option<&Identity>, agent: &str, log: &mut dyn FnMut(String)) -> String {
-    let wiring = lock(&inner.config).agent_wiring.clone();
+    let registry = inner.agent_drivers.registry();
+    let driver = identity.and_then(|i| registry.get(&i.driver));
+    let mut wiring = {
+        let config = lock(&inner.config);
+        let mut wiring = config.agent_wiring.clone();
+        if let Some(driver) = driver {
+            let explicit = config.agents.settings.get(&driver.name).and_then(|settings| settings.wire);
+            if let Some(explicit) = explicit {
+                wiring.insert(driver.name.clone(), crate::config::AgentWiring { mcp: explicit.mcp, skills: explicit.skills });
+            } else if !wiring.contains_key(&driver.name)
+                && let Some(inherited) = registry.bases(&driver.name).find_map(|base| wiring.get(base).copied())
+            {
+                wiring.insert(driver.name.clone(), inherited);
+            }
+        }
+        wiring
+    };
+    if let Some(driver) = driver {
+        wiring.values_mut().for_each(|wire| {
+            wire.mcp &= !driver.mcp.session_args.is_empty();
+            wire.skills &= !driver.skills.session_args.is_empty();
+        });
+    }
     if wiring.is_empty() {
         return agent.to_owned();
     }
     let Ok(ktrl) = std::env::current_exe() else { return agent.to_owned() };
     let skills = crate::skills::shipped_skills(&ktrlr_ops::Catalog::all(), &inner.options.paths.config_home);
-    match crate::agent_wiring::wired(agent, identity, &wiring, &crate::agent_wiring::dir(&inner.options.paths.data_home), &ktrl, &skills) {
+    match crate::agent_wiring::wired(agent, driver, &wiring, &crate::agent_wiring::dir(&inner.options.paths.data_home), &ktrl, &skills) {
         Ok(line) => line,
         Err(e) => {
             tracing::warn!(error = %e, "cannot write the agent's ktrl wiring; it starts without it");
@@ -1208,7 +1230,8 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
         .as_deref()
         .map(str::trim)
         .filter(|a| input.argv.is_empty() && terminal == "agent" && !a.is_empty())
-        .map(|a| crate::conversation::resolve_agent(&agents, a))
+        .map(|a| crate::conversation::resolve_agent(inner, &agents, a))
+        .transpose()?
         .filter(|(command, identity)| !same_agent(command, identity));
     let other_program = chosen.is_some();
     let extra_agent = chat_resume || other_program || main_agent(&taken).is_some() || (main_in_conversation && crate::conversation::main_runs(inner, &session.id));
@@ -1246,7 +1269,7 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
                     Some((own.map_or(line, |(line, _)| line), id.to_owned()))
                 });
                 // Beside a running agent it is a new extra; otherwise it is the main agent, which continues its slot.
-                let line = match resumed.or_else(|| extra_agent.then(|| crate::conversation::launch_line(identity, &wired)).flatten()) {
+                let line = match resumed.or_else(|| extra_agent.then(|| crate::conversation::launch_line(inner, identity, &wired)).flatten()) {
                     Some((line, id)) => {
                         launch_id = Some(id);
                         line
@@ -1368,7 +1391,7 @@ fn revive(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SessionReviveIn) 
             let (line, id) = match held {
                 Some(id) if extra => {
                     let resumed = crate::conversation::resume_line(inner, &session, identity.as_ref(), &agent, id);
-                    let line = resumed.or_else(|| crate::conversation::fresh_line(identity.as_ref(), &agent, id)).unwrap_or_else(|| agent.clone());
+                    let line = resumed.or_else(|| crate::conversation::fresh_line(inner, identity.as_ref(), &agent, id)).unwrap_or_else(|| agent.clone());
                     (line, Some(id.clone()))
                 }
                 None if extra => (agent, None),
