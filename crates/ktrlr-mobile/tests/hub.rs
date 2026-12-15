@@ -633,11 +633,7 @@ async fn a_new_session_reads_one_machines_choices_and_a_list_that_fails_leaves_t
                 json!({"repos": [{"machine": "box", "name": "acme/api", "remote": "git@github.com:acme/api.git", "source": "session"}, {"machine": "local", "name": "acme/web", "remote": "w", "source": "config"}]}),
             ),
             "workspace.list" => Err(ktrlr_proto::RpcError::new(ErrorKind::Unavailable, "box did not answer")),
-            "agent.detect" => {
-                let commands: Vec<&str> = request["params"]["commands"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-                assert!(commands.contains(&"claude") && commands.contains(&"codex"), "{commands:?}");
-                Ok(json!({"machine": "box", "agents": [{"command": "claude", "found": "/usr/bin/claude"}, {"command": "codex", "found": null}]}))
-            }
+            "agent.check" => Ok(json!({"machine": "box", "drivers": [{"name": "claude", "found": "/usr/bin/claude"}, {"name": "codex", "found": null}]})),
             other => panic!("unexpected call {other}"),
         };
         daemon.calls.send(reply(request["id"].clone(), result)).await;
