@@ -8329,7 +8329,10 @@ impl AppWindow {
                     return self.fail(format!("{id:?} is not a daemon session: only a session from the ktrl daemon can open a terminal"));
                 }
                 let terminal = Self::owned(a, "terminal").unwrap_or_else(|| "agent".into());
-                if let Some(why) = Self::kind_refusal(&id, &format!("session.open:{terminal}")) {
+                // A chat resumes a past conversation as an agent tab beside its own agent (the daemon's chat_resume), so
+                // only a bare agent start is the chat's refusal.
+                let resumes = terminal == "agent" && Self::owned(a, "resume").is_some();
+                if let Some(why) = Self::kind_refusal(&id, &format!("session.open:{terminal}")).filter(|_| !resumes) {
                     return self.fail(why);
                 }
                 let mut params = json!({ "session": id, "terminal": terminal });
@@ -17925,6 +17928,9 @@ mod tests {
             assert!(reply["error"].as_str().is_some_and(|e| e.contains("is a chat")), "{reply}");
             let reply = this.run_as("session.open", json!({ "id": "c-1", "terminal": "agent" }), false, window, cx);
             assert!(reply["error"].as_str().is_some_and(|e| e.contains("session.open:agent")), "{reply}");
+            // t-y8nn63u4: a past conversation picked from a chat's history opens beside its agent, so it is not refused.
+            let reply = this.run_as("session.open", json!({ "id": "c-1", "terminal": "agent", "agent": "pi", "resume": "p-1" }), false, window, cx);
+            assert!(reply.get("error").is_none(), "{reply}");
 
             let menu = this.row_menu(&NodeId::Session("c-1".into())).unwrap();
             assert_eq!(menu["props"]["refuses"], chat_refuses, "the mod's menu leaves out what the chat refuses");

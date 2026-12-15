@@ -34,6 +34,8 @@
 
 #### Fixes
 
+- A past conversation picked from a chat's history opens as an agent tab beside the chat's agent. Before, the app refused it with "session.open:agent does not apply to it".
+
 - A chat whose agent changed starts that agent on its own conversation. The chat keeps the last conversation of each agent, so a change back to the first agent resumes where it stopped. An agent with no conversation in the chat takes its newest one in the workspace folder that no chat or session holds, else it starts a new one. Before, the new agent got the old agent's conversation id: pi made an empty session under Claude's id and its own conversation was left behind.
 - The x on a chat's or session's main agent row closes only that agent while another agent runs in a terminal beside it, and the chat stays active until its last agent exits. Before, the x stopped the whole chat and ended the other agent in the middle of its turn. When the main agent runs in the Conversation View, its x still stops everything, and now asks "Stop every agent?" first.
 
