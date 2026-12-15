@@ -818,7 +818,7 @@ Every op in the catalog, in catalog order, with its layer, toolset, effect and s
 | `workspace.create` | agent | workspaces | write | Create an agent workspace on a machine. Described above. |
 | `workspace.delete` | agent | workspaces | write | Delete an agent workspace and its chats. Described above. |
 | `workspace.library` | agent | workspaces | read | List the MCP servers, skill packages, permission levels and agents a workspace can use on a machine. Described above. |
-| `workspace.list` | agent | workspaces | read | List agent workspaces with their command, MCP servers, skills and schedules. Described above. |
+| `workspace.list` | agent | workspaces | read | List agent workspaces with their permission level, MCP servers, skills and schedules. Described above. |
 | `workspace.show` | agent | workspaces | read | Read one agent workspace with its context and what it names but the machine lacks. Described above. |
 | `workspace.update` | agent | workspaces | write | Change an agent workspace's manifest. Described above. |
 
