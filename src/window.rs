@@ -17943,7 +17943,8 @@ mod tests {
             assert_eq!(reply, json!({ "ok": true }));
         });
         cx.run_until_parked();
-        assert_eq!(fake.calls.lock().unwrap().as_slice(), [("session.stop".to_owned(), json!({ "session": "c-1" }))], "nothing reached the daemon but the chat's stop");
+        let resumed = ("session.open".to_owned(), json!({ "session": "c-1", "terminal": "agent", "agent": "pi", "resume": "p-1" }));
+        assert_eq!(fake.calls.lock().unwrap().as_slice(), [resumed, ("session.stop".to_owned(), json!({ "session": "c-1" }))], "only the history resume and the chat's stop reached the daemon");
         assert!(fake.risked.lock().unwrap().is_empty());
     }
 
