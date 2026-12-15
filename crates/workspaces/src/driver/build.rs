@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Driver, expand, holds};
+use super::{Driver, Variant, expand, holds};
 use crate::command::{program_word, split_words};
 use crate::error::Error;
 
@@ -42,7 +42,7 @@ pub struct InTerminal<'a> {
 }
 
 /// Everything a start decides. `build` adds each part in a fixed order:
-/// env, the command, the terminal's own arguments, `flags`, the permission level, the workspace's MCP file, the
+/// env, the command, the terminal's own arguments, `flags`, variant flags, the permission level, the workspace's MCP file, the
 /// session wiring, `extras`, the conversation, `mode_args`, and the prompt last.
 #[derive(Debug, Clone, Default)]
 pub struct Launch<'a> {
@@ -110,16 +110,27 @@ impl Built {
 
 impl Launch<'_> {
     pub fn build(&self, driver: &Driver) -> Result<Built, Error> {
-        let line = self.line.unwrap_or(&driver.command).trim();
-        let line = if self.conversation == Conversation::Unset { line.to_owned() } else { driver.without_selectors(line) };
-        let lead = self.terminal.map(|terminal| terminal_args(driver, &line, terminal)).unwrap_or_default();
-        let mut words = match after_program(&line).filter(|_| !lead.is_empty()) {
-            Some((program, rest)) => std::iter::once(Word::Raw(program.to_owned())).chain(lead.into_iter().map(Word::Arg)).chain([Word::Raw(rest.trim().to_owned())]).collect(),
-            None => vec![Word::Raw(line)],
+        self.build_variant(driver, None)
+    }
+
+    pub fn build_variant(&self, driver: &Driver, variant: Option<&Variant>) -> Result<Built, Error> {
+        let mut words = if let Some(line) = self.line.map(str::trim) {
+            let line = if self.conversation == Conversation::Unset { line.to_owned() } else { driver.without_selectors(line) };
+            let lead = self.terminal.map(|terminal| terminal_args(driver, &line, terminal)).unwrap_or_default();
+            match after_program(&line).filter(|_| !lead.is_empty()) {
+                Some((program, rest)) => std::iter::once(Word::Raw(program.to_owned())).chain(lead.into_iter().map(Word::Arg)).chain([Word::Raw(rest.trim().to_owned())]).collect(),
+                None => vec![Word::Raw(line)],
+            }
+        } else {
+            let lead = self.terminal.map(|terminal| terminal_args(driver, "", terminal)).unwrap_or_default();
+            std::iter::once(Word::Arg(driver.command.clone())).chain(lead.into_iter().map(Word::Arg)).collect()
         };
         let mut add = |group: Vec<String>| words.extend(group.into_iter().map(Word::Arg));
 
         add(self.flags.to_vec());
+        if let Some(variant) = variant {
+            add(variant.flags.clone());
+        }
         if let Some(level) = self.permission {
             let Some(flags) = driver.permission(level) else {
                 let has: Vec<&str> = driver.permissions.keys().map(String::as_str).collect();
@@ -142,7 +153,8 @@ impl Launch<'_> {
         if let Some(prompt) = self.prompt.filter(|prompt| !prompt.is_empty()) {
             add(fill(&driver.session.prompt, &[("prompt", prompt)]));
         }
-        Ok(Built { env: self.env.clone(), words })
+        let env = driver.env.iter().chain(&self.env).map(|(key, value)| (key.clone(), value.clone())).collect();
+        Ok(Built { env, words })
     }
 
     /// The session wiring's arguments. The server and the skills can ride on one argument group (claude's plugin

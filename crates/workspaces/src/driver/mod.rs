@@ -8,6 +8,7 @@
 //! plugin syncs, and the generator and the permission table read them where no plugin store exists.
 
 mod build;
+mod registry;
 mod selectors;
 
 use std::collections::BTreeMap;
@@ -16,6 +17,7 @@ use std::sync::LazyLock;
 use serde::Deserialize;
 
 pub use build::{Built, Conversation, InTerminal, Launch, Wiring, Word};
+pub use registry::Registry;
 pub use selectors::{Selector, SelectorValue, cut_words, shell_word_ranges};
 
 use crate::error::Error;
@@ -131,6 +133,12 @@ pub struct Skills {
     pub session_args: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Variant {
+    pub flags: Vec<String>,
+}
+
 /// One agent CLI. Every argv group holds one argument per element: a `{name}` placeholder is replaced inside its
 /// element and never splits it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -140,6 +148,10 @@ pub struct Driver {
     pub name: String,
     /// The program, as a shell finds it.
     pub command: String,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub variants: BTreeMap<String, Variant>,
     #[serde(default)]
     pub integration: Integration,
     #[serde(default)]
@@ -178,7 +190,7 @@ impl Driver {
         if self.version != VERSION {
             return fail(format!("version {} is not supported; this build reads version {VERSION}", self.version));
         }
-        if self.name.is_empty() || !self.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
+        if !valid_name(&self.name) {
             return fail("name must be lowercase letters, digits, - and _".to_owned());
         }
         if self.command.trim().is_empty() {
@@ -186,6 +198,20 @@ impl Driver {
         }
         if (self.mcp.format == McpFormat::None) != self.mcp.file.is_empty() {
             return fail("mcp.format and mcp.file go together".to_owned());
+        }
+        if let Some(name) = self.variants.keys().find(|name| !valid_name(name)) {
+            return fail(format!("invalid variant name {name:?}; use lowercase letters, digits, - and _"));
+        }
+        if let Some(key) = self.env.keys().find(|key| !valid_env_key(key)) {
+            return fail(format!("invalid environment key {key:?}"));
+        }
+        for (field, path) in [("mcp.file", &self.mcp.file), ("skills.dir", &self.skills.dir), ("instructions", &self.instructions)] {
+            if !path.is_empty() && !workspace_relative_path(path) {
+                return fail(format!("{field} must be a relative workspace path without parent components"));
+            }
+        }
+        if self.mcp.owns_dir && !self.mcp.file.contains('/') {
+            return fail("mcp.owns_dir requires a file inside a dedicated directory".to_owned());
         }
         if let Some(level) = self.permissions.keys().find(|level| !LEVELS.contains(&level.as_str())) {
             return fail(format!("permissions.{level} is not a level; the levels are {}", LEVELS.join(", ")));
@@ -237,6 +263,19 @@ impl Driver {
     }
 }
 
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+}
+
+fn valid_env_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    matches!(bytes.next(), Some(c) if c.is_ascii_alphabetic() || c == b'_') && bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+fn workspace_relative_path(path: &str) -> bool {
+    !path.contains(['\\', ':', '\0']) && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
 /// The `{name}` placeholders of one argv element. Braces around anything but a lowercase name are plain text.
 fn placeholders(word: &str) -> Vec<&str> {
     let mut names = Vec::new();
@@ -281,11 +320,9 @@ pub(crate) fn holds(words: &[String], placeholder: &str) -> bool {
     words.iter().any(|word| placeholders(word).contains(&placeholder))
 }
 
-static BUILT_IN: LazyLock<Vec<Driver>> = LazyLock::new(|| {
-    [include_str!("../../drivers/claude.yaml"), include_str!("../../drivers/codex.yaml"), include_str!("../../drivers/pi.yaml")]
-        .map(|text| Driver::parse(text).unwrap_or_else(|e| panic!("a built-in driver does not load: {e}")))
-        .into()
-});
+const BUILT_IN_FILES: [&str; 3] = [include_str!("../../drivers/claude.yaml"), include_str!("../../drivers/codex.yaml"), include_str!("../../drivers/pi.yaml")];
+
+static BUILT_IN: LazyLock<Vec<Driver>> = LazyLock::new(|| BUILT_IN_FILES.map(|text| Driver::parse(text).unwrap_or_else(|e| panic!("a built-in driver does not load: {e}"))).into());
 
 static PLAIN: LazyLock<Driver> = LazyLock::new(|| Driver { version: VERSION, ..Driver::default() });
 
