@@ -73,6 +73,9 @@ pub struct SessionSpec {
     /// The agent command, run by the login shell in the checkout (PowerShell on Windows). Default: claude.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Launch the agent through this wrapper. `none` overrides a configured wrapper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<String>,
     /// Start no agent, only shells.
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_agent: bool,
@@ -117,8 +120,8 @@ impl SessionSpec {
             }
             check_branch_name(branch)?;
         }
-        if self.no_agent && (self.agent.is_some() || self.prompt.is_some()) {
-            return Err(invalid("no_agent cannot be combined with agent or prompt"));
+        if self.no_agent && (self.agent.is_some() || self.prompt.is_some() || self.wrap.is_some()) {
+            return Err(invalid("no_agent cannot be combined with agent, prompt or wrap"));
         }
         if self.agent.as_deref().is_some_and(|a| a.trim().is_empty()) {
             return Err(invalid("agent cannot be empty"));
@@ -203,6 +206,10 @@ pub struct SessionCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
+    /// Launch the agent through this wrapper. `none` overrides a configured wrapper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub wrap: Option<String>,
     /// Start no agent, only shells.
     #[serde(default, skip_serializing_if = "is_false")]
     #[arg(long)]
@@ -255,6 +262,7 @@ impl SessionCreateIn {
                     branch: self.branch.clone(),
                     workspace: self.workspace.clone(),
                     agent: self.agent.clone(),
+                    wrap: self.wrap.clone(),
                     no_agent: self.no_agent,
                     prompt: self.prompt.clone(),
                     terminals: self.terminals.clone(),
@@ -277,6 +285,7 @@ impl SessionCreateIn {
             ("branch", self.branch.is_some()),
             ("workspace", self.workspace.is_some()),
             ("agent", self.agent.is_some()),
+            ("wrap", self.wrap.is_some()),
             ("no_agent", self.no_agent),
             ("prompt", self.prompt.is_some()),
             ("terminal", !self.terminals.is_empty()),

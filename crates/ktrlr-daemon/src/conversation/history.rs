@@ -335,11 +335,12 @@ pub(super) fn history(inner: &Arc<Inner>, input: ConversationHistoryIn) -> Resul
 /// can do is known once any `initialize` of it was seen; until then the first call here starts the probe, also for limit 0.
 fn acp_history(inner: &Arc<Inner>, session: &Session, acp: &'static super::acp::Program, input: &ConversationHistoryIn, mut out: ConversationHistoryOut) -> Result<ConversationHistoryOut, RpcError> {
     let session_command = agent_command(inner, session)?;
-    let own = super::agent_identity(session, &session_command).is_some_and(|identity| identity.driver == acp.name);
+    let stored = super::agent_identity(session, &session_command);
+    let own = super::Agent::stored(stored.as_ref()).is_some_and(|agent| agent.as_str() == acp.name);
     // A full command as `agent` (the one `session.open` takes) is the line to probe, unless the session's own agent is this program.
-    let command = match &input.agent {
-        Some(given) if !own => super::resolve_agent(inner, &crate::lock(&inner.config).agents, given.trim())?.0,
-        _ => session_command.clone(),
+    let (command, identity) = match &input.agent {
+        Some(given) if !own => super::resolve_agent(inner, &crate::lock(&inner.config).agents, given.trim())?,
+        _ => (session_command.clone(), stored),
     };
     let base = if command == session_command {
         super::protocol_line(inner, session, acp.name, &command, session.kind == sessions::Kind::Chat)?
@@ -356,6 +357,7 @@ fn acp_history(inner: &Arc<Inner>, session: &Session, acp: &'static super::acp::
         return Ok(out);
     }
     let folders = scope(inner, session).folders;
+    let line = crate::agent_wrappers::launch(inner, identity.as_ref(), Path::new(&session.path), &line)?;
     let probed = super::acp_list::probe(inner, session, acp.name, &line, &folders, input.limit > 0)
         .map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot list {}'s past conversations: {e}", acp.name)))?;
     out.listable = listable(inner);

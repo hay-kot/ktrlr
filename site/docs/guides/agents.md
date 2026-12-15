@@ -49,6 +49,30 @@ ktrl session create fix-it --path ~/code/api --agent work-claude:fast
 
 Use `--machine box` to check or render on another machine. Add `--workspace <key>` to `agent render` to include workspace permission and extra arguments.
 
+## Run an agent inside a sandbox wrapper
+
+A wrapper starts the agent inside another program, such as `srt` or a container. Ktrlr ships an `srt` wrapper. Put your own wrappers in `wrappers/<name>.yaml` in the daemon's config folder:
+
+```yaml
+name: docker-dev
+argv: [docker, run, --rm, -it, -w, "{workdir}"]
+env_arg: [-e, "{name}"]
+mount_arg: [-v, "{path}:{path}:{mode}"]
+image: [ghcr.io/me/agent-dev:latest]
+allowed_domains: [registry.npmjs.org]
+```
+
+`pass: string` gives the wrapper the whole agent command as one argument. The default, `pass: argv`, adds the command's words after the wrapper. The `srt` wrapper writes a policy file that allows the checkout, ktrlr's wiring files, the daemon socket and the agent's own state folder, and allows the agent's API domains.
+
+Pick a wrapper per session with `--wrap`, per repository with a rule's `wrap`, or per agent with `agents.settings.<name>.wrap`. `none` turns a configured wrapper off. A workspace with `agent.sandbox: incompatible` refuses a wrapped agent. If ktrlr cannot build the wrapped command, the agent does not start.
+
+```sh
+ktrl agent render --agent claude --wrap srt
+ktrl session create fix-it --path ~/code/api --agent claude --wrap srt
+```
+
+`agent render` lists the paths, sockets, variables and domains the wrapper must allow. Wrappers are not available on Windows.
+
 ## Set the default agent and its permission level
 
 In the welcome, pick a permission level for each agent. The circle beside an agent makes it the default for new sessions. To see the welcome again, pick **Help > Welcome to Ktrlr** on macOS, or **Welcome** in the command palette.

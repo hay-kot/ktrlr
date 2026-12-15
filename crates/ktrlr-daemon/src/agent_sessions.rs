@@ -609,12 +609,21 @@ pub(crate) enum AfterAgent {
 
 /// The argv of an agent terminal that runs `line`, started through `revivable` so herdr-core can bring the agent back
 /// through this daemon's `socket`.
-pub(crate) fn agent_terminal_argv(inner: &Inner, shell: &str, line: &str, prompt: Option<&str>, after: AfterAgent) -> Vec<String> {
+pub(crate) fn agent_terminal_argv(inner: &Inner, shell: &str, cwd: &Path, identity: Option<&Identity>, line: &str, prompt: Option<&str>, after: AfterAgent) -> Result<Vec<String>, RpcError> {
     let socket = &inner.options.paths.socket;
-    match after {
-        AfterAgent::Shell => agent_argv(shell, &revivable(shell, line, true, socket), prompt),
-        AfterAgent::Close => command_argv(shell, &revivable(shell, line, false, socket)),
-    }
+    let (line, prompt) = if identity.is_some_and(|identity| identity.wrapper.is_some()) {
+        let line = match prompt {
+            Some(prompt) => format!("{line} {}", crate::rules::shell_word(prompt)),
+            None => line.to_owned(),
+        };
+        (crate::agent_wrappers::launch(inner, identity, cwd, &line)?, None)
+    } else {
+        (line.to_owned(), prompt)
+    };
+    Ok(match after {
+        AfterAgent::Shell => agent_argv(shell, &revivable(shell, &line, true, socket), prompt),
+        AfterAgent::Close => command_argv(shell, &revivable(shell, &line, false, socket)),
+    })
 }
 
 /// `line` started through `ktrl hook agent-launch`, which reports `ktrl hook agent-revive` to herdr-core as the
@@ -802,7 +811,14 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
         trust_own_checkout(inner, session, identity);
         let wired = wired_agent(inner, identity, agent, log);
         let (line, id) = main_agent_line(inner, session, identity, &wired, |_| false);
-        let argv = agent_terminal_argv(inner, &shell, &crate::conversation::terminal_launch(inner, identity, &line), prompt, AfterAgent::Shell);
+        let line = crate::conversation::terminal_launch(inner, identity, &line);
+        let argv = match agent_terminal_argv(inner, &shell, Path::new(&session.path), identity, &line, prompt, AfterAgent::Shell) {
+            Ok(argv) => argv,
+            Err(error) => {
+                log(format!("cannot start agent: {}", error.message));
+                return vec![format!("agent: {}", error.message)];
+            }
+        };
         let mut spec = run_spec(inner, session, Some(&token), &crate::conversation::terminal_name(identity, agent), Role::Agent, argv);
         spec.labels.extend(crate::conversation::identity_labels(identity));
         if let Some(id) = &id {
@@ -1283,7 +1299,8 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
                 };
                 let after = if session.kind == Kind::Chat { AfterAgent::Close } else { AfterAgent::Shell };
                 let name = crate::conversation::terminal_name(identity, agent);
-                (name, Role::Agent, agent_terminal_argv(inner, &login_shell(), &crate::conversation::terminal_launch(inner, identity, &line), None, after))
+                let line = crate::conversation::terminal_launch(inner, identity, &line);
+                (name, Role::Agent, agent_terminal_argv(inner, &login_shell(), Path::new(&session.path), identity, &line, None, after)?)
             }
             "shell" => (DEFAULT_SHELL.to_owned(), Role::Shell, Vec::new()),
             launch if session.launch.terminals.iter().any(|t| t == launch) => (launch.to_owned(), Role::Shell, Vec::new()),
@@ -1375,8 +1392,7 @@ fn revive(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SessionReviveIn) 
     let held_elsewhere = |id: &str| live.iter().any(|t| t.address != terminal.address && is_agent(t) && t.labels.get(AGENT_SESSION_LABEL).is_some_and(|held| held == id));
     let (line, id, identity) = match session.kind {
         Kind::Chat if !extra => {
-            let (line, id) = chats::revive_line(inner, &session)?;
-            let identity = crate::conversation::identity_of(&chats::command(inner, &session)?);
+            let (line, id, identity) = chats::revive_line(inner, &session)?;
             (line, id, identity)
         }
         _ if !extra && AgentView::of(&session.props) == AgentView::Conversation => {
@@ -1410,6 +1426,7 @@ fn revive(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SessionReviveIn) 
     }
     tracing::info!(session = %session.id, terminal = %name, "herdr-core brought back a lost agent terminal: its agent starts again");
     let line = crate::conversation::terminal_launch(inner, identity.as_ref(), &line);
+    let line = crate::agent_wrappers::launch(inner, identity.as_ref(), Path::new(&session.path), &line)?;
     Ok(SessionReviveOut { session: session.id, terminal: name, argv: agent_body_argv(&login_shell(), &line, false), agent_session_id: id })
 }
 

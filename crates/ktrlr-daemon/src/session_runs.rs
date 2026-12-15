@@ -210,7 +210,8 @@ fn plan(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<Plan, RpcError> {
     let resolved = rules::resolve(&config.rules, &config.agents, sessions::LOCAL_MACHINE, spec.remote.as_deref().or(origin.as_deref()).unwrap_or_default());
 
     let agent_name = (!spec.no_agent).then(|| spec.agent.as_deref().map_or_else(|| resolved.agent.name.clone(), |explicit| explicit.trim().to_owned()));
-    let (agent, identity) = agent_name.as_deref().map(|name| crate::conversation::resolve_agent(inner, &config.agents, name)).transpose()?.unzip();
+    let wrap = spec.wrap.as_deref().or(resolved.wrap.as_deref());
+    let (agent, identity) = agent_name.as_deref().map(|name| crate::conversation::resolve_agent_with_wrapper(inner, &config.agents, name, wrap)).transpose()?.unzip();
     let identity = identity.flatten();
     let agent_note = agent_name.as_deref().filter(|name| config.agents.profiles.contains_key(*name) || (spec.agent.is_none() && resolved.agent.source != AgentSource::Builtin)).map(|name| {
         let from = if spec.agent.is_some() {

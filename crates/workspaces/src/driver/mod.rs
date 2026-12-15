@@ -10,6 +10,7 @@
 mod build;
 mod registry;
 mod selectors;
+pub mod wrapper;
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;

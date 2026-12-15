@@ -43,6 +43,7 @@ pub fn resolve(rules: &[Rule], agents: &AgentsConfig, machine: &str, remote: &st
     let repo = canonical(remote);
     let mut matched = Vec::new();
     let mut agent: Option<&str> = None;
+    let mut wrap = None;
     let (mut branch_template, mut clone_strategy, mut terminals) = (None, None, None);
     let (mut setup, mut copy) = (Vec::new(), Vec::new());
     let mut ship = sessions::ship::ShipLayer::default();
@@ -50,6 +51,7 @@ pub fn resolve(rules: &[Rule], agents: &AgentsConfig, machine: &str, remote: &st
     for (index, rule) in rules.iter().enumerate().filter(|(_, rule)| rule_matches(rule, &repo)) {
         matched.push(MatchedRule { index, pattern: rule.pattern.clone() });
         agent = rule.agent.as_deref().or(agent);
+        wrap = rule.wrap.clone().or(wrap);
         branch_template = rule.branch_template.clone().or(branch_template);
         clone_strategy = rule.clone_strategy.or(clone_strategy);
         copy_on_write = rule.copy_on_write.over(copy_on_write);
@@ -66,7 +68,7 @@ pub fn resolve(rules: &[Rule], agents: &AgentsConfig, machine: &str, remote: &st
         (None, None) => (DEFAULT_AGENT, AgentSource::Builtin),
     };
     let agent = ResolvedAgent { name: name.to_owned(), source, command: agent_command(agents, name), profile: agents.profiles.contains_key(name) };
-    RulesResolveOut { machine: machine.to_owned(), repo, matched, agent, branch_template, clone_strategy, copy_on_write, setup, copy, terminals, ship }
+    RulesResolveOut { machine: machine.to_owned(), repo, matched, agent, wrap, branch_template, clone_strategy, copy_on_write, setup, copy, terminals, ship }
 }
 
 /// The command line for an agent named `name`: a profile's command with its env and flags, else `name` itself as a command line.

@@ -495,10 +495,10 @@ pub(crate) struct ChatWorkspace {
 
 /// The command template a chat of `workspace` runs with agent `agent`: the chat's own choice, else the machine's
 /// default agent (`agents.default`), as a session with no repo rule gets it. Fails when the workspace refuses that agent.
-fn chat_command(inner: &Arc<Inner>, id: &WorkspaceId, workspace: &Workspace, agent: Option<&str>) -> Result<(String, Option<sessions::Identity>), RpcError> {
+fn chat_command(inner: &Arc<Inner>, id: &WorkspaceId, workspace: &Workspace, agent: Option<&str>, wrap: Option<&str>) -> Result<(String, Option<sessions::Identity>), RpcError> {
     let agents = lock(&inner.config).agents.clone();
     let name = agent.or(agents.default.as_deref()).unwrap_or(crate::agent_sessions::DEFAULT_AGENT);
-    let (line, identity) = crate::conversation::resolve_agent(inner, &agents, name)?;
+    let (line, identity) = crate::conversation::resolve_agent_with_wrapper(inner, &agents, name, wrap)?;
     let registry = inner.agent_drivers.registry();
     let driver = identity.as_ref().and_then(|identity| registry.get(&identity.driver));
     let known = identity.as_ref().map_or_else(|| ::workspaces::command::program(&line), |identity| identity.driver.clone());
@@ -510,7 +510,7 @@ fn chat_command(inner: &Arc<Inner>, id: &WorkspaceId, workspace: &Workspace, age
     }
     // A profile named after its agent can run it inside something else: the agent's program is then a later word of its line.
     let inside = |driver: &::workspaces::driver::Driver| ::workspaces::command::split_words(&line).iter().skip(1).any(|word| word.rsplit('/').next() == Some(driver.command.as_str()));
-    let wrapped = ::workspaces::driver::for_command(&line).is_none() && driver.is_some_and(inside);
+    let wrapped = identity.as_ref().is_some_and(|identity| identity.wrapper.is_some()) || (::workspaces::driver::for_command(&line).is_none() && driver.is_some_and(inside));
     if wrapped && workspace.agent.sandbox == Some(Sandbox::Incompatible) {
         return Err(refused(format!("it does not work inside a sandbox, and {name} runs as {line}")));
     }
@@ -521,14 +521,14 @@ fn chat_command(inner: &Arc<Inner>, id: &WorkspaceId, workspace: &Workspace, age
 
 /// The workspace a chat starts in. With `generate`, its agent files are rewritten first, so a chat always starts on the current manifest.
 /// Nothing is written when the workspace is missing or broken.
-pub(crate) fn chat_workspace(inner: &Arc<Inner>, key: &str, agent: Option<&str>, generate: bool) -> Result<ChatWorkspace, RpcError> {
+pub(crate) fn chat_workspace(inner: &Arc<Inner>, key: &str, agent: Option<&str>, wrap: Option<&str>, generate: bool) -> Result<ChatWorkspace, RpcError> {
     let id = WorkspaceId::new(LOCAL, key);
     let workspace = {
         let service = lock(&inner.workspaces.service);
         service.store.as_ref().and_then(|store| store.status(key)).and_then(|status| status.workspace.clone())
     };
     // Resolved outside the service lock: it reads the config.
-    let command = workspace.as_ref().map(|workspace| chat_command(inner, &id, workspace, agent)).transpose()?;
+    let command = workspace.as_ref().map(|workspace| chat_command(inner, &id, workspace, agent, wrap)).transpose()?;
     let service = lock(&inner.workspaces.service);
     let Some(store) = &service.store else { return Err(not_found(inner, &id)) };
     let status = store.status(key).ok_or_else(|| not_found(inner, &id))?;

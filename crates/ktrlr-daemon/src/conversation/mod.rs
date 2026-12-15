@@ -600,6 +600,10 @@ pub(crate) fn identity_of(command: &str) -> Option<Identity> {
 /// command's program ktrlr does not know (a renamed binary, a command inside a wrapper) runs the agent the profile is
 /// named after.
 pub(crate) fn resolve_agent(inner: &Inner, agents: &ktrlr_ops::agent::rules::AgentsConfig, name: &str) -> Result<(String, Option<Identity>), RpcError> {
+    resolve_agent_with_wrapper(inner, agents, name, None)
+}
+
+pub(crate) fn resolve_agent_with_wrapper(inner: &Inner, agents: &ktrlr_ops::agent::rules::AgentsConfig, name: &str, wrap: Option<&str>) -> Result<(String, Option<Identity>), RpcError> {
     let registry = inner.agent_drivers.registry();
     let (driver_name, variant_name) = name.split_once(':').map_or((name, None), |(base, variant)| (base, Some(variant)));
     let settings = agents.settings.get(driver_name);
@@ -632,9 +636,13 @@ pub(crate) fn resolve_agent(inner: &Inner, agents: &ktrlr_ops::agent::rules::Age
             .to_owned(),
         );
         identity.variant = variant_name.map(str::to_owned);
-        return Ok((command, Some(identity)));
+        let mut identity = Some(identity);
+        crate::agent_wrappers::choose(inner, &mut identity, wrap.or(settings.and_then(|s| s.wrap.as_deref())))?;
+        return Ok((command, identity));
     }
-    Ok(legacy_agent(agents, name))
+    let (command, mut identity) = legacy_agent(agents, name);
+    crate::agent_wrappers::choose(inner, &mut identity, wrap.or(settings.and_then(|s| s.wrap.as_deref())))?;
+    Ok((command, identity))
 }
 
 fn legacy_agent(agents: &ktrlr_ops::agent::rules::AgentsConfig, name: &str) -> (String, Option<Identity>) {
@@ -1139,7 +1147,8 @@ fn codex_history(inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> 
     let mut transcript = Transcript::default();
     let Some(thread) = session.agent_session_id.as_deref().filter(|id| has_transcript(inner, session, Agent::Codex, id)) else { return Ok(transcript) };
     let command = Agent::Codex.adapter().with_settings(&protocol_command(inner, slot, Agent::Codex.as_str()).map_err(|e| e.message)?, &settings_of(session), true);
-    let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &codex::line(&command));
+    let line = crate::agent_wrappers::launch(inner, slot.identity.as_ref(), Path::new(&session.path), &codex::line(&command)).map_err(|e| e.message)?;
+    let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &line);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     cmd.envs(agent_env(inner, session));
@@ -1596,7 +1605,7 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     };
     // The line must run the slot's own agent: another agent given this slot's conversation id cannot resume it.
     if let (Some(runs), Some(slot_agent)) = (identity_of(&line), &identity)
-        && runs.driver != slot_agent.driver
+        && runs.driver != slot_agent.adapter.as_deref().unwrap_or(&slot_agent.driver)
     {
         update_slot(inner, &key, |props, _| drop(props.insert(VIEW_PROP.to_owned(), Value::String(AgentView::Conversation.as_str().to_owned()))))?;
         let shown = key.terminal.as_deref().unwrap_or(&slot_agent.driver);
@@ -1605,7 +1614,13 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     }
     let line = terminal_launch(inner, identity.as_ref(), &line);
     let after = if session.kind == Kind::Chat { agent_sessions::AfterAgent::Close } else { agent_sessions::AfterAgent::Shell };
-    let argv = agent_sessions::agent_terminal_argv(inner, &agent_sessions::login_shell(), &line, None, after);
+    let argv = match agent_sessions::agent_terminal_argv(inner, &agent_sessions::login_shell(), Path::new(&session.path), identity.as_ref(), &line, None, after) {
+        Ok(argv) => argv,
+        Err(error) => {
+            update_slot(inner, &key, |props, _| drop(props.insert(VIEW_PROP.to_owned(), Value::String(AgentView::Conversation.as_str().to_owned()))))?;
+            return Err(error);
+        }
+    };
     let name = key.terminal.clone().unwrap_or_else(|| terminal_name(identity.as_ref(), &command));
     let mut spec = run_spec(inner, &record, None, &name, Role::Agent, argv);
     spec.labels.extend(identity_labels(identity.as_ref()));
@@ -2241,6 +2256,7 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
     // Before `launch`, which may give the slot a new conversation id: the mark is of the transcript the view read.
     let history = history_mark(inner, slot, agent);
     let (line, mut driver) = agent.adapter().launch(inner, slot, &settings)?;
+    let line = crate::agent_wrappers::launch(inner, slot.identity.as_ref(), Path::new(&session.path), &line)?;
     let opening = driver.start();
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &line);
     let prepare = |cmd: &mut Command| {

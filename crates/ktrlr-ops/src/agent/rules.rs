@@ -23,6 +23,9 @@ pub struct Rule {
     /// The agent: a name from `agents.profiles`, else a command line. The last matching rule that sets it wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Wrapper for the agent. The last matching rule wins; `none` clears the driver default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<String>,
     /// The branch a new checkout starts on, with `{slug}`, `{name}`, `{owner}` and `{repo}`. The last matching rule that sets it wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_template: Option<String>,
@@ -83,6 +86,8 @@ pub struct DriverSettings {
     pub open_in: Option<AgentView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wire: Option<super::agents::WiringFlags>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -163,6 +168,8 @@ pub struct RulesResolveOut {
     /// The rules that matched, in file order.
     pub matched: Vec<MatchedRule>,
     pub agent: ResolvedAgent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_template: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

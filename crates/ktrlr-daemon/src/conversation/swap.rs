@@ -31,7 +31,8 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result
     let Some(from) = slot.agent() else {
         return Err(invalid(format!("session {} runs {}, which has no conversation to read", session.id, slot.program())).hint(format!("Ktrlr has one for {VIEW_AGENTS}")));
     };
-    let (target, target_identity) = resolve_agent(inner, &crate::lock(&inner.config).agents, input.to.trim())?;
+    let preserve_wrap = slot.identity.as_ref().and_then(|identity| identity.wrapper.as_deref());
+    let (target, target_identity) = super::resolve_agent_with_wrapper(inner, &crate::lock(&inner.config).agents, input.to.trim(), preserve_wrap)?;
     let Some(to) = Agent::stored(target_identity.as_ref()) else {
         return Err(invalid(format!("{} is not an agent ktrlr knows", program(&target))).hint(format!("name one of {VIEW_AGENTS}")));
     };
@@ -190,6 +191,9 @@ fn digest_of(history: &SourceHistory, session: &Session) -> String {
 /// run (ACP) or a conversation with no id. The run leaves the conversation's transcript as it is and has no tools.
 fn summary_from_agent(inner: &Arc<Inner>, session: &Session, source: &Slot, from: Agent, id: Option<&str>) -> Result<Option<String>, String> {
     let Some(id) = id else { return Ok(None) };
+    if source.identity.as_ref().is_some_and(|identity| identity.wrapper.is_some()) {
+        return Ok(None);
+    }
     let settings = settings_of(&source.session);
     let command = from.adapter().with_choice(&source.command, settings.model, settings.effort);
     let file = from.adapter().store(inner).and_then(|store| store.file(&session.path, id));

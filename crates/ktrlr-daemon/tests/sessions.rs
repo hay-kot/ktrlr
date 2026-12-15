@@ -9894,6 +9894,32 @@ fn custom_drivers_launch_with_their_own_identity_and_optional_conversation_adapt
     assert!(line.contains("wiring/nightly"), "{line}");
 }
 
+#[test]
+fn a_wrapped_agent_launches_inside_its_wrapper_and_render_reports_the_needs() {
+    let h = Harness::start_seeded(|paths, _| {
+        let wrappers = paths.config_home.join("wrappers");
+        std::fs::create_dir_all(&wrappers).unwrap();
+        std::fs::write(wrappers.join("jail.yaml"), "name: jail\nargv: [jail-run, --cwd, '{workdir}']\nenv_arg: [--env, '{name}']\nallowed_domains: [example.com]\n").unwrap();
+    });
+    let mut conn = h.conn();
+    let folder = h.folder("wrapped");
+    let id = create_id(&mut conn, json!({"name": "wrapped", "path": folder, "agent": "pi", "wrap": "jail"}));
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(shown["launch"]["identity"]["wrapper"], "jail", "{shown}");
+    let agents = live_agents(&h, "pi");
+    let [agent] = agents.as_slice() else { panic!("one pi terminal: {agents:?}") };
+    let line = launched_line(agent);
+    assert!(line.contains("jail-run --cwd") && line.contains("--env KTRLR_TOKEN") && line.contains(" pi "), "{line}");
+    assert_eq!(agent.labels.get("ktrlr.agent_wrapper").map(String::as_str), Some("jail"));
+
+    let rendered = conn.call("agent.render", json!({"agent": "pi", "wrap": "jail"})).unwrap();
+    assert_eq!(rendered["wrapper"], "jail", "{rendered}");
+    assert_eq!(rendered["argv"][0], "jail-run", "{rendered}");
+    assert!(rendered["sandbox"]["domains"].as_array().unwrap().iter().any(|d| d == "example.com"), "{rendered}");
+    let missing = conn.call("session.create", json!({"name": "nowrap", "path": h.folder("nowrap"), "agent": "pi", "wrap": "missing"})).unwrap_err();
+    assert_eq!(kind(&missing), "invalid", "{missing:?}");
+}
+
 /// t-nyvg39kn: a client replaces what it holds with a `conversation.changed` event's items. The status changes of a turn
 /// carry none, so a feed made of the item events keeps the message, the tool call and the reply, and ends idle.
 #[test]

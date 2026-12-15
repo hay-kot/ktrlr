@@ -74,6 +74,9 @@ pub struct AgentRenderIn {
     /// Workspace key on the selected machine. Omit to render a plain session.
     #[arg(long)]
     pub workspace: Option<String>,
+    /// Override the driver's chosen wrapper. `none` clears it.
+    #[arg(long)]
+    pub wrap: Option<String>,
     /// The machine that would start the agent.
     #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
@@ -101,6 +104,17 @@ pub struct AgentRenderOut {
     /// Configuration files that contribute to the workspace launch or supply generated files.
     pub files: Vec<String>,
     pub layers: Vec<String>,
+    pub wrapper: Option<String>,
+    pub sandbox: Option<SandboxNeeds>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SandboxNeeds {
+    pub read: Vec<String>,
+    pub write: Vec<String>,
+    pub sockets: Vec<String>,
+    pub env: Vec<String>,
+    pub domains: Vec<String>,
 }
 
 pub struct AgentRender;

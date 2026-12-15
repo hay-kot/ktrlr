@@ -9,6 +9,7 @@ mod agent_sessions;
 mod agent_trust;
 mod agent_wiring;
 mod agent_workspaces;
+mod agent_wrappers;
 mod agents;
 mod asks;
 mod built_in;

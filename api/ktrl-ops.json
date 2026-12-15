@@ -791,6 +791,13 @@
               "string",
               "null"
             ]
+          },
+          "wrap": {
+            "description": "Override the driver's chosen wrapper. `none` clears it.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -802,6 +809,50 @@
       "layer": "agent",
       "name": "agent.render",
       "output_schema": {
+        "$defs": {
+          "SandboxNeeds": {
+            "properties": {
+              "domains": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "env": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "read": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "sockets": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "write": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "read",
+              "write",
+              "sockets",
+              "env",
+              "domains"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "argv": {
@@ -842,7 +893,23 @@
           "machine": {
             "type": "string"
           },
+          "sandbox": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SandboxNeeds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "variant": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wrapper": {
             "type": [
               "string",
               "null"
@@ -50698,6 +50765,12 @@
               "array",
               "null"
             ]
+          },
+          "wrap": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -52693,6 +52766,13 @@
                   "string",
                   "null"
                 ]
+              },
+              "wrap": {
+                "description": "Launch the agent through this wrapper. `none` overrides a configured wrapper.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -52812,6 +52892,13 @@
           },
           "workspace": {
             "description": "An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the agent given here, else the machine's default agent, at the workspace's permission level. It cannot be combined with remote, path, clone, branch, no_agent or terminal.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wrap": {
+            "description": "Launch the agent through this wrapper. `none` overrides a configured wrapper.",
             "type": [
               "string",
               "null"

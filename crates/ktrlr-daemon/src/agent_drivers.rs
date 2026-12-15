@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ::workspaces::driver::{Driver, Integration, Registry};
-use ktrlr_ops::agent::driver_ops::{AgentCheck, AgentCheckIn, AgentCheckOut, AgentRender, AgentRenderIn, AgentRenderOut, DriverCheck};
+use ktrlr_ops::agent::driver_ops::{AgentCheck, AgentCheckIn, AgentCheckOut, AgentRender, AgentRenderIn, AgentRenderOut, DriverCheck, SandboxNeeds};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::json;
@@ -213,7 +213,7 @@ fn render(inner: &Arc<Inner>, input: AgentRenderIn) -> Result<AgentRenderOut, Rp
     let registry = inner.agent_drivers.registry();
     let driver = select(&registry, &input.agent)?;
     let agents = lock(&inner.config).agents.clone();
-    let (line, identity) = crate::conversation::resolve_agent(inner, &agents, &input.agent)?;
+    let (line, identity) = crate::conversation::resolve_agent_with_wrapper(inner, &agents, &input.agent, input.wrap.as_deref())?;
     let mut layers = vec![format!("driver:{}", driver.name)];
     layers.extend(registry.bases(&driver.name).map(|base| format!("inherit:{base}")));
     if agents.profiles.contains_key(&driver.name) {
@@ -227,9 +227,9 @@ fn render(inner: &Arc<Inner>, input: AgentRenderIn) -> Result<AgentRenderOut, Rp
         layers.push(format!("variant:{variant}"));
     }
     let id = "00000000-0000-0000-0000-000000000000";
-    let (line, cwd, files) = if let Some(key) = &input.workspace {
+    let (line, cwd, mut files) = if let Some(key) = &input.workspace {
         let key = crate::agent_workspaces::canonical_key(inner, key);
-        let workspace = crate::agent_workspaces::chat_workspace(inner, &key, Some(&input.agent), false)?;
+        let workspace = crate::agent_workspaces::chat_workspace(inner, &key, Some(&input.agent), input.wrap.as_deref(), false)?;
         let line = crate::chats::preview(&workspace, &key, id)?;
         let files = [driver.mcp.file.as_str(), &driver.skills.dir, &driver.instructions].into_iter().filter(|p| !p.is_empty()).map(|p| workspace.dir.join(p).display().to_string()).collect();
         layers.push(format!("workspace:{key}"));
@@ -240,13 +240,21 @@ fn render(inner: &Arc<Inner>, input: AgentRenderIn) -> Result<AgentRenderOut, Rp
     };
     let hooks_dir = crate::agent_wiring::dir(&inner.options.paths.data_home).join("claude-session");
     let line = crate::conversation::terminal_start(driver, &line, Some(&hooks_dir));
-    let mut parts = ::workspaces::command::split_words(&line).into_iter().peekable();
-    let mut env = std::collections::BTreeMap::new();
-    while let Some((key, value)) = parts.peek().and_then(|word| word.split_once('=')).filter(|(key, _)| crate::rules::valid_env_name(key)) {
-        env.insert(key.to_owned(), value.to_owned());
-        parts.next();
+    let wrapper = identity.as_ref().and_then(|identity| identity.wrapper.clone());
+    if let Some(name) = &wrapper {
+        layers.push(format!("wrapper:{name}"));
     }
-    Ok(AgentRenderOut { machine: LOCAL.to_owned(), driver: driver.name.clone(), variant, argv: parts.collect(), env, cwd, files, layers })
+    let wrapped = crate::agent_wrappers::preview(inner, identity.as_ref(), Path::new(cwd.as_deref().unwrap_or("{workdir}")), &line)?;
+    files.extend(wrapped.files);
+    let (env, argv) = crate::agent_wrappers::split(&wrapped.line);
+    let sandbox = wrapped.needs.map(|needs| SandboxNeeds {
+        read: needs.read.into_iter().collect(),
+        write: needs.write.into_iter().collect(),
+        sockets: needs.sockets.into_iter().collect(),
+        env: needs.env.into_iter().collect(),
+        domains: needs.domains.into_iter().collect(),
+    });
+    Ok(AgentRenderOut { machine: LOCAL.to_owned(), driver: driver.name.clone(), variant, argv, env, cwd, files, layers, wrapper, sandbox })
 }
 
 #[cfg(test)]

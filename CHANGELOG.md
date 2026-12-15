@@ -7,6 +7,7 @@
 #### Features
 
 - [CLI only] Define custom agent drivers and named variants. A driver can inherit Claude, Codex or Pi launch options, or run its own executable in a terminal. `ktrl agent check` reports the drivers on a machine, and `ktrl agent render --agent <name>` previews an agent's launch arguments.
+- [CLI only] Run an agent inside a sandbox wrapper such as `srt` or a container. Pick it per session with `--wrap`, per repository with a rule, or per agent in `agents.settings`. Terminal agents, Conversation View agents and revived agents all start through the wrapper, and `ktrl agent render --wrap <name>` shows what the sandbox must allow. Try it: `ktrl session create fix-it --path ~/code/api --agent claude --wrap srt`
 
 #### Improvements
 
