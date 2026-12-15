@@ -1630,6 +1630,7 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
         spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id.clone());
     }
     let address = inner.terminals.run(&spec)?;
+    crate::agent_launches::launched(inner, &spec, &address);
     let terminals = agent_sessions::live_terminals(inner, &record);
     let mut state = inner.state();
     state.live.terminals.insert(record.id.clone(), terminals);
@@ -2254,6 +2255,14 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
     let (line, mut driver) = agent.adapter().launch(inner, slot, &settings)?;
     let line = crate::agent_wrappers::launch(inner, slot.identity.as_ref(), Path::new(&session.path), &line)?;
     let opening = driver.start();
+    tracing::info!(
+        session = %session.id,
+        terminal = key.terminal.as_deref().unwrap_or("main"),
+        program = %slot.program(),
+        conversation = session.agent_session_id.as_deref().unwrap_or("-"),
+        view = "conversation",
+        "agent launched"
+    );
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &line);
     let prepare = |cmd: &mut Command| {
         cmd.current_dir(&session.path);
@@ -2452,6 +2461,9 @@ fn process_ended(inner: &Arc<Inner>, key: &ConvKey, generation: u64, failed: boo
     let was = conversation.status;
     conversation.status = ConversationStatus::Stopped;
     conversation.end_turn();
+    if failed {
+        tracing::warn!(session = %key.session, terminal = key.terminal.as_deref().unwrap_or("main"), output = %tail.lines().next().unwrap_or_default(), "a conversation view agent process ended with an error");
+    }
     if failed && was != ConversationStatus::Idle {
         conversation.error = Some(if tail.is_empty() { "the agent's process ended".to_owned() } else { tail.to_owned() });
     }

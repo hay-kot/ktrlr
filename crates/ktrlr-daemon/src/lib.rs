@@ -5,6 +5,7 @@
 mod actions;
 mod agent_alerts;
 mod agent_drivers;
+mod agent_launches;
 mod agent_sessions;
 mod agent_trust;
 mod agent_wiring;

@@ -176,7 +176,7 @@ fn has_live(terminals: Option<&Vec<Terminal>>) -> bool {
 
 /// Replaces the live terminals and publishes every session whose view moved.
 /// Answers the active sessions that went from some live terminals to none.
-fn set_live(state: &mut State, terminals: impl IntoIterator<Item = Terminal>) -> Vec<String> {
+fn set_live(state: &mut State, terminals: impl IntoIterator<Item = Terminal>) -> (Vec<String>, Vec<crate::agent_launches::Ended>) {
     let all = state.sessions.list();
     let stored: BTreeSet<String> = all.iter().flatten().map(|s| s.id.clone()).collect();
     let mut by_session: BTreeMap<String, Vec<Terminal>> = BTreeMap::new();
@@ -187,15 +187,36 @@ fn set_live(state: &mut State, terminals: impl IntoIterator<Item = Terminal>) ->
     }
     let before = std::mem::replace(&mut state.live.terminals, by_session);
     state.live.loaded = true;
-    let Ok(all) = all else { return Vec::new() };
+    let Ok(all) = all else { return (Vec::new(), Vec::new()) };
     let mut ended = Vec::new();
+    let mut agents = Vec::new();
     for session in all.iter().filter(|s| s.state == SessionState::Active) {
-        if has_live(before.get(&session.id)) && !has_live(state.live.terminals.get(&session.id)) {
+        let now = state.live.terminals.get(&session.id);
+        if has_live(before.get(&session.id)) && !has_live(now) {
             ended.push(session.id.clone());
         }
+        agents.extend(ended_agents(session, before.get(&session.id), now));
         publish(state, session, "session.updated");
     }
-    ended
+    (ended, agents)
+}
+
+fn ended_agents(session: &Session, before: Option<&Vec<Terminal>>, now: Option<&Vec<Terminal>>) -> Vec<crate::agent_launches::Ended> {
+    let is_agent = |t: &&Terminal| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str());
+    let live_now: Vec<&Terminal> = now.into_iter().flatten().filter(is_agent).collect();
+    before
+        .into_iter()
+        .flatten()
+        .filter(is_agent)
+        .filter(|t| !live_now.iter().any(|n| n.address == t.address))
+        .map(|t| crate::agent_launches::Ended {
+            session: session.id.clone(),
+            address: t.address.clone(),
+            name: t.labels.get(TERMINAL_LABEL).cloned().unwrap_or_default(),
+            main_of_chat: session.kind == Kind::Chat && t.labels.get(AGENT_SLOT_LABEL).is_none_or(|slot| slot != EXTRA_AGENT_SLOT),
+            others_live: live_now.len(),
+        })
+        .collect()
 }
 
 /// Marks an active session stopped when its last terminal ended. Only a
@@ -485,12 +506,13 @@ fn watch(inner: &Arc<Inner>) {
                     for change in &changes {
                         board.apply(change);
                     }
-                    let ended = {
+                    let (ended, agents) = {
                         let mut state = inner.state();
                         let ended = set_live(&mut state, board.all().cloned());
                         seen.follow(&mut state, &changes);
                         ended
                     };
+                    crate::agent_launches::ended(inner, agents);
                     inner.herdr_labels.follow(inner, &changes);
                     screens.follow(inner, board.all());
                     stop_ended(inner, ended);
@@ -837,7 +859,12 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
     for spec in &specs {
         let name = &spec.labels[TERMINAL_LABEL];
         match inner.terminals.run(spec) {
-            Ok(_) => log(format!("started terminal {name}")),
+            Ok(address) => {
+                if spec.labels.get(ROLE_LABEL).is_some_and(|role| role == Role::Agent.as_str()) {
+                    crate::agent_launches::launched(inner, spec, &address);
+                }
+                log(format!("started terminal {name}"))
+            }
             Err(e) => {
                 log(format!("cannot start terminal {name}: {}", e.message));
                 failed.push(format!("{name}: {}", e.message));
@@ -1352,7 +1379,12 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     }
     spec.size = input.size.map(|s| (s.cols, s.rows));
     let address = match inner.terminals.run(&spec) {
-        Ok(address) => address,
+        Ok(address) => {
+            if role == Role::Agent {
+                crate::agent_launches::launched(inner, &spec, &address);
+            }
+            address
+        }
         Err(e) => {
             if was_stopped {
                 mark(inner, &active, SessionState::Stopped);

@@ -189,9 +189,15 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
     if let Some(argv) = argv {
         let mut terminal = run_spec(inner, &session, Some(&token), &crate::conversation::terminal_name(identity, &command), Role::Agent, argv);
         terminal.labels.extend(crate::conversation::identity_labels(identity));
-        if let Err(e) = inner.terminals.run(&terminal) {
-            let _ = inner.state().sessions.delete(&session.id);
-            return Err(e);
+        if let Some(id) = &session.agent_session_id {
+            terminal.labels.insert(sessions::view::AGENT_SESSION_LABEL.to_owned(), id.clone());
+        }
+        match inner.terminals.run(&terminal) {
+            Ok(address) => crate::agent_launches::launched(inner, &terminal, &address),
+            Err(e) => {
+                let _ = inner.state().sessions.delete(&session.id);
+                return Err(e);
+            }
         }
     } else if let Err(e) = crate::conversation::place_new(inner, &session.id, None, "", None) {
         let _ = inner.state().sessions.delete(&session.id);
@@ -273,9 +279,15 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     if let Some(argv) = argv {
         let mut terminal = run_spec(inner, &active.session, Some(&token), &crate::conversation::terminal_name(identity, &command), Role::Agent, argv);
         terminal.labels.extend(crate::conversation::identity_labels(identity));
-        if let Err(e) = inner.terminals.run(&terminal) {
-            agent_sessions::mark(inner, &active.session, SessionState::Stopped);
-            return Err(e);
+        if let Some(id) = &active.session.agent_session_id {
+            terminal.labels.insert(sessions::view::AGENT_SESSION_LABEL.to_owned(), id.clone());
+        }
+        match inner.terminals.run(&terminal) {
+            Ok(address) => crate::agent_launches::launched(inner, &terminal, &address),
+            Err(e) => {
+                agent_sessions::mark(inner, &active.session, SessionState::Stopped);
+                return Err(e);
+            }
         }
     }
     let terminals = live_terminals(inner, &active.session);
