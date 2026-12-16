@@ -733,7 +733,7 @@ impl ConversationView {
         // Enter sends and Shift+Enter is a new line. While an input method composes, the platform gives it Enter
         // first, so Enter commits the composition and never sends.
         let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true));
-        let subscription = cx.subscribe(&composer, |this, _, event: &InputEvent, cx| match event {
+        let subscription = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { secondary: false, shift: false } => {
                 this.pending_send = true;
                 cx.notify();
@@ -743,6 +743,11 @@ impl ConversationView {
                 let mut trace = Trace::new(Surface::Composer, now);
                 trace.mark(Phase::Applied, now);
                 this.latency.set(Some(trace));
+                // Plain typing does not re-render this pane, so the next frame settles the edit.
+                let view = cx.entity().downgrade();
+                window.on_next_frame(move |_, cx| {
+                    let _ = view.update(cx, |this, _| input_latency::finish(&this.latency, Instant::now()));
+                });
                 this.composer_changed(cx)
             }
             _ => {}
@@ -3306,7 +3311,6 @@ fn drop_zone() -> impl IntoElement {
 
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        input_latency::finish(&self.latency, Instant::now());
         if std::mem::take(&mut self.pending_send) {
             self.send(window, cx);
         }
