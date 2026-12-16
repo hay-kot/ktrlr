@@ -752,6 +752,7 @@ impl TerminalView {
                         g.vt.allow_clipboard_write(crate::settings::get().clipboard_write);
                         g.vt.write(&bytes);
                         input_latency::mark(&self.latency, Phase::Applied);
+                        input_latency::note_output(cx.entity_id().as_u64());
                         let [clipboard, primary] = g.vt.take_clipboard();
                         if let Some(text) = clipboard {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));

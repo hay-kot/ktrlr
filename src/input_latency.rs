@@ -3,6 +3,7 @@
 //! sees a round trip, not the core, pty and program separately.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,10 @@ const SLOW: Duration = Duration::from_millis(250);
 /// blamed on an old key.
 const EXPIRY: Duration = Duration::from_secs(5);
 const REPORT_INTERVAL: Duration = Duration::from_secs(10);
+/// A terminal counts as busy while it printed within this time.
+const BUSY_WINDOW: Duration = Duration::from_secs(2);
+/// Terminals that have not printed for this long leave the table, so closed ones do not pile up.
+const FORGET_AFTER: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Surface {
@@ -137,7 +142,8 @@ static PAUSES: Mutex<Reporter> = Mutex::new(Reporter { last: None, suppressed: 0
 pub(crate) fn pause(blocked: Duration) {
     let Ok(mut reporter) = PAUSES.lock() else { return };
     let Some(suppressed) = reporter.admit(Instant::now()) else { return };
-    tracing::warn!(blocked_ms = blocked.as_millis() as u64, load_1m = load_1m(), suppressed, "the UI thread paused");
+    let env = Environment::now();
+    tracing::warn!(blocked_ms = blocked.as_millis() as u64, load_1m = env.load_1m, memory_pressure = env.memory_pressure, busy_terminals = env.busy_terminals, suppressed, "the UI thread paused");
 }
 
 /// Logs one slow key. Only the UI thread calls this, so the lock is never contended.
@@ -145,16 +151,69 @@ pub(crate) fn report(key: &SlowKey) {
     let Ok(mut reporter) = REPORTER.lock() else { return };
     let Some(suppressed) = reporter.admit(Instant::now()) else { return };
     let ms = |phase: Phase| key.elapsed[phase as usize].map(|d| d.as_millis() as u64);
+    let env = Environment::now();
     tracing::warn!(
         surface = ?key.surface,
         total_ms = key.total.as_millis() as u64,
         write_queued_ms = ms(Phase::WriteQueued),
         applied_ms = ms(Phase::Applied),
         rendered_ms = ms(Phase::Rendered),
-        load_1m = load_1m(),
+        load_1m = env.load_1m,
+        memory_pressure = env.memory_pressure,
+        busy_terminals = env.busy_terminals,
         suppressed,
         "slow key to drawn text"
     );
+}
+
+static OUTPUT_AT: Mutex<BTreeMap<u64, Instant>> = Mutex::new(BTreeMap::new());
+
+/// Records that the terminal `terminal` printed now. Only the UI thread calls this.
+pub(crate) fn note_output(terminal: u64) {
+    let now = Instant::now();
+    let Ok(mut outputs) = OUTPUT_AT.lock() else { return };
+    outputs.insert(terminal, now);
+    outputs.retain(|_, at| now.duration_since(*at) < FORGET_AFTER);
+}
+
+fn busy_in(outputs: &BTreeMap<u64, Instant>, now: Instant) -> usize {
+    outputs.values().filter(|at| now.duration_since(**at) < BUSY_WINDOW).count()
+}
+
+/// The numbers that say whether this Mac was busy. Each is None where the system does not report it.
+struct Environment {
+    load_1m: Option<f64>,
+    memory_pressure: Option<&'static str>,
+    busy_terminals: usize,
+}
+
+impl Environment {
+    fn now() -> Self {
+        let busy_terminals = OUTPUT_AT.lock().map_or(0, |outputs| busy_in(&outputs, Instant::now()));
+        Environment { load_1m: load_1m(), memory_pressure: memory_pressure(), busy_terminals }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn memory_pressure() -> Option<&'static str> {
+    let mut level: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is a NUL-terminated C string, and the buffer and its length hold one c_int.
+    let rc = unsafe { libc::sysctlbyname(c"kern.memorystatus_vm_pressure_level".as_ptr(), (&mut level as *mut libc::c_int).cast(), &mut len, std::ptr::null_mut(), 0) };
+    if rc != 0 {
+        return None;
+    }
+    Some(match level {
+        1 => "normal",
+        2 => "warn",
+        4 => "critical",
+        _ => "unknown",
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn memory_pressure() -> Option<&'static str> {
+    None
 }
 
 #[cfg(unix)]
@@ -224,6 +283,15 @@ mod tests {
         let start = Instant::now();
         let mut trace = Trace::new(Surface::Terminal, start);
         assert_eq!(trace.rendered(after(start, 5_001)), Done::Quiet);
+    }
+
+    #[test]
+    fn a_terminal_is_busy_only_while_it_prints() {
+        let start = Instant::now();
+        let outputs = BTreeMap::from([(1, after(start, 0)), (2, after(start, 1_500))]);
+        assert_eq!(busy_in(&outputs, after(start, 1_600)), 2);
+        assert_eq!(busy_in(&outputs, after(start, 2_500)), 1);
+        assert_eq!(busy_in(&outputs, after(start, 3_500)), 0);
     }
 
     #[test]
