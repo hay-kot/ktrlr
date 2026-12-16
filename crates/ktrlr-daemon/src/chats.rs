@@ -333,7 +333,7 @@ pub(crate) fn delete(inner: &Arc<Inner>, session: &Session) -> Result<(), RpcErr
 /// claude writes `<config>/projects/<project>/<id>.jsonl` on the first message, never at launch.
 fn has_conversation(identity: Option<&Identity>, id: &str, cwd: &str, dirs: &AgentDirs) -> bool {
     use crate::conversation::store::TranscriptStore;
-    match identity.map_or("", |identity| identity.adapter.as_deref().unwrap_or(&identity.driver)) {
+    match identity.map_or("", Identity::adapter_name) {
         "claude" => dirs.claude.clone().or_else(crate::conversation::claude::config_dir_from_env).is_none_or(|dir| crate::conversation::claude::Store(dir).has(None, id)),
         // A chat mints its id before codex starts, and codex picks its own: the id is codex's only once it holds the thread.
         "codex" => dirs.codex.as_ref().is_none_or(|home| crate::conversation::codex::Store(home.clone()).has(None, id)),

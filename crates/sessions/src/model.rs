@@ -268,6 +268,11 @@ impl Identity {
     pub fn of(driver: &str) -> Identity {
         Identity { driver: driver.to_owned(), adapter: None, variant: None, wrapper: None }
     }
+
+    /// The integration the agent runs on: a custom driver's own, else the one its driver's name says.
+    pub fn adapter_name(&self) -> &str {
+        self.adapter.as_deref().unwrap_or(&self.driver)
+    }
 }
 
 /// What a session was started with, so `session.start` can start it again. The prompt is not kept.

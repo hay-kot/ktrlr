@@ -122,7 +122,7 @@ fn prepare(inner: &Inner, identity: Option<&Identity>, cwd: &Path, line: &str, i
         return Err(RpcError::new(ErrorKind::Unavailable, "agent wrappers are not supported on Windows"));
     }
     let wrapper = read(inner, name)?;
-    let own_temp = wrapper.policy == Some(Policy::Srt) && adapter(identity) == "claude";
+    let own_temp = wrapper.policy == Some(Policy::Srt) && identity.adapter_name() == "claude";
     let line = &if own_temp { format!("{CLAUDE_SRT_TEMP} {line}") } else { line.to_owned() };
     let (env, argv) = split(line);
     let mut needs = needs(inner, identity, cwd, &wrapper);
@@ -150,7 +150,7 @@ fn needs(inner: &Inner, identity: &Identity, cwd: &Path, wrapper: &Wrapper) -> N
     let wiring = crate::agent_wiring::dir(&paths.data_home);
     let mut needs = Needs {
         workdir: workdir.clone(),
-        read: BTreeSet::from([wiring.join(&identity.driver).display().to_string(), wiring.join(format!("{}-session", adapter(identity))).display().to_string()]),
+        read: BTreeSet::from([wiring.join(&identity.driver).display().to_string(), wiring.join(format!("{}-session", identity.adapter_name())).display().to_string()]),
         write: BTreeSet::from([workdir]),
         deny_write: BTreeSet::new(),
         sockets: BTreeSet::from([paths.socket.display().to_string()]),
@@ -168,7 +168,7 @@ fn needs(inner: &Inner, identity: &Identity, cwd: &Path, wrapper: &Wrapper) -> N
         let reads = program_paths(&path, &needs);
         needs.read.extend(reads);
     }
-    let (state, domains, commands) = match adapter(identity) {
+    let (state, domains, commands) = match identity.adapter_name() {
         "claude" => {
             let dir = inner.options.claude_config_dir.clone();
             needs.read.extend(crate::agent_trust::config_file(dir.as_deref()).map(|file| file.display().to_string()));
@@ -184,10 +184,6 @@ fn needs(inner: &Inner, identity: &Identity, cwd: &Path, wrapper: &Wrapper) -> N
         needs.write.insert(state.display().to_string());
     }
     needs
-}
-
-fn adapter(identity: &Identity) -> &str {
-    identity.adapter.as_deref().unwrap_or(&identity.driver)
 }
 
 /// The scripts at the top of an agent's state folder, where a status line or hook that its settings name often lives.

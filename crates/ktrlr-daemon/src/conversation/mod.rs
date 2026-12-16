@@ -184,7 +184,7 @@ impl Agent {
     /// The adapter of the agent a stored identity names, if it has one.
     pub(crate) fn stored(identity: Option<&Identity>) -> Option<Agent> {
         let identity = identity?;
-        Self::named(identity.adapter.as_deref().unwrap_or(&identity.driver))
+        Self::named(identity.adapter_name())
     }
 
     /// The one place that picks an agent's behaviour by variant.
@@ -1451,7 +1451,7 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     };
     // The line must run the slot's own agent: another agent given this slot's conversation id cannot resume it.
     if let (Some(runs), Some(slot_agent)) = (identity_of(&line), &identity)
-        && runs.driver != slot_agent.adapter.as_deref().unwrap_or(&slot_agent.driver)
+        && runs.driver != slot_agent.adapter_name()
     {
         back_to_view(inner)?;
         return Err(RpcError::new(ErrorKind::Conflict, format!("agent {} of session {} runs {}, and its start line would run {}: {line}", key.agent, record.id, slot_agent.driver, runs.driver))
