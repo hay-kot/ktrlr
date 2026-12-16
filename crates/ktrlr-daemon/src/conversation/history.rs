@@ -360,7 +360,7 @@ fn acp_history(inner: &Arc<Inner>, session: &Session, acp: &'static super::acp::
         return Ok(out);
     }
     let folders = scope(inner, session).folders;
-    let line = crate::agent_wrappers::launch(inner, identity.as_ref(), Path::new(&session.path), &line)?;
+    let line = crate::agent_wrappers::launch(inner, identity.as_ref(), Path::new(&session.path), &line, crate::agent_wrappers::Io::Pipes)?;
     let probed = super::acp_list::probe(inner, session, acp.name, &line, &folders, input.limit > 0)
         .map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot list {}'s past conversations: {e}", acp.name)))?;
     out.listable = listable(inner);

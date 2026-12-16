@@ -36,6 +36,10 @@ pub struct Wrapper {
     pub policy: Option<Policy>,
     #[serde(default)]
     pub allowed_domains: Vec<String>,
+    #[serde(default)]
+    pub allow_read: Vec<String>,
+    #[serde(default)]
+    pub allow_write: Vec<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -43,6 +47,8 @@ pub struct Needs {
     pub workdir: String,
     pub read: BTreeSet<String>,
     pub write: BTreeSet<String>,
+    /// Paths inside `write` that stay read-only.
+    pub deny_write: BTreeSet<String>,
     pub sockets: BTreeSet<String>,
     pub env: BTreeSet<String>,
     pub domains: BTreeSet<String>,
@@ -67,6 +73,9 @@ impl Wrapper {
                 return Err(Error::invalid(format!("agent wrapper {}: {key} does not accept {{{placeholder}}}", wrapper.name)));
             }
         }
+        if let Some(path) = wrapper.allow_read.iter().chain(&wrapper.allow_write).find(|path| !path.starts_with('/') && !path.starts_with("~/")) {
+            return Err(Error::invalid(format!("agent wrapper {}: allow_read and allow_write take absolute or ~/ paths, not {path:?}", wrapper.name)));
+        }
         let config_slot = wrapper.argv.iter().any(|word| super::holds(std::slice::from_ref(word), "wrapper_config"));
         if config_slot != wrapper.policy.is_some() {
             return Err(Error::invalid(format!("agent wrapper {}: policy and {{wrapper_config}} must be used together", wrapper.name)));
@@ -89,6 +98,8 @@ impl Wrapper {
         let mut mounts = BTreeMap::new();
         mounts.extend(needs.read.iter().map(|path| (path, "ro")));
         mounts.extend(needs.write.iter().chain(&needs.sockets).map(|path| (path, "rw")));
+        // A mount point that does not exist would be created on the host.
+        mounts.extend(needs.deny_write.iter().filter(|path| std::path::Path::new(path).exists()).map(|path| (path, "ro")));
         for (path, mode) in mounts {
             words.extend(group(&self.mount_arg, &[("path", path), ("mode", mode)]));
         }
@@ -147,5 +158,7 @@ mod tests {
         assert!(Wrapper::parse("name: srt\nargv: [srt, '{worktree}']").is_err());
         assert!(Wrapper::parse("name: srt\nargv: [srt]\npolicy: srt").is_err());
         assert!(Wrapper::parse("name: srt\nargv: [srt, '{wrapper_config}']").is_err());
+        assert!(Wrapper::parse("name: srt\nargv: [srt]\nallow_read: [Library/Keychains]").is_err());
+        assert!(Wrapper::parse("name: srt\nargv: [srt]\nallow_read: [~/Library/Keychains]\nallow_write: [/var/cache/x]").is_ok());
     }
 }

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- [CLI only] The `srt` wrapper starts Claude and Pi. Before, no agent started in it. The agent's terminal takes keys, `ktrl` works inside, and Pi reaches the Claude and Codex APIs. The agent can no longer write the files it loads commands from, such as `~/.claude/settings.json`, hooks, plugins and Pi's extensions, so it cannot leave a command for an agent outside the sandbox. `allow_read` and `allow_write` in a wrapper file open more paths, and `ktrl agent render --wrap srt` lists them all.
+
 ## [0.1.315] - 2026-12-16
 
 ### Sessions

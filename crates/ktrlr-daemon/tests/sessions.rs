@@ -10118,6 +10118,148 @@ fn a_wrapped_agent_launches_inside_its_wrapper_and_render_reports_the_needs() {
     assert_eq!(kind(&missing), "invalid", "{missing:?}");
 }
 
+/// A wrapper that records the command line it got beside itself, then runs it.
+const STUB_WRAPPER: &str = "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$0.lines\"\nexec sh -c \"$1\"\n";
+
+/// Writes the wrapper `jail` into the config home and answers its program's path.
+fn jail_wrapper(paths: &Paths) -> PathBuf {
+    let program = executable(&paths.config_home.join("bin/jail-run"), STUB_WRAPPER);
+    let wrappers = paths.config_home.join("wrappers");
+    std::fs::create_dir_all(&wrappers).unwrap();
+    std::fs::write(wrappers.join("jail.yaml"), format!("name: jail\nargv: [{}]\npass: string\n", json!(program))).unwrap();
+    program
+}
+
+fn jail_lines(paths: &Paths) -> Vec<String> {
+    logged_lines(&paths.config_home.join("bin/jail-run.lines"))
+}
+
+#[track_caller]
+fn assert_jailed(line: &str) {
+    let program = line.split_whitespace().next().unwrap_or_default();
+    assert!(program.trim_matches('\'').ends_with("bin/jail-run"), "the line starts with the wrapper: {line}");
+}
+
+/// Every way a session starts its agent goes through the wrapper (t-jduhlpi7): the first terminal, an extra tab, a lost
+/// terminal that comes back, the conversation view's process, the terminal after it, and a start after a stop.
+#[test]
+fn every_start_of_a_wrapped_sessions_agents_goes_through_the_wrapper() {
+    let h = Harness::start_seeded(|paths, _| drop(jail_wrapper(paths)));
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let claude = executable(&h.dir.path().join("bin/claude"), STUB_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "jailed", "path": h.folder("jailed"), "agent": claude.to_string_lossy(), "wrap": "jail"}));
+    let main = live_agents(&h, "claude").pop().unwrap();
+    assert_jailed(&launched_line(&main));
+
+    conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+    assert_jailed(&launched_line(&live_agents(&h, "claude-2").pop().unwrap()));
+
+    let mut caller = conn_as(&h, Some(&id), None);
+    let revived = caller.call("session.revive", json!({"terminal": main.address.rsplit('/').next().unwrap()})).unwrap();
+    assert_jailed(revived["argv"][2].as_str().unwrap());
+
+    assert!(jail_lines(&h.paths).is_empty(), "the fake core runs no terminal");
+    conn.call("conversation.switch", json!({"session": id, "agent": "claude", "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "agent": "claude", "text": "hello"})).unwrap();
+    wait_until("claude to start for the conversation view", || !logged_lines(&h.dir.path().join("bin/claude.args")).is_empty());
+    let lines = jail_lines(&h.paths);
+    assert!(matches!(lines.as_slice(), [line] if line.contains("stream-json")), "the structured process runs inside the wrapper: {lines:?}");
+
+    conn.call("conversation.switch", json!({"session": id, "agent": "claude", "view": "terminal", "force": true})).unwrap();
+    assert_jailed(&launched_line(&live_agents(&h, "claude").pop().unwrap()));
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    wait_for_state(&mut conn, &id, "active");
+    assert_jailed(&launched_line(&live_agents(&h, "claude").pop().unwrap()));
+}
+
+#[test]
+fn every_start_of_a_wrapped_chat_goes_through_the_wrapper() {
+    let h = Harness::start_seeded(|paths, _| {
+        jail_wrapper(paths);
+        let dir = personal(&paths.config_home).join("workspaces/home");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Home\ncommand: {}\n", json!(CHAT_COMMAND))).unwrap();
+    });
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home", "wrap": "jail"})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    let first = chat_terminals(&h).pop().unwrap();
+    assert_jailed(&launched_line(&first));
+    let mut caller = conn_as(&h, Some(&id), None);
+    let revived = caller.call("session.revive", json!({"terminal": first.address.rsplit('/').next().unwrap()})).unwrap();
+    assert_jailed(revived["argv"][2].as_str().unwrap());
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    wait_for_state(&mut conn, &id, "active");
+    let again = h.fake.terminals().into_iter().filter(|t| !matches!(t.state.as_str(), "ended" | "finished")).find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
+    assert_jailed(&launched_line(&again));
+}
+
+/// The short-lived processes that read an agent's history run the agent too, so they get the wrapper.
+#[test]
+fn a_wrapped_agents_history_reads_go_through_the_wrapper() {
+    let h = Harness::start_seeded(|paths, _| drop(jail_wrapper(paths)));
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    let folder = h.folder("jailhistory");
+    let codex = executable(&bin.join("codex"), STUB_CODEX);
+    let id = create_id(&mut conn, json!({"name": "cx", "path": folder, "agent": codex.to_string_lossy(), "wrap": "jail"}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    let day = h.paths.data_home.join("codex/sessions/2026/12/07");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(day.join("rollout-2026-12-07T00-00-00-th-1.jsonl"), format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"th-1\",\"cwd\":\"{folder}\"}}}}\n")).unwrap();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let mut h = h;
+    h.restart();
+    let mut conn = h.conn();
+    let before = jail_lines(&h.paths).len();
+    let read = conn.call("session.read", json!({"session": id})).unwrap();
+    assert!(read["text"].as_str().unwrap().contains("an earlier question"), "{read}");
+    assert_eq!(jail_lines(&h.paths).len(), before + 1, "codex answered from inside the wrapper");
+
+    let gemini = executable(&bin.join("gemini"), STUB_ACP_LIST);
+    std::fs::write(bin.join("gemini.list"), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "acp", "path": h.folder("jailacp"), "agent": gemini.to_string_lossy(), "wrap": "jail"}));
+    let before = jail_lines(&h.paths).len();
+    let listed = conn.call("conversation.history", json!({"session": id})).unwrap();
+    assert!(!listed["conversations"].as_array().unwrap().is_empty(), "{listed}");
+    assert_eq!(jail_lines(&h.paths).len(), before + 1, "the ACP probe ran inside the wrapper");
+}
+
+#[test]
+fn the_srt_wrapper_keeps_what_an_agent_loads_commands_from_read_only() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let state = h.paths.data_home.join("claude");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("statusline.sh"), "").unwrap();
+    let wrappers = h.paths.config_home.join("wrappers");
+    std::fs::create_dir_all(&wrappers).unwrap();
+    std::fs::write(wrappers.join("srt.yaml"), "name: srt\nargv: [srt, --settings, '{wrapper_config}', -c]\npass: string\npolicy: srt\nallow_read: [~/Library/Keychains]\nallow_write: [/opt/cache]\n")
+        .unwrap();
+    let mut render = |agent: &str| conn.call("agent.render", json!({"agent": agent, "wrap": "srt"})).unwrap();
+    let has = |rendered: &Value, key: &str, path: &Path| rendered["sandbox"][key].as_array().unwrap().contains(&json!(path));
+
+    let claude = render("claude");
+    assert!(has(&claude, "write", &state) && has(&claude, "write", Path::new("/opt/cache")), "{claude}");
+    for name in ["settings.json", "settings.local.json", "hooks", "plugins", "statusline.sh"] {
+        assert!(has(&claude, "deny_write", &state.join(name)), "{name}: {claude}");
+    }
+    assert!(!has(&claude, "deny_write", &state.join("projects")), "transcripts stay writable: {claude}");
+    assert!(has(&claude, "read", &std::env::home_dir().unwrap().join("Library/Keychains")), "{claude}");
+    let pi = render("pi");
+    assert!(has(&pi, "deny_write", &h.paths.data_home.join("pi/extensions")) && !has(&pi, "deny_write", &h.paths.data_home.join("pi/auth.json")), "{pi}");
+    assert!(pi["sandbox"]["domains"].as_array().unwrap().contains(&json!("api.anthropic.com")), "{pi}");
+    let codex = render("codex");
+    assert!(has(&codex, "deny_write", &h.paths.data_home.join("codex/config.toml")) && !has(&codex, "deny_write", &h.paths.data_home.join("codex/auth.json")), "{codex}");
+}
+
 /// t-nyvg39kn: a client replaces what it holds with a `conversation.changed` event's items. The status changes of a turn
 /// carry none, so a feed made of the item events keeps the message, the tool call and the reply, and ends idle.
 #[test]

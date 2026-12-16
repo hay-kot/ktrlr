@@ -114,6 +114,9 @@ pub struct AgentRenderOut {
 pub struct SandboxNeeds {
     pub read: Vec<String>,
     pub write: Vec<String>,
+    /// Paths inside `write` that stay read-only: what the agent loads commands from. A machine on an older ktrl sends none.
+    #[serde(default)]
+    pub deny_write: Vec<String>,
     pub sockets: Vec<String>,
     pub env: Vec<String>,
     pub domains: Vec<String>,

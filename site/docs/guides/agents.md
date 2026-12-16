@@ -62,7 +62,7 @@ image: [ghcr.io/me/agent-dev:latest]
 allowed_domains: [registry.npmjs.org]
 ```
 
-`pass: string` gives the wrapper the whole agent command as one argument. The default, `pass: argv`, adds the command's words after the wrapper. The `srt` wrapper writes a policy file that allows the checkout, ktrlr's wiring files, the daemon socket and the agent's own state folder, and allows the agent's API domains.
+`pass: string` gives the wrapper the whole agent command as one argument. The default, `pass: argv`, adds the command's words after the wrapper. `allow_read` and `allow_write` list more paths the agent may read or write, absolute or starting with `~/`.
 
 Pick a wrapper per session with `--wrap`, per repository with a rule's `wrap`, or per agent with `agents.settings.<name>.wrap`. `none` turns a configured wrapper off. A workspace with `agent.sandbox: incompatible` refuses a wrapped agent. If ktrlr cannot build the wrapped command, the agent does not start.
 
@@ -72,6 +72,37 @@ ktrl session create fix-it --path ~/code/api --agent claude --wrap srt
 ```
 
 `agent render` lists the paths, sockets, variables and domains the wrapper must allow. Wrappers are not available on Windows.
+
+### What the srt wrapper allows
+
+Install [srt](https://github.com/anthropic-experimental/sandbox-runtime) with `npm install -g @anthropic-ai/sandbox-runtime`. Ktrlr writes its policy file for each start:
+
+- Your home folder is closed, except for the checkout, the agent's program, `ktrl`, ktrlr's wiring files and the agent's own state folder (`~/.claude`, `~/.codex` or `~/.pi/agent`).
+- In the state folder, the files the agent loads commands from are read-only: settings, hooks, plugins, extensions, skills and scripts. An agent outside the sandbox reads the same files. Login and transcripts stay writable.
+- The network is closed, except for the agent's API domains. Pi gets Claude's and Codex's domains. Add others with `allowed_domains`.
+- An agent in a terminal can also open your other terminals, because srt has one switch for all of them. An agent in the Conversation View cannot.
+
+The agent can still call `ktrl`, and `ktrl` can start agents outside the sandbox. The wrapper guards against mistakes, not against an agent that tries to get out.
+
+Some setups need more. Copy the built-in wrapper to `wrappers/srt.yaml` and add what yours needs:
+
+```yaml
+name: srt
+argv: [srt, --settings, "{wrapper_config}", -c]
+pass: string
+policy: srt
+allow_read:
+  - ~/Library/Keychains
+  - ~/code/dotfiles/.claude
+```
+
+- **Claude says "Not logged in" on macOS.** Its login is in the Keychain. `~/Library/Keychains` in `allow_read` fixes that, but a command in the sandbox can then ask for other Keychain items too, so it is off by default.
+- **The agent's settings are links**, for example into a dotfiles repo. Ktrlr does not follow links in the state folder. Add the folder they point to.
+- **The agent comes from a version manager.** For mise, add `~/.config/mise`, `~/.local/share/mise` and `~/.local/state/mise`.
+
+Claude cannot save its answer to the folder trust question inside the sandbox, so it asks again at each start in a folder of your own. Ktrlr trusts the checkouts it makes.
+
+We checked srt with Claude and Pi on macOS. We have not checked srt on Linux, Codex inside srt, or a container wrapper.
 
 ## Set the default agent and its permission level
 

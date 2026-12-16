@@ -1045,7 +1045,7 @@ fn codex_history(inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> 
     let mut transcript = Transcript::default();
     let Some(thread) = slot.conversation().filter(|id| has_transcript(inner, session, Agent::Codex, id)) else { return Ok(transcript) };
     let command = Agent::Codex.adapter().with_settings(&protocol_command(inner, slot, Agent::Codex.as_str()).map_err(|e| e.message)?, &settings_of(&slot.agent), true);
-    let line = crate::agent_wrappers::launch(inner, slot.identity.as_ref(), Path::new(&session.path), &codex::line(&command)).map_err(|e| e.message)?;
+    let line = crate::agent_wrappers::launch(inner, slot.identity.as_ref(), Path::new(&session.path), &codex::line(&command), crate::agent_wrappers::Io::Pipes).map_err(|e| e.message)?;
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &line);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -2088,7 +2088,7 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
     // Before `launch`, which may give the slot a new conversation id: the mark is of the transcript the view read.
     let history = history_mark(inner, slot, agent);
     let (line, mut driver) = agent.adapter().launch(inner, slot, &settings)?;
-    let line = crate::agent_wrappers::launch(inner, slot.identity.as_ref(), Path::new(&session.path), &line)?;
+    let line = crate::agent_wrappers::launch(inner, slot.identity.as_ref(), Path::new(&session.path), &line, crate::agent_wrappers::Io::Pipes)?;
     let opening = driver.start();
     tracing::info!(
         session = %session.id,

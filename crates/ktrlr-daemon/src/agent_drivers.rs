@@ -253,6 +253,7 @@ fn render(inner: &Arc<Inner>, input: AgentRenderIn) -> Result<AgentRenderOut, Rp
     let sandbox = wrapped.needs.map(|needs| SandboxNeeds {
         read: needs.read.into_iter().collect(),
         write: needs.write.into_iter().collect(),
+        deny_write: needs.deny_write.into_iter().collect(),
         sockets: needs.sockets.into_iter().collect(),
         env: needs.env.into_iter().collect(),
         domains: needs.domains.into_iter().collect(),

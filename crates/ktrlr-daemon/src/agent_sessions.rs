@@ -710,7 +710,7 @@ pub(crate) fn agent_terminal_argv(inner: &Inner, shell: &str, cwd: &Path, identi
             Some(prompt) => format!("{line} {}", crate::rules::shell_word(prompt)),
             None => line.to_owned(),
         };
-        (crate::agent_wrappers::launch(inner, identity, cwd, &line)?, None)
+        (crate::agent_wrappers::launch(inner, identity, cwd, &line, crate::agent_wrappers::Io::Terminal)?, None)
     } else {
         (line.to_owned(), prompt)
     };
@@ -1623,7 +1623,7 @@ fn revive(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SessionReviveIn) 
     }
     tracing::info!(session = %session.id, terminal = %name, "herdr-core brought back a lost agent terminal: its agent starts again");
     let line = crate::conversation::terminal_launch(inner, identity.as_ref(), &line);
-    let line = crate::agent_wrappers::launch(inner, identity.as_ref(), Path::new(&session.path), &line)?;
+    let line = crate::agent_wrappers::launch(inner, identity.as_ref(), Path::new(&session.path), &line, crate::agent_wrappers::Io::Terminal)?;
     Ok(SessionReviveOut { session: session.id, terminal: name, argv: agent_body_argv(&login_shell(), &line, false), agent_session_id: id })
 }
 
