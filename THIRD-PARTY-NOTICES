@@ -2,7 +2,7 @@ Ktrlr third-party notices
 =========================
 Regenerate with mise run notices. See licenses/README.md.
 
-Input-SHA256: 1cf07967054774d75a43228f617b8df93277933bc5403a38c9717f07bf9ea14e Cargo.lock
+Input-SHA256: bc67a4b3f5340194477a2576c40a3995f30ae5dcb5e5a11514eb3c683cf3f624 Cargo.lock
 Input-SHA256: 36fa6b56838911fd95962f30b873ab5655dbd9617db4a56dc310df0af2044212 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
@@ -5457,7 +5457,7 @@ limitations under the License.
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  ecdsa 0.17.0 — https://github.com/RustCrypto/signatures
+  ecdsa 0.17.1 — https://github.com/RustCrypto/signatures
   ed25519 3.0.0 — https://github.com/RustCrypto/signatures
   rfc6979 0.6.0 — https://github.com/RustCrypto/signatures
 
@@ -8394,7 +8394,7 @@ Apache License 2.0 (Apache-2.0)
   der_derive 0.8.0 — https://github.com/RustCrypto/formats
   digest 0.10.7 — https://github.com/RustCrypto/traits
   digest 0.11.3 — https://github.com/RustCrypto/traits
-  elliptic-curve 0.14.1 — https://github.com/RustCrypto/traits
+  elliptic-curve 0.14.3 — https://github.com/RustCrypto/traits
   ghash 0.6.0 — https://github.com/RustCrypto/universal-hashes
   hmac 0.12.1 — https://github.com/RustCrypto/MACs
   hmac 0.13.0 — https://github.com/RustCrypto/MACs
@@ -8405,7 +8405,7 @@ Apache License 2.0 (Apache-2.0)
   md-5 0.11.0 — https://github.com/RustCrypto/hashes
   p256 0.14.0 — https://github.com/RustCrypto/elliptic-curves
   p384 0.14.0 — https://github.com/RustCrypto/elliptic-curves
-  p521 0.14.0 — https://github.com/RustCrypto/elliptic-curves
+  p521 0.14.1 — https://github.com/RustCrypto/elliptic-curves
   pbkdf2 0.12.2 — https://github.com/RustCrypto/password-hashes/tree/master/pbkdf2
   pbkdf2 0.13.0 — https://github.com/RustCrypto/password-hashes
   pem-rfc7468 1.0.0 — https://github.com/RustCrypto/formats
@@ -11878,10 +11878,10 @@ Apache License 2.0 (Apache-2.0)
   ryu-js 1.0.4 — https://github.com/boa-dev/ryu-js
   ryu 1.0.23 — https://github.com/dtolnay/ryu
   semver 1.0.28 — https://github.com/dtolnay/semver
-  serde 1.0.229 — https://github.com/serde-rs/serde
+  serde 1.0.230 — https://github.com/serde-rs/serde
   serde_bytes 0.11.19 — https://github.com/serde-rs/bytes
-  serde_core 1.0.229 — https://github.com/serde-rs/serde
-  serde_derive 1.0.229 — https://github.com/serde-rs/serde
+  serde_core 1.0.230 — https://github.com/serde-rs/serde
+  serde_derive 1.0.230 — https://github.com/serde-rs/serde
   serde_derive_internals 0.30.0 — https://github.com/serde-rs/serde
   serde_json 1.0.157 — https://github.com/serde-rs/json
   serde_path_to_error 0.1.20 — https://github.com/dtolnay/path-to-error
