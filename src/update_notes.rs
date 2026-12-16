@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Note {
@@ -195,6 +195,10 @@ static LAUNCH: Mutex<Option<Launch>> = Mutex::new(None);
 static FETCHED: Mutex<Option<Vec<Note>>> = Mutex::new(None);
 static STABLE: Mutex<Option<Vec<Note>>> = Mutex::new(None);
 static MEDIA: LazyLock<Mutex<MediaCache>> = LazyLock::new(|| Mutex::new(MediaCache::default()));
+/// This build's own notes. The window asks for its status several times a second, so they are parsed once.
+static BUILT_IN: LazyLock<Vec<Note>> = LazyLock::new(|| parse(include_str!("../CHANGELOG.md")));
+/// What `shown` made for each channel, until a fetch brings other notes.
+static SHOWN: Mutex<Vec<(crate::settings::UpdateChannel, Arc<Vec<Note>>)>> = Mutex::new(Vec::new());
 
 fn path(name: &str) -> std::path::PathBuf {
     crate::mods::app_dir().join(name)
@@ -236,6 +240,7 @@ pub fn cache(text: &str) {
         return;
     }
     *FETCHED.lock().unwrap() = Some(notes.clone());
+    forget_shown();
     std::thread::spawn(move || fetch_media(&notes));
     if let Err(e) = std::fs::write(path("update-notes-cache.md"), text) {
         tracing::warn!("update notes cache: {e}");
@@ -264,6 +269,7 @@ pub fn cache_stable(text: &str) {
         move || fetch_media(&notes)
     });
     *STABLE.lock().unwrap() = Some(known);
+    forget_shown();
     let file = path("update-notes-stable.md");
     let previous = std::fs::read_to_string(&file).unwrap_or_default();
     let joined = if previous.trim().is_empty() { text.to_owned() } else { format!("{}\n\n{text}", previous.trim_end()) };
@@ -307,12 +313,23 @@ fn newest_first(notes: &mut [Note]) {
     });
 }
 
-fn shown(channel: crate::settings::UpdateChannel) -> Vec<Note> {
-    for_channel(all(), &stable_notes(), channel, env!("CARGO_PKG_VERSION"))
+fn shown(channel: crate::settings::UpdateChannel) -> Arc<Vec<Note>> {
+    // Held while the notes are put together, so a fetch that lands meanwhile drops them right after.
+    let mut held = SHOWN.lock().unwrap();
+    if let Some((_, notes)) = held.iter().find(|(of, _)| *of == channel) {
+        return notes.clone();
+    }
+    let notes = Arc::new(for_channel(all(), &stable_notes(), channel, env!("CARGO_PKG_VERSION")));
+    held.push((channel, notes.clone()));
+    notes
+}
+
+fn forget_shown() {
+    SHOWN.lock().unwrap().clear();
 }
 
 fn all() -> Vec<Note> {
-    let mut notes = parse(include_str!("../CHANGELOG.md"));
+    let mut notes = BUILT_IN.clone();
     let fetched = FETCHED.lock().unwrap().get_or_insert_with(|| std::fs::read_to_string(path("update-notes-cache.md")).map(|s| parse(&s)).unwrap_or_default()).clone();
     // The running binary's curated notes win over cached copies of its releases.
     for note in fetched {
@@ -401,14 +418,15 @@ impl MediaCache {
 }
 
 pub fn notes(target: Option<&str>) -> Vec<Note> {
-    let notes = with_media(shown(crate::update::picked_channel()));
-    LAUNCH.lock().unwrap().as_ref().map(|l| l.range(&notes, target)).unwrap_or_default()
+    let notes = shown(crate::update::picked_channel());
+    let range = LAUNCH.lock().unwrap().as_ref().map(|l| l.range(&notes, target)).unwrap_or_default();
+    with_media(range)
 }
 
 /// Every release's notes, newest first, for Settings > Updates. Only this binary's notes and
 /// the cached feed: it never waits on the network.
 pub fn feed() -> Vec<FeedNote> {
-    marked(with_media(shown(crate::update::channel())), env!("CARGO_PKG_VERSION"))
+    marked(with_media(shown(crate::update::channel()).to_vec()), env!("CARGO_PKG_VERSION"))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -559,7 +577,15 @@ mod tests {
         *FETCHED.lock().unwrap() = Some(parse("## [99.0.0] - 2026-10-30\n- Test release\n"));
         assert!(has("99.0.0"));
         assert!(!has("99.0.1"));
+
+        let dev = crate::settings::UpdateChannel::Dev;
+        forget_shown();
+        let first = shown(dev);
+        assert!(first.iter().any(|note| note.version == "99.0.0"));
+        assert!(Arc::ptr_eq(&first, &shown(dev)), "the window's poll reads the same notes, not a new parse");
         *FETCHED.lock().unwrap() = previous;
+        forget_shown();
+        assert!(!shown(dev).iter().any(|note| note.version == "99.0.0"), "a fetch replaces what is shown");
     }
     #[test]
     fn first_install_only_welcomes() {
