@@ -529,13 +529,7 @@ fn counted_and_precomputed_answers_match_the_walking_ones() {
         .unwrap()
     };
     let walked = root.projects().unwrap();
-    let all: Vec<_> = root
-        .projects_counted(|project| {
-            let mut files = Vec::new();
-            listed_files(&root.path().join(project), "", &mut files);
-            Some(files.iter().filter(|f| matches!(kind_of(Path::new(f)), EntryKind::Markdown | EntryKind::Html)).count() as u32)
-        })
-        .unwrap();
+    let all = root.projects_counted(|project| precomputed(&root, project).map(|files| files.documents.len() as u32)).unwrap();
     assert_eq!(all, walked);
     assert_eq!(counts(None), walked, "None walks the project");
     let overridden = counts(Some(41));

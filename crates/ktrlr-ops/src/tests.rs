@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 use crate::{Catalog, Layer, cli, mcp};
 
 fn root() -> Command {
-    cli::command(&Catalog::all(), Command::new("ktrl"))
+    // The binary declares `daemon` by hand, with its own about.
+    cli::command(&Catalog::all(), Command::new("ktrl").subcommand(Command::new("daemon").about("Run and inspect the ktrl daemon")))
 }
 
 fn input(args: &[&str]) -> Result<Value, ktrlr_proto::RpcError> {
@@ -234,9 +235,7 @@ fn group_paths(command: &Command, prefix: &[String], out: &mut Vec<(String, bool
 #[test]
 fn every_command_group_has_a_description_and_no_description_is_stale() {
     let mut groups = Vec::new();
-    // The binary declares `daemon` by hand, with its own about.
-    let root = cli::command(&Catalog::all(), Command::new("ktrl").subcommand(Command::new("daemon").about("Run and inspect the ktrl daemon")));
-    group_paths(&root, &[], &mut groups);
+    group_paths(&root(), &[], &mut groups);
     let without: Vec<_> = groups.iter().filter(|(_, has_about)| !has_about).map(|(path, _)| path.as_str()).collect();
     assert!(without.is_empty(), "command groups without an about, add them to cli::GROUP_ABOUT: {without:?}");
     let stale: Vec<_> = cli::GROUP_ABOUT.iter().map(|(key, _)| *key).filter(|key| !groups.iter().any(|(path, _)| path == key)).collect();
@@ -245,7 +244,7 @@ fn every_command_group_has_a_description_and_no_description_is_stale() {
 
 #[test]
 fn every_op_command_says_its_own_summary() {
-    let root = cli::command(&Catalog::all(), Command::new("ktrl").subcommand(Command::new("daemon").about("Run and inspect the ktrl daemon")));
+    let root = root();
     let wrong: Vec<_> = Catalog::all()
         .iter()
         .filter_map(|op| {
