@@ -101,7 +101,7 @@ impl AppWindow {
     /// Whether a Code tab's filter lists what is in `space` (a session's, or plain terminals') or the session `session`.
     fn filter_lists(&self, filter: &Filter, space: Option<&str>, session: Option<&str>) -> bool {
         if let Some(id) = session {
-            let Some(s) = self.sessions().into_iter().find(|s| s.id == id) else { return filter.shows(Kind::Session) };
+            let Some(s) = self.sessions().iter().find(|s| s.id == id).cloned() else { return filter.shows(Kind::Session) };
             let inherited = if s.chat {
                 crate::daemon::with_workspaces(|w| w.items.values().find(|v| v["id"].as_str() == s.workspace.as_deref()).map(|v| crate::session_tags::tags_of(&v["tags"]))).unwrap_or_default()
             } else {

@@ -1054,6 +1054,7 @@ pub struct AppWindow {
     pinned_focus: FocusHandle,
     /// The shown page tab's filter for its sidebar (`sessions::filter`), and its edits.
     code_filter: Entity<crate::ui::QueryField>,
+    session_list: Rc<RefCell<session_tree::SessionList>>,
     code_filter_events: Option<Subscription>,
     /// The person opened the Code tab's search from its icon or a key. A non-empty filter shows the field either way.
     /// The tree holds the keyboard (read at the frame's start: blocks render without the window).
@@ -1302,6 +1303,7 @@ impl AppWindow {
             code_filter: cx
                 .new(|cx| crate::ui::QueryField::new("code-filter", "Filter", &crate::sessions::filter::GRAMMAR, window, cx).sidebar("Filter by name, or by machine: repo: tag: status: kind:")),
             code_filter_events: None,
+            session_list: Rc::default(),
             session_tree_keys: false,
             chats_keys: false,
             pinned_keys: false,
@@ -5379,11 +5381,12 @@ impl AppWindow {
     fn publish_model(&mut self, cx: &mut Context<Self>) {
         self.sessions_published = published_daemon_state();
         self.sync_terminal_padding(cx);
+        let _one_list = self.share_session_list();
         let m = &self.model;
         let home = home();
         let view_kinds = crate::features::views();
         let conversation_agents = self.conversation_agents();
-        let sessions: HashMap<String, crate::sessions::Session> = self.sessions().into_iter().map(|s| (s.id.clone(), s)).collect();
+        let sessions: HashMap<String, crate::sessions::Session> = self.sessions().iter().map(|s| (s.id.clone(), s.clone())).collect();
         let daemon_sessions: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
         let space_colors = daemon_sessions.as_ref().map_or_else(|| mods::shared(crate::sessions::SPACE_COLORS), drop_daemon_session_colors).unwrap_or_default();
         let pins = crate::daemon::with_pins(|p| p.clone());
@@ -5456,7 +5459,7 @@ impl AppWindow {
         let focused_pane = if block.is_some() { None } else { m.focused_pane() };
         let mut agents = Vec::new();
         let mut panes = Vec::new();
-        let tree_labels: HashMap<String, String> = self.sessions().into_iter().flat_map(|s| s.terminals).map(|t| (t.pane, t.label)).collect();
+        let tree_labels: HashMap<String, String> = self.sessions().iter().flat_map(|s| &s.terminals).map(|t| (t.pane.clone(), t.label.clone())).collect();
         for pr in m.spaces.iter().filter(|p| !self.space_hidden(&p.id)) {
             for (ci, ctx) in pr.tabs.iter().enumerate() {
                 for p in ctx.root.panes() {
@@ -14212,6 +14215,7 @@ impl Render for AppWindow {
         let mut rendered_dividers = HashSet::new();
         let background = c("background");
         let scope = corners::Scope::root(self.chrome.window_blur, background);
+        let _one_list = self.share_session_list();
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
@@ -15925,6 +15929,58 @@ mod tests {
             // A split's terminal goes into the tab it splits, not a tab of its own.
             assert_eq!(asked[2]["tab"], "a");
             assert_eq!(this.cwds.get("st1").map(String::as_str), Some("/r/app"), "it starts in the checkout");
+        });
+    }
+
+    #[test]
+    fn a_frame_builds_the_session_list_once_for_all_its_sections() {
+        in_own_process("shared_session_list");
+    }
+
+    #[gpui::test]
+    fn shared_session_list(cx: &mut gpui::TestAppContext) {
+        use super::session_tree::SESSION_LISTS_BUILT;
+        use serde_json::json;
+        if !running_alone("shared_session_list") {
+            return;
+        }
+        let section = |view: &str| json!({ "id": view, "type": "block", "size": { "px": 300 }, "content": { "view": view } });
+        let layout = json!({ "id":"root", "type":"row", "children":[section("sessions"), section("chats"), section("pinned"), section("filter")] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let session = |id: &str, kind: &str| json!({"id": id, "name": id, "kind": kind, "state": "active", "path": "/r/app", "repo": "a/app", "terminals": [{"name": "shell", "role": "shell", "address": "t1"}]});
+        crate::daemon::set_sessions_for_test(vec![session("s-1", "code"), session("c-1", "chat")]);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        let built_by_a_frame = |cx: &mut gpui::VisualTestContext| {
+            let before = SESSION_LISTS_BUILT.get();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            SESSION_LISTS_BUILT.get() - before
+        };
+        built_by_a_frame(cx);
+        assert_eq!(built_by_a_frame(cx), 1);
+        let label = |id: &str| -> &'static str { format!("sessions-label-{}", crate::sessions::tree::NodeId::Session(id.into()).key()).leak() };
+        assert!(cx.debug_bounds(label("s-1")).is_some());
+
+        // A shared list ends with its frame.
+        crate::daemon::set_sessions_for_test(vec![session("s-1", "code"), session("s-2", "code")]);
+        view.update(cx, |this, _| assert!(this.sessions().iter().any(|s| s.id == "s-2")));
+        // New filter values draw the window a second time, with a list of its own.
+        assert!(built_by_a_frame(cx) <= 2);
+        assert!(cx.debug_bounds(label("s-2")).is_some(), "the next frame draws the new list");
+        assert_eq!(built_by_a_frame(cx), 1);
+
+        view.update(cx, |this, _| {
+            let rows = this.session_tree.rows(&this.sessions());
+            assert!(rows.len() > 2);
+            for row in rows {
+                assert_eq!(this.has_menu(&row.id), this.row_menu(&row.id).is_some(), "{:?}", row.id);
+            }
         });
     }
 
@@ -18297,7 +18353,7 @@ mod tests {
         crate::mods::set_shared(crate::sessions::SPACE_COLORS.into(), json!({ "s-1": "ansi6", "s1": "ansi5" }));
         view.update(cx, |this, cx| this.publish_model(cx));
         assert_eq!(crate::mods::shared(crate::sessions::SPACE_COLORS), Some(json!({ "s1": "ansi5" })));
-        let tree_color = view.update(cx, |this, _| this.sessions().into_iter().find(|s| s.id == "s-1").map(|s| s.color));
+        let tree_color = view.update(cx, |this, _| this.sessions().iter().cloned().find(|s| s.id == "s-1").map(|s| s.color));
         assert_eq!(tree_color, Some(None), "a session with no color prop shows none");
     }
 

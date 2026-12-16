@@ -23,7 +23,9 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// The Code sidebar's Tasks section (`{ "view": "tasks-panel" }`), behind the Tasks feature.
 pub(super) const TASKS_SECTION_VIEW: &str = "tasks-panel";
@@ -45,6 +47,32 @@ pub(super) const SESSION_LEAD: f32 = 10.0;
 const SESSION_SQUARE: f32 = 8.0;
 /// The gap between the parts of a terminal row; group and session rows take the tree's.
 const TERMINAL_GAP: f32 = 6.0;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SESSION_LISTS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The session list the readers of one frame share (`AppWindow::share_session_list`).
+#[derive(Default)]
+pub(super) struct SessionList {
+    readers: usize,
+    list: Option<Rc<Vec<Session>>>,
+    /// The filter's dropdown values were set from this list.
+    fields_set: bool,
+}
+
+pub(super) struct SharedSessionList(Rc<RefCell<SessionList>>);
+
+impl Drop for SharedSessionList {
+    fn drop(&mut self) {
+        let mut shared = self.0.borrow_mut();
+        shared.readers -= 1;
+        if shared.readers == 0 {
+            *shared = SessionList::default();
+        }
+    }
+}
 
 /// A popup of commands the sidebar menu draws from `items` (label, icon, command, args, a rule above it), so the words stay on this side.
 pub(super) fn items_menu(items: &[(String, &str, &str, Value, bool)]) -> Value {
@@ -232,7 +260,29 @@ impl AppWindow {
             .collect()
     }
 
-    pub(super) fn sessions(&self) -> Vec<Session> {
+    /// Every session as the sidebar lists it. Built anew on each call, except under `share_session_list`.
+    pub(super) fn sessions(&self) -> Rc<Vec<Session>> {
+        if let Some(list) = &self.session_list.borrow().list {
+            return list.clone();
+        }
+        let list = Rc::new(self.build_sessions());
+        let mut shared = self.session_list.borrow_mut();
+        if shared.readers > 0 {
+            shared.list = Some(list.clone());
+        }
+        list
+    }
+
+    /// Until the guard drops, every reader gets one session list: building it takes the daemon state's lock and grows with
+    /// sessions and terminals, and a frame's sections each ask for it. Nothing may change the model meanwhile.
+    pub(super) fn share_session_list(&self) -> SharedSessionList {
+        self.session_list.borrow_mut().readers += 1;
+        SharedSessionList(self.session_list.clone())
+    }
+
+    fn build_sessions(&self) -> Vec<Session> {
+        #[cfg(test)]
+        SESSION_LISTS_BUILT.set(SESSION_LISTS_BUILT.get() + 1);
         let m = &self.model;
         let mut facts = HashMap::new();
         for tab in m.spaces.iter().flat_map(|s| &s.tabs) {
@@ -318,7 +368,7 @@ impl AppWindow {
     /// The sessions the shown page tab's filter lets through, for the Sessions tree: the code sessions.
     pub(super) fn tree_sessions(&self) -> Vec<Session> {
         let filter = self.code_filter();
-        self.sessions().into_iter().filter(|s| s.in_sessions_tree() && filter.matches(s)).collect()
+        self.sessions().iter().filter(|s| s.in_sessions_tree() && filter.matches(s)).cloned().collect()
     }
 
     /// The Chats library's chats the shown page tab's filter lets through, and its rows: every machine's workspaces that hold one.
@@ -326,7 +376,7 @@ impl AppWindow {
         let filter = self.code_filter();
         let workspaces = crate::daemon::with_workspaces(|w| Workspace::from_items(w.items.values()));
         let inherited = |s: &Session| workspaces.iter().find(|w| Some(&w.id) == s.workspace.as_ref()).map(|w| w.tags.clone()).unwrap_or_default();
-        let chats: Vec<Session> = self.sessions().into_iter().filter(|s| s.chat && filter.matches_with(s, &inherited(s))).collect();
+        let chats: Vec<Session> = self.sessions().iter().filter(|s| s.chat && filter.matches_with(s, &inherited(s))).cloned().collect();
         let rows = self.chats_tree.workspace_rows(&chats, &workspaces);
         (chats, rows)
     }
@@ -356,6 +406,12 @@ impl AppWindow {
 
     /// The Code filter's dropdown values: what sessions, chats, terminals and inboxes have, filtered or not.
     fn sync_code_filter_fields(&self, cx: &mut Context<Self>) {
+        {
+            let mut shared = self.session_list.borrow_mut();
+            if shared.readers > 0 && std::mem::replace(&mut shared.fields_set, true) {
+                return;
+            }
+        }
         let terminals = self.plain_terminal_tags();
         let terminals: Vec<&[String]> = terminals.iter().map(Vec::as_slice).collect();
         let inboxes = self.inbox_panel.as_ref().map(|(p, _)| p.read(cx).facts()).unwrap_or_default();
@@ -454,7 +510,7 @@ impl AppWindow {
     }
 
     /// The pins, every session and the Pinned rows. None until the daemon has sent its pins and its sessions: a pin is not "missing" while its target is still loading.
-    pub(super) fn pinned_snapshot(&self) -> Option<(Vec<PinEntry>, Vec<Session>, Vec<Row>)> {
+    pub(super) fn pinned_snapshot(&self) -> Option<(Vec<PinEntry>, Rc<Vec<Session>>, Vec<Row>)> {
         let (mut pins, seq) = crate::daemon::with_pins(|p| p.loaded.then(|| (p.ordered().to_vec(), p.seq)))?;
         if let Some((_, order)) = self.pending_pin_order.as_ref().filter(|(at, _)| *at == seq) {
             pins.sort_by_key(|p| order.iter().position(|k| *k == p.key()));
@@ -1081,7 +1137,7 @@ impl AppWindow {
                 })))
             })
             // The right-click menu, hung from the button.
-            .when(self.row_menu(&row.id).is_some(), |d| {
+            .when(self.has_menu(&row.id), |d| {
                 let (rows, anchor, id) = (self.tree_rows.clone(), format!("more-{key}"), row.id.clone());
                 d.child(button("more", Icon::MoreVertical).child(self.tree_rows.track(anchor.clone())).on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -1131,8 +1187,22 @@ impl AppWindow {
         crate::daemon::with_sessions(|d| d.items.get(id).and_then(|s| s["state"].as_str().map(str::to_owned)))
     }
 
+    /// Whether a row has a menu. Every drawn row asks, so it does not build one.
+    pub(super) fn has_menu(&self, node: &NodeId) -> bool {
+        match node {
+            NodeId::Session(_) | NodeId::Workspace(_) => true,
+            NodeId::Terminal { pane, .. } => crate::sessions::unshown_conversation(pane).is_some() || self.model.tab_of(pane).is_some(),
+            // A repository with no remote is grouped by its folder's path and has nothing to clone.
+            NodeId::Repo { repo: Some(repo), .. } => !std::path::Path::new(repo).is_absolute(),
+            _ => false,
+        }
+    }
+
     /// The menu a row's right-click and its ⋮ open: one definition for both.
     pub(super) fn row_menu(&self, node: &NodeId) -> Option<Value> {
+        if !self.has_menu(node) {
+            return None;
+        }
         match node {
             NodeId::Session(id) => {
                 let pinned = crate::daemon::with_pins(|p| p.is_pinned(crate::daemon::PinKind::Session, id));
@@ -1171,8 +1241,7 @@ impl AppWindow {
                 items.push((strings::delete_item(), "x", "workspace.delete", json!({ "id": id }), true));
                 Some(items_menu(&items))
             }
-            // A repository with no remote is grouped by its folder's path and has nothing to clone.
-            NodeId::Repo { repo: Some(repo), machine } if !std::path::Path::new(repo).is_absolute() => {
+            NodeId::Repo { repo: Some(repo), machine } => {
                 let mut input = json!({ "repo": repo });
                 if let Some(machine) = machine {
                     input["machine"] = json!(machine);
@@ -1235,11 +1304,6 @@ impl AppWindow {
         if let Some(spec) = self.row_menu(node) {
             self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
         }
-    }
-
-    /// Whether a row has hover actions: its trailing status and branch give them their place.
-    fn has_actions(&self, node: &NodeId) -> bool {
-        self.row_menu(node).is_some()
     }
 
     /// The row's label, or the field that renames it.
@@ -1576,7 +1640,7 @@ impl AppWindow {
             _ => None,
         };
         let fold = row.id.is_ended_fold();
-        let menu = self.row_menu(&row.id).filter(|_| marked).map(|_| row.id.clone());
+        let menu = (marked && self.has_menu(&row.id)).then(|| row.id.clone());
         let more = menu.as_ref().map(|node| (node.clone(), format!("more-{}", row.id.key())));
         tree_shape(el.group(BAND), row.depth)
             .flex_none()
@@ -1669,7 +1733,7 @@ impl AppWindow {
     /// after the zzz of a stopped one (Hayden's D1, t-8bishrsw).
     fn session_row(&self, el: Stateful<Div>, row: &Row, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = row.expanded != Some(false);
-        let closes = self.has_actions(&row.id);
+        let closes = self.has_menu(&row.id);
         let busy = row.note.as_ref().is_some_and(|n| !n.failed);
         let offline = row.offline.as_ref().map(Offline::reason);
         let dim = row.stopped || busy || offline.is_some();
@@ -1769,7 +1833,7 @@ impl AppWindow {
     /// A terminal under its session, on a connector line: an agent with its
     /// program's icon, a shell as `>_`, and the agent's status on the right.
     fn terminal_row(&self, el: Stateful<Div>, row: &Row, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
-        let closes = self.has_actions(&row.id);
+        let closes = self.has_menu(&row.id);
         terminal_row_body(el, row, self.row_label(row, true, place, cx), closes)
             .text_color(if row.active { c("foreground") } else { c("muted") })
             .hover(|s| s.bg(c("row_step")))
