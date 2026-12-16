@@ -211,6 +211,8 @@ pub(super) struct Snapshot {
     pub adopted: Adopted,
     /// When the read that gave each layout began: what the window wrote later is not in it.
     pub read_at: BTreeMap<String, Instant>,
+    /// When the whole read began.
+    pub began: Option<Instant>,
     /// A folder did not answer in time, so what it shows is from before, or nothing yet; or the links are still looked at.
     pub unanswered: bool,
 }
@@ -218,6 +220,7 @@ pub(super) struct Snapshot {
 /// Reads every source; blocking, for at most three times `limit`. `roots`: the enabled plugins' folders, None before
 /// the daemon named them. `adopting`: first take over links into plugin folders (`mods::adopt_plugin_links`).
 pub(super) fn read(roots: Option<Vec<PluginRoot>>, previous: BTreeMap<String, Found>, adopting: bool, limit: Duration) -> Snapshot {
+    let began = Some(Instant::now());
     let previous = Arc::new(previous);
     let plugins = || roots.iter().flatten().cloned().map(Source::Plugin);
     let mut adopted = Adopted::default();
@@ -236,7 +239,7 @@ pub(super) fn read(roots: Option<Vec<PluginRoot>>, previous: BTreeMap<String, Fo
     let unanswered = sources.iter().any(|source| readers_now.iter().any(|r| r.source == *source && r.running));
     drop(readers_now);
     let unanswered = unanswered || adoption().running;
-    Snapshot { adopted, unanswered, ..merge(roots.is_some(), &links, &parts) }
+    Snapshot { adopted, unanswered, began, ..merge(roots.is_some(), &links, &parts) }
 }
 
 /// `parts`: the home first, then in the order that decides which plugin a bare asset name reads from.
@@ -278,6 +281,7 @@ fn merge(plugins_known: bool, links: &HomeLinks, parts: &[(Source, Option<(Insta
         assets: mods::asset_folders(&folders, &mods::shipped_mods_dir(), plugins().filter_map(|(root, part)| Some((root, &part?.folders)))),
         adopted: Adopted::default(),
         read_at: read().flat_map(|(began, part)| part.layouts.keys().map(|name| (name.clone(), *began))).collect(),
+        began: None,
         unanswered: false,
     }
 }

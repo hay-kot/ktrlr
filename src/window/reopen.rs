@@ -44,7 +44,7 @@ impl AppWindow {
     pub(super) fn record_closed_page(&mut self, tab: &crate::pages::PageTab, at: usize) {
         let key = super::tab_state_key(tab);
         // Only a tab of several keeps clicks of its own; a single kind's are its layout's and stay.
-        let state = key.contains('@').then(|| std::fs::read_to_string(super::state_path(&key)).ok()).flatten();
+        let state = key.contains('@').then(|| super::layout_files::clicks(&key)).flatten();
         self.push_closed(Closed::Page { tab: tab.clone(), at, state });
     }
 
@@ -155,9 +155,7 @@ impl AppWindow {
         let kind = tab.kind.clone();
         let id = tabs.reopen(tab, at, &kinds).ok_or_else(|| format!("the {kind} page is off"))?;
         if let (Some(state), Some(key)) = (state, tabs.get(&id).map(super::tab_state_key).filter(|k| k.contains('@'))) {
-            let path = super::state_path(&key);
-            let _ = path.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::write(path, state);
+            super::layout_files::set_clicks(&key, Some(state));
         }
         crate::pages::save(&tabs);
         self.switch_layout(Some(&kind), window, cx);

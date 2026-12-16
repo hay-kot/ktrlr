@@ -402,9 +402,9 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/update_notes.rs", "app state: notes cache"),
     ("src/window.rs", "app state: layouts"),
     ("src/window/catalog.rs", "app state: which of the app's layouts and mods are links into other folders"),
+    ("src/window/layout_files.rs", "app state: layout files and the clicks on them, read and written off the UI thread"),
     ("src/window/layout_facts.rs", "app state: layout files, parsed once per version"),
     ("src/window/movable.rs", "app state: movable window state"),
-    ("src/window/reopen.rs", "app state: a closed page tab's layout clicks, kept for tab.reopen"),
     ("src/wsl.rs", "home-only: the Windows host"),
 ];
 

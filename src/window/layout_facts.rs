@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct LayoutFacts {
@@ -32,6 +32,13 @@ static CACHE: Mutex<BTreeMap<PathBuf, (Stamp, Arc<LayoutFacts>)>> = Mutex::new(B
 
 thread_local! {
     static PUBLISHED: RefCell<Catalog> = RefCell::new(Catalog::default());
+    /// The layouts the app wrote. A read that began before the write ended has the older text.
+    static OWN_WRITES: RefCell<BTreeMap<String, OwnWrite>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+struct OwnWrite {
+    pending: usize,
+    ended: Instant,
 }
 
 #[derive(Default, PartialEq)]
@@ -45,14 +52,61 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
-    /// Makes it what the window draws from; true when it differs from the one before.
-    pub(super) fn publish(self) -> bool {
+    /// Makes it what the window draws from; true when it differs from the one before. `read_at`: when the read of each
+    /// layout began, `began` when the whole read did.
+    pub(super) fn publish(mut self, read_at: &BTreeMap<String, Instant>, began: Instant) -> bool {
         PUBLISHED.with_borrow_mut(|published| {
+            OWN_WRITES.with_borrow_mut(|writes| {
+                writes.retain(|name, write| {
+                    let newer = write.pending > 0 || *read_at.get(name).unwrap_or(&began) < write.ended;
+                    if newer && let Some(own) = published.layouts.get(name) {
+                        self.layouts.insert(name.clone(), own.clone());
+                    }
+                    newer
+                });
+            });
             let changed = *published != self;
             *published = self;
             changed
         })
     }
+}
+
+fn learn(name: &str, facts: Arc<LayoutFacts>) {
+    PUBLISHED.with_borrow_mut(|catalog| {
+        // Which mods the new text misses is for the next refresh to say.
+        let gone = catalog.layouts.get(name).map(|(_, gone)| gone.iter().filter(|m| facts.mods.contains(m)).cloned().collect()).unwrap_or_default();
+        catalog.layouts.insert(name.to_owned(), (Some(facts), gone));
+    });
+}
+
+/// Whether the layout `name` has a file, readable or not.
+pub(super) fn listed(name: &str) -> bool {
+    PUBLISHED.with_borrow(|catalog| catalog.layouts.contains_key(name))
+}
+
+/// The app is about to write `text` as the layout `name`.
+pub(super) fn writing(name: &str, text: &str) {
+    learn(name, Arc::new(facts_of(text)));
+    OWN_WRITES.with_borrow_mut(|writes| writes.entry(name.to_owned()).or_insert_with(|| OwnWrite { pending: 0, ended: Instant::now() }).pending += 1);
+}
+
+/// A write of `name` ended. When it was not `saved`, the file holds something else: the next refresh reads it.
+pub(super) fn write_ended(name: &str, saved: bool) {
+    OWN_WRITES.with_borrow_mut(|writes| {
+        let Some(write) = writes.get_mut(name) else { return };
+        write.pending = write.pending.saturating_sub(1);
+        write.ended = Instant::now();
+        if !saved && write.pending == 0 {
+            writes.remove(name);
+        }
+    });
+}
+
+/// `facts` are what the file of the layout `name` holds now, newer than any read that runs.
+pub(super) fn learned(name: &str, facts: Arc<LayoutFacts>) {
+    learn(name, facts);
+    OWN_WRITES.with_borrow_mut(|writes| writes.entry(name.to_owned()).or_insert_with(|| OwnWrite { pending: 0, ended: Instant::now() }).ended = Instant::now());
 }
 
 /// The layouts in `dir` whose name `takes` accepts, each name with `prefix` in front.
@@ -72,15 +126,6 @@ pub(super) fn missing_mods(name: &str) -> Vec<String> {
 
 pub(super) fn layout_facts(name: &str) -> Option<Arc<LayoutFacts>> {
     PUBLISHED.with_borrow(|catalog| catalog.layouts.get(name)?.0.clone())
-}
-
-/// Makes `to`, a copy just made of `from`, known before the next refresh reads it: the window switches to it at once.
-pub(super) fn copied(from: &str, to: &str) {
-    PUBLISHED.with_borrow_mut(|catalog| {
-        if let Some(layout) = catalog.layouts.get(from).cloned() {
-            catalog.layouts.insert(to.to_owned(), layout);
-        }
-    });
 }
 
 /// Whether the layout `name` was deleted, or its plugin is off. Not while the folder it comes from is unknown or has yet to answer.
@@ -105,9 +150,13 @@ fn facts_at(path: &Path) -> Option<Arc<LayoutFacts>> {
         return Some(facts.clone());
     }
     let text = std::fs::read_to_string(path).ok()?;
-    let facts = Arc::new(LayoutFacts { text: text.clone().into(), ..parse(&text) });
+    let facts = Arc::new(facts_of(&text));
     cache().insert(path.to_owned(), (stamp, facts.clone()));
     Some(facts)
+}
+
+pub(super) fn facts_of(text: &str) -> LayoutFacts {
+    LayoutFacts { text: text.into(), ..parse(text) }
 }
 
 fn parse(text: &str) -> LayoutFacts {
@@ -174,6 +223,29 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(facts_at(&path).is_none());
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_read_from_before_a_write_does_not_bring_the_old_layout_back() {
+        let shown = || layout_facts("mine").unwrap().text.to_string();
+        let read = |text: &str, began: Instant| {
+            let layouts = BTreeMap::from([("mine".to_owned(), (Some(Arc::new(facts_of(text))), Vec::new()))]);
+            Catalog { layouts, ..Default::default() }.publish(&BTreeMap::from([("mine".to_owned(), began)]), began);
+        };
+        let before = Instant::now();
+        read("old", before);
+        writing("mine", "new");
+        read("old", Instant::now());
+        assert_eq!(shown(), "new", "the write has not ended");
+        write_ended("mine", true);
+        read("old", before);
+        assert_eq!(shown(), "new", "the read began before the write ended");
+        read("theirs", Instant::now());
+        assert_eq!(shown(), "theirs");
+        writing("mine", "lost");
+        write_ended("mine", false);
+        read("theirs", before);
+        assert_eq!(shown(), "theirs", "a write that failed changed nothing");
     }
 
     #[test]

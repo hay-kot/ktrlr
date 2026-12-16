@@ -379,6 +379,7 @@ fn main() {
             }
             mods::finish_shared();
             window::finish_view_saves();
+            window::layout_files::finish(std::time::Duration::from_secs(2));
             let _ = update::apply();
             async {}
         })

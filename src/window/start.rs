@@ -244,6 +244,9 @@ impl AppWindow {
         } else {
             let now = self.spot();
             let took_screen = now != before;
+            if took_screen && result.is_ok() {
+                self.screen_start = self.screen_start.max(start);
+            }
             for (id, other) in self.starting.iter_mut().filter(|(_, s)| s.from == before) {
                 other.from = now.clone();
                 other.overtaken |= took_screen && *id < start;
@@ -286,6 +289,27 @@ impl AppWindow {
         }
     }
 
+    /// Shows the layout `name`, asked for when `last_start` was `asked_after`. Its file can answer after a terminal asked for
+    /// later: that one keeps the screen, or still takes it when it runs.
+    pub(super) fn switch_to_late_layout(&mut self, name: &str, asked_after: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.spot();
+        self.switch_layout(Some(name), window, cx);
+        if self.screen_start > asked_after {
+            self.empty_session = None;
+            self.go_back(&before);
+            self.sync(window, cx);
+        }
+        let (now, focus) = (self.spot(), window.focused(cx));
+        for (_, newer) in self.starting.range_mut(asked_after + 1..).filter(|(_, s)| s.from == before) {
+            newer.from = now.clone();
+            if let Some(typed) = &mut newer.typed {
+                typed.focus = focus.clone();
+            }
+            // The page must not open its first item under the terminal that is about to show.
+            self.first_item_for = None;
+        }
+    }
+
     /// Settles what still starts before the app goes. A tab's or a session's terminal shows when the app starts next. One that
     /// does not come back, such as a launcher's, ends: now when it runs, or on its own thread once it does.
     pub(super) fn quit_starts(&mut self) {
@@ -316,7 +340,10 @@ impl AppWindow {
         if let Some(pane) = pane {
             self.model.focus_pane(pane);
         }
-        self.model.active = space.clone().filter(|s| self.model.space(s).is_some()).or(self.model.active.take());
+        // None is a page that shows nothing yet. A space that closed meanwhile leaves what shows.
+        if space.as_ref().is_none_or(|s| self.model.space(s).is_some()) {
+            self.model.active = space.clone();
+        }
     }
 
     fn hold_typing(&mut self, start: u64, window: &Window, cx: &mut Context<Self>) -> TypedAhead {

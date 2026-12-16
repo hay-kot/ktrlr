@@ -12,6 +12,7 @@ mod corners;
 mod empty_view;
 mod floats;
 mod layout_facts;
+pub(crate) mod layout_files;
 mod movable;
 mod nav;
 mod pane_drag;
@@ -394,6 +395,19 @@ fn state_path(name: &str) -> PathBuf {
     file(&format!("layouts/.state/{}.json", name.replace(':', "--")))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What the next layout reads wait for, in order, so a test decides when each answers.
+    static OPEN_GATES: RefCell<std::collections::VecDeque<async_channel::Receiver<()>>> = const { RefCell::new(std::collections::VecDeque::new()) };
+}
+
+fn silent_layout(name: &str) -> String {
+    format!("The file of {name} does not answer. If it is in a cloud folder or on a network drive, check that it is available, then try again.")
+}
+
+/// The shared value that holds `waiting_layout`.
+const WAITING_LAYOUT: &str = "layout.waiting";
+
 /// Whose clicks a layout shows: a page tab of several (two Code tabs) keeps
 /// its own, `code@code-2`; a layout or a page of one tab, the layout's.
 fn state_key(layout: &str, tabs: &crate::pages::Tabs) -> String {
@@ -406,21 +420,11 @@ fn tab_state_key(tab: &crate::pages::PageTab) -> String {
 
 /// The clicks under `key`; a page tab with none yet starts from its layout's.
 fn read_tab_state(key: &str, layout: &str) -> layout_sync::State {
-    if state_path(key).exists() { read_state(key) } else { read_state(layout) }
+    layout_files::clicks(key).or_else(|| layout_files::clicks(layout)).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
-/// Removes a layout's clicks and those of every page tab on it.
-fn remove_states(layout: &str) {
-    let _ = std::fs::remove_file(state_path(layout));
-    let prefix = format!("{}@", layout.replace(':', "--"));
-    for entry in std::fs::read_dir(file("layouts/.state")).into_iter().flatten().flatten() {
-        if entry.file_name().to_str().is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".json")) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}
-
-/// The clicks on a layout (layout_sync.rs), none if unreadable.
+/// The clicks on a layout as they are on disk.
+#[cfg(test)]
 fn read_state(name: &str) -> layout_sync::State {
     std::fs::read_to_string(state_path(name)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
@@ -494,16 +498,17 @@ fn install_layouts() {
 /// Prepare the first catalog before the application starts dispatching input.
 /// Subsequent snapshots are read by the window's background executor.
 pub(crate) fn prepare_layouts() {
-    let snapshot = std::thread::spawn(|| {
+    let (snapshot, clicks) = std::thread::spawn(|| {
         install_layouts();
         for changed in crate::renames::migrate_home(&mods::app_dir()) {
             tracing::info!("rewrote old names: {changed}");
         }
-        catalog::read(None, BTreeMap::new(), false, catalog::START_LIMIT)
+        (catalog::read(None, BTreeMap::new(), false, catalog::START_LIMIT), layout_files::read_all_clicks())
     })
     .join()
     .unwrap_or_default();
-    snapshot.catalog.publish();
+    layout_files::publish_clicks(clicks);
+    snapshot.catalog.publish(&snapshot.read_at, snapshot.began.unwrap_or_else(Instant::now));
     mods::publish_asset_folders(snapshot.assets);
     INITIAL_FOLDERS.with_borrow_mut(|initial| *initial = snapshot.mods);
 }
@@ -526,7 +531,14 @@ fn clone_destination(home: &std::path::Path, source: &str, requested: Option<Str
     Ok(mods::available_name(&home.join("layouts"), &format!("{source}-copy"), ".json", reserved))
 }
 
-fn clone_layout(home: &std::path::Path, name: &str, to: &str) -> std::io::Result<Option<settings::CopyLayoutOptionsError>> {
+/// The layout `name`, whose file holds `source`, as a copy of it starts out.
+fn cloned_text(name: &str, source: &str) -> std::io::Result<String> {
+    let (mut node, _) = crate::layout::parse_file(name, source).map_err(std::io::Error::other)?;
+    node.cloned_from = Some(crate::layout::ClonedFrom { name: name.into(), version: env!("CARGO_PKG_VERSION").into() });
+    Ok(layout_sync::text_of(&node))
+}
+
+fn clone_layout(home: &std::path::Path, name: &str, to: &str, text: &str) -> std::io::Result<Option<settings::CopyLayoutOptionsError>> {
     if !mods::valid_piece_name(name) || !mods::valid_name(to) {
         return Err(std::io::Error::other("names use letters, digits, - or _"));
     }
@@ -538,10 +550,6 @@ fn clone_layout(home: &std::path::Path, name: &str, to: &str) -> std::io::Result
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    let source = mods::plugin_layout_file(name).unwrap_or_else(|| dir.join(format!("{name}.json")));
-    let (mut node, _) = crate::layout::parse_file(name, &std::fs::read_to_string(source)?).map_err(std::io::Error::other)?;
-    node.cloned_from = Some(crate::layout::ClonedFrom { name: name.into(), version: env!("CARGO_PKG_VERSION").into() });
-    let text = layout_sync::text_of(&node);
     use std::io::Write;
     let dest = std::fs::OpenOptions::new().write(true).create_new(true).open(&destination)?;
     let result = (|| {
@@ -843,8 +851,15 @@ pub struct AppWindow {
     /// Links into a plugin whose folder did not answer are still to be taken over.
     catalog_adopt_late: bool,
     catalog_limit: Duration,
-    /// `written_layout` as a refresh first saw it, and when: a read that began earlier has an older layout.
-    layout_noted: (String, Instant),
+    /// Counts the layouts opened, so a slow read that ends after a newer one was opened changes nothing.
+    layout_opens: u64,
+    /// The layout writes under way: the layout, the text, and `file_chrome` from before it when the write changes that. A write that
+    /// fails goes back to it.
+    layout_writes: Vec<(String, String, Option<Node>)>,
+    /// The open whose file is being read, as `layout_opens` counts it.
+    reading_layout: Option<u64>,
+    /// Link handlers added to the layout, with the text whose write makes them last.
+    enrolling_links: Vec<(String, String)>,
     /// settings.json: zoom and sounds.
     person: settings::Person,
     /// What the last command made or why it didn't (for callers that wait for it).
@@ -852,6 +867,8 @@ pub struct AppWindow {
     /// Terminals being started, by start; `begun` is the one the last command made (`window/start.rs`).
     starting: BTreeMap<u64, start::Starting>,
     last_start: u64,
+    /// The newest start that took the screen.
+    screen_start: u64,
     begun: Option<u64>,
     /// Callers that wait for what a start makes.
     start_replies: HashMap<u64, DriveReply>,
@@ -1183,11 +1200,15 @@ impl AppWindow {
             catalog_adopt: false,
             catalog_adopt_late: false,
             catalog_limit: catalog::LIMIT,
-            layout_noted: (String::new(), Instant::now()),
+            layout_opens: 0,
+            layout_writes: Vec::new(),
+            reading_layout: None,
+            enrolling_links: Vec::new(),
             person: settings::Person::default(),
             reply: None,
             starting: BTreeMap::new(),
             last_start: 0,
+            screen_start: 0,
             begun: None,
             start_replies: HashMap::new(),
             run_by_person: false,
@@ -2053,10 +2074,13 @@ impl AppWindow {
         // on look gone and are parked off the bar. read_config reads it again
         // and reports a broken file.
         let _ = crate::features::load();
-        let saved = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned));
-        // A plugin's layout is not known before the daemon names the plugin folders: show it once they arrive.
-        self.waiting_layout = saved.clone().filter(|n| !layout_path(n).exists() && !mods::plugin_roots_known());
-        let saved = saved.filter(|n| layout_path(n).exists());
+        // The app can have quit before the layout it waited for arrived.
+        let saved = [WAITING_LAYOUT, "layout"].into_iter().find_map(|key| mods::shared(key)?.as_str().map(str::to_owned));
+        let known = |name: &String| layout_facts::layout_facts(name).is_some();
+        // A plugin's layout is not known before the daemon names the plugin folders, and a folder can answer late: show it once
+        // it arrives.
+        self.set_waiting_layout(saved.clone().filter(|n| !known(n) && !(mods::plugin_roots_known() && layout_facts::layout_gone(n))));
+        let saved = saved.filter(known);
         let name = start_layout(saved.as_deref());
         // A layout whose mods are gone starts on Ktrlr's instead of a wall of errors.
         let gone = missing_mods(&name);
@@ -2069,6 +2093,15 @@ impl AppWindow {
         self.read_config(cx);
         self.apply_look(window, cx);
         (!gone.is_empty()).then_some((name, gone))
+    }
+
+    /// The saved layout to show once its folder answers. Saved apart from the one that shows meanwhile, so a quit before that keeps it.
+    fn set_waiting_layout(&mut self, name: Option<String>) {
+        let saved = name.as_ref().map_or(Value::Null, |name| json!(name));
+        if mods::shared(WAITING_LAYOUT).unwrap_or_default() != saved {
+            mods::set_shared(WAITING_LAYOUT.into(), saved);
+        }
+        self.waiting_layout = name;
     }
 
     fn reset_divider_interaction(&mut self) {
@@ -2090,8 +2123,8 @@ impl AppWindow {
         // A file that's there but broken or unreadable is shown as shipped for
         // now and never written to (nor its clicks) until it's fixed.
         self.layout_file_ok = true;
-        let mut chrome = match std::fs::read_to_string(layout_path(name)) {
-            Ok(text) => match crate::layout::parse_file(&layout_path(name).display().to_string(), &text) {
+        let mut chrome = match layout_facts::layout_facts(name).map(|facts| facts.text.to_string()) {
+            Some(text) => match crate::layout::parse_file(&layout_path(name).display().to_string(), &text) {
                 Ok((n, renamed)) => {
                     self.written_layout = text;
                     from_file = true;
@@ -2104,8 +2137,9 @@ impl AppWindow {
                     default_layout(name)
                 }
             },
-            Err(e) => {
-                self.layout_file_ok = e.kind() == std::io::ErrorKind::NotFound;
+            None => {
+                // There, but it could not be read.
+                self.layout_file_ok = !layout_facts::listed(name);
                 default_layout(name)
             }
         };
@@ -4151,7 +4185,8 @@ impl AppWindow {
     fn switch_layout(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let names = layout_names();
         let next = match name {
-            Some(n) if mods::valid_piece_name(n) && layout_path(n).exists() => n.to_owned(),
+            Some(n) if layout_facts::layout_facts(n).is_some() => n.to_owned(),
+            Some(n) if mods::valid_piece_name(n) => return self.open_unread_layout(n.to_owned(), window, cx),
             Some(n) => {
                 tracing::warn!("no layout {n:?} in layouts/");
                 return;
@@ -4167,6 +4202,7 @@ impl AppWindow {
                     crate::pages::save(&tabs);
                     tab.kind
                 } else {
+                    let names: Vec<_> = names.into_iter().filter(|n| layout_facts::layout_facts(n).is_some()).collect();
                     let i = names.iter().position(|n| *n == self.layout_name).map_or(0, |i| i + 1);
                     match names.get(i % names.len().max(1)) {
                         Some(n) => n.clone(),
@@ -4175,8 +4211,9 @@ impl AppWindow {
                 }
             }
         };
+        self.layout_opens += 1;
         // A saved layout whose plugin answers late must not replace what the person chose meanwhile.
-        self.waiting_layout = None;
+        self.set_waiting_layout(None);
         self.show_page_tab(&next, window, cx);
         self.save();
         self.float_drag = None;
@@ -4207,6 +4244,114 @@ impl AppWindow {
         }
         if other {
             self.open_kept_windows(window, cx);
+        }
+        // It opened as last read: an edit since then shows when this ends.
+        self.refresh_catalog(window, cx);
+    }
+
+    /// Shows a layout the catalog does not have, once its file is read. What shows stays until then, and also when the read fails.
+    fn open_unread_layout(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.layout_opens += 1;
+        self.reading_layout = Some(self.layout_opens);
+        let (this_open, path, limit) = (self.layout_opens, layout_path(&name), self.catalog_limit);
+        let asked_after = self.last_start;
+        #[cfg(test)]
+        let gate = OPEN_GATES.with_borrow_mut(std::collections::VecDeque::pop_front);
+        cx.spawn_in(window, async move |this, cx| {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            let opened = cx.background_executor().spawn(async move { layout_files::open(&path, limit) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // The quit saved the layout that shows.
+                if this.layout_opens != this_open || QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                this.reading_layout = None;
+                let why = match opened {
+                    Ok(facts) => {
+                        layout_facts::learned(&name, facts);
+                        return this.switch_to_late_layout(&name, asked_after, window, cx);
+                    }
+                    Err(layout_files::OpenError::Missing) => format!("There is no layout named {name}."),
+                    Err(layout_files::OpenError::Unreadable(why)) => format!("The file of {name} cannot be read: {why}"),
+                    Err(layout_files::OpenError::Silent) => silent_layout(&name),
+                };
+                tracing::warn!(layout = name, "{why}");
+                this.open_error_toast("Couldn't open the layout", &why, window, cx);
+                this.show_waiting_layout(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Follows the layout writes that ended.
+    fn take_layout_writes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut reread = false;
+        for written in layout_files::take_written() {
+            reread |= written.result != layout_files::WriteResult::Saved;
+            if self.note_layout_write(&written) == layout_files::WriteResult::Failed {
+                self.open_error_toast("Couldn't save the layout", &format!("The file of {} could not be written.", written.name), window, cx);
+            }
+        }
+        if reread {
+            self.refresh_catalog(window, cx);
+        }
+    }
+
+    fn note_layout_write(&mut self, written: &layout_files::Written) -> layout_files::WriteResult {
+        use layout_files::WriteResult;
+        let saved = written.result == WriteResult::Saved;
+        layout_facts::write_ended(&written.name, saved);
+        let (enrolled, enrolling) = std::mem::take(&mut self.enrolling_links).into_iter().partition(|(_, text)| *text == written.text);
+        self.enrolling_links = enrolling;
+        self.links_enrolled(enrolled, saved);
+        if written.result == WriteResult::Conflict {
+            tracing::info!("layouts/{}.json changed meanwhile: not overwritten", written.name);
+        }
+        // The writes of one layout end in order.
+        if let Some(at) = self.layout_writes.iter().position(|(name, text, _)| *name == written.name && *text == written.text) {
+            let (_, _, chrome_before) = self.layout_writes.remove(at);
+            if saved {
+                return written.result;
+            }
+            if let Some((_, _, later)) = self.layout_writes.iter_mut().find(|(name, ..)| *name == written.name) {
+                // A later save has this one's edits too. If that fails as well, it goes back to before both.
+                *later = chrome_before.or(later.take());
+            } else if self.layout_name == written.name && self.written_layout == written.text {
+                // As it was before: the next save tries again, or the next refresh shows the edit that won.
+                self.written_layout = written.before.clone();
+                if let Some(chrome) = chrome_before {
+                    self.file_chrome = chrome;
+                }
+            }
+        }
+        written.result
+    }
+
+    /// Writes `text` as the shown layout, unless the file changed since it was read; `overwrite` writes it anyway.
+    /// `chrome_before`: `file_chrome` from before, when the write changes it.
+    fn write_layout(&mut self, text: String, chrome_before: Option<Node>, overwrite: bool) {
+        layout_files::write_layout(&self.layout_name, &text, &self.written_layout, overwrite);
+        self.layout_writes.push((self.layout_name.clone(), text.clone(), chrome_before));
+        self.written_layout = text;
+    }
+
+    /// What a refresh finds after a test wrote layout or click files itself.
+    #[cfg(test)]
+    fn reread_layouts(&mut self) {
+        let snapshot = catalog::read(mods::known_plugin_roots(), self.folders.clone(), false, self.catalog_limit);
+        snapshot.catalog.publish(&snapshot.read_at, snapshot.began.unwrap_or_else(Instant::now));
+        layout_files::publish_clicks(layout_files::read_all_clicks());
+    }
+
+    /// Waits for the queued writes, so a test can look at the files.
+    #[cfg(test)]
+    fn settle_layout_writes(&mut self) {
+        layout_files::finish(Duration::from_secs(60));
+        for written in layout_files::take_written() {
+            self.note_layout_write(&written);
         }
     }
 
@@ -4288,21 +4433,17 @@ impl AppWindow {
     }
 
     fn save_layout(&mut self) {
+        self.queue_layout_save();
+        #[cfg(test)]
+        self.settle_layout_writes();
+    }
+
+    fn queue_layout_save(&mut self) {
         let edited = layout_sync::without_clicks(&self.file_chrome, &self.chrome);
         if edited != self.file_chrome && self.layout_file_ok && !shipped_layouts().contains(&self.layout_name.as_str()) {
-            let path = layout_path(&self.layout_name);
-            // Someone (an agent) changed the file since we read it: theirs
-            // wins; the watcher loads it next.
-            let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
-            if !self.written_layout.is_empty() && on_disk != self.written_layout {
-                tracing::info!("layouts/{}.json changed meanwhile: not overwritten", self.layout_name);
-            } else {
-                let layout = layout_sync::text_of(&edited);
-                if write_atomic(&path, &layout) {
-                    self.written_layout = layout;
-                    self.file_chrome = edited;
-                }
-            }
+            let text = layout_sync::text_of(&edited);
+            let before = std::mem::replace(&mut self.file_chrome, edited);
+            self.write_layout(text, Some(before), false);
         }
     }
 
@@ -4347,17 +4488,12 @@ impl AppWindow {
         if text == self.written_state {
             return;
         }
-        let path = state_path(&self.state_key);
         // A page tab keeps an empty file: without one it would start over from the layout's clicks.
-        let ok = if state.is_empty() && self.state_key == self.layout_name {
-            std::fs::remove_file(&path).is_ok() || !path.exists()
-        } else {
-            let _ = std::fs::create_dir_all(file("layouts/.state"));
-            write_atomic(&path, &text)
-        };
-        if ok {
-            self.written_state = text;
-        }
+        let keep = !state.is_empty() || self.state_key != self.layout_name;
+        layout_files::set_clicks(&self.state_key, keep.then(|| text.clone()));
+        self.written_state = text;
+        #[cfg(test)]
+        self.settle_layout_writes();
     }
 
     /// Gives nodes without an id one and writes it into the file, so clicks
@@ -4375,10 +4511,7 @@ impl AppWindow {
             }
         });
         if *n != before {
-            let text = layout_sync::text_of(n);
-            if write_atomic(&layout_path(&self.layout_name), &text) {
-                self.written_layout = text;
-            }
+            self.write_layout(layout_sync::text_of(n), None, false);
         }
     }
 
@@ -4721,7 +4854,13 @@ impl AppWindow {
         let eligible = self.runtime.is_some() && self.layout_file_ok && !shipped_layouts().contains(&self.layout_name.as_str());
         self.folders
             .iter()
-            .filter(move |(id, found)| eligible && !found.link_rules.is_empty() && !self.failed_link_enrollments.contains(*id) && !self.seen.contains(&format!("links:{id}")))
+            .filter(move |(id, found)| {
+                eligible
+                    && !found.link_rules.is_empty()
+                    && !self.failed_link_enrollments.contains(*id)
+                    && !self.seen.contains(&format!("links:{id}"))
+                    && !self.enrolling_links.iter().any(|(enrolling, _)| enrolling == *id)
+            })
             .map(|(id, _)| id)
     }
 
@@ -4733,26 +4872,38 @@ impl AppWindow {
         let added: Vec<_> = pending.iter().filter(|id| !self.chrome.link_handlers.contains(id)).cloned().collect();
         if !added.is_empty() {
             self.chrome_mut().link_handlers.extend(added.iter().cloned());
-            self.save_layout();
+            self.queue_layout_save();
         }
 
-        // A write can fail or lose to an external edit. Remove any unsaved
-        // additions and retry those IDs when the layout changes or reopens.
-        let persisted = std::fs::read_to_string(layout_path(&self.layout_name))
-            .ok()
-            .and_then(|text| crate::layout::parse_file(&self.layout_name, &text).ok())
-            .map(|(layout, _)| layout.link_handlers)
-            .unwrap_or_default();
-        self.chrome.link_handlers.retain(|id| !added.contains(id) || persisted.contains(id));
-        let seen_before = self.seen.len();
-        for id in pending {
-            if persisted.contains(&id) {
+        // The file has them once the write ends, and it can fail or lose to an external edit. One that is in the file already
+        // needs no write.
+        let (written, now): (Vec<_>, Vec<_>) = pending.into_iter().partition(|id| added.contains(id));
+        let text = self.written_layout.clone();
+        if self.file_chrome.link_handlers.iter().any(|id| written.contains(id)) {
+            self.enrolling_links.extend(written.into_iter().map(|id| (id, text.clone())));
+        } else {
+            self.links_enrolled(written.into_iter().map(|id| (id, text.clone())).collect(), false);
+        }
+        self.links_enrolled(now.into_iter().map(|id| (id, text.clone())).collect(), true);
+        #[cfg(test)]
+        self.settle_layout_writes();
+    }
+
+    /// Whether the layout file has these link handlers. Those it does not have go, and are tried again when the layout
+    /// changes or reopens.
+    fn links_enrolled(&mut self, links: Vec<(String, String)>, saved: bool) {
+        if links.is_empty() {
+            return;
+        }
+        for (id, _) in links {
+            if saved {
                 self.seen.insert(format!("links:{id}"));
             } else {
+                self.chrome.link_handlers.retain(|known| *known != id);
                 self.failed_link_enrollments.insert(id);
             }
         }
-        if self.seen.len() != seen_before {
+        if saved {
             write_atomic(&file("seen.json"), &serde_json::to_string(&self.seen).unwrap_or_default());
         }
     }
@@ -9783,7 +9934,11 @@ impl AppWindow {
                     Err(e) => return self.fail(format!("cannot clone layout: {e}")),
                 };
                 let had_choices = self.person.layouts[&name].as_object().is_some_and(|saved| !saved.is_empty());
-                let warning = match clone_layout(&home, &name, &to) {
+                let text = match layout_facts::layout_facts(&name) {
+                    Some(facts) => cloned_text(&name, &facts.text),
+                    None => Err(std::io::Error::other(format!("there is no layout {name:?}"))),
+                };
+                let warning = match text.as_ref().map_err(|e| std::io::Error::other(e.to_string())).and_then(|text| clone_layout(&home, &name, &to, text)) {
                     Ok(warning) => warning,
                     Err(e) => return self.fail(format!("cannot clone layout: {e}")),
                 };
@@ -9794,7 +9949,11 @@ impl AppWindow {
                 {
                     layouts.remove(&to);
                 }
-                layout_facts::copied(&name, &to);
+                if let Ok(text) = text {
+                    layout_facts::learned(&to, Arc::new(layout_facts::facts_of(&text)));
+                }
+                // The file copy can have missed clicks that were still being written.
+                layout_files::set_clicks(&to, layout_files::clicks(&name));
                 self.switch_layout(Some(&to), window, cx);
                 if let Some(warning) = warning
                     && warning.has_choices.unwrap_or(had_choices)
@@ -9835,17 +9994,14 @@ impl AppWindow {
                 Ok(mut n) => {
                     fill_ids(&mut n, &mut self.model);
                     let text = layout_sync::text_of(&n);
-                    if !write_atomic(&layout_path(&self.layout_name), &text) {
-                        return self.fail(format!("cannot write layouts/{}.json", self.layout_name));
-                    }
                     if text != self.written_layout {
                         self.failed_link_enrollments.clear();
                     }
-                    self.written_layout = text;
+                    let before = std::mem::replace(&mut self.file_chrome, n.clone());
+                    self.write_layout(text, Some(before), true);
                     self.layout_file_ok = true;
                     self.reset_divider_interaction();
                     self.report_skipped_layout_options(&n, &[]);
-                    self.file_chrome = n.clone();
                     *self.chrome_mut() = n;
                     self.picked_theme = None;
                     self.write_state(&layout_sync::State::default());
@@ -9935,7 +10091,7 @@ impl AppWindow {
                     return self.fail(format!("{name:?} isn't a layout Ktrlr ships"));
                 };
                 // Theirs is kept under a name nothing else has (never over an older one).
-                if layout_path(&name).exists() {
+                if std::fs::symlink_metadata(layout_path(&name)).is_ok() {
                     if let Err(e) = std::fs::rename(layout_path(&name), aside(&layout_path(&name), "old")) {
                         return self.fail(format!("cannot set layouts/{name}.json aside: {e}"));
                     }
@@ -9943,7 +10099,8 @@ impl AppWindow {
                 if !write_atomic(&layout_path(&name), text) {
                     return self.fail(format!("cannot write layouts/{name}.json"));
                 }
-                remove_states(&name);
+                layout_facts::learned(&name, Arc::new(layout_facts::facts_of(text)));
+                layout_files::remove_all_clicks(&name);
                 if name == self.layout_name {
                     self.load_layout(&name);
                     self.apply_look(window, cx);
@@ -10082,7 +10239,9 @@ impl AppWindow {
                 match tabs.duplicate(&id, &kinds) {
                     Ok(new) => {
                         if let (Some(from), Some(to)) = (from, tabs.get(&new).map(tab_state_key)) {
-                            let _ = std::fs::copy(state_path(&from), state_path(&to));
+                            if let Some(clicks) = layout_files::clicks(&from) {
+                                layout_files::set_clicks(&to, Some(clicks));
+                            }
                         }
                         self.answer(Ok(json!({ "id": new })));
                     }
@@ -10184,7 +10343,7 @@ impl AppWindow {
                             Ok(next) => {
                                 self.model.remove_space(&model::page_space(id));
                                 if let Some(key) = key.filter(|k| k.contains('@')) {
-                                    let _ = std::fs::remove_file(state_path(&key));
+                                    layout_files::set_clicks(&key, None);
                                 }
                                 next.and_then(|id| tabs.get(&id).map(|t| t.kind.clone()))
                             }
@@ -11191,15 +11350,16 @@ impl AppWindow {
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let layout = format!("layouts/{}.json", self.layout_name);
         for name in [layout.as_str(), "keys.json"] {
-            if file(name).exists() {
-                let _ = std::fs::rename(file(name), aside(&file(name), "reset"));
-            }
+            // Moves a link itself: the file it names can be the reason for the reset.
+            let _ = std::fs::rename(file(name), aside(&file(name), "reset"));
         }
-        remove_states(&self.layout_name);
+        layout_files::remove_all_clicks(&self.layout_name);
         tracing::warn!("escape hatch: {layout} and keys.json set aside as *.reset-<time>");
         self.watched.keys = None;
         install_layouts();
         self.drop_layout_copies(window, cx);
+        layout_facts::learned("main", Arc::new(layout_facts::facts_of(shipped_layout("main"))));
+        self.layout_opens += 1;
         self.load_layout("main");
         self.apply_look(window, cx);
         self.focused_pane = None;
@@ -11441,6 +11601,7 @@ impl AppWindow {
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_documents(false, window, cx);
+        self.take_layout_writes(window, cx);
         let ready = Self::update_label();
         if ready != self.update_ready {
             self.update_ready = ready;
@@ -11748,10 +11909,10 @@ impl AppWindow {
 
     fn apply_plugin_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.option_projection_dirty = true;
-        self.waiting_layout.take_if(|name| layout_facts::layout_gone(name));
-        if let Some(saved) = self.waiting_layout.clone().filter(|n| layout_facts::layout_facts(n).is_some()) {
-            self.switch_layout(Some(&saved), window, cx);
-        } else if layout_facts::layout_gone(&self.layout_name) {
+        if self.waiting_layout.as_ref().is_some_and(|name| layout_facts::layout_gone(name)) {
+            self.set_waiting_layout(None);
+        }
+        if !self.show_waiting_layout(window, cx) && layout_facts::layout_gone(&self.layout_name) {
             // The layout's plugin was switched off.
             let start = start_layout(None);
             self.switch_layout(Some(&start), window, cx);
@@ -11759,6 +11920,21 @@ impl AppWindow {
         self.sync(window, cx);
         #[cfg(target_os = "macos")]
         crate::macos::refresh_menus(cx);
+    }
+
+    /// Switches to the saved layout when its folder has answered, unless the person is opening another one.
+    fn show_waiting_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // The quit saved its name for the next start.
+        if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        let opening = self.reading_layout == Some(self.layout_opens);
+        let arrived = self.waiting_layout.clone().filter(|n| !opening && layout_facts::layout_facts(n).is_some());
+        if let Some(name) = &arrived {
+            // Asked for when the app started, before anything else.
+            self.switch_to_late_layout(name, 0, window, cx);
+        }
+        arrived.is_some()
     }
 
     /// Follows renamed mods and layouts in what the window remembers: the mods seen before, and the layout that shows or waits to show.
@@ -11774,8 +11950,9 @@ impl AppWindow {
             write_atomic(&file("seen.json"), &serde_json::to_string(&self.seen).unwrap_or_default());
         }
         for (old, new) in &adopted.layouts {
+            layout_files::clicks_moved(old, new);
             if self.waiting_layout.as_ref() == Some(old) || self.layout_name == *old {
-                self.waiting_layout = Some(new.clone());
+                self.set_waiting_layout(Some(new.clone()));
             }
         }
     }
@@ -11786,7 +11963,7 @@ impl AppWindow {
         }
         if cfg!(test) {
             let snapshot = catalog::read(mods::known_plugin_roots(), self.folders.clone(), false, self.catalog_limit);
-            snapshot.catalog.publish();
+            snapshot.catalog.publish(&snapshot.read_at, snapshot.began.unwrap_or_else(Instant::now));
             mods::publish_asset_folders(snapshot.assets);
             self.apply_folders(snapshot.mods, window, cx);
             return;
@@ -11810,10 +11987,6 @@ impl AppWindow {
         let roots = mods::known_plugin_roots();
         let previous = self.folders.clone();
         let limit = self.catalog_limit;
-        let (layout, written_layout) = (self.layout_name.clone(), self.written_layout.clone());
-        if self.layout_noted.0 != written_layout {
-            self.layout_noted = (written_layout.clone(), Instant::now());
-        }
         cx.spawn_in(window, async move |this, cx| {
             let snapshot = cx
                 .background_executor()
@@ -11827,16 +12000,12 @@ impl AppWindow {
                 this.catalog_adopt_late |= adopting && snapshot.unanswered;
                 this.note_adopted(&snapshot.adopted);
                 let was_page = crate::pages::kinds().iter().any(|kind| kind.layout == this.layout_name);
-                let changed = snapshot.catalog.publish() | mods::publish_asset_folders(snapshot.assets);
+                let changed = snapshot.catalog.publish(&snapshot.read_at, snapshot.began.unwrap_or_else(Instant::now)) | mods::publish_asset_folders(snapshot.assets);
                 this.apply_folders(snapshot.mods, window, cx);
                 if plugins_changed || (changed && this.waiting_layout.is_some()) {
                     this.apply_plugin_folders(window, cx);
                 }
-                if this.layout_name == layout
-                    && this.written_layout == written_layout
-                    && snapshot.read_at.get(&layout).is_some_and(|began| *began >= this.layout_noted.1)
-                    && let Some(facts) = layout_facts::layout_facts(&layout)
-                {
+                if let Some(facts) = layout_facts::layout_facts(&this.layout_name) {
                     this.apply_layout_text(&facts.text, window, cx);
                 }
                 if changed {
@@ -16131,6 +16300,112 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_and_a_layout_asked_for_together_end_on_the_newer_one() {
+        in_own_process("start_and_open");
+    }
+
+    /// Both answer in the background, in any order.
+    #[gpui::test]
+    fn start_and_open(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("start_and_open") {
+            return;
+        }
+        let panes = json!({"id":"main","type":"block","content":{"panes": "active"}});
+        let core = core_client::Core::scripted(|method, _| match method {
+            "terminal.run" => Ok(json!({ "address": "t90" })),
+            _ => Err(json!({"message": format!("{method}: not in this test")})),
+        });
+        let (view, cx) = open_window_on(cx, core, "unused", "export default class X {}", panes.clone());
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        let gate = || async_channel::bounded::<()>(1);
+        let start = |cx: &mut gpui::VisualTestContext| {
+            let (answer, waits) = gate();
+            super::start::START_GATES.with_borrow_mut(|g| g.push_back(waits));
+            view.update_in(cx, |this, window, cx| this.run("tab.new", json!({ "space": "s-1" }), window, cx));
+            answer
+        };
+        // A page shows a space of its own, so it takes the screen from the session.
+        let open = |cx: &mut gpui::VisualTestContext, name: &str| {
+            let (answer, waits) = gate();
+            super::OPEN_GATES.with_borrow_mut(|g| g.push_back(waits));
+            let page = json!({ "id":"root", "type":"row", "page": { "title": name, "single": true }, "children": [panes.clone()] });
+            std::fs::write(super::layout_path(name), page.to_string()).unwrap();
+            view.update_in(cx, |this, window, cx| this.run("layout.switch", json!({ "name": name }), window, cx));
+            answer
+        };
+        let answer = |cx: &mut gpui::VisualTestContext, gate: async_channel::Sender<()>| {
+            gate.try_send(()).unwrap();
+            cx.run_until_parked();
+        };
+        let shown = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| (this.layout_name.clone(), this.model.focused_pane().and_then(|p| this.model.address_of(&p))));
+        let on = |layout: &str, terminal: &str| (layout.to_owned(), Some(terminal.to_owned()));
+
+        // The fake numbers its terminals as it answers: st1, st2 and so on.
+        let (layout, terminal) = (open(cx, "one"), start(cx));
+        answer(cx, terminal);
+        assert_eq!(shown(cx), on("test", "st1"));
+        answer(cx, layout);
+        assert_eq!(shown(cx), on("one", "st1"), "the layout answers last and leaves the newer terminal its place");
+
+        let (layout, terminal) = (open(cx, "two"), start(cx));
+        answer(cx, layout);
+        assert_eq!(shown(cx).0, "two");
+        answer(cx, terminal);
+        assert_eq!(shown(cx), on("two", "st2"), "the terminal answers last and still takes the screen");
+
+        let (terminal, layout) = (start(cx), open(cx, "three"));
+        answer(cx, terminal);
+        assert_eq!(shown(cx), on("two", "st3"));
+        answer(cx, layout);
+        assert_eq!(shown(cx).0, "three");
+        assert_ne!(shown(cx).1.as_deref(), Some("st3"), "the newer page shows what is its own");
+
+        view.update_in(cx, |this, window, cx| this.run("page.open", json!({ "kind": "two" }), window, cx));
+        cx.run_until_parked();
+        let (terminal, layout) = (start(cx), open(cx, "four"));
+        answer(cx, layout);
+        let page = shown(cx);
+        assert_eq!(page.0, "four");
+        answer(cx, terminal);
+        assert_eq!(shown(cx), page, "the older terminal opens without taking the screen from the newer page");
+        view.update(cx, |this, _| assert_eq!(this.model.space("s-1").unwrap().tabs.len(), 5, "every terminal has its tab"));
+
+        // A launcher's popup is over the page: it keeps the keyboard when an older layout arrives under it.
+        view.update(cx, |this, _| {
+            this.launcher_found.insert(("local".into(), "lazygit".into()));
+            this.person.launchers.insert("git".into(), crate::launchers::Launcher { command: "lazygit".into(), ..Default::default() });
+        });
+        let layout = open(cx, "under");
+        let (popup, waits) = gate();
+        super::start::START_GATES.with_borrow_mut(|g| g.push_back(waits));
+        view.update_in(cx, |this, window, cx| this.run("launcher.open", json!({ "id": "git" }), window, cx));
+        answer(cx, popup);
+        let keyboard = |cx: &mut gpui::VisualTestContext| view.update_in(cx, |this, window, cx| this.focused_terminal(window, cx).map(|t| t.address.clone()));
+        let program = view.update(cx, |this, _| this.launcher_popups["git"].address.clone());
+        assert_eq!(keyboard(cx).as_ref(), Some(&program));
+        answer(cx, layout);
+        assert_eq!(shown(cx).0, "under");
+        assert_eq!(keyboard(cx).as_ref(), Some(&program));
+        view.update_in(cx, |this, window, cx| this.run("launcher.open", json!({ "id": "git" }), window, cx));
+
+        // A quit with both under way: the layout that shows stays the saved one.
+        let (layout, _terminal) = (open(cx, "five"), start(cx));
+        view.update_in(cx, |this, window, cx| this.drain_documents(window, cx));
+        answer(cx, layout);
+        assert_eq!(shown(cx).0, "under");
+        assert_eq!(crate::mods::shared("layout"), Some(json!("under")));
+        super::layout_files::finish(std::time::Duration::from_secs(60));
+        assert!(view.update(cx, |this, _| this.starting.is_empty()));
+    }
+
+    #[test]
     fn quitting_ends_a_launcher_that_still_starts() {
         in_own_process("quit_during_start");
     }
@@ -17316,6 +17591,7 @@ mod tests {
         std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
         let px = |n: f32| Some(super::Span::Px { px: n });
         view.update_in(cx, |this, window, cx| {
+            this.reread_layouts();
             this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
             this.model.add_space("s-2", "", "/r/web", crate::model::Tab::new("b", "", "pb", "t2"));
             this.documents.entry(String::new()).or_default().available = true;
@@ -21007,6 +21283,7 @@ mod tests {
         std::fs::write(crate::window::layout_path("code"), code.to_string()).unwrap();
         let shown = |this: &super::AppWindow| this.sidebar_sections().into_iter().filter(|(_, s)| *s).map(|(id, _)| id).collect::<Vec<_>>();
         view.update_in(cx, |this, window, cx| {
+            this.reread_layouts();
             this.reload_config(window, cx);
             this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
             assert_eq!(shown(this), ["sessions", "terminals", "agents"]);
@@ -21048,6 +21325,7 @@ mod tests {
         std::fs::write(crate::window::layout_path("code"), code.to_string()).unwrap();
         let shown = |this: &super::AppWindow| this.sidebar_sections().into_iter().filter(|(_, s)| *s).map(|(id, _)| id).collect::<Vec<_>>();
         view.update_in(cx, |this, window, cx| {
+            this.reread_layouts();
             this.reload_config(window, cx);
             this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
             assert_eq!(shown(this), ["sessions", "terminals"], "the inbox and workflows sections start hidden");
@@ -21389,6 +21667,7 @@ mod tests {
             doc("box/drive/shared/other.md", "box/drive/shared", "other.md", &["project/other"]),
         ]);
         view.update_in(cx, |this, window, cx| {
+            this.reread_layouts();
             this.reload_config(window, cx);
             this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
             this.sync(window, cx);
@@ -21457,6 +21736,7 @@ mod tests {
                 {"id": "box/wf-nightly", "machine": "box", "title": "Nightly", "error": "bad wire"}],
             "sources": []}"#;
         let panel = view.update_in(cx, |this, window, cx| {
+            this.reread_layouts();
             this.reload_config(window, cx);
             this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
             this.sync(window, cx);
@@ -22100,6 +22380,180 @@ export default class Pill extends View {
         assert!(shown("fine:two"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_layout_whose_file_does_not_answer_leaves_the_window_working() {
+        in_own_process("silent_layout_file");
+    }
+
+    /// t-nd19km8e: opening a layout read its file on the UI thread, so one in a dead folder froze the window. The FIFOs
+    /// here answer when the test writes to them.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn silent_layout_file(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("silent_layout_file") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", json!({"id":"root","type":"row","children":[{"id":"sessions","type":"block","content":{"view":"sessions"}}]}));
+        cx.run_until_parked();
+        let pipe = |name: &str| {
+            let path = super::layout_path(name);
+            assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+            path
+        };
+        let paths = ["dead", "older", "newer"].map(pipe);
+        let shown = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.layout_name.clone());
+        let switch = |name: &str, cx: &mut gpui::VisualTestContext| view.update_in(cx, |this, window, cx| this.switch_layout(Some(name), window, cx));
+
+        view.update(cx, |this, _| this.catalog_limit = std::time::Duration::from_millis(50));
+        switch("dead", cx);
+        assert_eq!(shown(cx), "test", "the open does not wait for the file");
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        view.update_in(cx, |this, window, cx| this.run("layout.resize", json!({ "id": "sessions", "px": 240 }), window, cx));
+        assert_eq!(view.update(cx, |this, _| this.chrome.find("sessions").unwrap().size), Some(super::Span::Px { px: 240.0 }), "a command runs meanwhile");
+        cx.run_until_parked();
+        assert_eq!(shown(cx), "test", "the layout that was there stays");
+        let errors = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| this.overlays.iter().filter(|o| o.id == super::error_toast_id("Couldn't open the layout", &super::silent_layout("dead"))).count())
+        };
+        assert_eq!(errors(cx), 1);
+
+        let (older, newer) = (paths[1].clone(), paths[2].clone());
+        let answer = |path: &std::path::Path| std::fs::write(path, r#"{"id":"board","type":"block","content":{"view":"sessions"}}"#).unwrap();
+        view.update(cx, |this, _| this.catalog_limit = std::time::Duration::from_secs(60));
+        switch("older", cx);
+        switch("newer", cx);
+        // For the refresh after the switch, whose read of the folder stops at the dead one.
+        view.update(cx, |this, _| this.catalog_limit = std::time::Duration::from_millis(50));
+        let writers = std::thread::spawn(move || {
+            answer(&newer);
+            answer(&older);
+        });
+        cx.run_until_parked();
+        writers.join().unwrap();
+        assert_eq!(shown(cx), "newer", "the layout opened last shows, whichever file answers last");
+        switch("test", cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), "test");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_layout_edit_that_could_not_be_saved_goes_with_the_next_save() {
+        in_own_process("failed_layout_save");
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn failed_layout_save(cx: &mut gpui::TestAppContext) {
+        use super::layout_files::{self, WriteResult};
+        use serde_json::json;
+        use std::os::unix::fs::PermissionsExt as _;
+        if !running_alone("failed_layout_save") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", json!({"id":"sessions","type":"block","content":{"view":"sessions"}}));
+        let path = super::layout_path("test");
+        let allow = |writes: bool| std::fs::set_permissions(path.parent().unwrap(), std::fs::Permissions::from_mode(if writes { 0o755 } else { 0o555 })).unwrap();
+        let original = std::fs::read_to_string(&path).unwrap();
+        let edit = |cx: &mut gpui::VisualTestContext, id: &str| {
+            view.update(cx, |this, _| {
+                this.chrome_mut().link_handlers.push(id.into());
+                this.save();
+            });
+        };
+        allow(false);
+        if std::fs::write(path.with_file_name("probe"), "").is_ok() {
+            return; // root writes anyway
+        }
+        edit(cx, "one");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        allow(true);
+        edit(cx, "two");
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["link_handlers"], json!(["one", "two"]));
+
+        // The second save is queued before the window hears that the first one failed.
+        let before = std::fs::read_to_string(&path).unwrap();
+        allow(false);
+        layout_files::write_layout("test", "a", &before, false);
+        layout_files::finish(std::time::Duration::from_secs(60));
+        allow(true);
+        layout_files::write_layout("test", "b", "a", false);
+        layout_files::finish(std::time::Duration::from_secs(60));
+        let results: Vec<_> = layout_files::take_written().into_iter().map(|w| (w.result, w.before)).collect();
+        assert_eq!(results, [(WriteResult::Failed, before), (WriteResult::Saved, "a".into())]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "b");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_layout_file_that_does_not_answer_holds_up_no_other_save() {
+        in_own_process("layout_writes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn layout_writes() {
+        use super::layout_files::{self, WriteResult};
+        if !running_alone("layout_writes") {
+            return;
+        }
+        let path = super::layout_path;
+        std::fs::create_dir_all(path("mine").parent().unwrap()).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(path("dead")).status().unwrap().success());
+        std::fs::write(path("edited"), "theirs").unwrap();
+        layout_files::write_layout("dead", "new", "old", false);
+        layout_files::write_layout("edited", "ours", "old", false);
+        layout_files::write_layout("mine", "1", "", false);
+        layout_files::write_layout("mine", "2", "1", false);
+        layout_files::set_clicks("lab:board", Some("{}".into()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut written = Vec::new();
+        while written.len() < 3 || !super::state_path("lab:board").exists() {
+            assert!(std::time::Instant::now() < deadline, "{} writes ended", written.len());
+            written.extend(layout_files::take_written());
+            std::thread::yield_now();
+        }
+        layout_files::finish(std::time::Duration::from_millis(1));
+        let of = |name: &str| written.iter().filter(|w| w.name == name).map(|w| w.result).collect::<Vec<_>>();
+        assert_eq!((of("dead"), of("edited"), of("mine")), (vec![], vec![WriteResult::Conflict], vec![WriteResult::Saved, WriteResult::Saved]));
+        assert_eq!((std::fs::read_to_string(path("edited")).unwrap(), std::fs::read_to_string(path("mine")).unwrap()), ("theirs".into(), "2".into()));
+
+        std::fs::write(path("dead"), "old").unwrap();
+        layout_files::finish(std::time::Duration::from_secs(60));
+        assert_eq!(std::fs::read_to_string(path("dead")).unwrap(), "new", "a quit waits for a write that can still end");
+    }
+
+    #[test]
+    fn a_saved_layout_that_has_not_arrived_is_still_the_saved_one_after_a_quit() {
+        in_own_process("waiting_layout_kept");
+    }
+
+    #[gpui::test]
+    fn waiting_layout_kept(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("waiting_layout_kept") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", json!({"id":"sessions","type":"block","content":{"view":"sessions"}}));
+        crate::mods::set_shared("layout".into(), json!("lab:board"));
+        for _ in 0..2 {
+            view.update_in(cx, |this, window, cx| {
+                this.load_initial_layout(window, cx);
+                assert_ne!(this.layout_name, "lab:board");
+                assert_eq!(this.waiting_layout.as_deref(), Some("lab:board"), "each start waits for it until its plugin answers");
+            });
+        }
+        view.update_in(cx, |this, window, cx| this.switch_layout(Some("test"), window, cx));
+        view.update_in(cx, |this, window, cx| this.load_initial_layout(window, cx));
+        assert_eq!(view.update(cx, |this, _| this.waiting_layout.clone()), None, "a layout chosen meanwhile is the saved one");
+    }
+
     #[test]
     fn a_refresh_that_finds_nothing_new_draws_nothing() {
         in_own_process("quiet_refresh");
@@ -22433,6 +22887,7 @@ export default class Probe extends View {
                 this.written_state.clear();
                 this.watched.settings = None;
                 crate::mods::set_shared("layout".into(), json!("mine"));
+                this.reread_layouts();
                 assert!(this.load_initial_layout(window, cx).is_none());
                 assert_eq!(this.shown_chrome().find("sidebar").unwrap().size, Some(super::Span::Px { px: 44.0 }));
                 assert!(this.shown_chrome().padding.is_some());
@@ -22490,6 +22945,11 @@ export default class Probe extends View {
         assert_eq!(help_key().as_deref(), Some("ctrl-shift-f9"), "the edit shows once the window applies it");
     }
 
+    fn clone_source(home: &std::path::Path, to: &str) -> std::io::Result<Option<crate::settings::CopyLayoutOptionsError>> {
+        let source = std::fs::read_to_string(home.join("layouts/source.json"))?;
+        super::clone_layout(home, "source", to, &super::cloned_text("source", &source)?)
+    }
+
     #[test]
     fn cloning_copies_choices_or_keeps_a_broken_settings_file() {
         use serde_json::{Value, json};
@@ -22500,11 +22960,11 @@ export default class Probe extends View {
         std::fs::write(dir.join("source.json"), r#"{"type":"row","children":[]}"#).unwrap();
         std::fs::write(dir.join(".state/source.json"), "{}").unwrap();
 
-        assert!(super::clone_layout(&home, "source", "missing").unwrap().is_none());
+        assert!(clone_source(&home, "missing").unwrap().is_none());
         assert!(!path.exists());
         for (name, broken) in [("broken", "{"), ("wrong_type", r#"{"zoom":"bad"}"#), ("array", "[]")] {
             std::fs::write(&path, broken).unwrap();
-            assert_eq!(super::clone_layout(&home, "source", name).unwrap().unwrap().has_choices, None);
+            assert_eq!(clone_source(&home, name).unwrap().unwrap().has_choices, None);
             assert!(dir.join(format!("{name}.json")).exists());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
         }
@@ -22512,7 +22972,7 @@ export default class Probe extends View {
         let dormant = r#"{"layouts":{"reused":{"compact":true}},"extra":"keep"}"#;
         std::fs::write(&path, dormant).unwrap();
         std::fs::write(dir.join(".state/reused.json"), "dormant clicks").unwrap();
-        let error = super::clone_layout(&home, "source", "reused").unwrap_err();
+        let error = clone_source(&home, "reused").unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert!(!dir.join("reused.json").exists());
         assert_eq!(std::fs::read_to_string(dir.join(".state/reused.json")).unwrap(), "dormant clicks");
@@ -22523,7 +22983,7 @@ export default class Probe extends View {
         std::fs::write(dir.join("source-copy-2.json"), "{}").unwrap();
         assert_eq!(super::clone_destination(&home, "source", None, &Value::Null).unwrap(), "source-copy-3");
         assert_eq!(super::clone_destination(&home, "source", Some("matching".into()), &Value::Null).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(super::clone_layout(&home, "source", "matching").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(clone_source(&home, "matching").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
         std::fs::write(&path, "{").unwrap();
         let cached = &reserved["layouts"];
         assert_eq!(super::clone_destination(&home, "source", None, cached).unwrap(), "source-copy-3");
@@ -22532,7 +22992,7 @@ export default class Probe extends View {
 
         let raw = json!({"layouts":{"source":{"compact":true,"retired":1},"reused":{"compact":true}},"extra":"keep"});
         std::fs::write(&path, raw.to_string()).unwrap();
-        assert!(super::clone_layout(&home, "source", "fresh").unwrap().is_none());
+        assert!(clone_source(&home, "fresh").unwrap().is_none());
         let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved["extra"], raw["extra"]);
         assert_eq!(saved["layouts"]["reused"], raw["layouts"]["reused"]);
@@ -22540,7 +23000,7 @@ export default class Probe extends View {
 
         let too_large = json!({"layouts":{"source":{"retired":"x".repeat(crate::mod_files::LIMIT as usize * 3 / 4)}}}).to_string();
         std::fs::write(&path, &too_large).unwrap();
-        assert_eq!(super::clone_layout(&home, "source", "default-options").unwrap().unwrap().has_choices, Some(true));
+        assert_eq!(clone_source(&home, "default-options").unwrap().unwrap().has_choices, Some(true));
         assert!(dir.join("default-options.json").exists());
         assert_eq!(std::fs::read_to_string(dir.join(".state/default-options.json")).unwrap(), "{}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), too_large);
@@ -22745,6 +23205,7 @@ export default class Probe extends View {
             std::fs::write(state, r#"{"nodes":{"meter":{"hidden":false,"size":{"px":180}}}}"#).unwrap();
             view.update_in(cx, |this, window, cx| {
                 this.person.layouts = json!({(name):{"gap":gap,"meter":meter}});
+                this.reread_layouts();
                 this.load_layout(name);
                 this.apply_look(window, cx);
                 this.sync(window, cx);
@@ -23047,6 +23508,7 @@ export default class TestSettings extends Settings {
         std::fs::write(&shipped, &shipped_text).unwrap();
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
+                this.reread_layouts();
                 this.switch_layout(Some("main"), window, cx);
                 assert_eq!(serde_json::to_value(this.shown_chrome()).unwrap()["padding"], 6.0);
             })
@@ -25869,6 +26331,7 @@ export default class Probe extends View { render() { return div().child("probe")
         cx.run_until_parked();
         std::fs::write(crate::mods::app_dir().join("layouts/my.copy.json"), layout.to_string()).unwrap();
         view.update_in(cx, |this, window, cx| {
+            this.reread_layouts();
             this.load_layout("my.copy");
             this.sync(window, cx);
         });
