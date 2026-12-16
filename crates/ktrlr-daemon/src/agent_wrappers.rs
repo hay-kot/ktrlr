@@ -70,7 +70,7 @@ fn invalid(why: impl Into<String>) -> RpcError {
 }
 
 fn read(inner: &Inner, name: &str) -> Result<Wrapper, RpcError> {
-    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_')) {
+    if !workspaces::driver::valid_name(name) {
         return Err(invalid(format!("invalid agent wrapper name {name:?}")));
     }
     let path = inner.options.paths.config_home.join("wrappers").join(format!("{name}.yaml"));
@@ -262,7 +262,7 @@ fn srt_policy(needs: &Needs, home: Option<&Path>, io: Io) -> Value {
 pub(crate) fn split(line: &str) -> (BTreeMap<String, String>, Vec<String>) {
     let mut parts = workspaces::command::split_words(line).into_iter().peekable();
     let mut env = BTreeMap::new();
-    while let Some((key, value)) = parts.peek().and_then(|word| word.split_once('=')).filter(|(key, _)| crate::rules::valid_env_name(key)) {
+    while let Some((key, value)) = parts.peek().and_then(|word| word.split_once('=')).filter(|(key, _)| workspaces::driver::valid_env_key(key)) {
         env.insert(key.to_owned(), value.to_owned());
         parts.next();
     }

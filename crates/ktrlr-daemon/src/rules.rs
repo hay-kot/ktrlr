@@ -203,12 +203,12 @@ pub fn validate(rules: &[Rule], agents: &AgentsConfig) -> Result<(), String> {
         if profile.command.trim().is_empty() {
             return Err(format!("agents.profiles.{name}.command is empty"));
         }
-        if let Some(key) = profile.env.keys().find(|k| !valid_env_name(k)) {
+        if let Some(key) = profile.env.keys().find(|k| !driver::valid_env_key(k)) {
             return Err(format!("agents.profiles.{name}.env has the name {key:?}: use letters, digits and _, not starting with a digit"));
         }
     }
     for (name, settings) in &agents.settings {
-        if name.is_empty() || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_')) {
+        if !driver::valid_name(name) {
             return Err(format!("agents.settings has the driver name {name:?}: use lowercase letters, digits, - and _"));
         }
         if let Some(level) = settings.permission.as_deref().filter(|level| !::workspaces::permissions::LEVELS.contains(level)) {
@@ -249,10 +249,6 @@ pub fn validate(rules: &[Rule], agents: &AgentsConfig) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-pub(crate) fn valid_env_name(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Why a copy glob is refused: it must name files inside the repository.
