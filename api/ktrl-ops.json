@@ -820,6 +820,14 @@
         "$defs": {
           "SandboxNeeds": {
             "properties": {
+              "deny_write": {
+                "default": [],
+                "description": "Paths inside `write` that stay read-only: what the agent loads commands from. A machine on an older ktrl sends none.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "domains": {
                 "items": {
                   "type": "string"

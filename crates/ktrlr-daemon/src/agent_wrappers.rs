@@ -14,9 +14,29 @@ const SRT: &str = "name: srt\nargv: [srt, --settings, '{wrapper_config}', -c]\np
 const CLAUDE_DOMAINS: [&str; 3] = ["api.anthropic.com", "claude.ai", "platform.claude.com"];
 const CODEX_DOMAINS: [&str; 3] = ["chatgpt.com", "api.openai.com", "auth.openai.com"];
 
+/// claude keeps its temp files in `/tmp/claude-<uid>`, where unwrapped sessions keep scripts they run. srt gives a
+/// sandboxed process `/tmp/claude`, so claude uses that one.
+const CLAUDE_SRT_TEMP: &str = "CLAUDE_CODE_TMPDIR=/tmp/claude";
+
 /// What each agent loads code or commands from in its state folder. An unwrapped agent reads the same folder, so a
 /// wrapped one that could write these would run commands outside its sandbox at the next unwrapped start.
-const CLAUDE_COMMANDS: &[&str] = &["settings.json", "settings.local.json", ".claude.json", "CLAUDE.md", "hooks", "plugins", "commands", "agents", "skills", "workflows", "local"];
+const CLAUDE_COMMANDS: &[&str] = &[
+    "settings.json",
+    "settings.local.json",
+    ".claude.json",
+    "CLAUDE.md",
+    "hooks",
+    "plugins",
+    "commands",
+    "agents",
+    "skills",
+    "workflows",
+    "local",
+    "shell-snapshots",
+    "scheduled_tasks.json",
+    "daemon",
+    "jobs",
+];
 const CODEX_COMMANDS: &[&str] = &["config.toml", "hooks.json", "hooks", "rules", "AGENTS.md", "AGENTS.override.md", "agents", "prompts", "skills", "plugins", "packages"];
 const PI_COMMANDS: &[&str] = &[
     "settings.json",
@@ -102,6 +122,8 @@ fn prepare(inner: &Inner, identity: Option<&Identity>, cwd: &Path, line: &str, i
         return Err(RpcError::new(ErrorKind::Unavailable, "agent wrappers are not supported on Windows"));
     }
     let wrapper = read(inner, name)?;
+    let own_temp = wrapper.policy == Some(Policy::Srt) && adapter(identity) == "claude";
+    let line = &if own_temp { format!("{CLAUDE_SRT_TEMP} {line}") } else { line.to_owned() };
     let (env, argv) = split(line);
     let mut needs = needs(inner, identity, cwd, &wrapper);
     needs.env.extend(env.keys().cloned());
@@ -146,8 +168,7 @@ fn needs(inner: &Inner, identity: &Identity, cwd: &Path, wrapper: &Wrapper) -> N
         let reads = program_paths(&path, &needs);
         needs.read.extend(reads);
     }
-    let adapter = identity.adapter.as_deref().unwrap_or(&identity.driver);
-    let (state, domains, commands) = match adapter {
+    let (state, domains, commands) = match adapter(identity) {
         "claude" => {
             let dir = inner.options.claude_config_dir.clone();
             needs.read.extend(crate::agent_trust::config_file(dir.as_deref()).map(|file| file.display().to_string()));
@@ -163,6 +184,10 @@ fn needs(inner: &Inner, identity: &Identity, cwd: &Path, wrapper: &Wrapper) -> N
         needs.write.insert(state.display().to_string());
     }
     needs
+}
+
+fn adapter(identity: &Identity) -> &str {
+    identity.adapter.as_deref().unwrap_or(&identity.driver)
 }
 
 /// The scripts at the top of an agent's state folder, where a status line or hook that its settings name often lives.

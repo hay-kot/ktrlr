@@ -10252,6 +10252,7 @@ fn the_srt_wrapper_keeps_what_an_agent_loads_commands_from_read_only() {
         assert!(has(&claude, "deny_write", &state.join(name)), "{name}: {claude}");
     }
     assert!(!has(&claude, "deny_write", &state.join("projects")), "transcripts stay writable: {claude}");
+    assert!(claude["argv"].as_array().unwrap().last().unwrap().as_str().unwrap().starts_with("CLAUDE_CODE_TMPDIR=/tmp/claude claude "), "{claude}");
     assert!(has(&claude, "read", &std::env::home_dir().unwrap().join("Library/Keychains")), "{claude}");
     let pi = render("pi");
     assert!(has(&pi, "deny_write", &h.paths.data_home.join("pi/extensions")) && !has(&pi, "deny_write", &h.paths.data_home.join("pi/auth.json")), "{pi}");
