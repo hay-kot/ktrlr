@@ -628,9 +628,17 @@ pub(crate) fn terminal_name(identity: Option<&Identity>, command: &str) -> Strin
     identity.map_or_else(|| agent_name(command), |identity| identity.driver.clone())
 }
 
-/// The conversation ids the session's agents hold, but `except`'s: codex's newest thread must not be one of them.
+/// The conversation ids the agents of `rows` hold, but `except`'s: an agent's newest conversation must not be one of them.
 fn held_ids(rows: &[AgentRecord], except: &ConvKey) -> Vec<String> {
-    rows.iter().filter(|row| row.name != except.agent).filter_map(|row| row.conversation.clone()).collect()
+    rows.iter().filter(|row| row.session != except.session || row.name != except.agent).filter_map(|row| row.conversation.clone()).collect()
+}
+
+/// The conversation ids every other agent on this machine holds. Sessions share folders (the chats of a workspace, `--path`), so the
+/// agents of one session are not enough.
+fn held_by_others(inner: &Inner, except: &ConvKey) -> Vec<String> {
+    let state = inner.state();
+    let rows: Vec<AgentRecord> = state.sessions.list().unwrap_or_default().iter().flat_map(|session| agent_rows::rows(&state, &session.id)).collect();
+    held_ids(&rows, except)
 }
 
 /// A conversation, with the agent it belongs to.
@@ -1305,8 +1313,20 @@ fn guess_id(inner: &Arc<Inner>, slot: &Slot, agent: Agent, terminal: Option<&Ter
     }
     let session = &slot.session;
     let since = terminal.and_then(terminal_started).unwrap_or_else(|| created(session));
-    let held = held_ids(&agent_rows::rows(&inner.state(), &slot.key.session), &slot.key);
-    agent.adapter().store(inner)?.newest(&session.path, since, &held)
+    agent.adapter().store(inner)?.newest(&session.path, since, &held_by_others(inner, &slot.key))
+}
+
+/// The conversation that shows the agent in `terminal` may have left the one it holds, `held`: its program wrote another one in the
+/// folder later, which no agent holds. pi's and codex's `/new` and `/resume` in a terminal go unreported, so the row stays on the old
+/// one (t-pdzt8a2f). It may also be a pi the person runs outside ktrlr, so this is a reason to ask, not an answer. None for an agent
+/// whose session hook reports each move (claude).
+fn later_conversation(inner: &Arc<Inner>, slot: &Slot, agent: Agent, terminal: &Terminal, held: &str) -> Option<String> {
+    let registry = inner.agent_drivers.registry();
+    if slot.identity.as_ref().and_then(|identity| registry.get(&identity.driver)).is_some_and(|driver| !driver.terminal.hooks_args.is_empty()) {
+        return None;
+    }
+    let since = terminal_started(terminal).unwrap_or_else(|| created(&slot.session));
+    agent.adapter().store(inner)?.newest(&slot.session.path, since, &held_by_others(inner, &slot.key)).filter(|newest| newest != held)
 }
 
 fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Result<(), RpcError> {

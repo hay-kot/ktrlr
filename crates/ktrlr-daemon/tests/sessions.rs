@@ -12107,6 +12107,39 @@ fn a_terminal_switch_trusts_the_checkout_and_never_leaves_the_session_without_a_
     assert_eq!(chat_terminals(&h).len(), 1, "and the old one is gone");
 }
 
+/// t-pdzt8a2f: pi's `/new` in its terminal goes unreported, so the switch handed over the conversation pi started on, two days old.
+#[test]
+fn a_switch_refuses_a_conversation_its_agent_moved_on_from_until_the_agents_own_is_named() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, folder) = claude_terminal_in_own_checkout(&h, &mut conn, "swap-moved");
+    let first = held_in(&conn.call("session.switch", json!({"session": id, "to": "pi"})).unwrap()).as_str().unwrap().to_owned();
+    let first_file = pi_session_file(&h, &first).unwrap();
+    let text = std::fs::read_to_string(&first_file).unwrap();
+    let write_later = |conversation: &str, secs: u64| {
+        let file = first_file.with_file_name(format!("2026-12-16T05-28-01-300Z_{conversation}.jsonl"));
+        std::fs::write(&file, text.replace(&first, conversation).replace("KIWI-3", "MANGO-4")).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() + Duration::from_secs(secs)).unwrap();
+    };
+
+    // Another session's pi in the same folder is no sign that this one moved.
+    let beside = create_id(&mut conn, json!({"name": "beside", "path": folder, "agent": "pi"}));
+    write_later(&held_conversation(&mut conn, &beside), 60);
+    write_later("p-new", 30);
+    let before = chat_terminals(&h);
+    let refused = conn.call("session.switch", json!({"session": id, "to": "claude"})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert!(message(&refused).contains(&first) && message(&refused).contains("p-new"), "it names both conversations: {refused}");
+    assert!(refused["data"]["hint"].as_str().unwrap().contains("ktrl conversation adopt p-new --terminal"), "{refused}");
+    assert_eq!(chat_terminals(&h), before, "nothing changed");
+
+    let pi = before.iter().find(|t| t.labels["ktrlr.session"] == bare(&id)).unwrap().address.clone();
+    conn_as_agent(&h, &id, None, Some("pi")).call("conversation.adopt", json!({"id": "p-new", "terminal": pi})).unwrap();
+    let switched = conn.call("session.switch", json!({"session": id, "to": "claude"})).unwrap();
+    let carried = std::fs::read_to_string(claude_project(&h, &std::fs::canonicalize(&folder).unwrap().to_string_lossy()).join(format!("{}.jsonl", held_in(&switched).as_str().unwrap()))).unwrap();
+    assert!(carried.contains("MANGO-4") && !carried.contains("KIWI-3"), "claude gets the conversation pi runs: {carried}");
+}
+
 #[test]
 fn a_switch_whose_new_agent_does_not_start_leaves_the_old_agent_running() {
     let h = Harness::start();

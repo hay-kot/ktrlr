@@ -49,6 +49,19 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
 
     let live = agent_sessions::live_terminals(inner, &session);
     let terminal = slot_terminal(&live, &slot.key).cloned();
+    if let (AgentView::Terminal, Some(terminal), Some(held)) = (view, &terminal, slot.conversation())
+        && let Some(later) = later_conversation(inner, &slot, from, terminal, held)
+    {
+        let agent = slot.agent_name();
+        return Err(RpcError::new(
+            ErrorKind::Conflict,
+            format!("cannot tell which conversation agent {agent} of session {} runs: it holds {held}, and {} wrote {later} in the same folder after it", session.id, from.as_str()),
+        )
+        .hint(format!(
+            "if {agent} runs {later}, run `KTRLR_SESSION={} ktrl conversation adopt {later} --terminal {}` on the session's machine; if it runs {held}, send it a message there. Then switch again",
+            session.id, terminal.address
+        )));
+    }
     let id = slot.conversation().map(str::to_owned).or_else(|| guess_id(inner, &slot, from, terminal.as_ref()));
     let source = Slot {
         session: slot.session.clone(),

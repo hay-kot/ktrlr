@@ -2387,13 +2387,16 @@ A session or chat can change one of its agents and keep its conversation:
 (`session.switch {session, to, agent?, how?, force?}`; the id may carry its machine,
 `box/s-1a2b`, and the daemon on that machine does the work). `to` is the new
 agent's command line (`pi`, `claude --model opus`); its program picks the agent:
-claude, codex, pi, or an ACP agent (gemini, copilot, opencode). The daemon ends
-the old agent and starts the new one in the same view (terminal or
-conversation). The new agent is a new record, named for its program, that takes the old one's
+claude, codex, pi, or an ACP agent (gemini, copilot, opencode). The daemon starts
+the new agent in the same view (terminal or conversation) and then ends the old
+one, so a new agent that can't start leaves the old one running. The new agent is a new record, named for its program, that takes the old one's
 place; the old record closes. The old
 agent's transcript file stays where it is. The new agent starts on its own
 default mode, model and effort. An agent with no conversation yet and a
-working agent (without `force`) are refused with the reason.
+working agent (without `force`) are refused with the reason. So is a pi or codex
+terminal whose program wrote a later conversation in the folder than the one
+ktrlr knows (`/new` there goes unreported): the error names both, and its hint
+has the `ktrl conversation adopt` call that picks the right one.
 
 `how` picks the way the conversation moves. The default is `transcript` when
 both agents keep their conversation in a file (claude, codex, pi) and `handoff`

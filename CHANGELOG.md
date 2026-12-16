@@ -24,6 +24,7 @@
 
 - Switching an agent that runs in a terminal starts the new agent before it ends the old one. Before, the session could stop in between: the new agent showed as stopped, its handoff message was lost, and the next start opened a second terminal for it. A switch whose new agent can't start leaves the old agent running.
 - An agent that a switch opens in a checkout ktrlr made no longer waits on its folder trust question.
+- Switching an agent no longer hands over an old conversation. pi and codex don't tell ktrlr when `/new` or `/resume` in their terminal moves them to another conversation, so a switch could carry the one they started on. When a later conversation in the folder belongs to no agent, the switch now stops, names both and says how to pick the right one.
 - Starting a stopped session ends an agent terminal that outlived the stop, so an agent never has two.
 
 ## [0.1.313] - 2026-12-16
