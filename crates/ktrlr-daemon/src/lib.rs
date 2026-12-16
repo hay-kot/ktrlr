@@ -40,6 +40,7 @@ mod file_watch;
 mod forge;
 mod forwards;
 mod github;
+mod hang_watch;
 mod herdr_labels;
 mod inbox;
 mod inbox_migrate;
@@ -515,6 +516,7 @@ impl Daemon {
         inner.forwards.open_ledger(&inner.options.paths.run_dir);
         forwards::watch_sessions(&inner);
         debug_stats::start(&inner);
+        hang_watch::start(&inner);
         review_standing::start(&inner);
         // Plugins first: the workspace loader reads the enabled plugins' folders.
         plugins::start(&inner);

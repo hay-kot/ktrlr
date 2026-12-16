@@ -25,6 +25,7 @@ const KEEP: usize = 20;
 const TOP: usize = 25;
 /// What `sample` needs after its sampling ends to symbolicate, and `heap` to walk the heap of a large process.
 const TOOL_MARGIN: Duration = Duration::from_secs(90);
+const HANG_SAMPLE_SECONDS: u32 = 5;
 const FOLDER: &str = "profiles";
 
 pub fn handlers(router: &mut Router) {
@@ -35,6 +36,22 @@ pub fn handlers(router: &mut Router) {
 pub(crate) fn wait(params: &Value) -> Duration {
     let seconds = params.get("seconds").and_then(Value::as_u64).unwrap_or(0);
     Duration::from_secs(seconds) + TOOL_MARGIN
+}
+
+pub(crate) fn capture_hang(inner: &Inner) -> Result<Option<PathBuf>, String> {
+    if !cfg!(target_os = "macos") {
+        return Ok(None);
+    }
+    let folder = inner.options.paths.data_home.join(FOLDER);
+    std::fs::create_dir_all(&folder).map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
+    let pid = std::process::id().to_string();
+    let seconds = HANG_SAMPLE_SECONDS.to_string();
+    let file = folder.join(format!("{}-daemon-hang-{}.txt", jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S"), pid));
+    let file_arg = file.display().to_string();
+    tracing::warn!(file = %file.display(), "capturing daemon hang profile");
+    run("sample", &[&pid, &seconds, "-mayDie", "-file", &file_arg], Duration::from_secs(HANG_SAMPLE_SECONDS.into()) + TOOL_MARGIN).map_err(|e| e.message)?;
+    prune(&folder, KEEP);
+    Ok(Some(file))
 }
 
 fn profile(inner: &Arc<Inner>, input: &DebugProfileIn) -> Result<DebugProfileOut, RpcError> {

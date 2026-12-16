@@ -9,6 +9,12 @@
 - A Claude or pi agent in a session resumes only a conversation that ran in that session's folder. Before, an agent tab could resume a conversation from another checkout, show its last message and exit. Now it starts a new conversation, and `daemon.log` names the other folder.
 - `daemon.log` no longer warns that an agent exited right after a resume when you switch a new agent tab to the Conversation View. A pi tab on a conversation pi has not written yet now logs as a new start, not a reopen.
 
+### Platforms
+
+#### Improvements
+
+- [Backend only] The daemon detects when its shared state lock stays unavailable for 30 seconds. On macOS it saves a process sample under its profiles folder, so the next all-ops stall leaves thread and lock evidence before the process exits.
+
 ## [0.1.309] - 2026-12-15
 
 ### Sessions
