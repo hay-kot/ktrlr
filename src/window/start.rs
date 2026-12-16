@@ -3,6 +3,7 @@
 //! when the answer comes.
 
 use std::path::Path;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use core_client::{Core, types::RunSpec};
@@ -15,6 +16,23 @@ use super::{AppWindow, DriveReply, QUITTING, Spawned, run_following_folder, sess
 /// no longer takes it.
 const TYPE_AHEAD: Duration = Duration::from_secs(1);
 
+#[cfg(test)]
+thread_local! {
+    /// What the next starts wait for, in order, so a test decides which one answers first.
+    pub(super) static START_GATES: std::cell::RefCell<std::collections::VecDeque<async_channel::Receiver<()>>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// How long a quit waits for launchers that still start.
+const QUIT_WAIT: Duration = Duration::from_secs(2);
+
+fn end_terminals(core: &Core, addresses: &[String]) {
+    for address in addresses {
+        if let Err(e) = core.call("terminal.kill", json!({ "terminal": address })) {
+            tracing::warn!("a terminal that started while Ktrlr quit may still run: {e:#}");
+        }
+    }
+}
+
 /// One terminal to start, with everything its machine needs, so it runs on any thread.
 pub(super) enum Ask {
     Core {
@@ -26,7 +44,7 @@ pub(super) enum Ask {
     Session {
         params: Value,
         on: Option<String>,
-        /// Asked instead when the first one is refused.
+        /// Asked instead when the session has no such terminal.
         otherwise: Option<Value>,
     },
 }
@@ -55,7 +73,9 @@ impl Ask {
             }
             Ask::Session { params, on, otherwise } => {
                 let opened = match (session_open(params), otherwise) {
-                    (Err(_), Some(params)) => session_open(params),
+                    // Only that answer says nothing runs. After another one, such as a timeout, the terminal may still start,
+                    // and a second ask would leave two.
+                    (Err(e), Some(params)) if e.data.kind == ktrlr_proto::ErrorKind::NotFound => session_open(params),
                     (r, _) => r,
                 };
                 let opened = opened.map_err(|e| format!("cannot start a terminal in the session: {}", e.message))?;
@@ -78,6 +98,14 @@ impl Ask {
         }
     }
 
+    /// Whether the next start of the app puts its terminal back (`reconcile`), which goes by the space in its labels.
+    fn comes_back(&self) -> bool {
+        match self {
+            Ask::Core { spec, .. } => spec.labels.contains_key("ktrlr.space"),
+            Ask::Session { .. } => true,
+        }
+    }
+
     fn is_agent(&self) -> bool {
         matches!(self, Ask::Session { params, .. } if params["agent"].is_string())
     }
@@ -92,6 +120,10 @@ pub(super) struct Starting {
     pub(super) tab: String,
     on: Option<String>,
     from: Spot,
+    /// A start asked for later took the screen, so this one leaves it there.
+    overtaken: bool,
+    /// The terminals that started and do not come back with the next start of the app: quitting ends them.
+    lost_on_quit: Receiver<Vec<String>>,
     /// The person's keys since, for the new terminal.
     typed: Option<TypedAhead>,
 }
@@ -131,10 +163,36 @@ impl AppWindow {
         let start = self.last_start;
         let typed = (focus && self.run_by_person && !asks.iter().any(Ask::is_agent)).then(|| self.hold_typing(start, window, cx));
         let on = asks.iter().find_map(Ask::machine);
-        self.starting.insert(start, Starting { tab: tab.to_owned(), on, from: self.spot(), typed });
+        let (send_lost, lost_on_quit) = std::sync::mpsc::channel();
+        self.starting.insert(start, Starting { tab: tab.to_owned(), on, from: self.spot(), overtaken: false, lost_on_quit, typed });
         self.begun = Some(start);
         let core = self.core.clone();
-        let work = cx.background_executor().spawn(async move { asks.into_iter().map(|ask| ask.run(&core)).collect::<Vec<_>>() });
+        #[cfg(test)]
+        let gate = START_GATES.with_borrow_mut(std::collections::VecDeque::pop_front);
+        let work = cx.background_executor().spawn(async move {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            let mut lost = Vec::new();
+            let mut started = Vec::with_capacity(asks.len());
+            for ask in asks {
+                let comes_back = ask.comes_back();
+                let result = ask.run(&core);
+                if let Ok(Spawned::Terminal(address, _)) = &result
+                    && !comes_back
+                {
+                    lost.push(address.clone());
+                }
+                started.push(result);
+            }
+            if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
+                end_terminals(&core, &lost);
+                lost.clear();
+            }
+            let _ = send_lost.send(lost);
+            started
+        });
         let place: Place = Box::new(place);
         cx.spawn_in(window, async move |this, cx| {
             let started = work.await;
@@ -164,12 +222,9 @@ impl AppWindow {
     }
 
     fn finish_start(&mut self, start: u64, started: Vec<Result<Spawned, String>>, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        // Quitting took it (`quit_starts`).
         let Some(asked) = self.starting.remove(&start) else { return };
         let reply = self.start_replies.remove(&start);
-        // The next start of the app shows them by their labels.
-        if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
-            return;
-        }
         let addresses: Vec<String> = started.iter().filter_map(|s| if let Ok(Spawned::Terminal(address, _)) = s { Some(address.clone()) } else { None }).collect();
         for terminal in &started {
             if let Ok(Spawned::Terminal(address, cwd)) = terminal {
@@ -181,15 +236,17 @@ impl AppWindow {
             }
         }
         let before = self.spot();
-        let moved = before != asked.from || asked.typed.as_ref().is_some_and(|t| t.over);
+        let moved = asked.overtaken || before != asked.from || asked.typed.as_ref().is_some_and(|t| t.over);
         self.begun = None;
         let result = self.require_document(asked.on.as_deref()).and_then(|()| place(self, started, window, cx));
         if moved {
             self.go_back(&before);
         } else {
             let now = self.spot();
-            for other in self.starting.values_mut().filter(|s| s.from == before) {
+            let took_screen = now != before;
+            for (id, other) in self.starting.iter_mut().filter(|(_, s)| s.from == before) {
                 other.from = now.clone();
+                other.overtaken |= took_screen && *id < start;
             }
         }
         if result.is_err() {
@@ -199,13 +256,21 @@ impl AppWindow {
         self.sync_pane_views(window, cx);
         self.sync(window, cx);
         self.flush_documents(false, window, cx);
-        if let Some(typed) = asked.typed.filter(|_| !moved)
-            && let Some(term) = addresses.last().and_then(|a| self.terms.values().find(|t| t.address == *a))
+        // Also when it opened off the screen: they were typed for this terminal.
+        let mut typed = asked.typed.filter(|t| !t.keys.is_empty());
+        if let Some(term) = addresses.last().and_then(|a| self.terms.values().find(|t| t.address == *a))
+            && let Some(typed) = typed.take()
         {
             term.view.update(cx, |view, cx| view.type_keys(typed.keys, cx));
         }
         cx.notify();
         if let Some(next) = self.begun.take() {
+            if let Some(typed) = typed {
+                let hold = self.hold_typing(next, window, cx);
+                if let Some(next) = self.starting.get_mut(&next) {
+                    next.typed = Some(TypedAhead { _keys: hold._keys, ..typed });
+                }
+            }
             if let Some(reply) = reply {
                 self.start_replies.insert(next, reply);
             }
@@ -213,8 +278,33 @@ impl AppWindow {
         }
         match (reply, &result) {
             (Some(reply), _) => reply(result),
-            (None, Err(e)) => self.command_error("terminal.start", e, window, cx),
+            (None, Err(e)) => {
+                let lost = if typed.is_some() { ". What you typed for it was not sent." } else { "" };
+                self.command_error("terminal.start", &format!("{}{lost}", e.trim_end_matches('.')), window, cx);
+            }
             (None, Ok(_)) => {}
+        }
+    }
+
+    /// Settles what still starts before the app goes. A tab's or a session's terminal shows when the app starts next. One that
+    /// does not come back, such as a launcher's, ends: now when it runs, or on its own thread once it does.
+    pub(super) fn quit_starts(&mut self) {
+        let deadline = Instant::now() + QUIT_WAIT;
+        for (start, asked) in std::mem::take(&mut self.starting) {
+            if let Some(reply) = self.start_replies.remove(&start) {
+                reply(Err("Ktrlr quit before the terminal started".into()));
+            }
+            if asked.tab.starts_with(super::LAUNCHER_OVERLAY)
+                && let Ok(lost) = asked.lost_on_quit.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                && !lost.is_empty()
+            {
+                let (core, (ended, wait)) = (self.core.clone(), std::sync::mpsc::channel::<()>());
+                std::thread::spawn(move || {
+                    end_terminals(&core, &lost);
+                    drop(ended);
+                });
+                let _ = wait.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+            }
         }
     }
 
@@ -255,5 +345,27 @@ impl AppWindow {
             }
         });
         TypedAhead { since: Instant::now(), keys: Vec::new(), focus: window.focused(cx), over: false, _keys: keys }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui's own `test` macro would come with it.
+    use super::{Ask, Core};
+    use crate::window::{SESSION_OPEN_ERRORS, SESSION_OPENS};
+    use ktrlr_proto::{ErrorKind, RpcError};
+    use serde_json::json;
+
+    #[test]
+    fn another_terminal_is_asked_for_only_when_the_first_surely_does_not_run() {
+        let asked = |error: ErrorKind| {
+            SESSION_OPENS.with_borrow_mut(Vec::clear);
+            SESSION_OPEN_ERRORS.with_borrow_mut(|e| e.push(RpcError::new(error, "no")));
+            let ask = Ask::Session { params: json!({ "session": "s-1", "terminal": "logs" }), on: None, otherwise: Some(json!({ "session": "s-1", "terminal": "shell" })) };
+            let opened = ask.run(&Core::offline()).is_ok();
+            (opened, SESSION_OPENS.with_borrow(|o| o.iter().map(|p| p["terminal"].as_str().unwrap().to_owned()).collect::<Vec<_>>()))
+        };
+        assert_eq!(asked(ErrorKind::NotFound), (true, vec!["logs".to_owned(), "shell".to_owned()]));
+        assert_eq!(asked(ErrorKind::Unavailable), (false, vec!["logs".to_owned()]), "it may have started and only the answer is late");
     }
 }

@@ -1534,6 +1534,8 @@ The main ones:
   went elsewhere meanwhile. `focus: false` on `space.new` or `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
+  A command that starts a terminal answers when it runs. An error that names 30 s means it may still start and show by
+  itself: look (`ktrlr status`) before you ask again.
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
   terminal, or a mod pane), `pane.close {pane?}`,
   `pane.zoom {pane?}`, `pane.menu {pane?}` (opens the pane's right-click menu), `tab.menu {id?}` (opens the tab's), `session.menu {session?}` (opens a session's sidebar row menu), `pane.focus {pane | terminal}`, `pane.go {direction}`,

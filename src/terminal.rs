@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
+const EARLY_LIMIT: usize = 64 * 1024;
 const OUTPUT_TIME_PER_TURN: Duration = Duration::from_millis(6);
 
 /// Keeps the first history paint together; live output gets the shorter `OUTPUT_TIME_PER_TURN`.
@@ -246,7 +247,8 @@ pub struct TerminalView {
     typed_at: Cell<Option<Instant>>,
     /// The last input that has not reached the screen yet, for the slow-key diagnostic.
     latency: Cell<Option<Trace>>,
-    /// Typed before the terminal first attached, for when it does. None after that: input for a lost connection is dropped.
+    /// Typed before the terminal first attached, for when it does, up to `EARLY_LIMIT`. None after that: input for a lost
+    /// connection is dropped.
     typed_early: RefCell<Option<Vec<u8>>>,
     /// Scrolled this gesture, in lines, toward the next whole one.
     scrolled: Point<f32>,
@@ -674,6 +676,7 @@ impl TerminalView {
             // It ended between being listed and being attached: its pane goes,
             // like one whose program exits while shown.
             Err(e) if core_client::error_kind(&e) == Some("finished") => {
+                self.typed_early.take();
                 self.ended = Some("finished".into());
                 cx.emit(TerminalEvent::Ended);
                 None
@@ -946,7 +949,11 @@ impl TerminalView {
                 self.latency.set(Some(trace));
             }
         } else if let Some(early) = self.typed_early.borrow_mut().as_mut() {
-            early.extend(bytes);
+            if early.len() + bytes.len() <= EARLY_LIMIT {
+                early.extend(bytes);
+            } else {
+                tracing::warn!(address = %self.address, bytes = bytes.len(), "input dropped: the terminal has not attached yet");
+            }
         }
     }
 

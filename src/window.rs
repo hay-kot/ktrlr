@@ -5723,6 +5723,7 @@ impl AppWindow {
         self.save();
         self.draining = true;
         QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.quit_starts();
         while let Some(address) = self.pending_terminals.keys().next().cloned() {
             let pending = self.pending_terminals.remove(&address).unwrap();
             let timeout = Duration::from_secs(if address.contains('/') { 2 } else { 10 });
@@ -13615,6 +13616,8 @@ fn session_open(params: Value) -> Result<Value, ktrlr_proto::RpcError> {
 thread_local! {
     /// What tests asked the daemon's session.open for; the fake answers each.
     static SESSION_OPENS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+    /// What the fake refuses its next calls with, last one first.
+    static SESSION_OPEN_ERRORS: RefCell<Vec<ktrlr_proto::RpcError>> = const { RefCell::new(Vec::new()) };
     /// When set (an agent's name), the fake answers that agent in a conversation and no terminal, as for an agent that opens in the conversation view.
     static SESSION_OPEN_CONVERSATION: RefCell<Option<Value>> = const { RefCell::new(None) };
 }
@@ -13625,6 +13628,9 @@ fn session_open(params: Value) -> Result<Value, ktrlr_proto::RpcError> {
         o.push(params.clone());
         o.len()
     });
+    if let Some(error) = SESSION_OPEN_ERRORS.with_borrow_mut(Vec::pop) {
+        return Err(error);
+    }
     let session = json!({ "id": params["session"], "path": "/r/app" });
     if let Some(agent) = SESSION_OPEN_CONVERSATION.with_borrow(Clone::clone) {
         return Ok(json!({ "session": session, "conversation": {}, "agent": agent }));
@@ -16038,32 +16044,143 @@ mod tests {
         assert_eq!(typed(&view, cx, "t1"), b"", "nothing reached the terminal it started from");
 
         // Two in a row: the second is the one shown.
-        view.update_in(cx, |this, window, cx| {
+        let second = view.update_in(cx, |this, window, cx| {
             this.run("tab.new", json!({ "space": "s-1" }), window, cx);
             this.run("tab.new", json!({ "space": "s-1" }), window, cx);
+            this.starting.values().next_back().unwrap().tab.clone()
         });
         cx.run_until_parked();
-        assert_eq!((tabs(&view, cx), shown(&view, cx).as_deref()), (4, Some("st3")));
+        assert_eq!((tabs(&view, cx), view.update(cx, |this, _| this.model.active_tab().map(|t| t.id.clone()))), (4, Some(second)));
 
         // The person went elsewhere meanwhile: the tab opens and leaves the screen as it is.
-        view.update_in(cx, |this, window, cx| {
-            this.run("tab.new", json!({ "space": "s-1" }), window, cx);
-            this.run("tab.select", json!({ "id": "a" }), window, cx);
-        });
+        view.update_in(cx, |this, window, cx| this.run("tab.new", json!({ "space": "s-1" }), window, cx));
+        press(cx, "l s");
+        view.update_in(cx, |this, window, cx| this.run("tab.select", json!({ "id": "a" }), window, cx));
         cx.run_until_parked();
         assert_eq!((tabs(&view, cx), shown(&view, cx).as_deref()), (5, Some("t1")));
+        assert_eq!((typed(&view, cx, "st4"), typed(&view, cx, "t1")), (b"ls".to_vec(), Vec::new()), "the keys reach the terminal they were for");
 
         // The pane to split is gone when the terminal runs: the terminal ends and the person is told.
         view.update_in(cx, |this, window, cx| {
             this.run("pane.split", json!({ "direction": "right", "pane": "pa" }), window, cx);
-            this.model.remove_tab("a");
         });
+        press(cx, "l s");
+        view.update(cx, |this, _| _ = this.model.remove_tab("a"));
         cx.run_until_parked();
         view.update(cx, |this, _| {
             assert!(this.model.pane_of("st5").is_none());
-            assert!(this.overlays.iter().filter_map(|o| this.copies.get(&o.slot)).any(|c| c.inst.props.to_string().contains("the pane to split closed")), "a toast says so");
+            assert!(
+                this.overlays.iter().filter_map(|o| this.copies.get(&o.slot)).any(|c| {
+                    let toast = c.inst.props.to_string();
+                    toast.contains("the pane to split closed") && toast.contains("What you typed for it was not sent.")
+                }),
+                "a toast says so"
+            );
             assert!(this.starting.is_empty() && this.start_replies.is_empty());
         });
+    }
+
+    #[test]
+    fn two_starts_that_answer_out_of_order_end_on_the_newer_one() {
+        in_own_process("starts_out_of_order");
+    }
+
+    #[gpui::test]
+    fn starts_out_of_order(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("starts_out_of_order") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        let mut gates = || {
+            let (open, gate) = async_channel::bounded(1);
+            super::start::START_GATES.with_borrow_mut(|g| g.push_back(gate));
+            open
+        };
+        let (older, newer) = (gates(), gates());
+        let new_tab = |cx: &mut gpui::VisualTestContext, key: &'static str| {
+            view.update_in(cx, |this, window, cx| this.run("tab.new", json!({ "space": "s-1" }), window, cx));
+            let key = gpui::Keystroke::parse(key).unwrap().with_simulated_ime();
+            cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+        };
+        new_tab(cx, "x");
+        new_tab(cx, "y");
+        let shown = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.model.focused_pane().and_then(|p| this.model.address_of(&p)));
+        let typed =
+            |cx: &mut gpui::VisualTestContext, address: &str| view.update(cx, |this, cx| this.terms.values().find(|t| t.address == address).expect("its view").view.read(cx).typed_before_attach());
+        cx.run_until_parked();
+        assert_eq!(shown(cx).as_deref(), Some("t1"), "neither answered");
+
+        // The fake numbers its terminals as it answers: st1 is the newer tab's.
+        newer.try_send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(shown(cx).as_deref(), Some("st1"));
+        older.try_send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |this, _| this.model.space("s-1").unwrap().tabs.len()), 3);
+        assert_eq!(shown(cx).as_deref(), Some("st1"), "the older one opens and leaves the screen to the newer");
+        assert_eq!((typed(cx, "st1"), typed(cx, "st2")), (b"y".to_vec(), b"x".to_vec()), "each gets its own keys");
+    }
+
+    #[test]
+    fn quitting_ends_a_launcher_that_still_starts() {
+        in_own_process("quit_during_start");
+    }
+
+    #[gpui::test]
+    fn quit_during_start(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        if !running_alone("quit_during_start") {
+            return;
+        }
+        let calls: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
+        let seen = calls.clone();
+        let core = core_client::Core::scripted(move |method, params| {
+            let mut calls = seen.lock().unwrap();
+            calls.push((method.to_owned(), params.clone()));
+            let runs = calls.iter().filter(|(m, _)| m == "terminal.run").count();
+            match method {
+                "terminal.run" => Ok(json!({ "address": format!("t{}", 8 + runs) })),
+                "terminal.kill" => Ok(json!({})),
+                _ => Err(json!({"message": format!("{method}: not in this test")})),
+            }
+        });
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
+        let (view, cx) = open_window_on(cx, core, "unused", "export default class X {}", layout);
+        let (answer_tx, answer) = std::sync::mpsc::channel();
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s-plain", "", "/", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.launcher_found.insert(("local".into(), "lazygit".into()));
+            this.person.launchers.insert("git".into(), crate::launchers::Launcher { command: "lazygit".into(), ..Default::default() });
+            for (name, args) in [("launcher.open", json!({ "id": "git" })), ("tab.new", json!({ "space": "s-plain" }))] {
+                let made = this.run_as(name, args, false, window, cx);
+                let tx = answer_tx.clone();
+                this.answer_start(Ok(made), Box::new(move |made| tx.send(made).unwrap()));
+            }
+            assert_eq!(this.starting.len(), 2);
+            this.drain_documents(window, cx);
+            assert!(this.starting.is_empty());
+        });
+        let answers: Vec<_> = answer.try_iter().collect();
+        assert!(answers.len() == 2 && answers.iter().all(|a| a.as_ref().is_err_and(|e| e.contains("quit"))), "{answers:?}");
+        cx.run_until_parked();
+        let calls = calls.lock().unwrap();
+        let runs: Vec<_> = calls.iter().filter(|(m, _)| m == "terminal.run").map(|(_, p)| p).collect();
+        let launcher = runs.iter().position(|p| p["labels"]["ktrlr.launcher"] == "git").expect("the launcher ran");
+        let tab = runs.iter().find(|p| p["labels"]["ktrlr.launcher"].is_null()).expect("the tab's terminal ran");
+        assert!(tab["labels"]["ktrlr.space"].is_string() && tab["labels"]["ktrlr.tab"].is_string(), "the next start puts it back by these: {tab}");
+        let killed: Vec<_> = calls.iter().filter(|(m, _)| m == "terminal.kill").map(|(_, p)| p["terminal"].clone()).collect();
+        assert_eq!(killed, [json!(format!("t{}", 9 + launcher))], "only the launcher's, which nothing shows again");
     }
 
     #[test]
