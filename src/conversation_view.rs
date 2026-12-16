@@ -38,6 +38,7 @@ pub enum ConversationViewEvent {
     OpenImage(Value),
     /// "Open in diff view" under an edit: the session's diff, as `diff.open` opens it.
     OpenDiff,
+    OpenDrive(crate::markdown::doc_links::ContextLink),
 }
 
 impl EventEmitter<ConversationViewEvent> for ConversationView {}
@@ -1405,13 +1406,20 @@ impl ConversationView {
         crate::address::machine(&self.session).map(str::to_owned)
     }
 
+    fn link_context(&self, body: crate::markdown::Body, cx: &Context<Self>) -> crate::markdown::Body {
+        let view = cx.entity().downgrade();
+        body.from_machine(self.machine()).on_drive_link(move |link, cx| {
+            let _ = view.update(cx, |_, cx| cx.emit(ConversationViewEvent::OpenDrive(link)));
+        })
+    }
+
     /// The agent's reply, with its copy actions on a row of their own under it: the Markdown as written, and plain
     /// text. The row keeps its room at rest and only fades in, on hover or when Tab reaches one of its buttons, so it
     /// never covers the reply's words and showing it moves nothing.
     fn render_reply(&self, id: &str, markdown: String, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let plain = markdown_to_plain(&markdown);
-        let body = crate::markdown::Body::new(format!("conversation-answer-{id}"), markdown.clone())
-            .from_machine(self.machine())
+        let body = self
+            .link_context(crate::markdown::Body::new(format!("conversation-answer-{id}"), markdown.clone()), cx)
             .long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation));
         let [copy_focus, plain_focus] = self.reply_focus.borrow_mut().entry(id.to_owned()).or_insert_with(|| [cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)]).clone();
         let focused = copy_focus.is_focused(window) || plain_focus.is_focused(window);
@@ -1499,7 +1507,7 @@ impl ConversationView {
             .map(|segment| match segment {
                 Segment::Text(words) => {
                     texts += 1;
-                    user_words(format!("conversation-user-{id}-{texts}"), words).from_machine(self.machine()).into_any_element()
+                    self.link_context(user_words(format!("conversation-user-{id}-{texts}"), words), cx).into_any_element()
                 }
                 Segment::Pasted(pasted) => {
                     pastes += 1;

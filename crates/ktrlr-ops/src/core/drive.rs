@@ -918,9 +918,14 @@ impl Op for DriveSearch {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct DriveResolveIn {
-    /// The id from drive.projects of the project that holds the document the links are in. The call runs on its machine.
+    /// The id from drive.projects of the source project. When omitted, use the session's project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
-    pub project: String,
+    pub project: Option<String>,
+    /// The source session or chat when no project was named. The call runs on its machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub session: Option<String>,
     /// The path of that document inside the project, the base of relative links. Without it they start at the project folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -965,7 +970,7 @@ impl Op for DriveResolve {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Find the documents that wikilinks and relative links of a Drive document point at",
-        guidance: "Answer, for each link, the project id and path of its target, or null for both when nothing matches. The call runs on the machine of project. \
+        guidance: "Answer, for each link, the project id and path of its target, or null for both when nothing matches. An explicit project wins over the source session, and the call runs on the machine that owns the source project. \
                    A name is a wikilink target: `x` matches a Markdown or HTML document whose file name without its extension is x, `folder/x` one whose path ends in that folder and name, \
                    and `x.md` that file exactly. A #fragment is ignored. Exact case wins over a match that ignores case. The project of the document is searched first, then the other projects of the machine. \
                    In a project the shortest path wins, then the first in alphabetical order. \

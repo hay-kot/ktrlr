@@ -905,8 +905,12 @@ pub fn drive_handlers(router: &mut Router) {
         Ok(DriveSearchOut { query: input.query, hits, machines: Vec::new(), indexing: inner.drive_index.indexing() })
     });
 
-    router.bind_free::<DriveResolve>(|inner, _, input| {
-        let project = local_project(&input.project)?;
+    router.bind_free::<DriveResolve>(|inner, caller, input| {
+        let project = match input.project {
+            Some(project) => project,
+            None => default_project(&session_target(inner, caller, input.session.as_deref(), "drive.resolve")?)?,
+        };
+        let project = local_project(&project)?;
         let drive = root(inner);
         let scan = shared_scan(inner, drive.path());
         let resolved = drive

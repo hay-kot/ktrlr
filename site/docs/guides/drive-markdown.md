@@ -43,6 +43,8 @@ See [[rate-limit-bursts]], [[plans/rate-limit-bursts]] or [[rate-limit-bursts|th
 
 A link to no document shows muted with a wavy underline.
 
+From a session or chat, click a `.hive/` link or a wikilink to open it beside the source. Drive picks the session's repository or workspace project and selects the document in the tree. A path such as `box/drive/shared/plans/rate-limit-bursts.md` names the project directly.
+
 To check where a link points, use `ktrl drive resolve`:
 
 ```sh

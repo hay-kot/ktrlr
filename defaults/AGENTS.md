@@ -1107,6 +1107,9 @@ The main ones:
   [--name N]... [--path L]...` says where wikilinks (`[[name]]`, `[[folder/name]]`) and
   relative links point, or null when nothing matches. The reader draws those links and opens
   the document on a click; one that points nowhere shows muted with a wavy underline.
+  In a session or chat, use `ktrl drive resolve --session S` to resolve from its project.
+  Clicking a `.hive/` link or a wikilink opens the document beside the source with its
+  project selected. A link like `box/drive/shared/plans/a.md` names the project directly.
   A Memories row at the top of the tree (with the count) opens the project's memories
   in the reader's place (`memories: true`; `memory: <id>` selects one): the list on
   the left (title, scope, author, score, age; Up and Down move the selection), the

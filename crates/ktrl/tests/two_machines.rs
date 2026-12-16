@@ -2901,6 +2901,16 @@ fn drive_session_machines() -> (Machines, tempfile::TempDir, tempfile::TempDir) 
 }
 
 #[test]
+fn two_machines_drive_resolve_uses_the_link_or_source_session_project() {
+    let (machines, _here, _there) = drive_session_machines();
+    let session = Fixture::qualified();
+    let there = machines.local.json(&["drive", "resolve", "--session", &session, "--path", "plans/drive.md"]);
+    assert_eq!(there["paths"][0]["project"], "box/drive/hay-kot/ktrlr");
+    let explicit = machines.local.json(&["drive", "resolve", "--session", &session, "--project", "local/drive/shared", "--path", "notes.md"]);
+    assert_eq!(explicit["paths"][0]["project"], "local/drive/shared");
+}
+
+#[test]
 fn two_machines_drive_path() {
     let (machines, _here, _there) = drive_session_machines();
     let session = Fixture::qualified();

@@ -501,7 +501,13 @@ impl DriveView {
 
     fn fill_picker(&mut self, cx: &mut Context<Self>) {
         let Load::Ready(projects) = &self.projects else { return };
-        let shown = in_scope(&projects.projects);
+        // A direct link can name a project outside the window's current filter.
+        let mut shown = in_scope(&projects.projects);
+        if let Some(project) = projects.projects.iter().find(|p| Some(p.id.as_str()) == self.project.as_deref())
+            && !shown.contains(&project)
+        {
+            shown.push(project);
+        }
         let many = !crate::machine_scope::one_machine() && shown.iter().any(|p| p.machine != crate::daemon::LOCAL_MACHINE);
         let items: Vec<SelectItem> = shown
             .into_iter()
@@ -555,6 +561,7 @@ impl DriveView {
         let Some(project) = project else { return };
         if self.project.as_deref() != Some(&project) || matches!(self.entries, Load::Failed(_)) {
             self.project = Some(project.clone());
+            self.entries = Load::Loading;
             self.folded.clear();
             self.path = None;
             self.document = None;
@@ -4582,6 +4589,22 @@ mod tests {
         view.update_in(cx, |v, window, cx| v.read("notes/c.md".into(), window, cx));
         cx.run_until_parked();
         assert_eq!(rows(cx), ["notes", "plans"], "reading the same document again leaves the folds alone");
+    }
+
+    #[gpui::test]
+    fn opening_a_drive_link_reveals_the_row_in_the_new_project_tree(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "old.md", &["old.md"]);
+        *shelf.entries.lock().unwrap() = vec![entry("plans", Kind::Dir), entry("plans/new.md", Kind::Markdown)];
+        view.update_in(cx, |v, window, cx| {
+            v.open(Some("box/drive/shared".into()), Some("plans/new.md".into()), window, cx);
+            assert!(matches!(v.entries, super::Load::Loading), "the old project's entries cannot serve this path");
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.project(), Some("box/drive/shared"));
+            assert_eq!(v.path.as_deref(), Some("plans/new.md"));
+            assert!(v.shown().2.contains(&"plans/new.md".to_owned()));
+        });
     }
 
     #[gpui::test]

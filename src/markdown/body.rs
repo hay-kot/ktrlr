@@ -14,6 +14,7 @@ use crate::settings::Reader;
 
 /// A diagram's width before the body has been measured once.
 const FIRST_WIDTH: f32 = 480.0;
+type OpenDrive = Box<dyn Fn(super::doc_links::ContextLink, &mut App) + Send + Sync>;
 
 #[derive(IntoElement)]
 pub struct Body {
@@ -22,12 +23,13 @@ pub struct Body {
     hard_breaks: bool,
     long_form: Option<Reader>,
     machine: Option<String>,
+    open_drive: Option<OpenDrive>,
 }
 
 impl Body {
     /// `id` keys the text view's state, so it stays the same while the text is the same item.
     pub fn new(id: impl Into<SharedString>, source: impl Into<String>) -> Self {
-        Body { id: id.into(), source: source.into(), hard_breaks: false, long_form: None, machine: None }
+        Body { id: id.into(), source: source.into(), hard_breaks: false, long_form: None, machine: None, open_drive: None }
     }
 
     /// The machine whose output the text is (`None` or `local`: this computer): a loopback link in it names that
@@ -40,6 +42,11 @@ impl Body {
     /// Keeps the line breaks the text was typed with (a comment), as `hard_breaks` does.
     pub fn hard_breaks(mut self, on: bool) -> Self {
         self.hard_breaks = on;
+        self
+    }
+
+    pub(crate) fn on_drive_link(mut self, open: impl Fn(super::doc_links::ContextLink, &mut App) + Send + Sync + 'static) -> Self {
+        self.open_drive = Some(Box::new(open));
         self
     }
 }
@@ -91,9 +98,16 @@ impl RenderOnce for Body {
             None => view,
         };
         let machine = self.machine;
+        let open_drive = self.open_drive;
         let view = view.on_link_click(move |url, _, _, cx| {
             if !super::glossary::is_term_url(url) {
-                crate::links::open_url_from(url, machine.as_deref(), cx);
+                if let Some(open) = &open_drive
+                    && let Some(link) = super::doc_links::contextual(url)
+                {
+                    open(link, cx);
+                } else {
+                    crate::links::open_url_from(url, machine.as_deref(), cx);
+                }
             }
         });
         let view = super::code_header::with_headers(view).when_some(reader, |view, reader| view.style(super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), &reader)));

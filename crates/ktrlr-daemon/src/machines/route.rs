@@ -196,6 +196,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         // A project names its machine and wins over the session; without one the session's machine answers.
         "drive.path" if params.get("project").is_some_and(|p| !p.is_null()) => super::drive_route::by_project(inner, method, params),
         "drive.path" | "drive.init" => by_reference(inner, method, "session", params),
+        "drive.resolve" if params.get("project").is_none_or(Value::is_null) => by_reference(inner, method, "session", params),
         "rules.resolve"
         | "machine.which"
         | "daemon.paths"

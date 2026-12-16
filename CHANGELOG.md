@@ -17,6 +17,12 @@
 
 - The iPhone app's button that jumps to the latest message works while the chat still scrolls. One tap stops the scroll, goes to the end and follows new text again. Before, it did nothing until the chat stood still.
 
+### Drive
+
+#### Fixes
+
+- Drive links in a session or chat open beside it with the document’s project picked and the file selected in the tree.
+
 ## [0.1.316] - 2026-12-16
 
 ### Sessions

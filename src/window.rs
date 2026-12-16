@@ -2159,6 +2159,11 @@ impl AppWindow {
                 let subscription = cx.subscribe_in(&view, window, move |this, _, event: &crate::conversation_view::ConversationViewEvent, window, cx| match event {
                     crate::conversation_view::ConversationViewEvent::ToTerminal(send) => this.run("conversation.switch", json!({ "pane": at, "view": "terminal", "send": send }), window, cx),
                     crate::conversation_view::ConversationViewEvent::OpenImage(props) => this.open_conversation_image(&at, props.clone(), window, cx),
+                    crate::conversation_view::ConversationViewEvent::OpenDrive(link) => {
+                        if let Some(space) = this.model.space_of(&at) {
+                            this.open_context_drive(space.id.clone(), link.clone(), window, cx);
+                        }
+                    }
                     crate::conversation_view::ConversationViewEvent::OpenDiff => {
                         let session = this.model.space_of(&at).map(|space| space.id.clone());
                         this.run("diff.open", json!({ "session": session }), window, cx)
@@ -5830,6 +5835,7 @@ impl AppWindow {
         });
         let handlers: Vec<_> = click.handlers.iter().map(|(id, link)| (id.clone(), (self.folders.get(id).map(|f| f.dir.clone()), link.clone()))).collect();
         let native = click.native.clone();
+        let drive = click.drive.clone();
         let machine = crate::address::machine(address).map(str::to_owned);
         let session = self.live.get(address).and_then(session_of_terminal).map(|s| crate::mirror::qualify(s, machine.as_deref()));
         let id = mods::new_overlay_id();
@@ -5854,7 +5860,9 @@ impl AppWindow {
                 }
                 match result {
                     Ok(false) => {
-                        if let Some(target) = native {
+                        if let (Some(link), Some(session)) = (drive, session.as_ref()) {
+                            this.open_context_drive(session.clone(), link, window, cx);
+                        } else if let Some(target) = native {
                             Self::open_native(target, machine, session, cx);
                         }
                     }
@@ -5868,6 +5876,40 @@ impl AppWindow {
             });
         });
         self.link_tasks.insert(id, task);
+    }
+
+    /// A clicked link opens beside its source. An unrelated Drive page or tab keeps its project.
+    fn open_context_drive(&mut self, session: String, link: crate::markdown::doc_links::ContextLink, window: &mut Window, cx: &mut Context<Self>) {
+        let source = session.clone();
+        let resolve = cx.background_executor().spawn(async move { link.resolve(&source) });
+        cx.spawn_in(window, async move |this, cx| {
+            let resolved = resolve.await;
+            let _ = this.update_in(cx, |this, window, cx| match resolved.and_then(|target| this.open_drive_target(&session, target, window, cx)) {
+                Ok(_) => {
+                    this.sync_pane_views(window, cx);
+                    this.publish_model(cx);
+                    this.save();
+                    cx.notify();
+                }
+                Err(error) => this.error_notice("Couldn't open the Drive link", &error, window, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn open_drive_target(&mut self, session: &str, target: crate::markdown::doc_links::Target, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let space = self.model.space(session).ok_or("The source session is no longer open")?;
+        let open = space.tabs.iter().find_map(|tab| {
+            tab.root
+                .panes()
+                .into_iter()
+                .find(|pane| matches!(pane.content(), Some(Content::View { view, props }) if view == crate::drive_view::VIEW && props["project"] == target.project && props["path"] == target.path))
+        });
+        if let Some(pane) = open {
+            return self.nav_go(nav::Target::Pane(pane.id.clone()), false, window, cx);
+        }
+        let title = target.path.rsplit('/').next().unwrap_or("Drive").to_owned();
+        self.new_view_tab(Some(session.to_owned()), &title, crate::drive_view::VIEW, json!({ "project": target.project, "path": target.path, "document": true }), true)
     }
 
     fn tell_term(&self, view: &Entity<TerminalView>, addr: &str, cx: &mut Context<Self>) {
@@ -17094,6 +17136,8 @@ mod tests {
             assert!(unseen, "it arrives unseen");
             assert_eq!(this.model.active_tab().unwrap().id, "a", "and in the background");
             assert_eq!(this.model.tab(&tab).unwrap().name, "X plan");
+            let pane = &this.model.tab(&tab).unwrap().root.panes()[0].id;
+            assert_eq!(this.drive_views[pane].0.read(cx).project(), Some("local/drive/a/app"));
 
             this.model.tab_mut(&tab).unwrap().unseen = false;
             this.model.tab_mut(&tab).unwrap().settled = Some(1);
@@ -17112,6 +17156,11 @@ mod tests {
         view.update_in(cx, |this, window, cx| {
             this.sync(window, cx);
             assert!(!this.model.tab(&tab).unwrap().unseen, "the tab clears once it is shown");
+            this.model.select_tab("a");
+            let clicked = crate::markdown::doc_links::Target { project: "local/drive/a/app".into(), path: "plans/x.md".into() };
+            this.open_drive_target("s-1", clicked, window, cx).unwrap();
+            assert_eq!(this.model.active_tab().unwrap().id, tab, "a click uses the existing document tab");
+            assert_eq!(this.model.space("s-1").unwrap().tabs.len(), 3, "the other tabs keep their place");
         });
     }
 
@@ -24912,7 +24961,7 @@ export default class Fixture extends View {
         assert_eq!(store, json!({ "view": "fast slow", "fast": "fast", "slow": "slow" }));
 
         view.update_in(cx, |this, window, cx| {
-            let click = crate::links::Click { handlers: vec![("viewer".into(), json!("hang"))], native: None };
+            let click = crate::links::Click { handlers: vec![("viewer".into(), json!("hang"))], native: None, drive: None };
             this.handle_link("mod", "t1", &click, window, cx);
         });
         cx.run_until_parked();

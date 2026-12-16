@@ -20,6 +20,58 @@ pub struct Target {
     pub path: String,
 }
 
+/// A Drive link outside a document, where the source session supplies the project if the link leaves it out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ContextLink {
+    Document(Target),
+    Path(String),
+    Wiki(String),
+}
+
+pub(crate) fn contextual(url: &str) -> Option<ContextLink> {
+    if let Some(name) = url.strip_prefix(WIKI).filter(|name| !name.is_empty()) {
+        return Some(ContextLink::Wiki(name.to_owned()));
+    }
+    let path = url.split(['?', '#']).next()?;
+    let path = path.strip_prefix("file://").unwrap_or(path);
+    if let Some((machine, full)) = path.split_once("/drive/")
+        && !machine.is_empty()
+        && machine.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    {
+        let (project, path) = split_project(full);
+        return (!path.is_empty()).then(|| ContextLink::Document(Target { project: format!("{machine}/drive/{project}"), path: crate::file_link::decode(path).unwrap_or_else(|_| path.to_owned()) }));
+    }
+    if has_scheme(path) && !path.as_bytes().get(1).is_some_and(|b| *b == b':') {
+        return None;
+    }
+    let path = path.strip_prefix(".hive/").or_else(|| path.split_once("/.hive/").map(|(_, path)| path))?;
+    (!path.is_empty()).then(|| ContextLink::Path(path.to_owned()))
+}
+
+/// Shared and personal are one segment. Repo and workspace projects use two.
+pub(crate) fn split_project(full: &str) -> (&str, &str) {
+    let segments = if matches!(full.split('/').next(), Some("shared" | "personal")) { 1 } else { 2 };
+    full.match_indices('/').nth(segments - 1).map_or((full, ""), |(at, _)| (&full[..at], &full[at + 1..]))
+}
+
+impl ContextLink {
+    pub(crate) fn resolve(self, session: &str) -> Result<Target, String> {
+        let (key, link) = match self {
+            Self::Document(target) => return Ok(target),
+            Self::Path(path) => ("paths", path),
+            Self::Wiki(name) => ("names", name),
+        };
+        let mut input = serde_json::json!({"session": session});
+        input[key] = serde_json::json!([link]);
+        let reply = crate::daemon::call("drive.resolve", input).map_err(|e| e.message)?;
+        let row = &reply[key][0];
+        match (row["project"].as_str(), row["path"].as_str()) {
+            (Some(project), Some(path)) => Ok(Target { project: project.to_owned(), path: path.to_owned() }),
+            _ => Err(format!("No Drive document matches {link}")),
+        }
+    }
+}
+
 /// Where each link of the shown document points, keyed by the URL as the reader draws it
 /// (`wiki:<name>` or the relative path as written). A link with no entry is still being asked.
 #[derive(Clone, Default)]
@@ -180,6 +232,16 @@ impl Wiring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversation_links_keep_the_explicit_target_or_the_contextual_spelling() {
+        assert_eq!(contextual("wiki:plan"), Some(ContextLink::Wiki("plan".into())));
+        assert_eq!(contextual(".hive/design/this%20plan.md#steps"), Some(ContextLink::Path("design/this%20plan.md".into())));
+        assert_eq!(contextual("file:///checkout/.hive/a.md"), Some(ContextLink::Path("a.md".into())));
+        assert_eq!(contextual("box/drive/workspaces/acme/docs/a.md"), Some(ContextLink::Document(Target { project: "box/drive/workspaces/acme".into(), path: "docs/a.md".into() })));
+        assert_eq!(contextual("https://example.com/.hive/x.md"), None);
+        assert_eq!(contextual("../src/main.rs"), None);
+    }
 
     fn target(path: &str) -> Option<Target> {
         Some(Target { project: "local/drive/shared".into(), path: path.into() })

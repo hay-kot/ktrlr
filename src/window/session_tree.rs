@@ -2098,9 +2098,15 @@ fn status_icon(status: Option<&'static str>) -> Option<AnyElement> {
 /// `drive.open`'s arguments for a tagged Drive item's id (`box/drive/<project>/<path>`): a document opens in its project, and a folder
 /// or the project folder opens the project.
 fn drive_open_args(id: &str) -> serde_json::Value {
+    if let Some(args) = crate::daemon::with_drive_tags(|tags| tags.items.get(id).map(|item| drive_target_args(&item.project, &item.path))) {
+        return args;
+    }
     let Some((machine, full)) = id.split_once("/drive/") else { return json!({}) };
     let (project, path) = split_drive_project(full);
-    let project = format!("{machine}/drive/{project}");
+    drive_target_args(&format!("{machine}/drive/{project}"), path)
+}
+
+fn drive_target_args(project: &str, path: &str) -> serde_json::Value {
     if crate::sidebar_list::is_drive_document(path) { json!({ "project": project, "path": path }) } else { json!({ "project": project }) }
 }
 
@@ -2120,11 +2126,7 @@ fn drive_item_menu(id: &str) -> serde_json::Value {
 
 /// `<project>/<path>` at its project: `shared` and `personal` are one segment, `workspaces/<name>` and `<owner>/<repo>` two.
 fn split_drive_project(full: &str) -> (&str, &str) {
-    let take = if matches!(full.split('/').next(), Some("shared" | "personal")) { 1 } else { 2 };
-    match full.match_indices('/').nth(take - 1) {
-        Some((at, _)) => (&full[..at], &full[at + 1..]),
-        None => (full, ""),
-    }
+    crate::markdown::doc_links::split_project(full)
 }
 
 fn hidden_on_hover_slot(slot: impl IntoElement, group: &'static str) -> Div {

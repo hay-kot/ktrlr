@@ -304,6 +304,7 @@ pub struct Click {
     /// Each mod receives the link view selected by its first matching rule.
     pub handlers: Vec<(String, Value)>,
     pub native: Option<Target>,
+    pub(crate) drive: Option<crate::markdown::doc_links::ContextLink>,
 }
 
 impl Resolved {
@@ -311,8 +312,9 @@ impl Resolved {
         let Self { raw, spelling_end, remote, native, guest, guest_file } = self;
         let raw = raw.as_str();
         let spelling = &raw[..spelling_end];
+        let drive = crate::markdown::doc_links::contextual(spelling);
         if active.is_empty() {
-            return native.map(native_click);
+            return (native.is_some() || drive.is_some()).then_some(Click { handlers: Vec::new(), native, drive });
         }
 
         let is_url = has_scheme(raw);
@@ -374,16 +376,26 @@ impl Resolved {
             handlers.push((id.clone(), link.clone()));
         }
         if handlers.is_empty() {
-            return native.map(native_click);
+            return (native.is_some() || drive.is_some()).then_some(Click { handlers, native, drive });
         }
 
         let native = if remote && file_spelling.is_some() { None } else { native };
-        Some(Click { handlers, native })
+        Some(Click { handlers, native, drive })
     }
 }
 
+#[cfg(test)]
 fn native_click(native: Target) -> Click {
-    Click { handlers: Vec::new(), native: Some(native) }
+    Click { handlers: Vec::new(), native: Some(native), drive: None }
+}
+
+#[cfg(test)]
+#[test]
+fn a_remote_terminal_drive_link_remains_clickable_without_a_mod_or_local_file() {
+    use crate::markdown::doc_links::ContextLink;
+    let click = resolve("/remote/checkout/.hive/plans/a.md:18", None, true).click(&Vec::new()).unwrap();
+    assert_eq!(click.native, None);
+    assert_eq!(click.drive, Some(ContextLink::Path("plans/a.md".into())));
 }
 
 /// Returns true when a mod handles the click and false when native opening can proceed.
