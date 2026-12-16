@@ -1470,7 +1470,7 @@ Open a tab's right-click menu (default: the selected tab) on its focused pane: R
 
 ## `session.menu`
 
-Open a daemon session's row menu (default: the shown session), as its right-click or its ... button in the sessions sidebar does: Edit, Color, Notify me, Pin; under Agent its agent's actions (agent_actions; one submenu per agent under Agents when it has several); under Session Ship settings and its actions (more than three in an Actions submenu); then Stop or Start, Recycle, Delete.
+Open a daemon session's row menu (default: the shown session), as its right-click or its ... button in the sessions sidebar does: Edit, Color, Notify me, Pin; for a code session under Agent its agent's actions (agent_actions; one submenu per agent under Agents when it has several; a chat's row lists none); under Session Ship settings and its actions (more than three in an Actions submenu); then Stop or Start, Recycle, Delete.
 
 | Argument | Required |
 |---|---|

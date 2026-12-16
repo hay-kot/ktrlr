@@ -9,13 +9,13 @@ async function source(path: string) {
   return (await readFile(new URL(`../defaults/mods/${path}`, import.meta.url), "utf8")).replace(/^import .*;\n/gm, "");
 }
 
-async function sidebarMenu(options: Record<string, unknown>) {
+async function sidebarMenu(options: Record<string, unknown>, spaces: unknown[] = []) {
   const ran: unknown[] = [];
   const text = (await source("sidebar/menus.js")).replace(/^export /gm, "");
   const bindings: Record<string, unknown> = {
     div: () => ({}), image: () => ({}), svg: () => ({}), shell: () => shellStub(), h_flex: () => ({}), v_flex: () => ({}), ScrollHandle: {},
     agents: () => [], closeOverlay() {}, shared: () => null, daemonCall: async () => ({ ok: true, result: { actions: [] } }), keys: () => [], machines: () => [], props: () => ({}),
-    run: (...args: unknown[]) => ran.push(args), openOverlay: (o: unknown) => ran.push(["openOverlay", o]), spaces: () => [], window: () => ({ platform: "linux" }),
+    run: (...args: unknown[]) => ran.push(args), openOverlay: (o: unknown) => ran.push(["openOverlay", o]), spaces: () => spaces, window: () => ({ platform: "linux" }),
     coreMachines: async () => [], PALETTE: [], markFill: () => "",
     formatShortcut: (await loadUi()).formatShortcut, agentMenu: (await loadUi()).agentMenu, agentsMenu: (await loadUi()).agentsMenu,
     moveSection() {}, moveTarget: () => null, sidebarSections: () => [], toggleSection() {},
@@ -62,6 +62,25 @@ test("a session row with several agents folds each agent's actions into a submen
   expect(children.map(r => r.label)).toEqual(["Conversation View", "Switch agent..."]);
   children[1].action!();
   expect(ran).toEqual([["session.switch", { session: "box/s-1", agent: "pi" }]]);
+});
+
+// Hayden, t-4z7pi9kk: the + and each agent's own menus cover them.
+test("a chat row lists no agent actions, with one agent or several, from the tree and from the spaces list", async () => {
+  const one = [{ name: "claude", actions: actionsOf("claude") }];
+  const two = [...one, { name: "pi", actions: actionsOf("pi") }];
+  const space = { id: "box/s-1", kind: "chat", sessionState: "active", refuses: ["session.recycle"] };
+  for (const agents of [one, two]) {
+    const menus = [
+      await sidebarMenu({ menu: "space", space: "box/s-1", state: "active", chat: true, refuses: ["session.recycle"], agents }),
+      await sidebarMenu({ menu: "space", space: "box/s-1" }, [{ ...space, agents }]),
+    ];
+    for (const { menu } of menus) {
+      const items = menu.spaceItems() as Row[];
+      expect(items.some(i => i.submenu || i.heading === "Agent" || i.heading === "Agents")).toBe(false);
+      expect(items.map(i => i.label)).toEqual(expect.arrayContaining(["Edit...", "Color", "Notify me", "Pin", "Delete"]));
+      expect(items.some(i => ["Conversation View", "Switch agent...", "claude", "pi"].includes(i.label))).toBe(false);
+    }
+  }
 });
 
 test("a stopped session's agent actions stay, faded with the app's reason", async () => {

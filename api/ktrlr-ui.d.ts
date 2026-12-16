@@ -66,7 +66,7 @@ export function agentOf(session: string): string | undefined;
 export type AgentMenuMarker = { heading: string } | { submenu: string; icon: string; items: AgentAction[] };
 /** How every menu groups one agent's actions: a heading, the actions, and its notify modes folded in a Notify submenu (`notify: "omit"` leaves them out). */
 export function agentMenu(actions: AgentAction[] | null | undefined, options?: { notify?: "submenu" | "omit"; heading?: string }): (AgentAction | AgentMenuMarker)[];
-/** The agent part of a session's or chat's row menu: one agent's actions under Agent, or one submenu per agent under Agents. */
+/** The agent part of a code session's row menu (a chat's row lists no agent actions): one agent's actions under Agent, or one submenu per agent under Agents. */
 export function agentsMenu(agents: { name: string; actions: AgentAction[] }[] | null | undefined): (AgentAction | AgentMenuMarker)[];
 
 export function formatShortcut(keys: string | null | undefined, mac: boolean): string;

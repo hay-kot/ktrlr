@@ -143,7 +143,7 @@ Scripts read the status with `ktrl session list`. To wait for one, use `ktrl ses
 
 ## Act on an agent
 
-Every agent has the same list of actions, wherever it shows. Right-click the agent's pane or tab, or its row in the sidebar. Its session's or chat's row lists them too, with one submenu per agent when there are several. The notify modes are in a **Notify** submenu. The Agents section and the palette also list them.
+Every agent has the same list of actions, wherever it shows. Right-click the agent's pane or tab, or its row in the sidebar. A code session's row lists them too, with one submenu per agent when there are several. A chat's row does not. The notify modes are in a **Notify** submenu. The Agents section and the palette also list them.
 
 | Action | What it does |
 | --- | --- |

@@ -76,7 +76,7 @@ export class SidebarMenu {
     this.notifyOpen = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
-    if (options.menu === "space" && options.state && options.chat !== true) this.loadActions(cx);
+    if (options.menu === "space" && options.state && !this.isChat()) this.loadActions(cx);
     if (["sections", "agent", "items", "space"].includes(options.menu)) return;
     this.scroll = ScrollHandle.new();
     cx.spawn(async cx => {
@@ -168,6 +168,11 @@ export class SidebarMenu {
     return this.options.state ?? spaces().find(s => s.id === this.options.space)?.sessionState ?? null;
   }
 
+  // The tree row says so; the spaces list opens this menu with the id alone.
+  isChat() {
+    return this.options.chat ?? spaces().find(s => s.id === this.options.space)?.kind === "chat";
+  }
+
   // The commands this session's kind does not support. The tree row passes them, since a stopped session has no space.
   refuses() {
     return this.options.refuses ?? spaces().find(s => s.id === this.options.space)?.refuses ?? [];
@@ -238,16 +243,17 @@ export class SidebarMenu {
         : { label: "Pin", icon: "pin", action: () => { closeOverlay(props().overlay); run("pin.add", { session: id }); } }] : []),
       ...this.agentActionItems(),
       ...headed("Session", [...this.shipItem(), ...this.actionItems()]),
-      ...lifecycleItems(this.sessionState(), command, this.options.chat === true, this.refuses()),
+      ...lifecycleItems(this.sessionState(), command, this.isChat(), this.refuses()),
       this.reopenItem(),
     ];
   }
 
-  // The actions of the session's agents, grouped as every agent menu groups them (agentsMenu): one agent's under Agent, several
+  // The actions of a code session's agents, grouped as every agent menu groups them (agentsMenu): one agent's under Agent, several
   // agents' in one submenu each. The session's own Notify me stands for the session, so an agent's notify modes stay on its own menus.
+  // A chat lists none (Hayden, t-4z7pi9kk): its + and each agent's own menus have them.
   agentActionItems() {
     const state = this.sessionState();
-    if (!state || ["creating", "failed"].includes(state)) return [];
+    if (!state || this.isChat() || ["creating", "failed"].includes(state)) return [];
     return fromMenu(agentsMenu(this.options.agents ?? spaces().find(s => s.id === this.options.space)?.agents ?? []));
   }
 
@@ -255,7 +261,7 @@ export class SidebarMenu {
   shipItem() {
     const { space: id } = this.options;
     const state = this.sessionState();
-    if (!state || this.options.chat === true || ["creating", "failed"].includes(state)) return [];
+    if (!state || this.isChat() || ["creating", "failed"].includes(state)) return [];
     return [{ label: "Ship settings...", icon: "git-merge", action: () => {
       closeOverlay(props().overlay);
       openOverlay({ mod: "ship-settings", kind: "dialog", props: { session: id } });

@@ -12,20 +12,23 @@
 
 - An op on a session with several agents now fails when it names no agent. The error lists the agents: `session s-1a2b has agents claude, pi: pass --agent <name>`. Without a name, an agent's own call still means itself and a session with one agent still means that agent. This holds for the `conversation.*` ops, `session.read`, `session.send`, `session.switch`, `session.revive`, `review.send`, `drive.send_comments` and `session.ship`. Before, such a call went to the oldest agent. An ask with no name from outside the session's agents names no agent and goes to the bell.
 - [CLI only] A session's record no longer shows a main agent. `session.show` and `session.list` have no `launch.agent`, `launch.identity`, `agent_session_id`, `ktrlr.view`, `ktrlr.mode`, `ktrlr.model`, `ktrlr.effort`, `ktrlr.agent_command` or `conversations` prop and no `slot` on a terminal: each agent is an entry of `agents`. `session.read` and `session.send` answer the address `conversation/<session>/<agent>` for every agent, and `session.open` names the agent in `conversation.terminal` as well as in `agent`.
-- Right-click menus on agents, panes, tabs, sessions and chats group their items under headings (Agent, Pane, Tab, Session), and fold rarely used groups into a row that opens under it: an agent's notify modes, the views to split with, and more than three session actions. A session or chat with several agents has one such row per agent (#10).
+- Right-click menus on agents, panes, tabs, sessions and chats group their items under headings (Agent, Pane, Tab, Session), and fold rarely used groups into a row that opens under it: an agent's notify modes, the views to split with, and more than three session actions. A code session with several agents has one such row per agent (#10).
 - [CLI only] `ktrl hc --session <session>` takes `--agent <name>` and follows the same rule: your own agent, else the session's only agent, else an error that lists the agents. A command that takes no terminal, such as `ls`, needs no name.
 
 #### Fixes
 
 - Sessions and chats on a linked machine with an older ktrl list their agents, and the app's Conversation View, Close agent and Send to agent work on them again. Before, the app named the agent in a way that machine refused.
 - Send to session in the Inbox works on a session with several agents: the agent that changed last gets the item.
-
-#### Fixes
-
 - Switching an agent that runs in a terminal starts the new agent before it ends the old one. Before, the session could stop in between: the new agent showed as stopped, its handoff message was lost, and the next start opened a second terminal for it. A switch whose new agent can't start leaves the old agent running.
 - An agent that a switch opens in a checkout ktrlr made no longer waits on its folder trust question.
 - Switching an agent no longer hands over an old conversation. pi and codex don't tell ktrlr when `/new` or `/resume` in their terminal moves them to another conversation, so a switch could carry the one they started on. When a later conversation in the folder belongs to no agent, the switch now stops, names both and says how to pick the right one.
 - Starting a stopped session ends an agent terminal that outlived the stop, so an agent never has two.
+
+### Chats
+
+#### Improvements
+
+- A chat's row menu no longer lists its agents' actions. They are on each agent's own pane, tab and sidebar row, and the + starts new ones.
 
 ## [0.1.313] - 2026-12-16
 

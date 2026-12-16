@@ -1,5 +1,5 @@
 //! What a person can do with one agent of a session or chat, wherever it shows: its pane and tab menus, its sidebar row, its
-//! session's row, the Agents section and the palette all list these, in this order, so an action never exists on one of them only
+//! code session's row, the Agents section and the palette all list these, in this order, so an action never exists on one of them only
 //! (#9). Each action names its agent by session and name, so the call never falls back on "the session's agent".
 
 use serde_json::{Value, json};

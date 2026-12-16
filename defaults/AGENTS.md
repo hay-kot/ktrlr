@@ -2056,8 +2056,8 @@ is on every agent's pane and row, in code sessions and chats), or `session.switc
 the session keep running and do not hold the switch.
 
 Every agent has one list of actions, and every place that shows the agent
-lists it: its pane and tab menus, its sidebar row, its session's or chat's
-row, the Agents section and the palette. In order: Conversation View or
+lists it: its pane and tab menus, its sidebar row, its code session's row
+(not a chat's), the Agents section and the palette. In order: Conversation View or
 Terminal View, New conversation, Resume past conversation...
 (`agent.history {session?, agent?}` opens the history picker of the agent's
 program), Switch agent..., Interrupt (`agent.interrupt {pane?, session?,
@@ -2429,7 +2429,7 @@ agent did not take).
 
 In the app every agent offers it as "Switch agent...": in the right-click menu
 of its pane (terminal or conversation), in the menu of its row, and in its
-session's row menu for the agent that changed last. A chat offers it too; a
+code session's row menu. A chat's agents offer it on their panes and rows; a
 stopped session shows it faded. The
 command is `session.switch {session?, pane?, agent?, to?, how?, force?}`: with `to` it
 runs the op, and without it opens a menu of the agents installed on the

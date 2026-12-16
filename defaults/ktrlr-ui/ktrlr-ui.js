@@ -274,7 +274,7 @@ export function agentMenu(actions, { notify = "submenu", heading = "Agent" } = {
   return [{ heading }, ...main, ...(modes.length ? [{ submenu: "Notify", icon: "bell", items: modes }] : [])];
 }
 
-// The agent part of a session's or chat's row menu (`agents` of its spaces() row): one agent's actions under Agent, or with
+// The agent part of a code session's row menu (`agents` of its spaces() row): one agent's actions under Agent, or with
 // several, one submenu per agent under Agents, so the row stays short. Notify modes stay on each agent's own menus.
 export function agentsMenu(agents) {
   const list = (agents ?? []).filter((a) => (a.actions ?? []).length);
