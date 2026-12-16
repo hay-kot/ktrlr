@@ -379,6 +379,13 @@ struct Inner {
     repos_dir: PathBuf,
     /// The session watcher runs.
     watching: AtomicBool,
+    checkout_turns: agent_sessions::CheckoutTurns,
+    /// Makes installs, updates and removals run one after the other, so two never fetch into or swap the same folder.
+    installing: Mutex<()>,
+    /// Makes plugin update checks run one after the other, so the last to finish is the newest.
+    checking_updates: Mutex<()>,
+    /// Two posts of a review must not interleave: the second would read the comments as not posted yet and send them again.
+    posting_review: Mutex<()>,
     herdr_labels: herdr_labels::HerdrLabels,
     inbox: inbox::Runtime,
     actions: actions::Runtime,
@@ -476,6 +483,10 @@ impl Daemon {
             runs: run_service::Runs::new(),
             repos_dir: options.paths.data_home.join("repos"),
             watching: AtomicBool::new(false),
+            checkout_turns: Default::default(),
+            installing: Mutex::default(),
+            checking_updates: Mutex::default(),
+            posting_review: Mutex::default(),
             herdr_labels: Default::default(),
             inbox: Default::default(),
             actions: Default::default(),

@@ -157,7 +157,7 @@ fn switch_branch(inner: &Arc<Inner>, reference: &str, branch: &str, create: bool
     }
     keep_worktree_branch(inner, &id)?;
     let now_on = sessions::git::switch(&sessions::git::SYSTEM, &dir, branch, create).map_err(conflict)?;
-    refresh_git_status(inner);
+    refresh_git_status(inner, &id);
     Ok(BranchSwitchOut { machine: LOCAL.to_owned(), session: id, branch: now_on })
 }
 
@@ -170,7 +170,7 @@ fn push_branch(inner: &Arc<Inner>, reference: &str) -> Result<BranchPushOut, Rpc
         PushError::TimedOut => RpcError::new(ErrorKind::Unavailable, e.to_string()).hint("the session's git status shows whether the commits reached it"),
         PushError::Failed(why) => RpcError::new(ErrorKind::Conflict, format!("git push failed: {why}")),
     });
-    refresh_git_status(inner);
+    refresh_git_status(inner, &id);
     let pushed = pushed?;
     Ok(BranchPushOut { machine: LOCAL.to_owned(), session: id, branch: pushed.branch, upstream: pushed.upstream, pushed: pushed.commits })
 }
@@ -199,7 +199,7 @@ pub(crate) fn sync_branch(inner: &Arc<Inner>, reference: &str) -> Result<BranchS
         SyncError::TimedOut => RpcError::new(ErrorKind::Unavailable, e.to_string()).hint("the checkout is as it was, or the session's git status shows where it stands"),
         SyncError::Failed(why) => RpcError::new(ErrorKind::Conflict, format!("git failed: {why}")),
     });
-    refresh_git_status(inner);
+    refresh_git_status(inner, &id);
     let synced = synced?;
     Ok(BranchSyncOut { machine: LOCAL.to_owned(), session: id, how: synced.how.as_str().to_owned(), onto: synced.onto, took: synced.took })
 }

@@ -7,7 +7,7 @@
 //! keeps nothing, and waits as a pending row until the person trusts the source here.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ::plugins::fetch::{self, Location, Spec, Target, Want};
 use ::plugins::index::{BUILT_IN, valid_name, valid_version};
@@ -26,9 +26,6 @@ use serde_json::{Value, json};
 use crate::plugin_db::{Install, Pending, Truster};
 use crate::plugins::{check_this_machine, home, installed_dir, reload, row_of, with_db, with_registry};
 use crate::{Caller, Inner, Router, lock};
-
-/// Makes installs, updates and removals run one after the other, so two never fetch into or swap the same folder.
-static INSTALLING: Mutex<()> = Mutex::new(());
 
 pub fn handlers(router: &mut Router) {
     router.bind_free::<PluginInstall>(|inner, caller, input| install(inner, caller, &input));
@@ -259,7 +256,7 @@ fn truster(inner: &Inner, caller: Option<&Caller>) -> (&'static str, String) {
     }
 }
 
-/// Installs every request that waited on the source, now that it is trusted. The caller holds `INSTALLING`.
+/// Installs every request that waited on the source, now that it is trusted. The caller holds `Inner::installing`.
 fn release_waiting(inner: &Arc<Inner>, resolved: &Resolved) -> Result<(Vec<PluginRow>, Vec<FailedInstall>), RpcError> {
     let waiting: Vec<Pending> = with_db(inner, |db| db.pending()).map_err(db_error)?.into_iter().filter(|p| p.source_key == resolved.key).collect();
     let (mut installed, mut failed) = (Vec::new(), Vec::new());
@@ -282,7 +279,7 @@ fn trust(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SourceRef) -> Resu
     let name = source_row(inner, &resolved)?.name.unwrap_or_default();
     let (kind, by) = truster(inner, caller);
     with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &name, Truster { kind, by: &by })).map_err(db_error)?;
-    let _one = lock(&INSTALLING);
+    let _one = lock(&inner.installing);
     let (installed, failed) = release_waiting(inner, &resolved)?;
     if name.is_empty()
         && let Some(collection) = with_db(inner, |db| db.installs()).map_err(db_error)?.into_iter().find(|i| i.source_key == resolved.key).map(|i| i.collection)
@@ -467,7 +464,7 @@ fn install(inner: &Arc<Inner>, caller: Option<&Caller>, input: &InstallIn) -> Re
         }
     };
     let id = input.as_id.as_deref().map(str::trim).filter(|id| !id.is_empty()).unwrap_or(&spec.plugin).to_owned();
-    let _one = lock(&INSTALLING);
+    let _one = lock(&inner.installing);
     usable_id(inner, &id)?;
     if with_db(inner, |db| db.is_trusted(&resolved.key)).map_err(db_error)? {
         let row = install_now(inner, &spec, &id, &resolved)?;
@@ -517,7 +514,7 @@ fn spec_suffix(want: &Want) -> String {
     }
 }
 
-/// Fetches the plugin into its folder, records it, and switches it and its jobs on. The caller holds `INSTALLING` and checked the id
+/// Fetches the plugin into its folder, records it, and switches it and its jobs on. The caller holds `Inner::installing` and checked the id
 /// and the trust.
 fn install_now(inner: &Arc<Inner>, spec: &Spec, id: &str, resolved: &Resolved) -> Result<PluginRow, RpcError> {
     let root = installed_dir(inner);
@@ -718,7 +715,7 @@ fn hand_edits(inner: &Inner, install: &Install, copy: &Path) -> Result<Vec<Strin
 
 fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
     check_this_machine(&input.machine)?;
-    let _one = lock(&INSTALLING);
+    let _one = lock(&inner.installing);
     let install = installed(inner, input.plugin.trim())?;
     let id = install.id.clone();
     let location = fetch::locate(&install.source, &home()).map_err(invalid)?;
@@ -867,7 +864,7 @@ pub(crate) fn sweep(root: &Path, recorded: &[PathBuf]) {
 
 fn pin(inner: &Arc<Inner>, input: &PinIn) -> Result<PluginRow, RpcError> {
     check_this_machine(&input.machine)?;
-    let _one = lock(&INSTALLING);
+    let _one = lock(&inner.installing);
     let install = installed(inner, input.plugin.trim())?;
     let want = match (input.on, want_of(&install.want)) {
         (false, _) => Want::Default,
@@ -886,7 +883,7 @@ fn pin(inner: &Arc<Inner>, input: &PinIn) -> Result<PluginRow, RpcError> {
 
 fn remove(inner: &Arc<Inner>, input: &RemoveIn) -> Result<RemoveOut, RpcError> {
     check_this_machine(&input.machine)?;
-    let _one = lock(&INSTALLING);
+    let _one = lock(&inner.installing);
     let install = installed(inner, input.plugin.trim())?;
     let id = install.id.clone();
     let stopped = handle_live_chats(inner, &id, "remove it", input.stop)?;

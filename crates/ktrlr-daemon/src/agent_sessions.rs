@@ -362,7 +362,7 @@ const STOPPED_GIT_STATUS_INTERVAL: Duration = Duration::from_secs(60);
 
 fn watch_git_status(inner: &Arc<Inner>) {
     while !inner.stopping.load(Ordering::SeqCst) {
-        read_git_status(inner, STOPPED_GIT_STATUS_INTERVAL, true);
+        read_git_status(inner, STOPPED_GIT_STATUS_INTERVAL);
         inner.nap(GIT_STATUS_INTERVAL);
     }
 }
@@ -378,63 +378,85 @@ fn sessions_for_pass(inner: &Inner, pass: &str) -> Option<Vec<Session>> {
     }
 }
 
-/// Reads every session's checkout status now, in full: a caller that just changed a checkout (a switch, push or sync)
-/// wants its counts shown at once, not after the poll's gap between full reads.
-pub(crate) fn refresh_git_status(inner: &Arc<Inner>) {
-    read_git_status(inner, Duration::ZERO, false);
+/// Reads one session's checkout status now, in full: a caller that just changed that checkout (a switch, push or sync)
+/// wants its counts shown at once, not after the poll's gap between full reads. It waits for no other checkout, so a
+/// slow repository does not hold up the caller's answer. Worktrees that share the clone show a fetch at the next poll.
+pub(crate) fn refresh_git_status(inner: &Arc<Inner>, id: &str) {
+    let session = inner.state().sessions.get(id);
+    match session {
+        Ok(session) if has_git_status(&session) => read_checkout(inner, &session, Duration::ZERO, false),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(session = id, error = %e, "cannot read the session; its git status waits for the next pass"),
+    }
+}
+
+/// One turn per checkout for its status reads. They reuse one index copy (`git::STATUS_INDEX`), and the read that started
+/// last must be the one that stays. Each daemon has its own turns, because tests run many daemons in one process.
+#[derive(Default)]
+pub(crate) struct CheckoutTurns(Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>>);
+
+impl CheckoutTurns {
+    fn of(&self, checkout: &Path) -> Arc<Mutex<()>> {
+        lock(&self.0).entry(checkout.to_path_buf()).or_default().clone()
+    }
+
+    /// Forgets the checkouts that are not in `tracked` and that nobody reads now.
+    fn keep(&self, tracked: &[Session]) {
+        let paths: BTreeSet<&Path> = tracked.iter().map(|s| Path::new(&s.path)).collect();
+        lock(&self.0).retain(|path, turn| paths.contains(path.as_path()) || Arc::strong_count(turn) > 1);
+    }
+}
+
+fn has_git_status(session: &Session) -> bool {
+    matches!(session.state, SessionState::Active | SessionState::Stopped) && session.kind != Kind::Chat && Path::new(&session.path).is_dir()
 }
 
 /// Reads the status of every active session's checkout, and of each stopped one last checked `stopped_every` ago or more.
-/// `reuse` lets a read build on the last one; without it every read is a full one.
-fn read_git_status(inner: &Arc<Inner>, stopped_every: Duration, reuse: bool) {
-    // A checkout's status read reuses one index copy (`git::STATUS_INDEX`): the poll and a branch op's refresh must not
-    // read the same checkout at once.
-    static ONE_PASS: Mutex<()> = Mutex::new(());
-    let _pass = crate::lock(&ONE_PASS);
+fn read_git_status(inner: &Arc<Inner>, stopped_every: Duration) {
     let Some(listed) = sessions_for_pass(inner, "git status") else { return };
-    let tracked: Vec<Session> = listed.into_iter().filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped) && s.kind != Kind::Chat && Path::new(&s.path).is_dir()).collect();
-    let previous: BTreeMap<String, git::StatusRead> = {
-        let state = inner.state();
-        tracked.iter().filter_map(|s| Some((s.id.clone(), state.live.git_reads.get(&s.id)?.clone()))).collect()
-    };
-    let now = Instant::now();
-    let due = |s: &Session| s.state != SessionState::Stopped || previous.get(&s.id).is_none_or(|read| now.duration_since(read.checked_at) >= stopped_every);
+    let tracked: Vec<Session> = listed.into_iter().filter(has_git_status).collect();
+    inner.checkout_turns.keep(&tracked);
+    {
+        let ids: BTreeSet<&str> = tracked.iter().map(|s| s.id.as_str()).collect();
+        let mut state = inner.state();
+        state.live.git.retain(|id, _| ids.contains(id.as_str()));
+        state.live.git_reads.retain(|id, _| ids.contains(id.as_str()));
+        state.live.diff.retain(|id, _| ids.contains(id.as_str()));
+    }
+    for session in &tracked {
+        if inner.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        read_checkout(inner, session, stopped_every, true);
+    }
+}
+
+/// Reads `listed`'s checkout and publishes what it found. `reuse` lets the read build on the last one; without it the read
+/// is a full one.
+fn read_checkout(inner: &Arc<Inner>, listed: &Session, stopped_every: Duration, reuse: bool) {
+    let turn = inner.checkout_turns.of(Path::new(&listed.path));
+    let _turn = lock(&turn);
+    let previous = inner.state().live.git_reads.get(&listed.id).cloned();
+    let due = listed.state != SessionState::Stopped || previous.as_ref().is_none_or(|read| read.checked_at.elapsed() >= stopped_every);
     // Git runs with the state lock released: a slow repository must not stall the daemon's ops.
-    let read: Vec<(Session, Option<git::StatusRead>)> = tracked
-        .into_iter()
-        .map(|s| {
-            let last = previous.get(&s.id).filter(|_| reuse);
-            let read = if due(&s) { git::read_status(Path::new(&s.path), last) } else { previous.get(&s.id).cloned() };
-            (s, read)
-        })
-        .collect();
+    let read = if due { git::read_status(Path::new(&listed.path), previous.as_ref().filter(|_| reuse)) } else { previous };
     let mut state = inner.state();
-    state.live.git.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
-    state.live.git_reads.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
-    state.live.diff.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
-    for (listed, read) in read {
-        // Re-read under the lock: a delete or recycle while git ran must not bring the session back in an event.
-        let Ok(session) = state.sessions.get(&listed.id) else {
+    // Re-read under the lock: a delete or recycle while git ran must not bring the session back in an event.
+    let session = state.sessions.get(&listed.id).ok();
+    match (read, &session) {
+        (Some(read), Some(session)) if session.path == listed.path => {
+            state.live.git.insert(session.id.clone(), read.status.clone());
+            diff_changed(&mut state, &session.id, read.fingerprint.clone());
+            state.live.git_reads.insert(session.id.clone(), read);
+        }
+        _ => {
             state.live.git.remove(&listed.id);
             state.live.git_reads.remove(&listed.id);
             state.live.diff.remove(&listed.id);
-            continue;
-        };
-        match read {
-            Some(read) if session.path == listed.path => {
-                state.live.git.insert(session.id.clone(), read.status.clone());
-                diff_changed(&mut state, &session.id, read.fingerprint.clone());
-                state.live.git_reads.insert(session.id.clone(), read);
-            }
-            _ => {
-                state.live.git.remove(&session.id);
-                state.live.git_reads.remove(&session.id);
-                state.live.diff.remove(&session.id);
-            }
-        };
-        if matches!(session.state, SessionState::Active | SessionState::Stopped) {
-            publish(&mut state, &session, "session.updated");
         }
+    }
+    if let Some(session) = session.filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped)) {
+        publish(&mut state, &session, "session.updated");
     }
 }
 
@@ -1895,6 +1917,38 @@ pub fn session_handlers(router: &mut Router) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A branch switch answers after this refresh, so a checkout whose git hangs, in this daemon or (in tests) in another
+    /// one of the process, must not hold it up.
+    #[test]
+    fn a_refresh_waits_for_no_other_checkout_and_no_other_daemon() {
+        let root = tempfile::tempdir().unwrap();
+        let open = |name: &str| {
+            let home = root.path().join(name);
+            let daemon = crate::Daemon::open_for_test(&home);
+            for id in ["s-slow", "s-quick"] {
+                let checkout = home.join(id);
+                std::fs::create_dir_all(&checkout).unwrap();
+                test_support::repo_with_commit(&checkout);
+                std::fs::write(checkout.join("new.txt"), "x").unwrap();
+                let session = sessions::new_session(id.into(), id.into(), checkout.to_string_lossy().into_owned(), String::new(), false, Default::default(), Timestamp(1));
+                daemon.inner.state().sessions.save(&session).unwrap();
+            }
+            (daemon, home)
+        };
+        let ((one, home), (two, _)) = (open("one"), open("two"));
+        let slow = one.inner.checkout_turns.of(&home.join("s-slow"));
+        let _reading = lock(&slow);
+
+        for (daemon, id) in [(&one, "s-quick"), (&two, "s-slow")] {
+            let inner = Arc::clone(&daemon.inner);
+            std::thread::spawn(move || refresh_git_status(&inner, id));
+            test_support::wait_for("the refreshed status", || daemon.inner.state().live.git.get(id).is_some_and(|git| git.dirty == 1));
+        }
+        assert!(!one.inner.state().live.git.contains_key("s-slow"), "a refresh reads only its own session");
+        one.stop();
+        two.stop();
+    }
 
     #[test]
     fn a_diff_change_is_published_once_and_a_first_reading_only_sets_the_baseline() {

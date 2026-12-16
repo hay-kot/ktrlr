@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- Switching, pushing or catching up a session's branch no longer waits until ktrlr has read the git status of every other session. With many sessions, or one slow repository, the answer could take many seconds.
+
 ## [0.1.317] - 2026-12-16
 
 ### Sessions

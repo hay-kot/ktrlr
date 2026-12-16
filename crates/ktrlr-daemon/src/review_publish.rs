@@ -4,7 +4,7 @@
 //! branch of a checkout that may be ahead of what was pushed. So the daemon reads the pull request and its diff through `gh` first, places each
 //! comment by the rows it quoted, and puts the ones that do not fit in the review's body. `gh` runs on the session's machine with its login.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use gitdiff::{Hunk, PatchFile, Side, parse_files, span_quote};
 use ktrlr_ops::agent::reviews::{
@@ -30,13 +30,10 @@ const MAX_JSON: usize = 8 << 20;
 const FALLBACK_BODY: &str = "See inline comments.";
 const OUTSIDE_HEADING: &str = "### Comments outside the diff";
 
-/// Two posts must not interleave: the second would read the comments as not posted yet and send them again.
-static POSTING: Mutex<()> = Mutex::new(());
-
 const ADD_THREAD: &str = "mutation($input: AddPullRequestReviewThreadInput!) { addPullRequestReviewThread(input: $input) { thread { id } } }";
 
 pub(crate) fn publish_review(inner: &Arc<Inner>, input: &ReviewPublishIn) -> Result<ReviewPublishOut, RpcError> {
-    let _posting = (!input.dry_run).then(|| lock(&POSTING));
+    let _posting = (!input.dry_run).then(|| lock(&inner.posting_review));
     let (session, candidates) = {
         let state = inner.state();
         let session = resolve(&state, &input.session)?;

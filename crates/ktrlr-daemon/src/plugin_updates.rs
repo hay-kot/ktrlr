@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use ::plugins::fetch::{self, Location};
@@ -20,9 +20,6 @@ use crate::{Inner, Router, lock};
 /// Long enough after a start that the daemon's own startup work is done; a source that is slow then does not hold anything up.
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
-
-/// Makes checks run one after the other, so the last to finish is the newest.
-static CHECKING: Mutex<()> = Mutex::new(());
 
 /// What a check found newer for one copy, with what that copy was then. An install or update since then makes a new copy, and the
 /// find no longer says anything about it.
@@ -84,7 +81,7 @@ pub(crate) fn start(inner: &Arc<Inner>) {
 
 /// Checks every installed plugin's source at once, each bounded by git's own limits, and puts the finds on the rows.
 pub(crate) fn check(inner: &Inner) -> CheckUpdatesOut {
-    let _one = lock(&CHECKING);
+    let _one = lock(&inner.checking_updates);
     let installs = crate::plugins::installs(inner);
     let home = std::env::home_dir().unwrap_or_default();
     let answers: Vec<(Install, Result<Option<AvailableUpdate>, String>)> = std::thread::scope(|scope| {
