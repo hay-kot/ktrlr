@@ -1,3 +1,4 @@
+import { Element } from "./element-stub";
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { Answer, announce, client, decideArgs, linkAction, orcProgram, toastFor } from "../examples/mods/approvals/data.js";
@@ -90,30 +91,6 @@ test("a choice answers only what was picked; the note never becomes the answer",
 });
 
 // ---- the view, rendered with fakes ---------------------------------------
-
-class Element {
-  nodes: Element[] = [];
-  calls: Record<string, unknown[]> = {};
-  findById(id: string): Element | undefined {
-    if (this.calls.id?.[0] === id) return this;
-    for (const child of this.nodes) {
-      const found = child?.findById?.(id);
-      if (found) return found;
-    }
-  }
-  constructor() {
-    const proxy: Element = new Proxy(this, {
-      get: (target, key: string) => key in target ? Reflect.get(target, key) : (...args: unknown[]) => {
-        if (key === "child") target.nodes.push(args[0] as Element);
-        else if (key === "children") target.nodes.push(...(args[0] as Element[]));
-        else if (key === "when") { if (args[0]) (args[1] as (el: Element) => void)(proxy); }
-        else target.calls[key] = args;
-        return proxy;
-      },
-    });
-    return proxy;
-  }
-}
 
 class FakeInput {
   text = "";

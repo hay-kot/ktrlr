@@ -1,33 +1,12 @@
 import { afterAll, beforeEach, expect, setSystemTime, test } from "bun:test";
+import { Element } from "./element-stub";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
 import { loadUi } from "./ktrlr-ui";
 
 // Exercise the shipped tab bar's (sheet-tabs) wheel handler without a window or a core.
 type Handler = (event: unknown) => void;
-class Element {
-  nodes: Element[] = [];
-  calls: Record<string, unknown[]> = {};
-  findById(id: string): Element | undefined {
-    if (this.calls.id?.[0] === id) return this;
-    for (const child of this.nodes) {
-      const found = child?.findById?.(id);
-      if (found) return found;
-    }
-  }
-  constructor() {
-    const proxy: Element = new Proxy(this, {
-      get: (target, key: string) => key in target ? Reflect.get(target, key) : (...args: unknown[]) => {
-        if (key === "child") target.nodes.push(args[0] as Element);
-        else if (key === "children") target.nodes.push(...(args[0] as Element[]));
-        else if (key === "when") { if (args[0]) (args[1] as (el: Element) => void)(proxy); }
-        else target.calls[key] = args;
-        return proxy;
-      },
-    });
-    return proxy;
-  }
-}
+
 const source = await readFile(new URL("../defaults/mods/sheet-tabs/main.js", import.meta.url), "utf8");
 const element = () => new Element();
 const commands: string[] = [];

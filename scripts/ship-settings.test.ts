@@ -1,34 +1,9 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { Element } from "./element-stub";
 import { shellStub } from "./shell-stub";
 
 // Renders the ship-settings dialog without a window, against a fake daemon.
-class Element {
-  nodes: Element[] = [];
-  calls: Record<string, unknown[]> = {};
-  findById(id: string): Element | undefined {
-    if (this.calls.id?.[0] === id) return this;
-    for (const child of this.nodes) {
-      const found = child?.findById?.(id);
-      if (found) return found;
-    }
-  }
-  text(): string {
-    return this.nodes.map((n) => (typeof n === "string" ? n : n?.text?.() ?? "")).join(" ");
-  }
-  constructor() {
-    const proxy: Element = new Proxy(this, {
-      get: (target, key: string) => key in target ? Reflect.get(target, key) : (...args: unknown[]) => {
-        if (key === "child" || key === "content") target.nodes.push(args[0] as Element);
-        else if (key === "children") target.nodes.push(...(args[0] as Element[]));
-        else if (key === "when") { if (args[0]) (args[1] as (el: Element) => void)(proxy); }
-        else target.calls[key] = args;
-        return proxy;
-      },
-    });
-    return proxy;
-  }
-}
 
 
 type Reply = { ok: true; result: unknown } | { ok: false; error: { kind: string; message: string; hint: string } };

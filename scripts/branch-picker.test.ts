@@ -1,39 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { Element } from "./element-stub";
 import { shellStub } from "./shell-stub";
 import { loadUi } from "./ktrlr-ui";
 
 // Renders the shipped branch popup without a window, against a fake daemon.
-class Element {
-  nodes: Element[] = [];
-  calls: Record<string, unknown[]> = {};
-  findById(id: string): Element | undefined {
-    if (this.calls.id?.[0] === id) return this;
-    for (const child of this.nodes) {
-      const found = child?.findById?.(id);
-      if (found) return found;
-    }
-  }
-  ids(prefix: string): string[] {
-    const own = typeof this.calls.id?.[0] === "string" && (this.calls.id[0] as string).startsWith(prefix) ? [this.calls.id[0] as string] : [];
-    return [...own, ...this.nodes.flatMap((child) => child?.ids?.(prefix) ?? [])];
-  }
-  text(): string {
-    return this.nodes.map((n) => (typeof n === "string" ? n : n?.text?.() ?? "")).join(" ");
-  }
-  constructor() {
-    const proxy: Element = new Proxy(this, {
-      get: (target, key: string) => key in target ? Reflect.get(target, key) : (...args: unknown[]) => {
-        if (key === "child") target.nodes.push(args[0] as Element);
-        else if (key === "children") target.nodes.push(...(args[0] as Element[]));
-        else if (key === "when") { if (args[0]) (args[1] as (el: Element) => void)(proxy); }
-        else target.calls[key] = args;
-        return proxy;
-      },
-    });
-    return proxy;
-  }
-}
 
 class FakeInput {
   text = "";
