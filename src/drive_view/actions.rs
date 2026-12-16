@@ -44,6 +44,7 @@ pub struct Facts {
     pub has_children: bool,
     /// The target is a Markdown document.
     pub markdown: bool,
+    pub html: bool,
     /// The target is a document Ktrlr Cloud reads: Markdown or HTML.
     pub shareable: bool,
     /// The view has a document open, which Collapse to open document keeps in sight.
@@ -70,6 +71,7 @@ pub enum Action {
     CopyRelativePath,
     OpenInTerminal,
     OpenInEditor,
+    OpenInBrowser,
 }
 
 impl Action {
@@ -93,11 +95,12 @@ impl Action {
             Action::CopyRelativePath => "copy-relative-path",
             Action::OpenInTerminal => "open-in-terminal",
             Action::OpenInEditor => "open-in-editor",
+            Action::OpenInBrowser => "open-in-browser",
         }
     }
 }
 
-const ALL: [Action; 18] = [
+const ALL: [Action; 19] = [
     Action::NewFolder,
     Action::Rename,
     Action::Move,
@@ -116,6 +119,7 @@ const ALL: [Action; 18] = [
     Action::CopyRelativePath,
     Action::OpenInTerminal,
     Action::OpenInEditor,
+    Action::OpenInBrowser,
 ];
 
 pub fn parse(id: &str) -> Option<Action> {
@@ -148,6 +152,14 @@ pub const NO_OPEN_DOCUMENT: &str = "No document is open";
 /// "Show in Finder" on a Mac, the folder elsewhere: no other system selects a file.
 pub fn reveal_label() -> &'static str {
     if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in folder" }
+}
+
+pub fn browser_path(facts: &Facts, path: &str) -> Result<String, String> {
+    if !facts.local {
+        return Err(format!("This document is on {}", facts.machine));
+    }
+    let root = facts.root.as_deref().ok_or(NO_ROOT)?;
+    Ok(join(root, path))
 }
 
 /// The reader top bar's two Markdown items show this for about this long after a pick.
@@ -207,6 +219,15 @@ pub fn entries(target: &Target, facts: &Facts, top_bar: bool) -> Vec<MenuEntry> 
         out.push(match facts.root {
             Some(_) => MenuEntry::item(Action::OpenInEditor.id(), "Open in editor", None, false),
             None => MenuEntry::disabled("Open in editor", None, NO_ROOT),
+        });
+    }
+    if top_bar
+        && facts.html
+        && let Target::Document(path) = target
+    {
+        out.push(match browser_path(facts, path) {
+            Ok(_) => MenuEntry::item(Action::OpenInBrowser.id(), "Open in browser", None, false),
+            Err(why) => MenuEntry::disabled("Open in browser", None, why),
         });
     }
     // The file manager here cannot show another machine's files, so a remote item offers a terminal in its folder there.
@@ -447,7 +468,17 @@ mod tests {
     use super::*;
 
     fn facts() -> Facts {
-        Facts { machine: "local".into(), local: true, root: Some("/srv/drive/hay-kot/ktrlr".into()), offline: None, has_children: false, markdown: false, shareable: false, open_document: true }
+        Facts {
+            machine: "local".into(),
+            local: true,
+            root: Some("/srv/drive/hay-kot/ktrlr".into()),
+            offline: None,
+            has_children: false,
+            markdown: false,
+            html: false,
+            shareable: false,
+            open_document: true,
+        }
     }
 
     fn labels(entries: &[MenuEntry]) -> Vec<String> {
@@ -540,6 +571,20 @@ mod tests {
             assert!(now.starts_with(done) && now.trim_end_matches('\u{a0}') == done, "{now:?}");
             assert_eq!(now.chars().count(), before.chars().count());
         }
+    }
+
+    #[test]
+    fn an_html_document_opens_in_the_browser_from_the_top_bar_on_this_computer_only() {
+        let html = Facts { html: true, ..facts() };
+        let document = Target::Document("plans/page.html".into());
+        let local = labels(&entries(&document, &html, true));
+        assert_eq!(local.iter().filter(|label| *label == "Open in browser").count(), 1, "{local:?}");
+        assert!(!labels(&entries(&document, &html, false)).iter().any(|label| label.contains("Open in browser")), "the tree menu keeps its old list");
+        assert_eq!(browser_path(&html, "plans/page.html"), Ok(join("/srv/drive/hay-kot/ktrlr", "plans/page.html")));
+
+        let remote = Facts { machine: "box".into(), local: false, ..html };
+        assert!(labels(&entries(&document, &remote, true)).contains(&"Open in browser (faded: This document is on box)".to_owned()));
+        assert_eq!(browser_path(&remote, "plans/page.html"), Err("This document is on box".into()));
     }
 
     #[test]

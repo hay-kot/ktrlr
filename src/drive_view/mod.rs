@@ -865,20 +865,11 @@ impl DriveView {
     }
 
     /// The open document counts too: it can be missing from a listing that is still loading.
-    fn is_markdown(&self, path: &str) -> bool {
+    fn document_kind(&self, path: &str) -> Option<Kind> {
         match (self.entry(path), &self.document) {
-            (Some(entry), _) => entry.kind == Kind::Markdown,
-            (None, Some(Load::Ready(doc))) => doc.path == path && doc.kind == Kind::Markdown,
-            _ => false,
-        }
-    }
-
-    fn is_shareable(&self, path: &str) -> bool {
-        let shareable = |kind: Kind| matches!(kind, Kind::Markdown | Kind::Html);
-        match (self.entry(path), &self.document) {
-            (Some(entry), _) => shareable(entry.kind),
-            (None, Some(Load::Ready(doc))) => doc.path == path && shareable(doc.kind),
-            _ => false,
+            (Some(entry), _) => Some(entry.kind),
+            (None, Some(Load::Ready(doc))) if doc.path == path => Some(doc.kind),
+            _ => None,
         }
     }
 
@@ -926,6 +917,7 @@ impl DriveView {
             offline: offline_text(&machine, link.as_ref()),
             has_children,
             markdown: false,
+            html: false,
             shareable: false,
             open_document: self.path.is_some(),
             machine,
@@ -934,9 +926,13 @@ impl DriveView {
 
     fn target_facts(&self, target: &Target) -> Option<Facts> {
         let project = self.project.as_deref()?;
-        let markdown = matches!(target, Target::Document(path) if self.is_markdown(path));
-        let shareable = matches!(target, Target::Document(path) if self.is_shareable(path));
-        Some(Facts { markdown, shareable, ..self.facts(project, matches!(target, Target::Folder(path) if self.has_children(path))) })
+        let kind = match target {
+            Target::Document(path) => self.document_kind(path),
+            _ => None,
+        };
+        let markdown = kind == Some(Kind::Markdown);
+        let html = kind == Some(Kind::Html);
+        Some(Facts { markdown, html, shareable: markdown || html, ..self.facts(project, matches!(target, Target::Folder(path) if self.has_children(path))) })
     }
 
     fn project_name(&self, id: &str) -> String {
@@ -1054,6 +1050,15 @@ impl DriveView {
                 let facts = self.facts(&project, false);
                 let Some(root) = facts.root.as_deref() else { return self.notice("Couldn't open the file", actions::NO_ROOT, true, cx) };
                 cx.emit(DriveEvent::Run { name: "file.edit", args: json!({ "file": actions::join(root, &path), "machine": facts.machine }) });
+            }
+            Action::OpenInBrowser => {
+                if !matches!(target, Target::Document(_)) || self.document_kind(&path) != Some(Kind::Html) {
+                    return;
+                }
+                let result = actions::browser_path(&self.facts(&project, false), &path).and_then(|path| crate::links::open_path(std::path::Path::new(&path)));
+                if let Err(e) = result {
+                    self.notice("Could not open in browser", &e, true, cx);
+                }
             }
             Action::CopyRelativePath => {
                 self.copy_relative_path(&path, cx);
@@ -5105,6 +5110,23 @@ mod tests {
             _ => None,
         });
         assert_eq!(asked, Some(json!({ "file": super::actions::join(ROOT, "plans/a.md"), "machine": "local" })), "Open in editor names the file on its machine");
+    }
+
+    #[gpui::test]
+    fn opening_html_in_the_browser_uses_the_local_project_path_and_reports_a_missing_file(cx: &mut gpui::TestAppContext) {
+        let path = "plans/missing plan.html";
+        let (_, view, events, cx) = shelved(cx, path, &[]);
+        view.update_in(cx, |v, window, cx| {
+            v.open_top_bar_menu(super::Target::Document(path.into()), crate::ui::MenuAt::Pointer(gpui::Point::default()), window, cx);
+            v.pick_menu("open-in-browser", window, cx);
+        });
+        let absolute = super::actions::join(ROOT, path);
+        assert!(
+            events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, super::DriveEvent::Notice { title, body, error: true } if title == "Could not open in browser" && body.starts_with(&format!("cannot open {absolute}:"))))
+        );
     }
 
     #[gpui::test]

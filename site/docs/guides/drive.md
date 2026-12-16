@@ -84,6 +84,8 @@ A Markdown document opens rendered, with its front matter as a **Properties** ta
 
 On macOS, an HTML document renders in a sandboxed web view. Its scripts run, but it has no local files and no storage. It can load https resources and files of its own project, up to 8 MiB each. Links to http, https and mailto open your browser. A link to another document of the project opens in the same pane. Every other navigation is refused.
 
+For an HTML document on this computer, **More actions** has **Open in browser**. It opens the original file in your default browser, so relative files next to it still load. For a document on another machine, the item stays faded and says which machine has it.
+
 On Linux and Windows, an HTML document shows as source, with **Open in browser**. That opens a copy without the sandbox, and files next to it do not come along.
 
 ## Images

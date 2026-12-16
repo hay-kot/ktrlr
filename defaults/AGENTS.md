@@ -1358,7 +1358,7 @@ The main ones:
   project), Rename (F2, which the Drive view takes from `tab.rename` while it
   has the keyboard and a document is open), Move to (a folder list), Reveal in Finder (Show in folder
   off macOS; for a project on another machine, Open in terminal in its place:
-  a space in the item's folder, or a document's folder, on that machine), Copy path, Send to agent (a document) and Delete (Delete folder), as they apply. For a Markdown
+  a space in the item's folder, or a document's folder, on that machine), Copy path, Send to agent (a document) and Delete (Delete folder), as they apply. For an HTML document on this computer, the top bar menu also has Open in browser; on another machine it stays faded with the machine name. For a Markdown
   document the top bar menu also has Copy as Markdown and Save as Markdown (the
   file's exact text, front matter kept; they are not commands, an agent uses
   `ktrl drive file`). A Markdown or HTML document also has Copy share link,
