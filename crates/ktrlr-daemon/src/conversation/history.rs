@@ -15,9 +15,10 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::{Kind, Session};
 
 use super::store::TranscriptStore;
-use super::{Agent, ConvKey, agent_command, program};
+use super::{Agent, ConvKey, program};
 use crate::Inner;
-use crate::agent_sessions::{self, live_terminals, main_agent, resolve};
+use crate::agent_rows;
+use crate::agent_sessions::{self, live_terminals, resolve};
 
 /// A record up to this size is read whole, so its turns can be counted.
 const WHOLE_LIMIT: u64 = 4 * 1024 * 1024;
@@ -132,8 +133,8 @@ fn listable(inner: &Inner) -> Vec<String> {
     programs
 }
 
-/// The conversation ids the session's agents run now, with the name of the agent terminal that runs each and its core
-/// address (none for a conversation view that holds it without a terminal).
+/// The conversation ids the session's agents run now, with the name of the agent that runs each and its core address (none for a
+/// conversation view that holds it without a terminal).
 fn held(inner: &Arc<Inner>, session: &Session) -> Vec<(String, String, Option<String>)> {
     let terminals = live_terminals(inner, session);
     let mut held: Vec<(String, String, Option<String>)> = terminals
@@ -141,38 +142,24 @@ fn held(inner: &Arc<Inner>, session: &Session) -> Vec<(String, String, Option<St
         .filter(|t| t.is_live())
         .filter_map(|t| Some((t.labels.get(sessions::view::AGENT_SESSION_LABEL)?.clone(), t.labels.get(sessions::view::TERMINAL_LABEL)?.clone(), Some(t.address.clone()))))
         .collect();
-    let main_terminal = main_agent(&terminals);
-    let main_runs = main_terminal.is_some() || super::main_runs(inner, &session.id);
-    if let (true, Some(id)) = (main_runs, &session.agent_session_id) {
-        let command = session.launch.agent.as_deref().unwrap_or(agent_sessions::DEFAULT_AGENT);
-        held.push((id.clone(), super::terminal_name(super::agent_identity(session, command).as_ref(), command), main_terminal.map(|t| t.address.clone())));
-    }
-    held.extend(viewed_extras(inner, session).into_iter().map(|(id, name)| (id, name, None)));
+    held.extend(viewed(inner, session).into_iter().map(|(id, name)| (id, name, None)));
     held
 }
 
-/// The conversation ids that extra agents running in the conversation view hold, with each agent's name.
-fn viewed_extras(inner: &Inner, session: &Session) -> Vec<(String, String)> {
+/// The conversation ids that agents running in the conversation view hold, with each agent's name.
+fn viewed(inner: &Inner, session: &Session) -> Vec<(String, String)> {
     let state = inner.state();
-    let extras = session.props.get(ktrlr_ops::agent::conversation::CONVERSATIONS_PROP).and_then(|c| c.as_object());
-    extras
+    agent_rows::rows(&state, &session.id)
         .into_iter()
-        .flatten()
-        .filter(|(name, _)| state.conversations.by_key.get(&ConvKey::extra(&session.id, name)).is_some_and(|c| c.status != ktrlr_ops::agent::conversation::ConversationStatus::Stopped))
-        .filter_map(|(name, entry)| Some((entry.get("agent_session_id")?.as_str()?.to_owned(), name.clone())))
+        .filter(|row| row.state == sessions::AgentState::Running && agent_rows::in_conversation(row))
+        .filter(|row| state.conversations.by_key.get(&ConvKey::new(&session.id, &row.name)).is_some_and(|c| c.status != ktrlr_ops::agent::conversation::ConversationStatus::Stopped))
+        .filter_map(|row| Some((row.conversation?, row.name)))
         .collect()
 }
 
-/// The conversation view that runs conversation `id` now: `Some(None)` for the session's own agent, `Some(Some(name))`
-/// for an extra agent. None when no conversation view runs it.
-pub(crate) fn conversation_view_holding(inner: &Inner, session: &Session, id: &str) -> Option<Option<String>> {
-    let main = ktrlr_ops::agent::conversation::AgentView::of(&session.props) == ktrlr_ops::agent::conversation::AgentView::Conversation
-        && super::main_runs(inner, &session.id)
-        && session.agent_session_id.as_deref() == Some(id);
-    if main {
-        return Some(None);
-    }
-    viewed_extras(inner, session).into_iter().find(|(held, _)| held == id).map(|(_, name)| Some(name))
+/// The agent in the conversation view that runs conversation `id` now, by its name. None when no conversation view runs it.
+pub(crate) fn conversation_view_holding(inner: &Inner, session: &Session, id: &str) -> Option<String> {
+    viewed(inner, session).into_iter().find(|(held, _)| held == id).map(|(_, name)| name)
 }
 
 /// The text of a record for a summary, and whether it is the whole record.
@@ -292,8 +279,7 @@ pub(super) fn history(inner: &Arc<Inner>, input: ConversationHistoryIn) -> Resul
     let (command, identity) = match &input.agent {
         Some(agent) => super::resolve_agent(inner, &crate::lock(&inner.config).agents, agent.trim())?,
         None => {
-            let command = agent_command(inner, &session)?;
-            let identity = super::agent_identity(&session, &command);
+            let (_, command, identity) = super::default_agent(inner, &session)?;
             (command, identity)
         }
     };
@@ -334,8 +320,7 @@ pub(super) fn history(inner: &Arc<Inner>, input: ConversationHistoryIn) -> Resul
 /// An ACP agent's conversations: from its own `session/list`, asked through a short-lived process of the agent. What it
 /// can do is known once any `initialize` of it was seen; until then the first call here starts the probe, also for limit 0.
 fn acp_history(inner: &Arc<Inner>, session: &Session, acp: &'static super::acp::Program, input: &ConversationHistoryIn, mut out: ConversationHistoryOut) -> Result<ConversationHistoryOut, RpcError> {
-    let session_command = agent_command(inner, session)?;
-    let stored = super::agent_identity(session, &session_command);
+    let (default_row, session_command, stored) = super::default_agent(inner, session)?;
     let own = super::Agent::stored(stored.as_ref()).is_some_and(|agent| agent.as_str() == acp.name);
     // A full command as `agent` (the one `session.open` takes) is the line to probe, unless the session's own agent is this program.
     let (command, identity) = match &input.agent {
@@ -343,7 +328,7 @@ fn acp_history(inner: &Arc<Inner>, session: &Session, acp: &'static super::acp::
         _ => (session_command.clone(), stored),
     };
     let base = if command == session_command {
-        super::protocol_line(inner, session, acp.name, &command, session.kind == sessions::Kind::Chat)?
+        super::protocol_line(inner, session, default_row.as_ref(), acp.name, &command)?
     } else {
         agent_sessions::wired(inner, Some(&sessions::Identity::of(acp.name)), &command)
     };

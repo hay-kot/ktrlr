@@ -257,3 +257,11 @@ SELECT id, name, coalesce(command, ''),
   max(created_at + 1, updated_at), updated_at
 FROM x;
 
+-- ktrlr migration 23
+
+UPDATE sessions SET props = json_remove(props,
+  '$."ktrlr.view"', '$."ktrlr.mode"', '$."ktrlr.model"', '$."ktrlr.effort"',
+  '$."ktrlr.agent_command"', '$."ktrlr.agent_driver"', '$."ktrlr.agent_adapter"', '$."ktrlr.agent_variant"', '$."ktrlr.agent_wrapper"',
+  '$."ktrlr.main_promoted"', '$."ktrlr.agent_session_owner"', '$."ktrlr.agent_sessions"', '$.conversations')
+WHERE json_valid(props) AND json_type(props) = 'object';
+

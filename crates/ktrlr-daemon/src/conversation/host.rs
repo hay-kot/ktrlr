@@ -18,12 +18,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ktrlr_ops::agent::conversation::Item;
 
 use super::{Agent, ConvKey};
-use crate::Inner;
+use crate::{Inner, agent_rows};
 
 /// What a daemon needs to find a hosted agent again, written beside it once it runs.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Meta {
     pub session: String,
+    /// The name of the agent the process runs for. A host an earlier daemon started for a session's main agent has none:
+    /// `reattach_all` gives it the name of the session's oldest agent that is not closed.
     pub terminal: Option<String>,
     pub agent: String,
     /// The host's pid, which leads the process group of the host and the agent.
@@ -253,10 +255,7 @@ fn root(inner: &Inner) -> PathBuf {
 /// which can be after the next process of the same conversation started.
 fn folder(inner: &Inner, key: &ConvKey) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let name = match &key.terminal {
-        Some(terminal) => format!("{}--{terminal}", key.session),
-        None => key.session.clone(),
-    };
+    let name = format!("{}--{}", key.session, key.agent);
     let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).collect();
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
     root(inner).join(format!("{safe}.{}.{stamp}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
@@ -265,7 +264,12 @@ fn folder(inner: &Inner, key: &ConvKey) -> PathBuf {
 /// The hosts left for conversation `key`, by folder.
 fn hosts_of(inner: &Inner, key: &ConvKey) -> Vec<(PathBuf, Meta)> {
     let Ok(entries) = std::fs::read_dir(root(inner)) else { return Vec::new() };
-    entries.flatten().map(|e| e.path()).filter_map(|dir| read_meta(&dir).map(|meta| (dir, meta))).filter(|(_, meta)| meta.session == key.session && meta.terminal == key.terminal).collect()
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter_map(|dir| read_meta(&dir).map(|meta| (dir, meta)))
+        .filter(|(_, meta)| meta.session == key.session && meta.terminal.as_deref() == Some(key.agent.as_str()))
+        .collect()
 }
 
 /// Starts `argv` under a host for conversation `key`. `prepare` sets the working folder and the environment, as for a child.
@@ -301,7 +305,7 @@ pub(super) fn start(inner: &Inner, key: &ConvKey, agent: Agent, argv: &[String],
     let pid = child.id();
     // The host is this daemon's child until the daemon ends: something has to reap it.
     std::thread::Builder::new().name("conversation-host-reaper".into()).spawn(move || drop(child.wait()))?;
-    let meta = Meta { session: key.session.clone(), terminal: key.terminal.clone(), agent: agent.as_str().to_owned(), pid, history_id: history.0, history_len: history.1, replay_from: 0 };
+    let meta = Meta { session: key.session.clone(), terminal: Some(key.agent.clone()), agent: agent.as_str().to_owned(), pid, history_id: history.0, history_len: history.1, replay_from: 0 };
     write_meta(&dir, &meta)?;
     let link = Link::new(dir, 0);
     Ok(Started { stdin: Input::new(stdin, link.clone()), pid, link })
@@ -505,6 +509,16 @@ pub(super) struct Found {
     pub replay_to: u64,
 }
 
+/// Gives a host that an earlier daemon started for a session's main agent, which has no agent name, the name of the session's oldest agent
+/// that is not closed. Answers whether it changed.
+fn name_legacy_host(meta: &mut Meta, rows: &[sessions::AgentRecord]) -> bool {
+    if meta.terminal.is_some() {
+        return false;
+    }
+    meta.terminal = agent_rows::oldest_name(rows);
+    meta.terminal.is_some()
+}
+
 /// Takes over every hosted agent an earlier daemon of this home left running, and clears the folders of the ones that
 /// ended while no daemon ran: their transcripts hold what they did.
 pub(crate) fn reattach_all(inner: &Arc<Inner>) {
@@ -515,11 +529,17 @@ pub(crate) fn reattach_all(inner: &Arc<Inner>) {
     dirs.reverse();
     let mut taken = std::collections::HashSet::new();
     for dir in dirs {
-        let Some(meta) = read_meta(&dir) else {
+        let Some(mut meta) = read_meta(&dir) else {
             // A host that never got its meta file: its watcher ends it once the folder goes.
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         };
+        let rows = agent_rows::rows(&inner.state(), &meta.session);
+        if name_legacy_host(&mut meta, &rows)
+            && let Err(e) = write_meta(&dir, &meta)
+        {
+            tracing::warn!(session = %meta.session, "cannot name the agent a hosted conversation runs for: {e}");
+        }
         if exit_code(&dir).is_some() || !alive(meta.pid) {
             super::group::kill(meta.pid);
             let _ = std::fs::remove_dir_all(&dir);
@@ -546,5 +566,37 @@ pub(crate) fn reattach_all(inner: &Arc<Inner>) {
             end(meta.pid);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ktrlr_ops::agent::conversation::AgentView;
+    use sessions::{AgentState, Timestamp};
+
+    use super::*;
+
+    fn meta(terminal: Option<&str>) -> Meta {
+        Meta { session: "s-1".into(), terminal: terminal.map(str::to_owned), agent: "claude".into(), pid: 1, history_id: None, history_len: 0, replay_from: 0 }
+    }
+
+    fn agent(name: &str, state: AgentState, at: i64) -> sessions::AgentRecord {
+        sessions::AgentRecord { state, created_at: Timestamp(at), ..agent_rows::new_row("s-1", name, name, None, AgentView::Conversation) }
+    }
+
+    #[test]
+    fn a_host_started_for_the_main_agent_is_named_after_the_oldest_agent_that_is_not_closed() {
+        let rows = [agent("claude", AgentState::Closed, 1), agent("pi", AgentState::Running, 3), agent("codex", AgentState::Running, 2)];
+        let mut legacy = meta(None);
+        assert!(name_legacy_host(&mut legacy, &rows));
+        assert_eq!(legacy.terminal.as_deref(), Some("codex"));
+
+        let mut named = meta(Some("pi"));
+        assert!(!name_legacy_host(&mut named, &rows), "a host that names its agent is left as it is");
+        assert_eq!(named.terminal.as_deref(), Some("pi"));
+
+        let mut alone = meta(None);
+        assert!(!name_legacy_host(&mut alone, &rows[..1]), "a session with no agent left to name has nothing to give it");
+        assert_eq!(alone.terminal, None);
     }
 }

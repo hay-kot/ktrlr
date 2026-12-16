@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- Every agent of a session is one record, and ktrlr opens, closes, stops, starts, revives and switches an agent through its record. Opening a program again brings back its closed agent under its name and resumes its own conversation, so reopening pi in a session with claude resumes pi's last conversation, never claude's. An agent of that program that runs is never reused: a second claude is `claude-2`. Stopping a session stops every agent that ran, and starting it brings each back in its own view (terminal or Conversation View) on its own conversation. `conversation.close` and `session.switch` work on any agent, not only the first. [Backend only] The session no longer keeps its agent's view, settings, command and its other agents in its props. `session.show` still answers them from the oldest running agent and the others, so today's app, mods and iPhone app work as before.
+
+#### Fixes
+
+- Closing or exiting an agent ends only that agent. Its record stays, so opening its program again resumes it. A coding session keeps its shells and stays active.
+
+### Chats
+
+#### Improvements
+
+- [UI coming] A chat can hold several agents. Add agent and Switch agent work in a chat, and the workspace's tools, skills and settings apply to each agent the chat starts, rendered for that agent's own program. Reopening pi in a claude chat resumes pi's own last conversation.
+
+#### Fixes
+
+- Starting a stopped chat brings back every agent that ran in it, each on its own conversation. Before, it brought back only the first agent. A chat with claude and pi in Conversation Views returns with both.
+- Closing one agent of a chat with several agents leaves the chat and its other agents running. The chat stops when its last agent closes, as a chat with one agent did.
+
 ## [0.1.311] - 2026-12-16
 
 ### Sessions

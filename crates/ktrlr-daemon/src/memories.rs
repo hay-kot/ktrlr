@@ -61,7 +61,7 @@ pub(crate) fn caller_author(state: &State, caller: Option<&Caller>) -> Author {
     let user = state.user.clone();
     match caller {
         Some(caller) if caller.verified && caller.foreign_machine.is_none() => match resolve(state, &caller.id) {
-            Ok(session) => Author { kind: AuthorKind::Agent, agent: crate::conversation::author_name(&session).unwrap_or_default(), session: session.id, user },
+            Ok(session) => Author { kind: AuthorKind::Agent, agent: crate::conversation::author_name(state, &session).unwrap_or_default(), session: session.id, user },
             Err(_) => Author { kind: AuthorKind::Agent, agent: String::new(), session: caller.id.clone(), user },
         },
         Some(caller) => Author { kind: AuthorKind::Human, agent: String::new(), session: caller.id.clone(), user },

@@ -29,14 +29,7 @@ pub(crate) fn read(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>, 
     let error = conversation.and_then(|c| c.error.as_deref());
     let (text, cut) = render(items, status, activity, error, lines);
     let whole = conversation.is_some_and(|c| c.history_read || c.loaded);
-    Ok(Some(SessionReadOut {
-        session: slot.session.id.clone(),
-        terminal: slot.key.terminal.clone().unwrap_or_else(|| super::terminal_name(slot.identity.as_ref(), &slot.command)),
-        address: slot.key.address(),
-        text,
-        complete: whole && !cut,
-        input: None,
-    }))
+    Ok(Some(SessionReadOut { session: slot.session.id.clone(), terminal: slot.key.agent.clone(), address: super::legacy_address(&state, &slot.key), text, complete: whole && !cut, input: None }))
 }
 
 /// The main conversation's entries (a subagent's own entries stay under its call), then a status line, cut to the

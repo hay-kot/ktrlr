@@ -297,14 +297,14 @@ pub(super) fn settle(item: &mut Item) {
     }
 }
 
-/// The conversation id of `slot`'s session, made and kept on it when it has none. The flag says it was held already.
+/// The conversation id of `slot`'s agent, made and kept on its row when it has none. The flag says it was held already.
 pub(super) fn held_id(inner: &Arc<Inner>, slot: &Slot) -> Result<(String, bool), RpcError> {
-    match &slot.session.agent_session_id {
-        Some(id) => Ok((id.clone(), true)),
+    match slot.conversation() {
+        Some(id) => Ok((id.to_owned(), true)),
         None => {
             let id = sessions::new_uuid();
             let kept = id.clone();
-            super::update_slot(inner, &slot.key, move |_, held| *held = Some(kept))?;
+            crate::agent_rows::change(inner, &slot.key.session, &slot.key.agent, move |row| row.conversation = Some(kept))?;
             Ok((id, false))
         }
     }
@@ -326,8 +326,7 @@ pub(super) fn structured_line(
     let (session, command) = (&slot.session, slot.command.as_str());
     Ok(match session.kind {
         sessions::Kind::Code => build(&adapter.with_settings(&crate::agent_sessions::wired(inner, slot.identity.as_ref(), command), settings, true), id, resume),
-        sessions::Kind::Chat if !slot.runs_workspace_command() => build(&adapter.with_settings(command, settings, true), id, resume),
-        sessions::Kind::Chat => match crate::chats::agent_line(inner, session, id, resume)? {
+        sessions::Kind::Chat => match crate::chats::agent_line(inner, session, &slot.agent, id, resume)? {
             (line, true) => super::built_line(adapter.driver().unwrap_or_else(driver::plain), &adapter.with_settings(&line, settings, true), Conversation::Unset, &super::words(flags)),
             (line, false) => build(&adapter.with_settings(&line, settings, true), id, resume),
         },

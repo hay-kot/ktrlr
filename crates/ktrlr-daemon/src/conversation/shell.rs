@@ -59,7 +59,7 @@ pub(super) fn shell(inner: &Arc<Inner>, input: ConversationShellIn) -> Result<Co
     let item = conversation.transcript.entry(&id, || row(&id, &command)).clone();
     let started_at = conversation.process.as_ref().and_then(|p| p.host.as_ref()).map(|link| link.applied());
     publish_item(&mut state, &slot.key, &item);
-    let view = view_of(&state, &slot.key, &slot.session, agent.as_str(), false);
+    let view = view_of(&state, &slot.key, agent.as_str(), false)?;
     drop(state);
 
     let (tx, rx) = mpsc::channel();

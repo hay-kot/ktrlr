@@ -296,7 +296,7 @@ fn target_session(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ReviewPut
 fn authorship(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ReviewPutIn) -> (String, Option<String>) {
     let proven = caller.filter(|c| c.verified && c.foreign_machine.is_none()).and_then(|c| resolve(&inner.state(), &c.id).ok());
     match proven {
-        Some(session) => (crate::conversation::author_name(&session).unwrap_or_else(|| input.agent_text()), Some(session.id)),
+        Some(session) => (crate::conversation::author_name(&inner.state(), &session).unwrap_or_else(|| input.agent_text()), Some(session.id)),
         None => (input.agent_text(), None),
     }
 }

@@ -643,7 +643,7 @@ impl AgentAdapter for Adapter {
     fn reattach_fold(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
         let session = &slot.session;
         let command = self.with_settings(&super::protocol_command(inner, slot, self.name())?, settings, true);
-        let mut fold = Fold::new(session.agent_session_id.clone(), &session.path, &command);
+        let mut fold = Fold::new(slot.conversation().map(str::to_owned), &session.path, &command);
         fold.next = adapter::reattach_ids();
         Ok(Box::new(fold))
     }
@@ -654,7 +654,7 @@ impl AgentAdapter for Adapter {
 
     fn read_file_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {
         let session = &slot.session;
-        let Some(file) = session.agent_session_id.as_deref().zip(self.store(inner)).and_then(|(id, store)| store.file(&session.path, id)) else { return Ok(Transcript::default()) };
+        let Some(file) = slot.conversation().zip(self.store(inner)).and_then(|(id, store)| store.file(&session.path, id)) else { return Ok(Transcript::default()) };
         let Some(text) = super::store::read_transcript(&session.id, self.name(), &file) else { return Err(format!("cannot read {}", file.display())) };
         let (transcript, dropped) = super::rollout::read_rollout(&text);
         super::store::log_dropped(&session.id, self.name(), &file, dropped);
@@ -734,7 +734,7 @@ impl AgentAdapter for Adapter {
 
     fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn FoldApi>), RpcError> {
         let session = &slot.session;
-        let resume = session.agent_session_id.clone().filter(|id| super::has_transcript(inner, session, Agent::Codex, id));
+        let resume = slot.conversation().map(str::to_owned).filter(|id| super::has_transcript(inner, session, Agent::Codex, id));
         let command = self.with_settings(&super::protocol_command(inner, slot, self.name())?, settings, true);
         Ok((line(&command), Box::new(Fold::new(resume, &session.path, &command))))
     }

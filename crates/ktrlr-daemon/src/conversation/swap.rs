@@ -1,7 +1,8 @@
-//! `session.switch`: a session's main agent becomes another agent, with its conversation. The daemon on the session's
+//! `session.switch`: an agent of a session becomes another agent, with its conversation. The daemon on the session's
 //! machine reads the conversation from the old agent's own transcript file (codex's too, never its process), ends the
 //! old agent and starts the new one in the same place (terminal or conversation view). The old transcript stays where
-//! it is.
+//! it is. The new agent is a new row, named for its driver, that takes the old row's place among the agents, and the old
+//! row closes.
 //!
 //! How the conversation moves: `transcript` writes it as the new agent's own transcript under a new conversation id
 //! and starts the new agent resumed on it. `handoff` starts the new agent on a new conversation whose first message
@@ -13,21 +14,14 @@ use super::handoff;
 
 use super::*;
 
-/// The props of a session that name its agent's own choices. They do not carry over: the other agent has its own
-/// modes, models and efforts, and starts on its defaults.
-pub(super) const AGENT_CHOICE_PROPS: [&str; 7] = [MODE_PROP, MODEL_PROP, EFFORT_PROP, RUNS_PROPS[0], RUNS_PROPS[1], RUNS_PROPS[2], RUNS_PROPS[3]];
-
-pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result<SessionSwitched, RpcError> {
+/// Switches agent `agent` of the session (the oldest that is not closed when none is named) to the agent `input.to` names.
+pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Option<&str>) -> Result<SessionSwitched, RpcError> {
     let session = resolve(&inner.state(), &input.session)?;
     let invalid = |message: String| RpcError::new(ErrorKind::Invalid, message);
-    if session.kind == Kind::Chat {
-        return Err(invalid(format!("session {} is a chat, which runs its workspace's agent command: switching its agent does not apply", session.id)));
-    }
     if session.state != SessionState::Active {
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is not active; start it first", session.id)));
     }
-    let command = agent_command(inner, &session)?;
-    let slot = slot(inner, &session, None, command)?;
+    let slot = slot(inner, &session, agent)?;
     let Some(from) = slot.agent() else {
         return Err(invalid(format!("session {} runs {}, which has no conversation to read", session.id, slot.program())).hint(format!("Ktrlr has one for {VIEW_AGENTS}")));
     };
@@ -37,7 +31,7 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result
         return Err(invalid(format!("{} is not an agent ktrlr knows", program(&target))).hint(format!("name one of {VIEW_AGENTS}")));
     };
     if from.as_str() == to.as_str() {
-        return Err(invalid(format!("session {} runs {} already", session.id, from.as_str())));
+        return Err(invalid(format!("agent {} of session {} runs {} already", slot.agent_name(), session.id, from.as_str())));
     }
     let mut how = input.how.unwrap_or_else(|| default_how(from, to));
     if how == SwitchHow::Transcript {
@@ -48,15 +42,21 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result
             return Err(invalid(format!("{} has no transcript writer", to.as_str())).hint("how handoff sends the new agent a summary"));
         }
     }
-    let view = AgentView::of(&slot.session.props);
+    let view = slot.view();
     if !input.force {
         refuse_while_working(inner, &session, &slot, view)?;
     }
 
     let live = agent_sessions::live_terminals(inner, &session);
     let terminal = slot_terminal(&live, &slot.key).cloned();
-    let id = slot.session.agent_session_id.clone().or_else(|| guess_id(inner, &slot, from, terminal.as_ref()));
-    let source = Slot { session: Session { agent_session_id: id.clone(), ..slot.session.clone() }, key: slot.key.clone(), command: slot.command.clone(), identity: slot.identity.clone() };
+    let id = slot.conversation().map(str::to_owned).or_else(|| guess_id(inner, &slot, from, terminal.as_ref()));
+    let source = Slot {
+        session: slot.session.clone(),
+        agent: AgentRecord { conversation: id.clone(), ..slot.agent.clone() },
+        key: slot.key.clone(),
+        command: slot.command.clone(),
+        identity: slot.identity.clone(),
+    };
     let history = read_source(inner, &session, &source, from, id.as_deref())?;
 
     let mut notes: Vec<String> = Vec::new();
@@ -72,37 +72,43 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result
     }
     let handoff = (how == SwitchHow::Handoff).then(|| build_handoff(inner, &session, &source, from, id.as_deref(), &history, &mut notes));
 
-    // From here the old agent ends. A failure puts the record back, so the session still names the agent it had.
-    let before = resolve(&inner.state(), &session.id)?;
-    update_record(inner, &session.id, None, |s| {
-        s.launch.agent = Some(target.clone());
-        s.launch.identity = target_identity.clone();
-        s.agent_session_id = new_id.clone();
-        AGENT_CHOICE_PROPS.iter().for_each(|prop| drop(s.props.remove(*prop)));
-    })?;
-    let started = stop_old_and_start_new(inner, &slot, view, terminal.as_ref(), to, &target);
+    // From here the old agent ends. A failure puts its row back, so the session still names the agent it had.
+    let before = slot.agent.clone();
+    let rows = agent_rows::rows(&inner.state(), &session.id);
+    let name = agent_rows::free_name(&rows, &live, &terminal_name(target_identity.as_ref(), &target));
+    // A chat's agent keeps the name it was asked for, which its workspace's command is rendered from.
+    let command = if session.kind == Kind::Chat { input.to.trim().to_owned() } else { target.clone() };
+    let next = AgentRecord {
+        command,
+        identity: target_identity.clone(),
+        conversation: new_id.clone(),
+        mode: None,
+        model: None,
+        effort: None,
+        state: AgentState::Running,
+        ..AgentRecord { name: name.clone(), created_at: before.created_at, active_at: ktrlr_kernel::Timestamp::now(), ..before.clone() }
+    };
+    agent_rows::put(inner, &session.id, &next)?;
+    agent_rows::close(inner, &session.id, &before.name)?;
+    let started = stop_old_and_start_new(inner, &slot, &name, view, terminal.as_ref(), to);
     let address = match started {
         Ok(address) => address,
         Err(e) => {
-            let restore = before.clone();
-            let _ = update_record(inner, &session.id, None, move |s| {
-                s.launch = restore.launch.clone();
-                s.agent_session_id = restore.agent_session_id.clone();
-                for prop in AGENT_CHOICE_PROPS {
-                    match restore.props.get(prop) {
-                        Some(value) => drop(s.props.insert(prop.to_owned(), value.clone())),
-                        None => drop(s.props.remove(prop)),
-                    }
-                }
-            });
+            if let Err(gone) = inner.state().sessions.delete_agent(&session.id, &name) {
+                tracing::warn!(session = %session.id, agent = %name, error = %gone, "cannot take back the row of an agent whose switch failed");
+            }
+            if let Err(back) = agent_rows::put(inner, &session.id, &before) {
+                tracing::warn!(session = %session.id, agent = %before.name, error = %back.message, "cannot put back the agent a switch could not replace");
+            }
             return Err(e);
         }
     };
+    agent_sessions::after_close(inner, &session.id);
     let summary = handoff.as_ref().map(|h| h.by);
     if let Some(handoff) = handoff {
         let sent = match (view, address) {
             (AgentView::Conversation, _) => {
-                send(inner, ConversationSendIn { session: session.id.clone(), terminal: None, agent: None, text: handoff.text, attachments: Vec::new(), start: false }).map(drop)
+                send(inner, ConversationSendIn { session: session.id.clone(), terminal: Some(name.clone()), agent: None, text: handoff.text, attachments: Vec::new(), start: false }).map(drop)
             }
             (AgentView::Terminal, Some(address)) => {
                 send_when_ready(inner, address, handoff.text);
@@ -196,7 +202,7 @@ fn summary_from_agent(inner: &Arc<Inner>, session: &Session, source: &Slot, from
     if source.identity.as_ref().is_some_and(|identity| identity.wrapper.is_some()) {
         return Ok(None);
     }
-    let settings = settings_of(&source.session);
+    let settings = settings_of(&source.agent);
     let command = from.adapter().with_choice(&source.command, settings.model, settings.effort);
     let file = from.adapter().store(inner).and_then(|store| store.file(&session.path, id));
     let scratch = handoff::Scratch::new().map_err(|e| format!("cannot make a scratch folder: {e}"))?;
@@ -204,7 +210,7 @@ fn summary_from_agent(inner: &Arc<Inner>, session: &Session, source: &Slot, from
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &line);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path);
-    cmd.envs(super::agent_env(inner, session, Some(&source.agent_name())));
+    cmd.envs(super::agent_env(inner, session, Some(source.agent_name())));
     let kept = file.as_deref().map(handoff::KeptLength::of);
     let said = handoff::run_bounded(&mut cmd, handoff::SUMMARY_TIMEOUT);
     if let Some(kept) = kept {
@@ -227,21 +233,21 @@ fn refuse_while_working(inner: &Arc<Inner>, session: &Session, slot: &Slot, view
     }
 }
 
-/// Ends the old agent's process or terminal and starts the target `to`, which `target` is the command of, in the view
-/// the session was in. The record already names the target and its new conversation, if it has one. Answers the
-/// address of the new agent's terminal, when it runs in one.
-fn stop_old_and_start_new(inner: &Arc<Inner>, slot: &Slot, view: AgentView, terminal: Option<&Terminal>, to: Agent, target: &str) -> Result<Option<String>, RpcError> {
+/// Ends the old agent's process or terminal and starts the new agent `name` (agent `to`) in the view the old one was in. The
+/// session's rows name the new agent already, with its new conversation, if it has one. Answers the address of the new agent's
+/// terminal, when it runs in one.
+fn stop_old_and_start_new(inner: &Arc<Inner>, old: &Slot, name: &str, view: AgentView, terminal: Option<&Terminal>, to: Agent) -> Result<Option<String>, RpcError> {
     // The old agent's runtime goes whole: its models, commands and items belong to the old agent.
-    let old = inner.state().conversations.by_key.remove(&slot.key);
-    stop_process(old.and_then(|conversation| conversation.process));
+    let runtime = inner.state().conversations.by_key.remove(&old.key);
+    stop_process(runtime.and_then(|conversation| conversation.process));
     if let Some(terminal) = terminal
         && let Err(e) = inner.terminals.kill(&terminal.address)
         && e.kind() != ErrorKind::NotFound
     {
         tracing::warn!(terminal = %terminal.address, "cannot close the old agent's terminal: {}", e.message);
     }
-    let record = resolve(&inner.state(), &slot.key.session)?;
-    let fresh = Slot { session: as_slot(&record, &slot.key), key: slot.key.clone(), command: target.to_owned(), identity: Some(Identity::of(to.as_str())) };
+    let record = resolve(&inner.state(), &old.key.session)?;
+    let fresh = slot(inner, &record, Some(name))?;
     match view {
         AgentView::Conversation => {
             entry(&mut inner.state(), &fresh.key, to);

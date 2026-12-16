@@ -1,13 +1,13 @@
-//! Chats: a session of kind `chat` is one agent terminal in an agent workspace
-//! folder. There is no repository and no clone, so a create finishes before it
-//! answers and needs no run. The workspace's command template decides the agent;
-//! it is rendered here, on the machine that runs the chat.
+//! Chats: a session of kind `chat` is agents in an agent workspace folder. There is no repository and no clone, so a
+//! create finishes before it answers and needs no run. The workspace's command template and its context (MCP file,
+//! skills, permission, the driver's extras) apply to every agent the chat starts: each is rendered for that agent's
+//! driver, on the machine that runs the chat.
 //!
-//! A chat is the agent: no shell stays behind it, so the agent's exit ends the
-//! chat (`stop_ended` marks it stopped). Only `session.start` restarts one, so an
-//! agent that crashes at once cannot loop.
+//! A chat is its agents: no shell stays behind them, so the exit of an agent closes it, and the chat stops when its last
+//! agent closes (`agent_sessions::after_close`). Only `session.start` restarts a chat, so an agent that crashes at once
+//! cannot loop.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ::workspaces::template::{self, Template, Vars};
@@ -18,78 +18,25 @@ use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::Value;
-use sessions::view::{Role, SessionView};
-use sessions::{Identity, Kind, Launch, Session, State as SessionState};
+use sessions::view::SessionView;
+use sessions::{AgentRecord, AgentState, Identity, Kind, Launch, Session, State as SessionState};
 
-use crate::agent_sessions::{self, AfterAgent, agent_terminal_argv, live_terminals, login_shell, publish, run_spec, update_record, wrong_state};
+use crate::agent_sessions::{self, live_terminals, publish, update_record, wrong_state};
 use crate::agent_workspaces::{self, ChatWorkspace};
 use crate::errors::store_error;
-use crate::{Inner, pins};
+use crate::{Inner, agent_rows, pins};
 
 /// The session prop that says why a start did not resume the conversation.
 pub(crate) const NOTE_PROP: &str = "ktrlr.note";
 
-/// The session prop that names the agent (its driver, else its program) the chat's conversation id belongs to. A chat's
-/// agent is its workspace's command, which can change to another agent under it.
-pub(crate) const ID_OWNER_PROP: &str = "ktrlr.agent_session_owner";
-/// The session prop that keeps the conversation each agent last ran in the chat, by agent, so the chat comes back to
-/// its own conversation when the workspace's command names that agent again. One agent's id never starts another.
-pub(crate) const FILED_IDS_PROP: &str = "ktrlr.agent_sessions";
-
-/// The name a chat files an agent's conversation under.
-fn agent_key(identity: Option<&Identity>, command: &str) -> String {
-    identity.map_or_else(|| ::workspaces::command::program(command), |identity| identity.driver.clone())
+/// What a chat's workspace resolves agent `row` from: the agent the person chose for it, else its driver. None leaves it to the
+/// machine's default agent.
+fn choice(row: &AgentRecord) -> Option<&str> {
+    Some(row.command.trim()).filter(|command| !command.is_empty()).or_else(|| row.identity.as_ref().map(|identity| identity.driver.as_str()))
 }
 
-/// The conversation a chat's agent starts on.
-struct Picked {
-    id: Option<String>,
-    resume: bool,
-    owner: String,
-    filed: serde_json::Map<String, Value>,
-}
-
-impl Picked {
-    fn keep(self, session: &mut Session) {
-        session.agent_session_id = self.id;
-        session.props.insert(ID_OWNER_PROP.to_owned(), Value::String(self.owner));
-        session.props.insert(FILED_IDS_PROP.to_owned(), Value::Object(self.filed));
-    }
-}
-
-/// Picks the conversation the chat's agent (`identity`, run by `command`) starts on in `dir`: the one this agent last
-/// ran in the chat when the agent still holds it, else its newest conversation in the folder that no session names,
-/// else a new one. The id the chat holds now is filed under the agent that ran it.
-fn pick_conversation(inner: &Inner, session: &Session, identity: Option<&Identity>, command: &str, dir: &Path, can_resume: bool) -> Picked {
-    let owner = agent_key(identity, command);
-    let mut filed = session.props.get(FILED_IDS_PROP).and_then(Value::as_object).cloned().unwrap_or_default();
-    let last_owner = session.props.get(ID_OWNER_PROP).and_then(Value::as_str);
-    if let (Some(last), Some(id)) = (last_owner, &session.agent_session_id) {
-        filed.insert(last.to_owned(), Value::String(id.clone()));
-    }
-    // A record older than the owner prop does not say whose its id is: the agent's own store decides.
-    let own = match last_owner {
-        Some(_) => filed.get(&owner).and_then(Value::as_str).map(str::to_owned),
-        None => session.agent_session_id.clone(),
-    };
-    let cwd = dir.to_string_lossy();
-    let dirs = AgentDirs { claude: inner.options.claude_config_dir.clone(), codex: crate::conversation::codex_home(inner), pi: inner.options.pi_sessions_dir.clone() };
-    let previous = own.filter(|id| can_resume && has_conversation(identity, id, &cwd, &dirs)).or_else(|| can_resume.then(|| newest_free(inner, session, identity, &cwd)).flatten());
-    let resume = previous.is_some();
-    let id = previous.or_else(|| (!crate::conversation::agent_picks_its_id(inner, identity)).then(sessions::new_uuid));
-    match &id {
-        Some(id) => drop(filed.insert(owner.clone(), Value::String(id.clone()))),
-        None => drop(filed.remove(&owner)),
-    }
-    Picked { id, resume, owner, filed }
-}
-
-/// The agent's newest conversation in the chat's folder, made since the chat was, that no session names. Chats of one
-/// workspace share its folder, so a conversation another chat holds is never taken.
-fn newest_free(inner: &Inner, session: &Session, identity: Option<&Identity>, cwd: &str) -> Option<String> {
-    let store = crate::conversation::store_of(inner, identity)?;
-    let named = crate::conversation::recorded_ids(&inner.state().sessions.list().ok()?);
-    store.newest(cwd, crate::conversation::created(session), &named)
+fn wrap_of(row: &AgentRecord) -> Option<&str> {
+    row.identity.as_ref().map(|identity| identity.wrapper.as_deref().unwrap_or("none"))
 }
 
 /// The key of a workspace on this machine. The hub rewrites every id to `local/workspace/<key>` before it forwards, so any other machine here is a misroute.
@@ -117,23 +64,74 @@ pub(crate) fn preview(workspace: &ChatWorkspace, key: &str, id: &str) -> Result<
     Ok(render(&template, &workspace.dir, &workspace.mcp_file, id, false, ""))
 }
 
-fn wrap_of(session: &Session) -> Option<&str> {
-    session.launch.identity.as_ref().map(|id| id.wrapper.as_deref().unwrap_or("none"))
+fn workspace_key(session: &Session) -> Result<String, RpcError> {
+    session.workspace.clone().ok_or_else(|| RpcError::new(ErrorKind::Conflict, format!("chat {} has no workspace", session.id)))
 }
 
-/// The workspace command a chat runs, unrendered.
-pub(crate) fn command(inner: &Arc<Inner>, session: &Session) -> Result<String, RpcError> {
-    let key = session.workspace.clone().ok_or_else(|| RpcError::new(ErrorKind::Conflict, format!("chat {} has no workspace", session.id)))?;
-    Ok(agent_workspaces::chat_workspace(inner, &key, session.launch.agent.as_deref(), wrap_of(session), false)?.command)
+/// The workspace command a chat runs for agent `row`, unrendered.
+pub(crate) fn command(inner: &Arc<Inner>, session: &Session, row: &AgentRecord) -> Result<String, RpcError> {
+    Ok(agent_workspaces::chat_workspace(inner, &workspace_key(session)?, choice(row), wrap_of(row), false)?.command)
 }
 
-/// A chat's command rendered for conversation `id`, with no prompt. The bool says whether the line names the conversation already;
+/// The workspace command a chat runs for the machine's default agent, unrendered.
+pub(crate) fn default_command(inner: &Arc<Inner>, session: &Session) -> Result<String, RpcError> {
+    Ok(agent_workspaces::chat_workspace(inner, &workspace_key(session)?, None, None, false)?.command)
+}
+
+/// A chat's command for agent `row` rendered for conversation `id`, with no prompt. The bool says whether the line names the conversation already;
 /// a workspace command without `{{ .SessionID }}` leaves that to the caller.
-pub(crate) fn agent_line(inner: &Arc<Inner>, session: &Session, id: &str, resume: bool) -> Result<(String, bool), RpcError> {
-    let key = session.workspace.clone().ok_or_else(|| RpcError::new(ErrorKind::Conflict, format!("chat {} has no workspace", session.id)))?;
-    let ChatWorkspace { dir, command, mcp_file, .. } = agent_workspaces::chat_workspace(inner, &key, session.launch.agent.as_deref(), wrap_of(session), false)?;
+pub(crate) fn agent_line(inner: &Arc<Inner>, session: &Session, row: &AgentRecord, id: &str, resume: bool) -> Result<(String, bool), RpcError> {
+    let key = workspace_key(session)?;
+    let ChatWorkspace { dir, command, mcp_file, .. } = agent_workspaces::chat_workspace(inner, &key, choice(row), wrap_of(row), false)?;
     let template = parse_command(&command, &key)?;
     Ok((render(&template, &dir, &mcp_file, id, resume, ""), template.supports_resume()))
+}
+
+/// How a chat starts agent `row`: the line, and the conversation it starts on.
+pub(crate) struct Plan {
+    /// The workspace's folder.
+    pub dir: PathBuf,
+    pub line: String,
+    /// The conversation id the agent holds once it runs. None for an agent that picks its own.
+    pub id: Option<String>,
+    pub resumed: bool,
+    /// Whether the line can resume a conversation at all.
+    pub can_resume: bool,
+    pub identity: Option<Identity>,
+}
+
+impl Plan {
+    /// Why the start did not resume the conversation, for the chat's note; None when it did.
+    pub(crate) fn note(&self) -> Option<&'static str> {
+        match (self.resumed, self.can_resume) {
+            (true, _) => None,
+            (false, true) => Some("started a new conversation: the agent has none to resume"),
+            (false, false) => Some("started a new conversation: the workspace's command cannot resume"),
+        }
+    }
+}
+
+/// Plans the start of agent `row` in the chat's workspace, with the workspace's context rendered for the agent's driver. The agent resumes its
+/// own conversation when its store has it under the workspace's folder; one it holds that has no transcript yet starts new under that
+/// id; an agent that picks its own id starts with none. With `generate`, the workspace's agent files are rewritten first, so a chat
+/// starts on the current manifest. Nothing is written when the workspace is missing or broken.
+pub(crate) fn plan_start(inner: &Arc<Inner>, session: &Session, row: &AgentRecord, generate: bool, prompt: &str) -> Result<Plan, RpcError> {
+    let key = workspace_key(session)?;
+    let ChatWorkspace { dir, command, identity, mcp_file } = agent_workspaces::chat_workspace(inner, &key, choice(row), wrap_of(row), generate)?;
+    let template = parse_command(&command, &key)?;
+    // A chat agent in the conversation view resumes through its adapter, whatever the workspace's terminal line can do.
+    let can_resume = agent_rows::in_conversation(row) || template.supports_resume();
+    let held = row.conversation.as_deref();
+    let cwd = dir.to_string_lossy();
+    let dirs = AgentDirs { claude: inner.options.claude_config_dir.clone(), codex: crate::conversation::codex_home(inner), pi: inner.options.pi_sessions_dir.clone() };
+    let resumed = held.filter(|id| can_resume && has_conversation(identity.as_ref(), id, &cwd, &dirs));
+    let id = match resumed {
+        Some(id) => Some(id.to_owned()),
+        None if crate::conversation::agent_picks_its_id(inner, identity.as_ref()) => None,
+        None => Some(held.map_or_else(sessions::new_uuid, str::to_owned)),
+    };
+    let line = render(&template, &dir, &mcp_file, id.as_deref().unwrap_or_default(), resumed.is_some(), prompt);
+    Ok(Plan { dir, line, id, resumed: resumed.is_some(), can_resume, identity })
 }
 
 /// Checks what a create can check without writing anything: the workspace exists and has a usable command, and the name is free.
@@ -145,24 +143,21 @@ pub(crate) fn check(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<(), RpcErr
     Ok(())
 }
 
-/// Starts a chat and answers it active, with its terminal. Nothing is saved when the workspace or the terminal fails.
+/// Starts a chat and answers it active, with its agent's terminal. Nothing is saved when the workspace or the terminal fails.
 pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionView, RpcError> {
     let key = local_key(inner, spec.workspace.as_deref().unwrap_or_default())?;
-    let ChatWorkspace { dir, command, identity, mcp_file } = agent_workspaces::chat_workspace(inner, &key, spec.agent.as_deref(), spec.wrap.as_deref(), true)?;
+    let ChatWorkspace { dir, command, identity, mcp_file: _ } = agent_workspaces::chat_workspace(inner, &key, spec.agent.as_deref(), spec.wrap.as_deref(), true)?;
     let template = parse_command(&command, &key)?;
     let identity = identity.as_ref();
-    let agent_session_id = (!crate::conversation::agent_picks_its_id(inner, identity)).then(sessions::new_uuid);
     let prompt = spec.prompt.as_deref().unwrap_or_default();
     // An agent ktrlr has no driver for gets no prompt on its line: a scheduled chat would start it idle with nobody watching.
     if !prompt.is_empty() && !template.supports_prompt() && !crate::conversation::opens_in_conversation(inner, identity) {
         return Err(RpcError::new(ErrorKind::Invalid, format!("the chat's agent ({}) takes no prompt when it starts in a terminal", ::workspaces::command::program(&command)))
             .hint("start the chat with an agent ktrlr has a driver for, or without a prompt"));
     }
-    let line = render(&template, &dir, &mcp_file, agent_session_id.as_deref().unwrap_or_default(), false, prompt);
     let in_view = crate::conversation::opens_in_conversation(inner, identity);
-    let argv = (!in_view).then(|| terminal_argv(inner, identity, &dir, &line)).transpose()?;
 
-    let session = {
+    let (session, row) = {
         let mut state = inner.state();
         let name = state.sessions.claim_name(&spec.name, None).map_err(store_error)?;
         let mut session = sessions::new_session(sessions::new_id(), name, dir.to_string_lossy().into_owned(), String::new(), false, spec.props.clone().unwrap_or_default(), Timestamp::now());
@@ -170,12 +165,20 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         session.source_item = crate::session_runs::stored_source_item(spec.source_item.as_deref());
         session.kind = Kind::Chat;
         session.workspace = Some(key.clone());
-        let owner = agent_key(identity, &command);
-        let filed = agent_session_id.iter().map(|id| (owner.clone(), Value::String(id.clone()))).collect();
-        Picked { id: agent_session_id, resume: false, owner, filed }.keep(&mut session);
-        session.launch = Launch { agent: spec.agent.clone(), identity: identity.cloned(), terminals: Vec::new(), commands: Default::default(), branch: None };
+        session.launch = Launch { agent: None, identity: None, terminals: Vec::new(), commands: Default::default(), branch: None };
         state.sessions.save(&session).map_err(store_error)?;
-        session
+        // The chat's agent is named by its driver, and keeps the agent the person chose: its workspace's command is rendered from it.
+        let mut row = agent_rows::new_row(
+            &session.id,
+            &crate::conversation::terminal_name(identity, &command),
+            spec.agent.as_deref().map_or("", str::trim),
+            identity,
+            if in_view { AgentView::Conversation } else { AgentView::Terminal },
+        );
+        // A terminal agent takes the id its start makes (`plan_start`). One in the conversation view holds it from the create, as the chat shows it.
+        row.conversation = (in_view && !crate::conversation::agent_picks_its_id(inner, identity)).then(sessions::new_uuid);
+        state.sessions.upsert_agent(&row).map_err(store_error)?;
+        (session, row)
     };
 
     let token = match agent_sessions::issue_token(inner, &session.id) {
@@ -186,20 +189,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         }
     };
     crate::agent_trust::trust_for_claude(inner, identity, &dir);
-    if let Some(argv) = argv {
-        let mut terminal = run_spec(inner, &session, Some(&token), &crate::conversation::terminal_name(identity, &command), Role::Agent, argv);
-        terminal.labels.extend(crate::conversation::identity_labels(identity));
-        if let Some(id) = &session.agent_session_id {
-            terminal.labels.insert(sessions::view::AGENT_SESSION_LABEL.to_owned(), id.clone());
-        }
-        match crate::agent_launches::run(inner, &terminal) {
-            Ok(_) => {}
-            Err(e) => {
-                let _ = inner.state().sessions.delete(&session.id);
-                return Err(e);
-            }
-        }
-    } else if let Err(e) = crate::conversation::place_new(inner, &session.id, None, "", None) {
+    if !in_view && let Err(e) = agent_sessions::start_agent_terminal(inner, &session, &row, Some(&token), Some(prompt), &mut |_| {}, |_| {}) {
         let _ = inner.state().sessions.delete(&session.id);
         return Err(e);
     }
@@ -214,108 +204,86 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
     if in_view {
         // As for a checkout's session: the chat exists and its agent is placed, so a start that fails shows in the
         // conversation view, where the person can retry, and does not fail the create.
-        if let Err(e) = crate::conversation::start_new(inner, &session.id, None, spec.prompt.as_deref()) {
+        if let Err(e) = crate::conversation::start_new(inner, &session.id, &row.name, spec.prompt.as_deref()) {
             tracing::warn!(session = %session.id, "the chat's conversation did not start: {}", e.message);
         }
     }
     Ok(view)
 }
 
-fn terminal_argv(inner: &Inner, identity: Option<&Identity>, dir: &Path, line: &str) -> Result<Vec<String>, RpcError> {
-    let line = crate::conversation::terminal_launch(inner, identity, line);
-    agent_terminal_argv(inner, &login_shell(), dir, identity, &line, None, AfterAgent::Close)
-}
-
-/// Starts a stopped chat again. The workspace's files are regenerated and its command rendered from the current manifest, so a change to the workspace reaches the chat.
-/// Any problem with the workspace fails the call before the record changes.
+/// Starts a stopped chat again: every agent that ran when it stopped, each on its own conversation, with the workspace's context for its
+/// driver. A chat whose last agent closed has none that ran: its newest agent starts. The workspace's files are regenerated and its
+/// command rendered from the current manifest, so a change to the workspace reaches the chat. Any problem with the workspace fails
+/// the call before the record changes.
 pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView, RpcError> {
     if session.state != SessionState::Stopped {
         return Err(wrong_state(session));
     }
-    let key = session.workspace.clone().ok_or_else(|| RpcError::new(ErrorKind::Conflict, format!("chat {} has no workspace", session.id)))?;
-    let ChatWorkspace { dir, command, identity, mcp_file } = agent_workspaces::chat_workspace(inner, &key, session.launch.agent.as_deref(), wrap_of(session), true)?;
-    let template = parse_command(&command, &key)?;
-
-    // A chat in the conversation view resumes through its agent's adapter, whatever the workspace's terminal line can do.
-    let in_view = AgentView::of(&session.props) == AgentView::Conversation;
-    let can_resume = in_view || template.supports_resume();
-    let identity = identity.as_ref();
-    let picked = pick_conversation(inner, session, identity, &command, &dir, can_resume);
-    let note = match (picked.resume, can_resume) {
-        (true, _) => None,
-        (false, true) => Some("started a new conversation: the agent has none to resume"),
-        (false, false) => Some("started a new conversation: the workspace's command cannot resume"),
-    };
-    let line = render(&template, &dir, &mcp_file, picked.id.as_deref().unwrap_or_default(), picked.resume, "");
-
-    let argv = (!in_view).then(|| terminal_argv(inner, identity, &dir, &line)).transpose()?;
-    let folder = dir.to_string_lossy().into_owned();
-    let active = {
-        let (command, identity) = (command.clone(), identity.cloned());
-        update_record(inner, &session.id, None, move |s| {
-            s.state = SessionState::Active;
-            s.path = folder;
-            picked.keep(s);
-            s.launch.identity.clone_from(&identity);
-            s.props.remove(crate::conversation::PROMOTED_PROP);
-            crate::conversation::drop_stale_runs(&mut s.props, &command, identity.as_ref());
-            match note {
-                Some(note) => drop(s.props.insert(NOTE_PROP.to_owned(), Value::String(note.to_owned()))),
-                None => drop(s.props.remove(NOTE_PROP)),
-            }
-        })?
-    };
+    let key = workspace_key(session)?;
+    let mut bring_back: Vec<AgentRecord> = agent_rows::rows(&inner.state(), &session.id).into_iter().filter(|row| row.state == AgentState::Stopped).collect();
+    if bring_back.is_empty() {
+        bring_back.extend(agent_rows::rows(&inner.state(), &session.id).into_iter().max_by_key(|row| (row.active_at, row.created_at)));
+    }
+    if bring_back.is_empty() {
+        let ChatWorkspace { command, identity, .. } = agent_workspaces::chat_workspace(inner, &key, None, None, true)?;
+        let view = if crate::conversation::opens_in_conversation(inner, identity.as_ref()) { AgentView::Conversation } else { AgentView::Terminal };
+        bring_back.push(agent_rows::new_row(&session.id, &crate::conversation::terminal_name(identity.as_ref(), &command), "", identity.as_ref(), view));
+    }
+    let mut plans = Vec::new();
+    for (at, row) in bring_back.iter().enumerate() {
+        plans.push(plan_start(inner, session, row, at == 0, "")?);
+    }
+    let folder = plans[0].dir.to_string_lossy().into_owned();
+    let note = plans[0].note();
+    for (row, plan) in bring_back.iter().zip(&plans) {
+        let revived = AgentRecord { state: AgentState::Running, identity: row.identity.clone().or_else(|| plan.identity.clone()), ..row.clone() };
+        agent_rows::put(inner, &session.id, &revived)?;
+    }
+    update_record(inner, &session.id, None, move |s| {
+        s.state = SessionState::Active;
+        s.path = folder;
+        match note {
+            Some(note) => drop(s.props.insert(NOTE_PROP.to_owned(), Value::String(note.to_owned()))),
+            None => drop(s.props.remove(NOTE_PROP)),
+        }
+    })?;
+    // The stored record, not the published view: the view qualifies `workspace` with its machine, and a chat's command lookup takes the bare key.
+    let active = inner.state().sessions.get(&session.id).map_err(store_error)?;
     // Every other state change logs through `mark`; without this line a chat that came back showed no cause.
     tracing::info!(session = %session.id, kind = session.kind.as_str(), from = session.state.as_str(), to = "active", "session state changed");
 
-    let token = match agent_sessions::issue_token(inner, &active.session.id) {
+    let token = match agent_sessions::issue_token(inner, &active.id) {
         Ok(token) => token,
         Err(e) => {
-            agent_sessions::mark(inner, &active.session, SessionState::Stopped);
+            agent_sessions::mark(inner, &active, SessionState::Stopped);
             return Err(e);
         }
     };
-    crate::agent_trust::trust_for_claude(inner, identity, &dir);
-    // A chat in the conversation view resumes as the daemon's own process, not in a terminal.
-    if let Some(argv) = argv {
-        let mut terminal = run_spec(inner, &active.session, Some(&token), &crate::conversation::terminal_name(identity, &command), Role::Agent, argv);
-        terminal.labels.extend(crate::conversation::identity_labels(identity));
-        if let Some(id) = &active.session.agent_session_id {
-            terminal.labels.insert(sessions::view::AGENT_SESSION_LABEL.to_owned(), id.clone());
-        }
-        match crate::agent_launches::run(inner, &terminal) {
+    // A chat agent in the conversation view resumes as the daemon's own process, not in a terminal.
+    for (at, row) in bring_back.iter().enumerate().filter(|(_, row)| !agent_rows::in_conversation(row)) {
+        crate::agent_trust::trust_for_claude(inner, plans[at].identity.as_ref(), &plans[at].dir);
+        let row = agent_rows::row(&inner.state(), &session.id, &row.name)?;
+        match agent_sessions::start_agent_terminal(inner, &active, &row, Some(&token), None, &mut |_| {}, |_| {}) {
             Ok(_) => {}
-            Err(e) => {
-                agent_sessions::mark(inner, &active.session, SessionState::Stopped);
+            Err(e) if at == 0 => {
+                agent_sessions::mark(inner, &active, SessionState::Stopped);
                 return Err(e);
+            }
+            Err(e) => {
+                tracing::warn!(session = %session.id, agent = %row.name, "cannot bring back the chat's agent: {}", e.message);
+                agent_rows::set_state(inner, &session.id, &row.name, AgentState::Stopped);
             }
         }
     }
-    let terminals = live_terminals(inner, &active.session);
+    let record = inner.state().sessions.get(&session.id).map_err(store_error)?;
+    let terminals = live_terminals(inner, &record);
     let view = {
         let mut state = inner.state();
-        state.live.terminals.insert(active.session.id.clone(), terminals);
-        publish(&mut state, &active.session, "session.updated")
+        state.live.terminals.insert(record.id.clone(), terminals);
+        publish(&mut state, &record, "session.updated")
     };
-    crate::conversation::resume(inner, &active.session);
+    crate::conversation::resume(inner, &record);
     Ok(view)
-}
-
-/// The line that runs a running chat's agent again in its terminal after herdr-core lost it (`session.revive`), and the
-/// conversation it runs: the chat's own when the workspace's command can resume it and the agent has it, else a new
-/// one, as `start` decides.
-pub(crate) fn revive_line(inner: &Arc<Inner>, session: &Session) -> Result<(String, Option<String>, Option<Identity>), RpcError> {
-    let key = session.workspace.clone().ok_or_else(|| RpcError::new(ErrorKind::Conflict, format!("chat {} has no workspace", session.id)))?;
-    let ChatWorkspace { dir, command, identity, mcp_file } = agent_workspaces::chat_workspace(inner, &key, session.launch.agent.as_deref(), wrap_of(session), true)?;
-    let template = parse_command(&command, &key)?;
-    let picked = pick_conversation(inner, session, identity.as_ref(), &command, &dir, template.supports_resume());
-    let (id, resume) = (picked.id.clone(), picked.resume);
-    let kept = identity.clone();
-    update_record(inner, &session.id, None, move |s| {
-        picked.keep(s);
-        s.launch.identity = kept;
-    })?;
-    Ok((render(&template, &dir, &mcp_file, id.as_deref().unwrap_or_default(), resume, ""), id, identity))
 }
 
 /// Ends a chat's terminals and forgets its record. The workspace folder is never touched.

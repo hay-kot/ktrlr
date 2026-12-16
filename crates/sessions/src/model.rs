@@ -204,11 +204,10 @@ impl State {
 /// commands use (`command:arg` where one argument decides). This is the one
 /// list: the daemon refuses the rest for a kind, and the session view carries
 /// them as `refuses` so every menu, button and palette entry leaves them out.
-/// A chat has a workspace folder, not a checkout: nothing to recycle, and
-/// its agent is the workspace's command, which
-/// `session.start` starts. `session.risk` answers for it with nothing at
-/// risk, so a delete asks the same way for every kind.
-pub const KIND_ONLY: &[(&str, Kind)] = &[("session.recycle", Kind::Code), ("session.open:agent", Kind::Code), ("session.switch", Kind::Code)];
+/// A chat has a workspace folder, not a checkout: nothing to recycle. Its agents run the workspace's command for their
+/// driver, and `session.start` brings them back. `session.risk` answers for it with nothing at risk, so a delete asks
+/// the same way for every kind.
+pub const KIND_ONLY: &[(&str, Kind)] = &[("session.recycle", Kind::Code)];
 
 /// What a session is for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -274,10 +273,10 @@ impl Identity {
 /// What a session was started with, so `session.start` can start it again. The prompt is not kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Launch {
-    /// The agent command; None when the session started without an agent.
+    /// The command of the session's oldest agent that is not closed, which the daemon fills in when it answers; None without one.
+    /// The session's agents are its `agents`: the stored record does not keep this.
     pub agent: Option<String>,
-    /// What `agent` runs. None when the session has no agent, its command runs none ktrlr knows, or the record is older
-    /// than this field.
+    /// What `agent` runs, as the daemon fills it in when it answers. None when the session has no agent or its command runs none ktrlr knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<Identity>,
     /// The shell terminals, by name.
@@ -329,7 +328,8 @@ pub struct Session {
     /// Clients see it as `<machine>/workspace/<key>`, which the daemon and the hub write into the view.
     #[serde(default)]
     pub workspace: Option<String>,
-    /// The id the agent keeps its conversation under (`--session-id`, `--resume`). Only chats have one.
+    /// The conversation id of the session's oldest agent that is not closed, which the daemon fills in when it answers. Each agent
+    /// keeps its own under `agents`.
     #[serde(default)]
     pub agent_session_id: Option<String>,
     /// The inbox item the session was started from (`launch-session` actions). A bare id is an item of this machine; one of another machine names it (`box/i-1a2b3c4d`).
@@ -394,6 +394,12 @@ pub struct AgentRecord {
     pub created_at: Timestamp,
     /// When the agent last changed: the "last active" time for history and reopen.
     pub active_at: Timestamp,
+}
+
+/// The oldest agent that is not closed: the one that stands in for "the main agent" for clients that still think in a
+/// main agent and extras. slice 5 (t-4f09dcii) removes those clients.
+pub fn oldest_open(agents: &[AgentRecord]) -> Option<&AgentRecord> {
+    agents.iter().filter(|a| a.state != AgentState::Closed).min_by(|a, b| (a.created_at, &a.name).cmp(&(b.created_at, &b.name)))
 }
 
 #[derive(Debug, thiserror::Error)]

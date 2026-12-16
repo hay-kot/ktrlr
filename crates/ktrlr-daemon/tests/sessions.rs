@@ -2937,6 +2937,16 @@ fn chat_terminals(h: &Harness) -> Vec<Terminal> {
     h.fake.terminals().into_iter().filter(|t| t.labels.get("ktrlr.role").is_some_and(|r| r == "agent")).collect()
 }
 
+/// The agents of a session as `session.show` lists them, oldest first: name, state and view.
+fn agent_rows(conn: &mut Conn, session: &str) -> Vec<(String, String, String)> {
+    let shown = conn.call("session.show", json!({"session": session})).unwrap();
+    shown["agents"].as_array().unwrap().iter().map(|a| (a["name"].as_str().unwrap().to_owned(), a["state"].as_str().unwrap().to_owned(), a["view"].as_str().unwrap().to_owned())).collect()
+}
+
+fn row(name: &str, state: &str, view: &str) -> (String, String, String) {
+    (name.to_owned(), state.to_owned(), view.to_owned())
+}
+
 /// The agent's own line in an agent terminal's argv: the single-quoted word `ktrl hook agent-launch` runs with `-ic`
 /// or `-c` (`agent_sessions::revivable`), unquoted. Any other terminal answers its last word.
 fn launched_line(terminal: &Terminal) -> String {
@@ -3085,7 +3095,7 @@ fn a_stopped_chat_resumes_only_when_the_agent_holds_its_conversation() {
     // The agent wrote nothing, so there is no conversation to resume.
     let fresh = conn.call("session.start", json!({"session": &id})).unwrap();
     let second = fresh["agent_session_id"].as_str().unwrap().to_owned();
-    assert_ne!(second, first);
+    assert_eq!(second, first, "an id the agent never wrote starts a new conversation under that id");
     assert!(fresh["props"]["ktrlr.note"].as_str().unwrap().contains("new conversation"), "{fresh}");
     let agents = chat_terminals(&h);
     assert_eq!(agents.len(), 1);
@@ -3100,55 +3110,36 @@ fn a_stopped_chat_resumes_only_when_the_agent_holds_its_conversation() {
     assert_eq!(argv_flag(&chat_terminals(&h)[0], "--resume"), second);
 }
 
-/// A chat with no agent of its own runs the machine's default agent, which can be another one between two starts
-/// (t-qrs9u7e5: pi was started on claude's id, made an empty session under it, and its own conversation was left behind).
+/// t-qrs9u7e5 and the no-main-agent design: pi opened in a claude chat is an agent of its own, with a conversation of its own. Closing it and
+/// opening pi again brings the same agent back on that conversation, and claude's conversation never reaches it.
 #[test]
-fn a_chat_whose_agent_changes_starts_each_agent_on_its_own_conversation() {
+fn reopening_pi_in_a_claude_chat_resumes_pis_own_last_conversation() {
     let h = chat_harness();
     let mut conn = h.conn();
-    let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
-    let mut restart = |conn: &mut Conn, id: &str, agent: &str| {
-        conn.call("session.stop", json!({"session": id})).unwrap();
-        std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": {"default": agent}}).to_string()).unwrap();
-        sub.event_matching(|kind, _| kind == "config.changed");
-        conn.call("session.start", json!({"session": id})).unwrap()
-    };
-    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap();
-    let id = created["id"].as_str().unwrap().to_owned();
-    let claudes = created["agent_session_id"].as_str().unwrap().to_owned();
-    let projects = h.paths.data_home.join("claude/projects/-work");
-    std::fs::create_dir_all(&projects).unwrap();
-    std::fs::write(projects.join(format!("{claudes}.jsonl")), "{}").unwrap();
+    let id = create_chat(&mut conn);
+    let claudes = held_conversation(&mut conn, &id);
     let folder = std::fs::canonicalize(chat_folder(&h)).unwrap();
     let pi_sessions = h.paths.data_home.join("pi/sessions").join(format!("--{}--", folder.to_string_lossy().trim_start_matches('/').replace('/', "-")));
     std::fs::create_dir_all(&pi_sessions).unwrap();
 
-    let started = restart(&mut conn, &id, "pi");
-    let pis = started["agent_session_id"].as_str().unwrap().to_owned();
+    let opened = conn.call("session.open", json!({"session": &id, "terminal": "agent", "agent": "pi"})).unwrap();
+    assert_eq!(opened["agent"], "pi");
+    let first = live_agents(&h, "pi").pop().expect("pi runs beside claude");
+    let pis = first.labels["ktrlr.agent_session"].clone();
     assert_ne!(pis, claudes, "claude's conversation is not pi's");
-    assert!(started["props"]["ktrlr.note"].as_str().unwrap().contains("new conversation"), "{started}");
-    let line = launched_line(&chat_terminals(&h)[0]);
-    assert!(line.starts_with("pi ") && !line.contains(&claudes), "{line}");
-    assert_eq!(argv_flag(&chat_terminals(&h)[0], "--session-id"), pis);
-
-    let back = restart(&mut conn, &id, "claude");
-    assert_eq!(back["agent_session_id"], claudes.as_str(), "claude comes back to its own conversation");
-    assert_eq!(argv_flag(&chat_terminals(&h)[0], "--resume"), claudes);
-
+    assert!(!launched_line(&first).contains(&claudes), "{}", launched_line(&first));
     std::fs::write(pi_sessions.join(format!("2026-12-14T00-00-00-000Z_{pis}.jsonl")), "{}").unwrap();
-    let again = restart(&mut conn, &id, "pi");
-    assert_eq!(again["agent_session_id"], pis.as_str(), "pi comes back to its own conversation");
-    assert!(again["props"].get("ktrlr.note").is_none(), "{again}");
-    assert_eq!(argv_flag(&chat_terminals(&h)[0], "--session-id"), pis);
 
-    // pi no longer has the conversation the chat filed, so it takes its newest one in the folder that no session names.
-    std::fs::remove_file(pi_sessions.join(format!("2026-12-14T00-00-00-000Z_{pis}.jsonl"))).unwrap();
-    std::fs::write(pi_sessions.join("2026-12-14T00-00-01-000Z_pi-by-hand.jsonl"), "{}").unwrap();
-    conn.call("session.stop", json!({"session": &id})).unwrap();
-    let adopted = conn.call("session.start", json!({"session": &id})).unwrap();
-    assert_eq!(adopted["agent_session_id"], "pi-by-hand");
-    assert_eq!(argv_flag(&chat_terminals(&h)[0], "--session-id"), "pi-by-hand");
+    conn.call("conversation.close", json!({"session": &id, "agent": "pi"})).unwrap();
+    assert!(live_agents(&h, "pi").is_empty());
+    let again = conn.call("session.open", json!({"session": &id, "terminal": "agent", "agent": "pi"})).unwrap();
+    assert_eq!(again["agent"], "pi", "the closed agent comes back under its name");
+    let back = live_agents(&h, "pi").pop().expect("pi runs again");
+    assert_eq!(back.labels["ktrlr.agent_session"], pis, "on pi's own conversation");
+    let line = launched_line(&back);
+    assert!(line.contains(&pis) && !line.contains(&claudes), "{line}");
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "terminal"), row("pi", "running", "terminal")], "no third agent");
+    assert_eq!(held_conversation(&mut conn, &id), claudes, "claude keeps its own");
 }
 
 /// t-tzowuj8q: a chat lives as long as one of its agents does. Its own agent's exit leaves an agent tab beside it
@@ -3178,12 +3169,11 @@ fn a_chat_stays_active_until_its_last_agent_exits_and_an_extra_takes_the_main_sl
     });
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["state"], "active", "pi still runs");
     let tab = live_agents(&h, "pi").pop().expect("the pi tab outlives the chat's own agent");
-    // t-0w3pw5yn: the pi tab takes the main slot, with its own conversation and command.
+    // t-0w3pw5yn: pi is the oldest agent that is not closed now, so clients that still read a main agent see it as the main one, with its own conversation.
     wait_until("the pi tab to take the main slot", || live_agents(&h, "pi").pop().is_some_and(|t| t.labels.get("ktrlr.agent_slot").is_some_and(|s| s == "main")));
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
     assert_eq!(shown["agent_session_id"], tab.labels["ktrlr.agent_session"].as_str(), "{shown}");
-    assert_eq!(shown["props"]["ktrlr.main_promoted"], "pi", "{shown}");
-    assert_eq!(shown["props"]["ktrlr.agent_driver"], "pi", "{shown}");
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "closed", "terminal"), row("pi", "running", "terminal")]);
 
     h.fake.exit(&tab.address, 0);
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
@@ -3214,8 +3204,9 @@ fn a_chat_resumes_a_past_conversation_as_an_extra_agent_tab() {
     assert!(launched_line(resumed).contains("--mcp-config"), "the workspace's command runs it: {}", launched_line(resumed));
     assert_eq!(h.fake.terminals().len(), 2, "a chat has no shell behind an agent");
 
-    let plain = conn.call("session.open", json!({"session": &id, "terminal": "agent"})).unwrap_err();
-    assert_eq!(kind(&plain), "invalid", "a chat still starts no second agent of its own");
+    let plain = conn.call("session.open", json!({"session": &id, "terminal": "agent"})).unwrap();
+    assert_eq!(plain["agent"], "claude-3", "a chat holds several agents: a plain open is a new claude beside the two that run");
+    assert_eq!(chat_terminals(&h).len(), 3);
 }
 
 #[test]
@@ -3255,16 +3246,15 @@ fn deleting_a_chat_ends_its_terminal_and_leaves_the_folder() {
     let again = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"}));
     assert!(again.is_ok(), "deleting frees the name");
     let chat = again.unwrap();
-    assert_eq!(chat["refuses"], json!(["session.recycle", "session.open:agent", "session.switch"]), "the view names what a chat does not support");
+    assert_eq!(chat["refuses"], json!(["session.recycle"]), "the view names what a chat does not support: a chat takes more agents and a switch");
     // Hayden, t-xou98hs8: the app's Delete asks session.risk first, so a chat answers it with nothing at risk.
     let risk = conn.call("session.risk", json!({"session": chat["id"]})).unwrap();
     assert_eq!((risk["owned"].as_bool(), risk["dirty"].clone(), risk["unpushed"].clone()), (Some(false), json!([]), json!([])), "{risk}");
     assert!(risk["reason"].as_str().is_some_and(|r| r.contains("no checkout")), "{risk}");
-    for (op, params) in [("session.recycle", json!({"session": chat["id"]})), ("session.open", json!({"session": chat["id"], "terminal": "agent"}))] {
-        let refused = conn.call(op, params).unwrap_err();
-        assert_eq!(kind(&refused), "invalid", "{op} does not apply to a chat: {refused:?}");
-    }
+    let refused = conn.call("session.recycle", json!({"session": chat["id"]})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "session.recycle does not apply to a chat: {refused:?}");
     assert_eq!(conn.call("session.show", json!({"session": chat["id"]})).unwrap()["state"], "active", "a refused op leaves the chat as it was");
+    assert_eq!(conn.call("session.open", json!({"session": chat["id"], "terminal": "agent"})).unwrap()["agent"], "claude-2", "a chat takes another agent");
 }
 
 #[test]
@@ -11241,7 +11231,6 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     let again = test_support::wait_for_some("the extra's terminal to come back", || agent(&h, "claude-2"));
     assert_eq!((again.labels["ktrlr.agent_slot"].as_str(), again.labels["ktrlr.agent_session"].as_str()), ("extra", launched.as_str()));
 
-    assert_eq!(kind(&conn.call("conversation.close", json!({"session": id, "terminal": "claude"})).unwrap_err()), "invalid", "the main agent ends with the session");
     let closed = conn.call("conversation.close", json!({"session": id, "terminal": "claude-2"})).unwrap();
     assert_eq!((closed["terminal"].as_str(), closed["view"].as_str()), (Some("claude-2"), Some("terminal")), "{closed}");
     assert!(agent(&h, "claude-2").is_none(), "its terminal closed");
@@ -14677,7 +14666,7 @@ fn switching_a_tab_that_runs_another_agent_than_the_session_shows_that_agent_and
     assert!(terminal.argv.join(" ").contains(&claude), "the terminal resumes claude: {:?}", terminal.argv);
 
     let refused = conn.call("conversation.switch", json!({"session": id, "terminal": "aider", "view": "conversation"})).unwrap_err();
-    assert!(refused.to_string().contains("terminal aider of session") && refused.to_string().contains("runs aider, which has no conversation view"), "{refused}");
+    assert!(refused.to_string().contains("agent aider of session") && refused.to_string().contains("runs aider, which has no conversation view"), "{refused}");
 }
 
 #[test]
@@ -14715,4 +14704,315 @@ fn an_acp_conversation_resumes_in_its_terminal_and_through_session_load_after_a_
     assert!(read["text"].as_str().unwrap().contains("made it earlier"), "what this daemon saw stays readable: {read}");
     conn.call("session.start", json!({"session": id})).unwrap();
     wait_until("the agent to load its conversation again", || lines().lines().filter(|l| l.contains(r#""method":"session/load""#)).count() == before + 2);
+}
+
+// The no-main-agent design (t-w301wvgn): every agent of a session or chat is a row, and the daemon opens, closes, stops, starts,
+// revives and switches an agent by its row.
+
+/// Writes `agents` into daemon.json under the running daemon and waits until it applies.
+fn agents_config_live(h: &Harness, agents: Value) {
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": agents}).to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed");
+}
+
+fn exit_terminal(h: &Harness, terminal: &Terminal) {
+    h.fake.exit(&terminal.address, 0);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+}
+
+#[test]
+fn opening_a_program_again_brings_back_its_closed_agent_and_never_reuses_a_running_one() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let id = create_id(&mut conn, json!({"name": "again", "path": h.folder("again"), "agent": "claude"}));
+    let opened = |conn: &mut Conn, agent: &str| conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": agent})).unwrap();
+
+    assert_eq!(opened(&mut conn, "pi")["agent"], "pi");
+    assert_eq!(opened(&mut conn, "claude")["agent"], "claude-2", "a claude runs: a second one is a new agent");
+    assert_eq!(opened(&mut conn, "pi")["agent"], "pi-2", "so is a second pi");
+    let held = live_agents(&h, "claude-2").pop().unwrap().labels["ktrlr.agent_session"].clone();
+
+    conn.call("conversation.close", json!({"session": id, "agent": "claude-2"})).unwrap();
+    assert!(live_agents(&h, "claude-2").is_empty(), "the close ends that agent's terminal");
+    assert_eq!(live_agents(&h, "claude").len() + live_agents(&h, "pi").len() + live_agents(&h, "pi-2").len(), 3, "and no other");
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "terminal"), row("pi", "running", "terminal"), row("claude-2", "closed", "terminal"), row("pi-2", "running", "terminal")]);
+
+    let again = opened(&mut conn, "claude");
+    assert_eq!(again["agent"], "claude-2", "the closed agent comes back under its name, not as claude-3");
+    let back = live_agents(&h, "claude-2").pop().expect("it runs again");
+    assert_eq!(back.labels["ktrlr.agent_session"], held, "on its own conversation");
+    assert_eq!(agent_rows(&mut conn, &id).len(), 4, "no fifth row");
+}
+
+#[test]
+fn closing_one_agent_of_a_two_agent_chat_leaves_the_chat_and_the_other_agent_running_and_the_last_close_stops_it() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let id = create_chat(&mut conn);
+    let claudes = held_conversation(&mut conn, &id);
+    conn.call("session.open", json!({"session": &id, "terminal": "agent", "agent": "pi"})).unwrap();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+
+    // The x on an agent that is not the oldest never stops the chat (t-rcuruobn, the daemon's half).
+    conn.call("conversation.close", json!({"session": &id, "agent": "pi"})).unwrap();
+    let shown = conn.call("session.show", json!({"session": &id})).unwrap();
+    assert_eq!(shown["state"], "active", "{shown}");
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "terminal"), row("pi", "closed", "terminal")]);
+    assert_eq!(live_agents(&h, "claude").len(), 1, "claude runs on");
+
+    // An agent that exits closes itself, and nobody else.
+    conn.call("session.open", json!({"session": &id, "terminal": "agent", "agent": "pi"})).unwrap();
+    let pi = live_agents(&h, "pi").pop().unwrap();
+    exit_terminal(&h, &pi);
+    wait_until("pi's row to close", || agent_rows(&mut conn, &id)[1].1 == "closed");
+    let shown = conn.call("session.show", json!({"session": &id})).unwrap();
+    assert_eq!((shown["state"].as_str(), live_agents(&h, "claude").len()), (Some("active"), 1), "{shown}");
+
+    // The last agent closing stops the chat, and a start brings that agent back on its conversation.
+    conn.call("conversation.close", json!({"session": &id, "agent": "claude"})).unwrap();
+    wait_for_state(&mut conn, &id, "stopped");
+    assert!(chat_terminals(&h).iter().all(|t| t.state == "finished"), "no agent runs: {:?}", chat_terminals(&h));
+    conn.call("session.start", json!({"session": &id})).unwrap();
+    let back = live_agents(&h, "claude").pop().expect("the chat's last agent runs again");
+    assert_eq!(back.labels["ktrlr.agent_session"], claudes);
+    assert!(live_agents(&h, "pi").is_empty(), "the pi that closed earlier stays closed");
+}
+
+#[test]
+fn closing_the_only_agent_of_a_code_session_leaves_it_active_with_its_shells() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let id = create_id(&mut conn, json!({"name": "shells", "path": h.folder("shells"), "agent": "claude"}));
+    conn.call("conversation.close", json!({"session": &id, "agent": "claude"})).unwrap();
+    let shown = conn.call("session.show", json!({"session": &id})).unwrap();
+    assert_eq!(shown["state"], "active", "{shown}");
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "closed", "terminal")]);
+    assert!(h.fake.terminals().iter().any(|t| t.labels["ktrlr.terminal"] == "shell"), "the shell stays");
+    conn.call("session.stop", json!({"session": &id})).unwrap();
+    conn.call("session.start", json!({"session": &id})).unwrap();
+    assert!(live_agents(&h, "claude").is_empty(), "an agent closed before the stop stays closed");
+}
+
+#[test]
+fn stopping_and_starting_a_session_brings_back_each_agent_in_its_own_view_on_its_own_conversation() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    let (claude, pi) = (executable(&bin.join("claude"), STUB_CLAUDE), executable(&bin.join("pi"), STUB_PI));
+    agents_config_live(&h, json!({"profiles": {"pi": {"command": pi.to_string_lossy()}}, "open_in": {"pi": "conversation"}}));
+    let id = create_id(&mut conn, json!({"name": "both", "path": h.folder("both"), "agent": claude.to_string_lossy()}));
+    let opened = conn.call("session.open", json!({"session": &id, "terminal": "agent", "agent": "pi"})).unwrap();
+    assert!(opened["terminal"].is_null() && opened["agent"] == "pi", "pi opens in the conversation view: {opened}");
+    let claude_id = held_conversation(&mut conn, &id);
+    let pi_id = conn.call("session.show", json!({"session": &id})).unwrap()["agents"][1]["conversation"].as_str().expect("pi holds its own conversation").to_owned();
+    assert_ne!(claude_id, pi_id);
+    args_until(&bin.join("pi.args"), |a| a.contains(&pi_id));
+
+    conn.call("session.stop", json!({"session": &id})).unwrap();
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "stopped", "terminal"), row("pi", "stopped", "conversation")]);
+    assert!(live_agents(&h, "claude").is_empty());
+
+    conn.call("session.start", json!({"session": &id})).unwrap();
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "terminal"), row("pi", "running", "conversation")]);
+    let back = live_agents(&h, "claude").pop().expect("claude runs in its terminal again");
+    assert_eq!(back.labels["ktrlr.agent_session"], claude_id);
+    assert!(launched_line(&back).contains(&claude_id) && !launched_line(&back).contains(&pi_id), "{}", launched_line(&back));
+    let starts = args_until(&bin.join("pi.args"), |a| a.matches(&pi_id).count() >= 2);
+    assert!(!starts.contains(&claude_id), "pi runs its own conversation: {starts}");
+    assert_eq!(held_conversation(&mut conn, &id), claude_id, "and claude keeps its own");
+}
+
+/// The bug behind t-w301wvgn: `chats::start` brought back only the main agent. Every agent that ran at the stop comes back, each on its own conversation.
+#[test]
+fn starting_a_stopped_chat_brings_back_every_agent_that_ran_at_the_stop() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let id = create_chat(&mut conn);
+    conn.call("session.open", json!({"session": &id, "terminal": "agent", "agent": "pi"})).unwrap();
+    let held = |h: &Harness, name: &str| live_agents(h, name).pop().unwrap().labels["ktrlr.agent_session"].clone();
+    let (claude_id, pi_id) = (held(&h, "claude"), held(&h, "pi"));
+
+    conn.call("session.stop", json!({"session": &id})).unwrap();
+    assert!(live_agents(&h, "claude").is_empty() && live_agents(&h, "pi").is_empty());
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "stopped", "terminal"), row("pi", "stopped", "terminal")]);
+
+    conn.call("session.start", json!({"session": &id})).unwrap();
+    assert_eq!((held(&h, "claude"), held(&h, "pi")), (claude_id.clone(), pi_id.clone()), "each agent holds its own conversation again");
+    assert_eq!(live_agents(&h, "claude").pop().unwrap().labels["ktrlr.agent_slot"], "main");
+    assert_eq!(live_agents(&h, "pi").pop().unwrap().labels["ktrlr.agent_slot"], "extra");
+    let line = launched_line(&live_agents(&h, "pi").pop().unwrap());
+    assert!(line.contains(&pi_id) && !line.contains(&claude_id), "{line}");
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "terminal"), row("pi", "running", "terminal")]);
+}
+
+/// A chat with claude and pi in conversation views: both come back on `session.start`, each on its own conversation.
+#[cfg(unix)]
+#[test]
+fn a_chat_with_claude_and_pi_in_conversation_views_brings_both_back_on_start() {
+    let h = Harness::start_seeded(|paths, _| {
+        let (claude, pi) = (executable(&paths.config_home.join("bin/claude"), STUB_CLAUDE), executable(&paths.config_home.join("bin/pi"), STUB_PI));
+        let dir = paths.config_home.join("workspaces/cv");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), "version: 7\nname: Cv\n").unwrap();
+        let agents = json!({"profiles": {"claude": {"command": claude.to_string_lossy()}, "pi": {"command": pi.to_string_lossy()}}, "open_in": {"claude": "conversation", "pi": "conversation"}});
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": agents}).to_string()).unwrap();
+    });
+    let mut conn = h.conn();
+    let bin = h.paths.config_home.join("bin");
+    let created = conn.call("session.create", json!({"name": "Two views", "workspace": "local/workspace/personal:cv"})).unwrap();
+    let id = bare(created["id"].as_str().unwrap()).to_owned();
+    let claude_id = created["agent_session_id"].as_str().expect("claude holds an id").to_owned();
+    let opened = conn.call("session.open", json!({"session": &id, "terminal": "agent", "agent": "pi"})).unwrap();
+    assert!(opened["terminal"].is_null() && opened["agent"] == "pi", "{opened}");
+    let pi_id = conn.call("session.show", json!({"session": &id})).unwrap()["agents"][1]["conversation"].as_str().expect("pi holds an id").to_owned();
+    args_until(&bin.join("claude.args"), |a| a.contains(&claude_id));
+    args_until(&bin.join("pi.args"), |a| a.contains(&pi_id));
+
+    conn.call("session.stop", json!({"session": &id})).unwrap();
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "stopped", "conversation"), row("pi", "stopped", "conversation")]);
+    conn.call("session.start", json!({"session": &id})).unwrap();
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "conversation"), row("pi", "running", "conversation")]);
+    let claudes = args_until(&bin.join("claude.args"), |a| a.lines().count() >= 2);
+    let pis = args_until(&bin.join("pi.args"), |a| a.lines().count() >= 2);
+    assert!(claudes.matches(&claude_id).count() >= 2 && !claudes.contains(&pi_id), "claude restarts on its own conversation: {claudes}");
+    assert!(pis.matches(&pi_id).count() >= 2 && !pis.contains(&claude_id), "pi restarts on its own conversation: {pis}");
+}
+
+#[test]
+fn switching_an_agent_that_is_not_the_oldest_replaces_only_that_agent() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let folder = h.folder("swap-second");
+    let bin = h.dir.path().join("bin");
+    let (claude, pi) = (executable(&bin.join("claude"), STUB_CLAUDE), executable(&bin.join("pi"), STUB_PI));
+    let id = create_id(&mut conn, json!({"name": "swap-second", "path": folder, "agent": claude.to_string_lossy()}));
+    conn.call("session.open", json!({"session": &id, "terminal": "agent"})).unwrap();
+    let main = live_agents(&h, "claude").pop().unwrap();
+    let second = live_agents(&h, "claude-2").pop().unwrap();
+    let second_id = second.labels["ktrlr.agent_session"].clone();
+    std::fs::write(claude_project(&h, &folder).join(format!("{second_id}.jsonl")), claude_conversation(&second_id, &folder)).unwrap();
+
+    let switched = conn.call("session.switch", json!({"session": &id, "agent": "claude-2", "to": pi.to_string_lossy()})).unwrap();
+    assert_eq!(switched["how"], "transcript");
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "terminal"), row("claude-2", "closed", "terminal"), row("pi", "running", "terminal")]);
+    assert_eq!(live_agents(&h, "claude").len(), 1, "the first agent is untouched");
+    assert_eq!(live_agents(&h, "claude").pop().unwrap().address, main.address);
+    assert!(live_agents(&h, "claude-2").is_empty(), "the replaced agent's terminal ended");
+    let new = live_agents(&h, "pi").pop().expect("pi runs in the place of the second agent");
+    let new_id = new.labels["ktrlr.agent_session"].clone();
+    assert!(new_id != second_id && pi_session_file(&h, &new_id).is_some(), "pi resumes the conversation written as its own");
+    assert_eq!(new.labels["ktrlr.agent_slot"], "extra", "it takes the second agent's place, not the first's");
+    assert_eq!(held_conversation(&mut conn, &id), main.labels["ktrlr.agent_session"], "the session's own agent is still the first");
+}
+
+/// The workspace's context (the driver's extras here) applies to every agent a chat starts, rendered for that agent's driver.
+#[test]
+fn a_second_driver_in_a_chat_gets_the_workspaces_context_rendered_for_it() {
+    let h = Harness::start_seeded(|paths, _| {
+        let dir = paths.config_home.join("workspaces/cv");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), "version: 7\nname: Cv\nagent:\n  extras:\n    claude: { args: [--claude-only] }\n    pi: { args: [--pi-only] }\n").unwrap();
+    });
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Both", "workspace": "local/workspace/personal:cv"}));
+    let created = created.unwrap();
+    let id = bare(created["id"].as_str().unwrap()).to_owned();
+    let claude = launched_line(&live_agents(&h, "claude").pop().unwrap());
+    assert!(claude.contains("--claude-only") && !claude.contains("--pi-only"), "{claude}");
+
+    conn.call("session.open", json!({"session": &id, "terminal": "agent", "agent": "pi"})).unwrap();
+    let pi = launched_line(&live_agents(&h, "pi").pop().unwrap());
+    assert!(pi.contains("--pi-only") && !pi.contains("--claude-only"), "{pi}");
+    assert!(pi.starts_with("pi "), "{pi}");
+}
+
+/// Upgrade: a daemon that finds agent terminals labelled main and extra, with agent rows an earlier daemon kept for some of them, adopts
+/// every running agent terminal as a running row and keeps the outward main and extra shape.
+#[test]
+fn a_daemon_that_finds_running_agent_terminals_labelled_main_and_extra_adopts_them_as_rows() {
+    let agent = |address: &str, name: &str, slot: &str, held: &str, driver: &str| Terminal {
+        address: address.into(),
+        state: "live".into(),
+        labels: [
+            ("ktrlr.session", "s-up"),
+            ("ktrlr.terminal", name),
+            ("ktrlr.role", "agent"),
+            ("ktrlr.agent_slot", slot),
+            ("ktrlr.agent_session", held),
+            ("ktrlr.agent_driver", driver),
+            ("ktrlr.space", "s-up"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect(),
+        ..Terminal::default()
+    };
+    let terminals = vec![agent("t1", "claude", "main", "c-main", "claude"), agent("t2", "pi", "extra", "p-extra", "pi"), agent("t3", "codex", "extra", "x-extra", "codex")];
+    let h = Harness::start_with(
+        |paths, store| {
+            let path = paths.data_home.join("up");
+            std::fs::create_dir_all(&path).unwrap();
+            let session = sessions::new_session("s-up".into(), "up".into(), path.to_string_lossy().into_owned(), String::new(), false, Default::default(), sessions::Timestamp(10));
+            store.save(&session).unwrap();
+            let row = |name: &str, driver: &str, state: sessions::AgentState, at: i64| sessions::AgentRecord {
+                session: "s-up".into(),
+                name: name.into(),
+                command: driver.into(),
+                identity: Some(sessions::Identity::of(driver)),
+                conversation: Some(format!("{driver}-kept")),
+                view: "terminal".into(),
+                mode: None,
+                model: None,
+                effort: None,
+                state,
+                created_at: sessions::Timestamp(at),
+                active_at: sessions::Timestamp(at),
+            };
+            // The main agent has a row; codex has one an earlier daemon closed while its terminal ran on; pi has none.
+            store.upsert_agent(&row("claude", "claude", sessions::AgentState::Running, 10)).unwrap();
+            store.upsert_agent(&row("codex", "codex", sessions::AgentState::Closed, 20)).unwrap();
+        },
+        terminals,
+    );
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    wait_until("every agent terminal is a running row", || {
+        let rows = agent_rows(&mut conn, "s-up");
+        rows.len() == 3 && rows.iter().all(|r| r.1 == "running")
+    });
+    let shown = conn.call("session.show", json!({"session": "s-up"})).unwrap();
+    let agents: Vec<(&str, Option<&str>)> = shown["agents"].as_array().unwrap().iter().map(|a| (a["name"].as_str().unwrap(), a["conversation"].as_str())).collect();
+    assert_eq!(agents, [("claude", Some("claude-kept")), ("codex", Some("codex-kept")), ("pi", Some("p-extra"))], "the rows an earlier daemon kept stay, and pi's is made from its terminal: {shown}");
+    let slots: Vec<(&str, &str)> = shown["terminals"].as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap(), t["slot"].as_str().unwrap())).collect();
+    assert_eq!(slots, [("claude", "main"), ("codex", "extra"), ("pi", "extra")], "clients that read slots see what they saw");
+    assert_eq!(h.fake.terminals().iter().find(|t| t.address == "t1").unwrap().labels["ktrlr.agent_slot"], "main", "the labels core holds are as they were");
+    let read = conn.call("session.read", json!({"session": "s-up", "agent": "pi"})).unwrap();
+    assert!(read["text"].as_str().unwrap().contains("pi says hi"), "the adopted agent is addressed by its name: {read}");
+    assert_eq!(shown["props"]["conversations"]["pi"]["agent_session_id"], "p-extra", "and the extras keep the shape older clients read: {shown}");
+}
+
+/// A lost agent terminal of a second driver comes back on its own conversation, not the chat's first agent's.
+#[test]
+fn a_lost_terminal_of_a_second_agent_comes_back_on_its_own_conversation() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let id = create_chat(&mut conn);
+    let claudes = held_conversation(&mut conn, &id);
+    conn.call("session.open", json!({"session": &id, "terminal": "agent", "agent": "pi"})).unwrap();
+    let pi = live_agents(&h, "pi").pop().unwrap();
+    let pis = pi.labels["ktrlr.agent_session"].clone();
+    let mut caller = conn_as_agent(&h, &id, None, Some("pi"));
+    let revived = caller.call("session.revive", json!({})).unwrap();
+    assert_eq!((revived["terminal"].as_str(), revived["agent_session_id"].as_str()), (Some("pi"), Some(pis.as_str())), "{revived}");
+    let argv = revived["argv"][2].as_str().unwrap();
+    assert!(argv.contains(&pis) && !argv.contains(&claudes), "{argv}");
 }

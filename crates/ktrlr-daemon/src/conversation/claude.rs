@@ -1388,7 +1388,7 @@ impl Adapter {
     /// The file of the slot's conversation, when it has one claude kept.
     fn transcript_of(&self, inner: &Arc<Inner>, slot: &Slot) -> Option<PathBuf> {
         let session = &slot.session;
-        self.store(inner)?.file(&session.path, session.agent_session_id.as_deref()?)
+        self.store(inner)?.file(&session.path, slot.conversation()?)
     }
 
     fn fold_history(&self, session: &str, file: &Path, text: &str) -> Transcript {

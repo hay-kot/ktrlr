@@ -837,7 +837,7 @@ impl AgentAdapter for Adapter {
 
     fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {
         let session = &slot.session;
-        if let (Some(id), Some(store)) = (&session.agent_session_id, self.store(inner))
+        if let (Some(id), Some(store)) = (slot.conversation(), self.store(inner))
             && let Some(file) = store.file(&session.path, id)
             && let Some(text) = super::store::read_transcript(&session.id, self.name(), &file)
         {
@@ -862,7 +862,7 @@ impl AgentAdapter for Adapter {
 
     fn read_history_prefix(&self, inner: &Arc<Inner>, slot: &Slot, len: u64) -> Result<Transcript, String> {
         let session = &slot.session;
-        let (Some(id), Some(store)) = (&session.agent_session_id, self.store(inner)) else { return Ok(Transcript::default()) };
+        let (Some(id), Some(store)) = (slot.conversation(), self.store(inner)) else { return Ok(Transcript::default()) };
         let Some(file) = store.file(&session.path, id) else { return Ok(Transcript::default()) };
         let (entries, dropped) = super::store::json_lines(&super::store::read_prefix(&file, len)?);
         super::store::log_dropped(&session.id, self.name(), &file, dropped);

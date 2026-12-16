@@ -58,23 +58,6 @@ macro_rules! names_agent {
 /// "multiSelect", "isOther"}]}`, plus keys only the adapter reads back.
 pub const QUESTION_TOOL: &str = "ask_person";
 
-/// The session prop that holds a session's agent view. Absent means `terminal`.
-pub const VIEW_PROP: &str = "ktrlr.view";
-
-/// The session prop that holds the agent's permission mode, as its CLI names it, so a switch either way relaunches
-/// the agent in the same mode. Absent means the agent's own default.
-pub const MODE_PROP: &str = "ktrlr.mode";
-
-/// The session props that hold the agent's model and effort (thinking level), as its CLI names them, so a switch
-/// either way relaunches the agent with the same ones. Absent means the agent's own default.
-pub const MODEL_PROP: &str = "ktrlr.model";
-pub const EFFORT_PROP: &str = "ktrlr.effort";
-
-/// The session prop that holds each extra agent terminal's conversation, by terminal name: `view`, `agent_session_id`,
-/// `mode`, `model` and `effort`, as the main agent keeps them in the props above and `agent_session_id`. The session's
-/// main agent never has an entry. A stop clears it: an extra agent does not start again with the session.
-pub const CONVERSATIONS_PROP: &str = "conversations";
-
 /// A model the agent offers, as `conversation.model` takes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ModelChoice {
@@ -144,14 +127,6 @@ impl AgentView {
         match self {
             AgentView::Terminal => "terminal",
             AgentView::Conversation => "conversation",
-        }
-    }
-
-    /// The view a session's props name; anything else is the terminal.
-    pub fn of(props: &serde_json::Map<String, Value>) -> Self {
-        match props.get(VIEW_PROP).and_then(Value::as_str) {
-            Some("conversation") => AgentView::Conversation,
-            _ => AgentView::Terminal,
         }
     }
 }
@@ -1274,12 +1249,12 @@ pub struct ConversationCloseIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The extra agent's name (`pi-2`), as agent takes it. Older clients send it as terminal.
+    /// The agent's name (`pi-2`), as agent takes it. Older clients send it as terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(index = 2)]
     pub terminal: Option<String>,
     /// The agent to end, by its name in the session: one of the session's agents that is not closed. Absent: the calling
-    /// agent itself, else the session's only agent. A session with several agents answers its main agent, which cannot close.
+    /// agent itself, else the session's only agent, else its oldest agent that is not closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -1304,10 +1279,11 @@ impl Op for ConversationClose {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "End an extra agent terminal's conversation (experimental)",
-        guidance: "End the conversation of an agent terminal opened beside the session's main agent: its structured process stops, its terminal closes when it runs, and the session forgets its view and settings. \
-                   The agent's own record of the conversation stays on disk. The session's main agent fails with kind invalid: it ends with the session. \
-                   Answers the conversation view, stopped and in the terminal view.",
+        summary: "Close one agent of a session (experimental)",
+        guidance: "Close one agent of the session: its structured process stops and its terminal closes when it runs. The session's other agents keep running. \
+                   The agent's row stays, marked closed, so opening its program again with session.open resumes its conversation, and the agent's own record of the conversation stays on disk. \
+                   A chat whose last agent closes stops; a coding session keeps its shells and stays active. \
+                   Answers the conversation view of the closed agent.",
     };
     type In = ConversationCloseIn;
     type Out = ConversationView;
@@ -1444,11 +1420,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_is_in_the_conversation_view_only_when_its_prop_says_so() {
-        let props = |v: Value| v.as_object().unwrap().clone();
-        assert_eq!(AgentView::of(&props(json!({VIEW_PROP: "conversation"}))), AgentView::Conversation);
-        assert_eq!(AgentView::of(&props(json!({VIEW_PROP: "other"}))), AgentView::Terminal);
-        assert_eq!(AgentView::of(&props(json!({}))), AgentView::Terminal);
+    fn an_agent_view_has_its_words() {
         assert_eq!((AgentView::Terminal.as_str(), AgentView::Conversation.as_str()), ("terminal", "conversation"));
     }
 

@@ -261,8 +261,26 @@ impl Scratch {
         let mut session = sessions::new_session(id.into(), name.into(), path.into(), remote.into(), false, Default::default(), sessions::Timestamp::now());
         session.state = state;
         session.launch = sessions::Launch { agent, identity: None, terminals: Vec::new(), commands: Default::default(), branch: None };
-        session.agent_session_id = conversation.map(str::to_owned);
         store.save(&session).unwrap();
+        // The agent is a row of its own, as the earlier daemon's migration left it.
+        if let Some(command) = &session.launch.agent {
+            let program = command.split_whitespace().next().and_then(|word| std::path::Path::new(word).file_name()).map_or("claude".to_owned(), |name| name.to_string_lossy().into_owned());
+            let agent = sessions::AgentRecord {
+                session: id.into(),
+                name: program,
+                command: command.clone(),
+                identity: None,
+                conversation: conversation.map(str::to_owned),
+                view: "terminal".into(),
+                mode: None,
+                model: None,
+                effort: None,
+                state: if state == sessions::State::Active { sessions::AgentState::Running } else { sessions::AgentState::Stopped },
+                created_at: session.created_at,
+                active_at: session.created_at,
+            };
+            store.upsert_agent(&agent).unwrap();
+        }
     }
 
     /// Writes an epic `t-epic0001` and a task `t-same0001` under it before this daemon starts, so two machines hold the same ids.

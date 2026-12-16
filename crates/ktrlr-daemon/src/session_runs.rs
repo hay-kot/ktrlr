@@ -15,6 +15,7 @@ use std::sync::mpsc::channel;
 
 use core_client::types::Terminal;
 use ktrlr_kernel::Timestamp;
+use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::rules::{AgentSource, RulesResolveOut};
 use ktrlr_ops::agent::sessions::{BatchStatus, CloneStrategy, CopyOnWrite, SessionBatchOut, SessionBatchResult, SessionCreateIn, SessionCreateOut, SessionCreated, SessionSpec};
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -23,6 +24,7 @@ use sessions::git::{self, GitRunner, SYSTEM};
 use sessions::view::SessionView;
 use sessions::{Launch, Session, SessionError, State as SessionState, cow, remote, worktree};
 
+use crate::agent_rows;
 use crate::agent_sessions::{
     self, COPY_INFIX, DEFAULT_SHELL, added_worktree, copied_clone, kill_terminals, live_terminals, main_folder, owned_clone_folder, publish, refuse_at_risk, refuse_for_kind, remove_worktree, resolve,
     spawn_terminals, update_record, worktree_branch, wrong_state,
@@ -293,12 +295,21 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
         session.tags = sessions::tags::check(&spec.tags).map_err(store_error)?;
         session.source_item = stored_source_item(spec.source_item.as_deref());
         session.state = SessionState::Creating;
-        session.launch = Launch { agent: agent.clone(), identity, terminals: shells, commands, branch: spec.branch.clone() };
+        session.launch = Launch { agent: None, identity: None, terminals: shells, commands, branch: spec.branch.clone() };
         match &recyclable {
             Some(old) => state.sessions.replace(&old.id, &session),
             None => state.sessions.save(&session),
         }
         .map_err(store_error)?;
+        // The agent the create names is the session's first agent. It starts, in the view its program opens in, with the session.
+        if let Some(command) = &agent {
+            let view = if crate::conversation::opens_in_conversation(inner, identity.as_ref()) { AgentView::Conversation } else { AgentView::Terminal };
+            let first = agent_rows::new_row(&id, &crate::conversation::terminal_name(identity.as_ref(), command), command, identity.as_ref(), view);
+            if let Err(e) = state.sessions.upsert_agent(&first) {
+                let _ = state.sessions.delete(&id);
+                return Err(store_error(e));
+            }
+        }
         recyclable
     };
 
@@ -599,14 +610,8 @@ impl Create {
         self.create_branch(run, &session)?;
         self.copy_files(run, &session)?;
         self.run_setup(run, &session)?;
-        let in_conversation =
-            session.launch.agent.as_deref().is_some_and(|agent| crate::conversation::opens_in_conversation(&self.inner, crate::conversation::agent_identity(&session, agent).as_ref()));
-        let session = if in_conversation {
-            crate::conversation::place_new(&self.inner, &session.id, None, "", None)?;
-            self.load()?
-        } else {
-            session
-        };
+        let in_conversation: Vec<String> =
+            agent_rows::rows(&self.inner.state(), &session.id).into_iter().filter(|row| row.state == sessions::AgentState::Running && agent_rows::in_conversation(row)).map(|row| row.name).collect();
         let terminals = self.start_terminals(run, &session)?;
         if run.is_cancelled() {
             if let Err(e) = kill_terminals(&self.inner, &session) {
@@ -615,13 +620,16 @@ impl Create {
             return Err(cancelled());
         }
         update_record(&self.inner, &session.id, Some(terminals), |s| s.state = SessionState::Active)?;
-        if in_conversation {
-            // The session is active and its agent placed: a start that fails shows in the conversation view, which the
-            // person can retry from, so it does not fail the create.
+        if !in_conversation.is_empty() {
+            // The session is active and its agents placed: a start that fails shows in the conversation view, which the
+            // person can retry from, so it does not fail the create. The prompt goes to the first agent.
             in_step(run, "Open conversation", |step| {
                 step.log("agents.open_in opens this agent in the conversation view");
-                if let Err(e) = crate::conversation::start_new(&self.inner, &session.id, None, self.prompt.as_deref()) {
-                    step.log(&format!("the conversation did not start: {}", e.message));
+                for (at, name) in in_conversation.iter().enumerate() {
+                    let prompt = self.prompt.as_deref().filter(|_| at == 0);
+                    if let Err(e) = crate::conversation::start_new(&self.inner, &session.id, name, prompt) {
+                        step.log(&format!("the conversation did not start: {}", e.message));
+                    }
                 }
                 Ok::<(), RpcError>(())
             })?;

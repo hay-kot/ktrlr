@@ -7,6 +7,7 @@ mod agent_address;
 mod agent_alerts;
 mod agent_drivers;
 mod agent_launches;
+mod agent_rows;
 mod agent_sessions;
 mod agent_trust;
 mod agent_wiring;
@@ -294,6 +295,8 @@ pub struct State {
     /// `Config::user`, kept here for handlers that hold the state lock and not the config: the config watcher updates it.
     pub(crate) user: String,
     pub(crate) live: agent_sessions::LiveSessions,
+    /// When this daemon started: an agent closed before it is one an earlier daemon closed (`agent_rows::adopt_live`).
+    pub(crate) started: ktrlr_kernel::Timestamp,
     /// The conversation view's agent processes and items, by session.
     pub(crate) conversations: conversation::Conversations,
     /// The asks of this machine's sessions, and the rows this hub raised for linked machines' asks.
@@ -326,6 +329,7 @@ impl State {
             memories: ::memories::MemoryStore::open_in_memory().expect("an in-memory database opens"),
             user: config::login_name(),
             live: Default::default(),
+            started: ktrlr_kernel::Timestamp::now(),
             conversations: Default::default(),
             asks: Default::default(),
             links: Default::default(),

@@ -792,11 +792,11 @@ impl Op for SessionOpen {
         toolset: TOOLSET,
         summary: "Start one terminal in a coding session",
         guidance: "Start one terminal in the session's checkout, with the session's labels and environment, and mark a stopped session active. \
-                   terminal agent starts the session's agent command (the one it was created with, else claude) with no prompt, in the view agents.open_in sets for its program: \
-                   in the conversation view it gets no terminal, and the answer names its conversation instead. \
-                   As the main agent it continues the session's conversation (agent_session_id) when its transcript exists, and starts a new one under that id or a new id otherwise; \
-                   Beside a main agent that runs (in its terminal or its conversation) it is an extra agent, named claude-2 and so on, with a new conversation; \
-                   a main agent left in the conversation view with nothing running it (a stopped session, a restarted daemon) opens again instead, with its conversation. \
+                   terminal agent starts an agent with no prompt, in the view agents.open_in sets for its program: the program agent names, else the session's first agent's (claude for a session with none). \
+                   In the conversation view it gets no terminal, and the answer names its conversation instead. \
+                   An agent of that program that does not run comes back under its name and resumes its own conversation when its transcript exists: the newest one, or the one that holds the conversation resume names. \
+                   Otherwise a new agent starts, named for its program (claude, then claude-2 and so on), on a new conversation, or on the one resume names. \
+                   An agent of that program that runs is never reused. A chat's agent runs the workspace's command for its program, so a chat can hold several agents. \
                    terminal shell starts a new shell, named shell, then shell-2, shell-3 and so on: unique among the session's terminals. \
                    Any other terminal is the name of one of the session's launch terminals. \
                    With argv the terminal runs that command instead, still in the checkout with the session's labels and environment, and terminal only names it (made unique the same way); role defaults to shell then. \
@@ -878,8 +878,8 @@ pub struct SessionSwitchIn {
     #[serde(default, skip_serializing_if = "is_false")]
     #[arg(long)]
     pub force: bool,
-    /// The agent to move, by its name in the session. Only the session's main agent moves: another agent fails with kind invalid.
-    /// Absent: the calling agent itself, else the session's only agent, else its main agent.
+    /// The agent to move, by its name in the session.
+    /// Absent: the calling agent itself, else the session's only agent, else its oldest agent that is not closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -903,8 +903,8 @@ impl Op for SessionSwitch {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Move a coding session's main agent to another agent, with its conversation",
-        guidance: "Move the session's main agent to another agent and stop the old one, in the same place and view (terminal or conversation), on the session's machine. The session then names the target as its agent. \
+        summary: "Move one agent of a session or chat to another agent, with its conversation",
+        guidance: "Move one agent of the session to another agent and stop the old one, in the same place and view (terminal or conversation), on the session's machine. The target is a new agent, named for its program, that takes the old one's place among the session's agents; the old agent is closed. \
                    how transcript reads the agent's conversation from its own transcript, writes it as the target agent's own transcript under a new conversation id, and starts the target resumed on that id. \
                    The old transcript file stays where it is, untouched. Text, tool calls and their results carry over, with each tool's name and arguments mapped to the target's. Thinking, notices, harness events, images and a subagent's own steps do not. \
                    how handoff starts the target as a new conversation, in the same slot, whose first message is a summary of the old one: what was asked, what was done, the files touched, decisions, open questions and next steps, with the path of the old transcript. \
@@ -1021,9 +1021,10 @@ impl Op for SessionStart {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Start a stopped coding session again",
-        guidance: "Start the agent and the shells a stopped session was created with, in the same checkout and with the same labels and environment, and mark it active. \
-                   The agent starts without a prompt and continues its conversation (agent_session_id) when it can, in the view it was stopped in; \
-                   the extra agents that ran at the stop (claude-2 and so on) come back too, each on its own conversation. \
+        guidance: "Start the agents and the shells a stopped session was created with, in the same checkout and with the same labels and environment, and mark it active. \
+                   Every agent that ran at the stop starts without a prompt, in the view it was stopped in, and continues its own conversation when it can (claude and claude-2 each resume theirs). \
+                   An agent that was closed before the stop stays closed; open its program again with session.open to resume it. \
+                   A stopped chat starts its agents the same way; a chat whose last agent closed starts that agent. \
                    A session that is not stopped fails with kind conflict, \
                    and so does one whose checkout folder is gone: delete it then.",
     };

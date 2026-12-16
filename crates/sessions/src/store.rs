@@ -5,7 +5,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
 use crate::PinKey;
-use crate::agents;
 use crate::model::{AgentRecord, AgentState, Identity, ItemKind, Kind, Launch, Pin, PinKind, ScheduleState, Session, SessionError, State, TagCount, Timestamp};
 use crate::name;
 use crate::tags::{self, TagChanges};
@@ -205,9 +204,8 @@ CREATE INDEX notifications_unread ON notifications (read_at) WHERE read_at IS NU
     // Every agent of a session or chat is a row of its own (.hive/design-docs/2026-12-16-no-main-agent.md). The rows start from what the session keeps today:
     // the main agent (`launch.agent`, `launch.identity`, `agent_session_id`, `ktrlr.view/mode/model/effort`, the kept `ktrlr.agent_*` props, `ktrlr.main_promoted`)
     // and each `props.conversations` entry. A session started with no agent has no main row, but a chat always has one: its agent runs the workspace's command.
-    // The main agent is named as its terminal is (`agents::derive` has the same rules in Rust and a test holds the two to each other).
-    // This migration leaves those fields in place. The daemon still reads them, and `SessionStore::save` keeps the rows true while they are the writers.
-    // A later migration removes the props once nothing reads them.
+    // The main agent is named as its terminal is.
+    // This migration leaves those fields in place: the daemon of that release still wrote them, and the migration after this one removes the props.
     // The rows of a session that is not active are stopped. An extra agent is one opened later, so it is created after the main agent.
     "
 CREATE TABLE session_agents (
@@ -281,6 +279,16 @@ SELECT id, name, coalesce(command, ''),
   max(created_at + 1, updated_at), updated_at
 FROM x;
 ",
+    // The session_agents rows are the one record of a session's agents. The props the daemon kept the main agent's view, settings and command in, the extra
+    // agents' `conversations`, a chat's promoted terminal and the conversation ids it filed per program held what the rows hold now, and nothing reads them.
+    // `launch.agent`, `launch.identity` and `agent_session_id` stay in their columns, unwritten.
+    "
+UPDATE sessions SET props = json_remove(props,
+  '$.\"ktrlr.view\"', '$.\"ktrlr.mode\"', '$.\"ktrlr.model\"', '$.\"ktrlr.effort\"',
+  '$.\"ktrlr.agent_command\"', '$.\"ktrlr.agent_driver\"', '$.\"ktrlr.agent_adapter\"', '$.\"ktrlr.agent_variant\"', '$.\"ktrlr.agent_wrapper\"',
+  '$.\"ktrlr.main_promoted\"', '$.\"ktrlr.agent_session_owner\"', '$.\"ktrlr.agent_sessions\"', '$.conversations')
+WHERE json_valid(props) AND json_type(props) = 'object';
+",
 ];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
@@ -340,14 +348,11 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Inserts or replaces the record with this id, and brings its agent rows in line with the agents its fields describe
-    /// (`agents::derive`): a row that changed is written and bumps its `active_at`, a row the fields no longer describe is
-    /// closed, never deleted, and the rest are left as they are.
+    /// Inserts or replaces the record with this id. Its agent rows are written apart (`upsert_agent`).
     pub fn save(&mut self, s: &Session) -> Result<(), SessionError> {
         let tx = self.conn.transaction()?;
         insert_session(&tx, "INSERT OR REPLACE", s)?;
         write_tags(&tx, (&s.machine, ItemKind::Session, &s.id), &s.tags)?;
-        sync_agents(&tx, s)?;
         tx.commit()?;
         Ok(())
     }
@@ -361,7 +366,6 @@ impl SessionStore {
         tx.execute("DELETE FROM sessions WHERE id = ?", params![old_id])?;
         insert_session(&tx, "INSERT", next)?;
         write_tags(&tx, (&next.machine, ItemKind::Session, &next.id), &next.tags)?;
-        sync_agents(&tx, next)?;
         tx.commit()?;
         Ok(())
     }
@@ -405,28 +409,17 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Keeps `hash` as the agent's token, for the agent that starts now. An agent with no row yet (a terminal agent that no
-    /// field of the session describes) gets a running row, so its token has a place; `save` closes such a row when the
-    /// session's fields do not name it, and keeps its token.
+    /// Forgets the agent's row. A row that never ran (a switch that failed after it made the row) has nothing to resume.
+    pub fn delete_agent(&mut self, session: &str, name: &str) -> Result<(), SessionError> {
+        self.conn.execute("DELETE FROM session_agents WHERE session = ? AND name = ?", params![session, name])?;
+        Ok(())
+    }
+
+    /// Keeps `hash` as the agent's token, for the agent that starts now. NotFound when the session has no such agent.
     pub fn set_agent_token(&mut self, session: &str, name: &str, hash: &str, now: Timestamp) -> Result<(), SessionError> {
         let changed = self.conn.execute("UPDATE session_agents SET token_hash = ?, active_at = ? WHERE session = ? AND name = ?", params![hash, now.0, session, name])?;
         if changed == 0 {
-            let row = AgentRecord {
-                session: session.to_owned(),
-                name: name.to_owned(),
-                command: String::new(),
-                identity: None,
-                conversation: None,
-                view: "terminal".to_owned(),
-                mode: None,
-                model: None,
-                effort: None,
-                state: AgentState::Running,
-                created_at: now,
-                active_at: now,
-            };
-            write_agent(&self.conn, &row)?;
-            self.conn.execute("UPDATE session_agents SET token_hash = ? WHERE session = ? AND name = ?", params![hash, session, name])?;
+            return Err(SessionError::NotFound(format!("session {session} has no agent {name}")));
         }
         Ok(())
     }
@@ -436,6 +429,12 @@ impl SessionStore {
         let mut stmt = self.conn.prepare("SELECT name, token_hash FROM session_agents WHERE session = ? AND token_hash IS NOT NULL ORDER BY name")?;
         let rows = stmt.query_map(params![session], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Drops the agent's token: it ended.
+    pub fn clear_agent_token(&mut self, session: &str, name: &str) -> Result<(), SessionError> {
+        self.conn.execute("UPDATE session_agents SET token_hash = NULL WHERE session = ? AND name = ? AND token_hash IS NOT NULL", params![session, name])?;
+        Ok(())
     }
 
     /// Drops every agent token of the session: its agents ended with it.
@@ -935,23 +934,6 @@ fn row_to_agent(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentRecord> {
         created_at: Timestamp(row.get(10)?),
         active_at: Timestamp(row.get(11)?),
     })
-}
-
-/// Makes the session's agent rows match `agents::derive`. A row the session's fields no longer describe is closed.
-fn sync_agents(conn: &Connection, s: &Session) -> Result<(), SessionError> {
-    let have = read_agents(conn, &s.id)?;
-    let want = agents::derive(s);
-    for agent in &want {
-        let kept = have.iter().find(|a| a.name == agent.name);
-        let unchanged = kept.is_some_and(|kept| AgentRecord { created_at: kept.created_at, active_at: kept.active_at, ..agent.clone() } == *kept);
-        if !unchanged {
-            write_agent(conn, agent)?;
-        }
-    }
-    for gone in have.iter().filter(|a| a.state != AgentState::Closed && want.iter().all(|w| w.name != a.name)) {
-        conn.execute("UPDATE session_agents SET state = 'closed', active_at = ? WHERE session = ? AND name = ?", params![s.updated_at.0, gone.session, gone.name])?;
-    }
-    Ok(())
 }
 
 fn encode_launch(launch: &Launch) -> String {
@@ -1734,7 +1716,8 @@ mod tests {
             (main.identity.clone(), main.mode.as_deref(), main.model.clone(), main.state, main.created_at, main.active_at),
             (identity("claude", None), Some("plan"), None, AgentState::Running, Timestamp(1), Timestamp(5))
         );
-        assert!(store.get("s-code").unwrap().props.contains_key("ktrlr.mode"), "the legacy props stay for the code that still reads them");
+        let props = store.get("s-code").unwrap().props;
+        assert_eq!((props.contains_key("ktrlr.mode"), props.contains_key("ktrlr.view"), props.get("other")), (false, false, Some(&serde_json::json!(1))), "the agent props go and the rest stay");
     }
 
     #[test]
@@ -1798,124 +1781,100 @@ mod tests {
     }
 
     #[test]
-    fn the_migration_and_the_derivation_agree() {
-        let (_dir, path) = legacy_database(&[
-            Legacy { id: "s-1", kind: "code", state: "active", launch: r#"{"agent":"/opt/bin/codex --fast","terminals":[]}"#, agent_session_id: None, props: "{}" },
-            Legacy {
-                id: "s-2",
-                kind: "code",
-                state: "recycled",
-                launch: r#"{"agent":"claude","identity":{"driver":"claude","adapter":"claude","variant":"fast"},"terminals":[]}"#,
-                agent_session_id: Some("c"),
-                props: r#"{"conversations":{"claude":{"agent_session_id":"shadowed"},"claude-2":{"view":"conversation","driver":"claude"}}}"#,
-            },
-            Legacy {
-                id: "s-3",
-                kind: "chat",
-                state: "stopped",
-                launch: r#"{"agent":"  ","terminals":[]}"#,
-                agent_session_id: None,
-                props: r#"{"ktrlr.main_promoted":"","ktrlr.mode":5,"ktrlr.view":"conversation"}"#,
-            },
-            Legacy {
-                id: "s-4",
-                kind: "chat",
-                state: "active",
-                launch: r#"{"agent":"pi","identity":{"driver":"pi"},"terminals":[]}"#,
-                agent_session_id: Some("p"),
-                props: r#"{"conversations":[1],"ktrlr.agent_driver":"pi","ktrlr.agent_variant":"v","ktrlr.agent_command":"pi -p"}"#,
-            },
-            Legacy {
-                id: "s-5",
-                kind: "code",
-                state: "active",
-                launch: r#"{"agent":null,"terminals":[]}"#,
-                agent_session_id: None,
-                props: r#"{"conversations":{"a":{"driver":"pi","mode":"plan","wrapper":"w"},"b":{}}}"#,
-            },
-        ]);
-        let store = SessionStore::open(&path).unwrap();
-        for session in store.list().unwrap() {
-            let mut expected = agents::derive(&session);
-            expected.sort_by(|a, b| (a.created_at, &a.name).cmp(&(b.created_at, &b.name)));
-            assert_eq!(store.agents(&session.id).unwrap(), expected, "{}", session.id);
+    fn the_props_migration_removes_every_legacy_agent_prop_and_leaves_the_rest_and_the_rows() {
+        let props = r#"{"ktrlr.view":"conversation","ktrlr.mode":"plan","ktrlr.model":"m","ktrlr.effort":"high","ktrlr.agent_command":"pi","ktrlr.agent_driver":"pi","ktrlr.agent_adapter":"pi",
+            "ktrlr.agent_variant":"v","ktrlr.agent_wrapper":"w","ktrlr.main_promoted":"pi","ktrlr.agent_session_owner":"pi","ktrlr.agent_sessions":{"pi":"p"},
+            "conversations":{"pi-2":{"view":"conversation"}},"ktrlr.note":"kept","ktrlr.tab":{"a":1},"mine":[1]}"#;
+        let (_dir, path) = database_before(migration_index("json_remove(props"), "");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, machine, kind, launch, props) VALUES ('s-a', 'a', 'a', '/w', 'active', 1, 5, 'local', 'code', '{\"agent\":\"pi\",\"terminals\":[]}', ?1)",
+                params![props],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, machine, kind, launch, props) VALUES ('s-b', 'b', 'b', '/w', 'stopped', 1, 5, 'local', 'code', '{\"terminals\":[]}', '{}')", []).unwrap();
+            conn.execute(
+                "INSERT INTO session_agents (session, name, command, identity, conversation, view, state, created_at, active_at) VALUES ('s-a', 'pi', 'pi', NULL, 'p', 'conversation', 'running', 1, 5)",
+                [],
+            )
+            .unwrap();
         }
-        assert_eq!(rows(&store, "s-2").len(), 2, "the extra the main agent's name shadows is left out");
+        let store = SessionStore::open(&path).unwrap();
+        let a = store.get("s-a").unwrap();
+        assert_eq!(a.props.keys().map(String::as_str).collect::<Vec<_>>(), ["ktrlr.note", "ktrlr.tab", "mine"]);
+        assert_eq!(a.props["ktrlr.tab"], serde_json::json!({"a": 1}));
+        assert!(store.get("s-b").unwrap().props.is_empty());
+        assert_eq!(rows(&store, "s-a"), [("pi".into(), "pi".into(), Some("p".into()), "conversation".into(), AgentState::Running)], "the rows are not touched");
     }
 
-    fn agent_session(id: &str, state: State, updated_at: i64, props: Value) -> Session {
-        let mut s = session(id, id, state, 1);
-        s.launch.agent = Some("claude".into());
-        s.updated_at = Timestamp(updated_at);
-        s.props = props.as_object().cloned().unwrap_or_default();
-        s
-    }
-
-    fn states(store: &SessionStore, id: &str) -> Vec<(String, AgentState, i64)> {
-        store.agents(id).unwrap().into_iter().map(|a| (a.name, a.state, a.active_at.0)).collect()
-    }
-
-    #[test]
-    fn a_save_keeps_the_agent_rows_true_to_the_legacy_fields() {
-        let mut store = SessionStore::open_in_memory().unwrap();
-        let both = serde_json::json!({"conversations": {"pi": {"view": "conversation", "agent_session_id": "p1"}}});
-        store.save(&agent_session("s-a", State::Active, 2, both.clone())).unwrap();
-        let created: Vec<_> = store.agents("s-a").unwrap().into_iter().map(|a| (a.name, a.created_at)).collect();
-        assert_eq!(states(&store, "s-a"), [("claude".into(), AgentState::Running, 2), ("pi".into(), AgentState::Running, 2)]);
-
-        store.save(&agent_session("s-a", State::Active, 3, both.clone())).unwrap();
-        assert_eq!(states(&store, "s-a")[0].2, 2, "a save that changed nothing about the agents leaves active_at");
-
-        store.save(&agent_session("s-a", State::Active, 4, serde_json::json!({}))).unwrap();
-        assert_eq!(states(&store, "s-a"), [("claude".into(), AgentState::Running, 2), ("pi".into(), AgentState::Closed, 4)], "an agent the fields no longer name is closed, not deleted");
-
-        store.save(&agent_session("s-a", State::Stopped, 6, serde_json::json!({}))).unwrap();
-        assert_eq!(states(&store, "s-a"), [("claude".into(), AgentState::Stopped, 6), ("pi".into(), AgentState::Closed, 4)], "a stop stops the agents that ran and leaves the closed one");
-
-        store.save(&agent_session("s-a", State::Active, 8, both)).unwrap();
-        assert_eq!(states(&store, "s-a"), [("claude".into(), AgentState::Running, 8), ("pi".into(), AgentState::Running, 8)]);
-        let again: Vec<_> = store.agents("s-a").unwrap().into_iter().map(|a| (a.name, a.created_at)).collect();
-        assert_eq!(again, created, "a row that comes back keeps its created_at");
+    fn agent_row(session: &str, name: &str, state: AgentState, created: i64) -> AgentRecord {
+        AgentRecord {
+            session: session.into(),
+            name: name.into(),
+            command: name.into(),
+            identity: None,
+            conversation: None,
+            view: "terminal".into(),
+            mode: None,
+            model: None,
+            effort: None,
+            state,
+            created_at: Timestamp(created),
+            active_at: Timestamp(created),
+        }
     }
 
     #[test]
-    fn a_save_keeps_a_rows_token_and_deleting_or_replacing_a_session_removes_its_rows() {
+    fn saving_a_session_writes_no_agent_rows_and_deleting_or_replacing_it_removes_them() {
         let mut store = SessionStore::open_in_memory().unwrap();
-        store.save(&agent_session("s-a", State::Active, 2, Value::Null)).unwrap();
+        let mut a = session("s-a", "a", State::Active, 2);
+        a.props.insert("conversations".into(), serde_json::json!({"pi": {}}));
+        store.save(&a).unwrap();
+        assert!(store.agents("s-a").unwrap().is_empty(), "the rows are the only record of the agents; a save does not derive them");
+        store.upsert_agent(&agent_row("s-a", "claude", AgentState::Running, 2)).unwrap();
         store.conn.execute("UPDATE session_agents SET token_hash = 'h'", []).unwrap();
-        store.save(&agent_session("s-a", State::Active, 3, serde_json::json!({"ktrlr.mode": "plan"}))).unwrap();
-        let token: String = store.conn.query_row("SELECT token_hash FROM session_agents", [], |row| row.get(0)).unwrap();
-        assert_eq!(token, "h");
+        store.save(&session("s-a", "a", State::Stopped, 3)).unwrap();
+        let kept: (String, Option<String>) = store.conn.query_row("SELECT state, token_hash FROM session_agents", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert_eq!(kept, ("running".to_owned(), Some("h".to_owned())), "a save leaves the rows and their tokens alone");
 
-        store.replace("s-a", &agent_session("s-b", State::Active, 4, Value::Null)).unwrap();
+        store.upsert_agent(&agent_row("s-a", "claude", AgentState::Running, 2)).unwrap();
+        store.replace("s-a", &session("s-b", "b", State::Active, 4)).unwrap();
         assert!(store.agents("s-a").unwrap().is_empty());
-        assert_eq!(states(&store, "s-b").len(), 1);
+        store.upsert_agent(&agent_row("s-b", "claude", AgentState::Running, 4)).unwrap();
         store.delete("s-b").unwrap();
         assert!(store.agents("s-b").unwrap().is_empty());
     }
 
     #[test]
-    fn an_agent_token_is_set_per_row_makes_a_row_for_an_agent_no_field_names_and_survives_a_save_and_a_close() {
+    fn an_agent_token_is_set_and_cleared_per_row_and_a_row_that_does_not_exist_has_none() {
         let mut store = SessionStore::open_in_memory().unwrap();
-        let both = serde_json::json!({"conversations": {"pi": {"view": "conversation"}}});
-        store.save(&agent_session("s-a", State::Active, 2, both)).unwrap();
-        store.set_agent_token("s-a", "claude", "h-claude", Timestamp(3)).unwrap();
-        store.set_agent_token("s-a", "pi", "h-pi", Timestamp(3)).unwrap();
-        store.set_agent_token("s-a", "codex", "h-codex", Timestamp(4)).unwrap();
-        let rows: Vec<_> = store.agents("s-a").unwrap().into_iter().map(|a| (a.name, a.state)).collect();
-        assert_eq!(rows, [("claude".into(), AgentState::Running), ("pi".into(), AgentState::Running), ("codex".into(), AgentState::Running)]);
-
-        store.save(&agent_session("s-a", State::Active, 5, serde_json::json!({"ktrlr.mode": "plan"}))).unwrap();
-        let tokens = store.agent_tokens("s-a").unwrap();
-        assert_eq!(tokens, [("claude".to_owned(), "h-claude".to_owned()), ("codex".to_owned(), "h-codex".to_owned()), ("pi".to_owned(), "h-pi".to_owned())]);
-        let states: Vec<_> = store.agents("s-a").unwrap().into_iter().map(|a| (a.name, a.state)).collect();
-        assert_eq!(states, [("claude".into(), AgentState::Running), ("pi".into(), AgentState::Closed), ("codex".into(), AgentState::Closed)], "the fields name no codex and no pi any more");
+        store.save(&session("s-a", "a", State::Active, 1)).unwrap();
+        for name in ["claude", "pi"] {
+            store.upsert_agent(&agent_row("s-a", name, AgentState::Running, 2)).unwrap();
+            store.set_agent_token("s-a", name, &format!("h-{name}"), Timestamp(3)).unwrap();
+        }
+        assert!(matches!(store.set_agent_token("s-a", "codex", "h-codex", Timestamp(4)), Err(SessionError::NotFound(_))));
+        assert_eq!(store.agents("s-a").unwrap().len(), 2, "a token makes no row");
+        assert_eq!(store.agent_tokens("s-a").unwrap(), [("claude".to_owned(), "h-claude".to_owned()), ("pi".to_owned(), "h-pi".to_owned())]);
 
         store.set_agent_token("s-a", "claude", "h-new", Timestamp(6)).unwrap();
         assert_eq!(store.agent_tokens("s-a").unwrap()[0], ("claude".to_owned(), "h-new".to_owned()), "a new start replaces the token");
+        store.clear_agent_token("s-a", "claude").unwrap();
+        assert_eq!(store.agent_tokens("s-a").unwrap(), [("pi".to_owned(), "h-pi".to_owned())], "one agent ending drops only its own token");
         store.clear_agent_tokens("s-a").unwrap();
         assert!(store.agent_tokens("s-a").unwrap().is_empty());
-        assert_eq!(store.agents("s-a").unwrap().len(), 3, "the rows stay");
+        assert_eq!(store.agents("s-a").unwrap().len(), 2, "the rows stay");
+        store.delete_agent("s-a", "pi").unwrap();
+        assert_eq!(store.agents("s-a").unwrap().iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["claude"]);
+    }
+
+    #[test]
+    fn the_oldest_agent_that_is_not_closed_stands_in_for_the_main_agent() {
+        let rows = [agent_row("s", "claude", AgentState::Closed, 1), agent_row("s", "pi", AgentState::Running, 3), agent_row("s", "codex", AgentState::Stopped, 2)];
+        assert_eq!(crate::oldest_open(&rows).map(|a| a.name.as_str()), Some("codex"));
+        assert_eq!(crate::oldest_open(&rows[..1]), None);
+        assert_eq!(crate::oldest_open(&[]), None);
     }
 
     #[test]

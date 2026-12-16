@@ -2086,28 +2086,32 @@ shell, and a stopped session stays stopped. A Conversation View agent whose
 process is gone (after a restart of the computer) starts again when the daemon
 starts.
 
-A session's main agent keeps one conversation id (`agent_session_id`) from its
-first start: claude and pi start on an id ktrlr gives them, codex and ACP agents
+Every agent of a session or chat is a record of its own (`session.show` lists them as `agents`),
+with its name, command, view, state and conversation id. An agent keeps one conversation id
+from its first start: claude and pi start on an id ktrlr gives them, codex and ACP agents
 on the one they report. `session.start` and `session.open agent` continue it
-when its transcript exists, in the terminal or the conversation view, and start
-new under that id otherwise.
+when its transcript exists in the session's folder, in the terminal or the conversation view, and start
+new under that id otherwise. An agent is `running`, `stopped` (it ran when the session stopped, so a
+start brings it back) or `closed` (the person or the agent ended it).
 
-Each agent terminal of a coding session has its own conversation. Every daemon
+Each agent of a session or chat has its own conversation. Every daemon
 `conversation.*` op that names a session also takes `agent`, the agent's name
 (`pi-2`, `--agent pi-2` in ktrl; `terminal` is its old name and still works, and
 two different names fail). A name must be an agent of the session that is not
 closed: `session.list` and `session.show` list them as `agents`. Without a name
 the op means the calling agent when it runs in that session (`KTRLR_AGENT`),
-else the session's only agent, else its main agent. An extra claude or pi starts with its own id (`--session-id`,
-kept on its terminal as `ktrlr.agent_session`), so its view never resumes the
-other agent's conversation in the same folder; an extra codex takes the newest
-thread no other agent of the session holds. The session keeps an extra's view,
-id and settings in `props.conversations.<name>`, so it comes back after a daemon
-restart. `conversation.close {session, terminal}` ends an extra's conversation
-and closes its terminal. A stop keeps the extras that run then (a terminal extra
-whose tab closed or whose agent exited is dropped), and `session.start` brings
-each back in its view on its own id. `conversation.changed` and `conversation.item`
-carry `terminal` for an extra.
+else the session's only agent, else its oldest agent that is not closed. A claude or pi starts with its own id (`--session-id`,
+kept on its terminal as `ktrlr.agent_session`), so its view never resumes another
+agent's conversation in the same folder; a codex takes the newest
+thread no other agent of the session holds.
+`session.open agent` brings back the newest closed agent of that program under its name, on its
+own conversation, or starts a new one (`claude`, then `claude-2`); an agent that runs is never reused.
+`conversation.close {session, agent}` closes any agent: it ends its conversation and its terminal and
+marks it `closed`, and the other agents keep running. A chat stops when its last agent closes; a coding session keeps its
+shells. A stop marks each agent that ran `stopped`, and `session.start` brings every one back in its own
+view on its own id, in coding sessions and chats alike. `conversation.changed` and `conversation.item`
+carry `terminal` for an agent other than the oldest one that is not closed (the app's "main agent" until it
+names agents).
 
 The conversation runs the agent's own official CLI under the person's own
 login, as the terminal does, and reads only that CLI's output: claude's
@@ -2126,7 +2130,7 @@ doesn't show.
   asks before it stops the turn and switches.
 - `conversation.switch {pane?, session?, view?, force?, send?}` does the same from a key or
   the palette: `view` conversation (the default) or `terminal`. Without `pane`
-  it takes the session's main agent's conversation pane, else its agent pane,
+  it takes the session's oldest agent's conversation pane, else its agent pane,
   else another agent's (default: the shown space's session). A working agent is
   refused unless `force` is true, which stops its turn. With `view` terminal,
   `send` is typed into the agent's terminal once it is ready.
@@ -2161,10 +2165,9 @@ doesn't show.
   hover; a folder goes as a tar its machine unpacks, and a file over 1 GiB or
   a missing file is refused with the reason. Answers `{attached, refused}`.
 - Each agent terminal's pane switches on its own, in sessions and chats: a
-  second agent opened beside the main one (`claude-2`) gets its own conversation pane (props `terminal`),
+  second agent (`claude-2`) gets its own conversation pane (props `terminal`),
   its own row in the session tree and its own status. Closing that pane or its
-  tab ends that agent (`conversation.close`); the main agent ends with its
-  session.
+  tab ends that agent (`conversation.close`).
 - The session keeps the agent's permission mode across a switch either way.
   Moving to the conversation reads the mode the agent was last in (claude's
   transcript, codex's last turn), so a Shift+Tab or `/approvals` in the
@@ -2345,16 +2348,17 @@ ktrlr do conversation.switch
 ktrlr do conversation.switch --view terminal
 ```
 
-A coding session can change its main agent and keep its conversation:
-`ktrl session switch <session> --to <agent> [--how transcript|handoff] [--force]`
-(`session.switch {session, to, how?, force?}`; the id may carry its machine,
+A session or chat can change one of its agents and keep its conversation:
+`ktrl session switch <session> --to <agent> [--agent <name>] [--how transcript|handoff] [--force]`
+(`session.switch {session, to, agent?, how?, force?}`; the id may carry its machine,
 `box/s-1a2b`, and the daemon on that machine does the work). `to` is the new
 agent's command line (`pi`, `claude --model opus`); its program picks the agent:
 claude, codex, pi, or an ACP agent (gemini, copilot, opencode). The daemon ends
 the old agent and starts the new one in the same view (terminal or
-conversation). The session's `launch.agent` then names the new agent. The old
+conversation). The new agent is a new record, named for its program, that takes the old one's
+place; the old record closes. The old
 agent's transcript file stays where it is. The new agent starts on its own
-default mode, model and effort. A chat, a session with no conversation yet and a
+default mode, model and effort. An agent with no conversation yet and a
 working agent (without `force`) are refused with the reason.
 
 `how` picks the way the conversation moves. The default is `transcript` when
@@ -3636,16 +3640,16 @@ unavailable (exit 5) with the reason and both paths.
   `ktrl doctor [--machine box] [--json]` runs it on this machine and every
   machine in `ktrl machine list` and prints one line per check; a machine whose
   link is down counts as a fail. It exits 1 when any check fails.
-- A chat is a session of kind `chat`: one agent terminal in an agent
+- A chat is a session of kind `chat`: its agents in an agent
   workspace folder, with no repository and no clone.
   `ktrl session create plan --workspace <machine>/workspace/<key> --prompt "..."`
   starts the chat's agent on that machine, at the workspace's permission level (ids come from
   `ktrl workspace list`; `workspace` names the machine, so leave `--machine`
   out). The agent is `--agent NAME` (a profile or agent of that machine), else that machine's `agents.default`, else claude; a workspace never names one. `workspace` cannot be combined with `--remote`, `--path`, `--clone`,
-  `--branch`, `--no-agent` or `--terminal`. A chat lives as long as one of its agents runs: when its main
-  agent ends while an agent tab runs beside it, that tab becomes the main agent
-  (its conversation and command; the `ktrlr.main_promoted` prop names it until
-  the chat starts again), and when its last agent exits the chat is `stopped`, and `ktrl session start` runs it again with
+  `--branch`, `--no-agent` or `--terminal`. A chat lives as long as one of its agents runs: an agent that
+  ends or closes leaves the others running, and when its last agent closes the chat is `stopped`. The workspace's tools,
+  skills and settings apply to every agent a chat starts, rendered for that agent's program, so a chat can hold claude and pi.
+  `ktrl session start` brings back every agent that ran, each on its own conversation, and runs them again with
   `--resume` when the agent has the conversation, else as a new one (the
   session's `ktrlr.note` prop says so). `ktrl session delete` ends a chat and
   never touches the workspace folder. Session rows carry `kind` and
@@ -3779,8 +3783,8 @@ unavailable (exit 5) with the reason and both paths.
 - A session's life: `ktrl session stop <session>` ends its terminals and
   keeps the checkout and the name (state `stopped`); `ktrl session start
   <session>` runs its agent (no prompt) and shells again in the same
-  checkout; an agent left in the conversation view comes back there, on the
-  same conversation (extra agent terminals do not come back). A session whose last terminal ends on its own (every tab closed)
+  checkout; every agent that ran at the stop comes back in its own view, on its
+  own conversation (an agent closed before the stop stays closed). A session whose last terminal ends on its own (every tab closed)
   becomes `stopped` too, never failed or deleted. `ktrl session open <session>
   agent|shell|<name>` starts one terminal in it, and a stopped session becomes
   active; with `--argv` it runs that command, and `--role agent --agent '<line>'`

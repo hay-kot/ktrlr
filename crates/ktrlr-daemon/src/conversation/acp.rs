@@ -168,7 +168,7 @@ impl AgentAdapter for Program {
     /// session takes the agent's id once `session/new` answers. The mode, model and effort it asked for are in those
     /// requests too, so this one asks for none.
     fn reattach_fold(&self, _inner: &Arc<Inner>, slot: &Slot, _settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
-        let mut fold = Fold::new(self.name, slot.session.agent_session_id.clone(), &slot.session.path);
+        let mut fold = Fold::new(self.name, slot.conversation().map(str::to_owned), &slot.session.path);
         fold.next = adapter::reattach_ids();
         Ok(Box::new(fold))
     }
@@ -177,9 +177,9 @@ impl AgentAdapter for Program {
         let session = &slot.session;
         let command = self.with_settings(&super::protocol_command(inner, slot, self.name)?, settings, true);
         let command = self.without_resume_flags(&command);
-        let mut fold = Fold::new(self.name, session.agent_session_id.clone(), &session.path);
+        let mut fold = Fold::new(self.name, slot.conversation().map(str::to_owned), &session.path);
         fold.wanted = Wanted { mode: settings.mode.map(str::to_owned), model: settings.model.map(str::to_owned), effort: settings.effort.map(str::to_owned) };
-        fold.mcp_servers = mcp_servers(inner, self.name, &slot.session.id, &slot.agent_name());
+        fold.mcp_servers = mcp_servers(inner, self.name, &slot.session.id, slot.agent_name());
         let line = self.acp_line(&command);
         fold.known = Some((inner.acp_capabilities.clone(), line.clone()));
         Ok((line, Box::new(fold)))

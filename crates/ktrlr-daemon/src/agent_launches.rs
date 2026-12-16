@@ -1,6 +1,6 @@
 //! What daemon.log says about agent starts: one line per launch, and a warning when an agent ends right after it
-//! resumed or a chat's main agent ends while other agents run beside it. The multi-agent chat failures of t-tzowuj8q
-//! left no trace here; herdr-core's finished terminals were the only record.
+//! resumed. An agent terminal that ends closes its agent's row (`agent_rows::exited`). The multi-agent chat failures of
+//! t-tzowuj8q left no trace here; herdr-core's finished terminals were the only record.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -83,15 +83,11 @@ pub(crate) struct Ended {
     pub session: String,
     pub address: String,
     pub name: String,
-    pub main_of_chat: bool,
-    pub others_live: usize,
-    /// The extra agent that takes a chat's main slot: set when the main agent left the live terminals (it exited or was
-    /// killed) while extras run. A terminal that herdr-core lost stays on the board (`EventKind::Lost`) until
-    /// `session.revive` brings its agent back in place, so it promotes nothing.
-    pub promote: Option<core_client::types::Terminal>,
+    /// Another terminal of the same agent runs: the agent started a new one before it ended this one (`conversation.new`).
+    pub replaced: bool,
 }
 
-/// Warns about the agents that ended badly. Reads core, so call it outside the state lock.
+/// Warns about the agents that ended badly and closes the row of each agent whose terminal ended. Reads core, so call it outside the state lock.
 pub(crate) fn ended(inner: &std::sync::Arc<Inner>, ended: Vec<Ended>) {
     for agent in ended {
         let launch = LAUNCHES.lock().ok().and_then(|mut launches| launches.as_mut()?.remove(&agent.address));
@@ -101,14 +97,7 @@ pub(crate) fn ended(inner: &std::sync::Arc<Inner>, ended: Vec<Ended>) {
             let first = inner.terminals.read(&agent.address, 40).ok().and_then(|read| read.text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned)).unwrap_or_default();
             tracing::warn!(session = %agent.session, terminal = %agent.name, secs = at.elapsed().as_secs_f64(), output = %first, "agent exited right after it resumed a conversation");
         }
-        if agent.main_of_chat && agent.others_live > 0 {
-            tracing::warn!(session = %agent.session, terminal = %agent.name, others = agent.others_live, "a chat's main agent ended while other agent terminals still run");
-        }
-        if let Some(next) = &agent.promote
-            && let Err(e) = crate::conversation::promote_extra(inner, &agent.session, next)
-        {
-            tracing::warn!(session = %agent.session, "cannot make the next agent the chat's main agent: {}", e.message);
-        }
+        crate::agent_rows::exited(inner, &agent);
     }
 }
 
@@ -138,7 +127,7 @@ mod tests {
 
         let address = "local/t-launch-test";
         launched(&spec("claude", Some("c-1"), "claude --resume c-1"), address, "resume");
-        ended(inner, vec![Ended { session: "s".into(), address: address.into(), name: "claude".into(), main_of_chat: true, others_live: 1, promote: None }]);
+        ended(inner, vec![Ended { session: "s".into(), address: address.into(), name: "claude".into(), replaced: false }]);
         assert!(!in_table(address), "an ended terminal leaves the launch table");
         daemon.stop();
     }
