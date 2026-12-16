@@ -1550,6 +1550,11 @@ impl AppWindow {
                                 .update_in(cx, |this, window, cx| {
                                     if name == "file.edit" {
                                         this.file_edit(&args, false, done, window, cx)
+                                    } else if name == "conversation.add_files" {
+                                        match this.add_conversation_files(&args, cx) {
+                                            Ok(checked) => cx.spawn(async move |_, _| done(Ok(checked.await))).detach(),
+                                            Err(error) => done(Err(error)),
+                                        }
                                     } else if name == "inbox.send" {
                                         this.inbox_send(&args, person, false, done, window, cx)
                                     } else {
@@ -5364,6 +5369,15 @@ impl AppWindow {
         })
     }
 
+    /// `conversation.add_files`: the files as a drop adds them. The task answers once they were looked at.
+    fn add_conversation_files(&mut self, args: &Value, cx: &mut Context<Self>) -> Result<Task<Value>, String> {
+        let paths: Vec<std::path::PathBuf> = args["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).map(std::path::PathBuf::from).collect();
+        if paths.is_empty() || paths.iter().any(|p| !p.is_absolute()) {
+            return Err("conversation.add_files: paths must be a list of absolute paths".to_owned());
+        }
+        Ok(self.conversation_view_for(args)?.update(cx, |v, cx| v.attach(paths, cx)))
+    }
+
     /// Files dropped on a session's row: the session comes forward and its focused pane takes them as a drop of its own,
     /// the conversation composer as chips, a terminal as pasted paths. A pane on another machine gets the files copied
     /// there first, as its own drop does.
@@ -5372,11 +5386,14 @@ impl AppWindow {
         self.sync_pane_views(window, cx);
         let Some(pane) = self.model.focused_pane().filter(|p| self.model.space_of(p).is_some_and(|s| s.id == session)) else { return };
         if let Some((view, _)) = self.conversation_views.get(&pane) {
-            let reply = view.clone().update(cx, |v, cx| v.attach(paths, cx));
-            let refused: Vec<&str> = reply["refused"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            if !refused.is_empty() {
-                self.error_notice("Couldn't attach every file", &refused.join("\n"), window, cx);
-            }
+            let checked = view.clone().update(cx, |v, cx| v.attach(paths, cx));
+            cx.spawn_in(window, async move |this, cx| {
+                let refused = crate::conversation_view::refusals(&checked.await);
+                if !refused.is_empty() {
+                    let _ = this.update_in(cx, |this, window, cx| this.error_notice("Couldn't attach every file", &refused.join("\n"), window, cx));
+                }
+            })
+            .detach();
         } else if let Some(term) = self.pane_term(&pane) {
             term.view.clone().update(cx, |v, cx| v.drop_paths(paths, cx));
         }
@@ -9124,12 +9141,11 @@ impl AppWindow {
                 self.answer(r);
             }
             "conversation.add_files" => {
-                let paths: Vec<std::path::PathBuf> = a["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).map(std::path::PathBuf::from).collect();
-                let r = if paths.is_empty() || paths.iter().any(|p| !p.is_absolute()) {
-                    Err("conversation.add_files: paths must be a list of absolute paths".to_owned())
-                } else {
-                    self.conversation_view_for(a).map(|view| view.update(cx, |v, cx| v.attach(paths, cx)))
-                };
+                // `ktrlr do` takes the request loop's path and waits for the files to be looked at.
+                let r = self.add_conversation_files(a, cx).map(|checked| {
+                    checked.detach();
+                    json!({ "adding": true })
+                });
                 self.answer(r);
             }
             "conversation.question" => {
@@ -16428,7 +16444,7 @@ mod tests {
             this.sync(window, cx);
         });
         cx.run_until_parked();
-        let mut gates = || {
+        let gates = || {
             let (open, gate) = async_channel::bounded(1);
             super::start::START_GATES.with_borrow_mut(|g| g.push_back(gate));
             open
@@ -27436,7 +27452,17 @@ export default class Probe extends View { render() { return div().child("probe")
         std::fs::write(&dropped, b"x").unwrap();
         view.update_in(cx, |this, window, cx| this.drop_on_session("s-1", vec![dropped.clone()], window, cx));
         let held = view.update(cx, |this, cx| this.conversation_views.get("pa").map(|(v, _)| v.read(cx).holds_file(&dropped)));
-        assert_eq!(held, Some(true), "the composer holds the dropped file");
+        assert_eq!(held, Some(true), "the composer holds the dropped file before its disk answers");
+        let gone = crate::test_tmp().join("ktrlr-no-such-file.txt");
+        let checked = view.update(cx, |this, cx| this.add_conversation_files(&json!({ "pane": "pa", "paths": [gone, dropped] }), cx)).unwrap();
+        let holds = |cx: &mut gpui::VisualTestContext, path: &std::path::Path| view.update(cx, |this, cx| this.conversation_views["pa"].0.read(cx).holds_file(path));
+        assert!(holds(cx, &gone));
+        let (tx, answered) = std::sync::mpsc::channel();
+        cx.update(|_, cx| cx.spawn(async move |_| tx.send(checked.await).unwrap()).detach());
+        cx.run_until_parked();
+        let answer = answered.try_recv().unwrap();
+        assert_eq!((&answer["attached"], answer["refused"].as_array().unwrap().len()), (&json!(0), 1), "{answer}");
+        assert!(!holds(cx, &gone) && holds(cx, &dropped), "a file that cannot be attached loses its chip");
         let _ = std::fs::remove_file(&dropped);
 
         // A pane saved before it named its agent gets the name later (`session_spaces::converge`): its view follows the name.

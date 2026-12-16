@@ -113,15 +113,17 @@ pub fn send_params(text: &str, uploaded: &[String]) -> Value {
     params
 }
 
-/// Writes a pasted image where the app keeps its own files, so it is a file like any other pick. The folder is the
+/// Where a pasted image goes: with the app's own files, so it is a file like any other pick. The folder is the
 /// app's, not the system's temp folder, which another user's process could read.
-pub fn stash_pasted_image(ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    let folder = crate::mods::app_dir().join("attachments");
-    std::fs::create_dir_all(&folder)?;
+pub fn pasted_image_path(image: &gpui::Image) -> PathBuf {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let path = folder.join(format!("pasted-{stamp}.{ext}"));
-    std::fs::write(&path, bytes)?;
-    Ok(path)
+    crate::mods::app_dir().join("attachments").join(format!("pasted-{stamp}.{}", crate::terminal::pasted_extension(image.format)))
+}
+
+/// Writes a pasted image to its `pasted_image_path`. Runs off the main thread: a large one takes long to turn into a PNG.
+pub fn stash_pasted_image(image: &gpui::Image, path: &Path) -> Result<(), String> {
+    let bytes = crate::terminal::pasted_bytes(image).ok_or("the image could not be read")?;
+    path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, bytes)).map_err(|e| e.to_string())
 }
 
 /// Sends the file or folder at `path` to the session's machine and answers its path there. A folder goes as a tar that
@@ -275,7 +277,9 @@ mod tests {
 
     #[test]
     fn a_pasted_image_becomes_a_file_in_the_apps_own_folder() {
-        let path = stash_pasted_image("png", b"png").unwrap();
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, b"png".to_vec());
+        let path = pasted_image_path(&image);
+        stash_pasted_image(&image, &path).unwrap();
         assert!(path.starts_with(crate::mods::app_dir().join("attachments")), "{}", path.display());
         assert_eq!(std::fs::read(&path).unwrap(), b"png");
         assert!(is_image(&path));

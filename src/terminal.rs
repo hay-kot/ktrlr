@@ -1005,14 +1005,19 @@ impl TerminalView {
     /// gets each file copied there first (`hc put`), and its path there.
     fn dropped(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         if !self.address.contains('/') {
-            let paths = stage_temporary_screenshot(&paths).unwrap_or(paths);
-            if crate::wsl::active().is_none() {
+            if crate::wsl::active().is_none() && !paths.iter().any(|p| is_temporary_screenshot(p)) {
                 return self.paste_paths(paths.iter().map(|p| p.to_string_lossy().into_owned()));
             }
-            // Guest paths: the shell is inside the distribution, and wslpath
-            // spawns a process, so convert off the UI thread.
+            // Off the UI thread: a screenshot is copied first, and guest paths (the
+            // shell is inside the distribution) come from wslpath, a process.
             cx.spawn(async move |this, cx| {
-                let paths = cx.background_executor().spawn(async move { paths.iter().map(|p| crate::wsl::linux_path_if_active(p)).collect::<Result<Vec<_>, _>>() }).await;
+                let paths = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let paths = stage_temporary_screenshot(&paths).unwrap_or(paths);
+                        paths.iter().map(|p| crate::wsl::linux_path_if_active(p)).collect::<Result<Vec<_>, _>>()
+                    })
+                    .await;
                 let _ = this.update(cx, |this, _| match paths {
                     Ok(paths) => this.paste_paths(paths),
                     Err(e) => tracing::warn!("cannot paste dropped paths: {e}"),
@@ -1021,22 +1026,22 @@ impl TerminalView {
             .detach();
             return;
         }
-        self.put_there(paths, false, cx);
-    }
-
-    /// Copies files to this terminal's machine (`hc put`) and pastes their
-    /// paths there; `copies`: the local files were only for sending.
-    fn put_there(&self, paths: Vec<std::path::PathBuf>, copies: bool, cx: &mut Context<Self>) {
         if let Err(body) = drag_paths::validate_upload(&paths) {
             return drag_paths::unavailable(body);
         }
+        self.put_there(ToSend::Files(paths), cx);
+    }
+
+    /// Copies files to this terminal's machine (`hc put`) and pastes their
+    /// paths there.
+    fn put_there(&self, what: ToSend, cx: &mut Context<Self>) {
         let addr = self.address.clone();
         static SENDS: AtomicU64 = AtomicU64::new(0);
         let send = SENDS.fetch_add(1, Ordering::Relaxed);
-        let label = match (copies, paths.len()) {
-            (true, _) => "Sending image…",
-            (false, 1) => "Sending file…",
-            _ => "Sending files…",
+        let label = match &what {
+            ToSend::Image(_) => "Sending image…",
+            ToSend::Files(paths) if paths.len() == 1 => "Sending file…",
+            ToSend::Files(_) => "Sending files…",
         };
         let done = Rc::new(Cell::new(false));
         let shown = done.clone();
@@ -1055,6 +1060,13 @@ impl TerminalView {
                 .background_executor()
                 .spawn(async move {
                     let (mut there, mut refused) = (Vec::new(), Vec::new());
+                    let (paths, copies) = match what {
+                        ToSend::Files(paths) => (paths, false),
+                        ToSend::Image(image) => match image_file(&image) {
+                            Ok(path) => (vec![path], true),
+                            Err(why) => return (there, vec![("the pasted image".to_owned(), why)]),
+                        },
+                    };
                     for p in &paths {
                         let name = || if copies { "the pasted image".to_owned() } else { p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned() };
                         let pack = match p.is_dir().then(|| drag_paths::pack_folder(p)).transpose() {
@@ -1146,8 +1158,8 @@ impl TerminalView {
         if !self.address.contains('/') {
             return false;
         }
-        let Some(path) = cx.read_from_clipboard().and_then(|item| image_file(&item)) else { return false };
-        self.put_there(vec![path], true, cx);
+        let Some(image) = cx.read_from_clipboard().and_then(pasted_image) else { return false };
+        self.put_there(ToSend::Image(image), cx);
         true
     }
 
@@ -1881,6 +1893,13 @@ pub(crate) fn shown_title(title: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// What goes to a terminal's machine.
+enum ToSend {
+    Files(Vec<PathBuf>),
+    /// The clipboard's image, which becomes a file only for sending.
+    Image(gpui::Image),
+}
+
 /// A live macOS screenshot thumbnail, dropped before it saved.
 ///
 /// macOS writes such an image into a private `NSIRD_*` directory under
@@ -1963,29 +1982,35 @@ fn refusal_notice(refused: &[(String, String)]) -> Option<(String, String)> {
     }
 }
 
-fn image_file(item: &ClipboardItem) -> Option<std::path::PathBuf> {
-    let (ext, bytes) = pasted_image(item)?;
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let path = std::env::temp_dir().join(format!("ktrlr-paste-{stamp}.{ext}"));
-    std::fs::write(&path, bytes).ok()?;
-    Some(path)
+fn image_file(image: &gpui::Image) -> Result<std::path::PathBuf, String> {
+    let bytes = pasted_bytes(image).ok_or("the image could not be read")?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let path = std::env::temp_dir().join(format!("ktrlr-paste-{stamp}.{}", pasted_extension(image.format)));
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path)
 }
 
-/// The clipboard's image as file bytes and the extension that names them. A TIFF or BMP becomes a PNG.
-pub(crate) fn pasted_image(item: &ClipboardItem) -> Option<(&'static str, Vec<u8>)> {
-    let image = item.entries().iter().find_map(|e| match e {
+pub(crate) fn pasted_image(item: ClipboardItem) -> Option<gpui::Image> {
+    item.into_entries().find_map(|e| match e {
         ClipboardEntry::Image(i) => Some(i),
         _ => None,
-    })?;
-    let (format, bytes) = paste_image_bytes(image.format, &image.bytes)?;
-    let ext = match format {
+    })
+}
+
+/// A pasted image as file bytes. A TIFF or BMP becomes a PNG, which takes long for a large one: run it off the UI thread.
+pub(crate) fn pasted_bytes(image: &gpui::Image) -> Option<std::borrow::Cow<'_, [u8]>> {
+    paste_image_bytes(image.format, &image.bytes).map(|(_, bytes)| bytes)
+}
+
+/// The extension that names `pasted_bytes`.
+pub(crate) fn pasted_extension(format: ImageFormat) -> &'static str {
+    match format {
         ImageFormat::Jpeg => "jpg",
         ImageFormat::Gif => "gif",
         ImageFormat::Webp => "webp",
         ImageFormat::Svg => "svg",
         _ => "png",
-    };
-    Some((ext, bytes.into_owned()))
+    }
 }
 
 fn paste_image_bytes(format: ImageFormat, bytes: &[u8]) -> Option<(ImageFormat, std::borrow::Cow<'_, [u8]>)> {

@@ -899,7 +899,8 @@ pub fn missing(c: &Command, args: &Value) -> Option<&'static str> {
     })
 }
 
-/// Commands whose reply waits for work that ends later: a snapshot's PNG, a Drive write's or file.edit's daemon call.
+/// Commands whose reply waits for work that ends later: a snapshot's PNG, a Drive write's or file.edit's daemon call, a
+/// look at files to attach.
 pub fn replies_later(name: &str) -> bool {
     matches!(
         name,
@@ -915,6 +916,7 @@ pub fn replies_later(name: &str) -> bool {
             | "drive.discard_comments"
             | "file.edit"
             | "inbox.send"
+            | "conversation.add_files"
     )
 }
 

@@ -224,6 +224,8 @@ pub struct ConversationView {
     seen_padding: Pixels,
     /// The files of the message being written, and the pictures of the images among them, by path.
     files: Chips,
+    /// Pasted images still being written. Each channel closes when its file is there, or could not be made.
+    saving: std::collections::HashMap<std::path::PathBuf, async_channel::Receiver<()>>,
     file_thumbs: std::collections::HashMap<std::path::PathBuf, crate::conversation_image::Loaded>,
     /// The `+` button's focus, so the keyboard reaches it.
     attach_focus: FocusHandle,
@@ -876,6 +878,7 @@ impl ConversationView {
             pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))),
             seen_padding: px(0.0),
             files: Chips::default(),
+            saving: std::collections::HashMap::new(),
             file_thumbs: std::collections::HashMap::new(),
             attach_focus: cx.focus_handle(),
             chip_menu: None,
@@ -1215,12 +1218,16 @@ impl ConversationView {
     fn send_with_files(&mut self, message: String, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
         let base = self.params(json!({}));
+        let saving: Vec<_> = paths.iter().filter_map(|path| self.saving.get(path).cloned()).collect();
         cx.spawn_in(window, async move |this, cx| {
             let reply = cx
                 .background_executor()
                 .spawn({
                     let (session, message, paths) = (session.clone(), message.clone(), paths.clone());
                     async move {
+                        for saved in saving {
+                            let _ = saved.recv().await;
+                        }
                         let uploaded = paths.iter().map(|path| attach::upload(&session, path)).collect::<Result<Vec<_>, _>>()?;
                         let mut params = attach::send_params(&message, &uploaded);
                         params["session"] = base["session"].clone();
@@ -1252,13 +1259,17 @@ impl ConversationView {
 
     /// Adds files the person picked, dropped or pasted as chips; one that cannot be attached says why above the composer.
     fn add_files(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
-        let (fit, refused): (Vec<_>, Vec<_>) = paths.into_iter().map(|path| attach::check(&path).map(|()| path)).partition(Result::is_ok);
-        self.keep_files(fit.into_iter().flatten().collect(), cx);
-        let refused: Vec<String> = refused.into_iter().filter_map(Result::err).collect();
-        if !refused.is_empty() {
-            self.error = Some(refused.join("; "));
-            cx.notify();
-        }
+        let checked = self.attach(paths, cx);
+        cx.spawn(async move |this, cx| {
+            let refused = refusals(&checked.await);
+            if !refused.is_empty() {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(refused.join("; "));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// The keyboard target when its pane takes focus: the composer, so typing goes to the agent at once, as in a
@@ -1284,19 +1295,40 @@ impl ConversationView {
         Ok(json!({ "taken": self.ask_key(&keystroke, window, cx) }))
     }
 
-    /// `conversation.add_files`: the files as a drop adds them. Answers how many became badges and why the rest did not.
     #[cfg(test)]
     pub fn holds_file(&self, path: &std::path::Path) -> bool {
         self.files.holds(path)
     }
 
-    pub fn attach(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) -> Value {
-        let (fit, refused): (Vec<_>, Vec<_>) = paths.into_iter().map(|path| attach::check(&path).map(|()| path)).partition(Result::is_ok);
-        let fit: Vec<_> = fit.into_iter().flatten().filter(|p| !self.files.holds(p)).collect();
-        let attached = fit.len();
-        self.keep_files(fit, cx);
-        let refused: Vec<String> = refused.into_iter().filter_map(Result::err).collect();
-        json!({ "attached": attached, "refused": refused })
+    /// Adds the files as chips at once and then looks at them, since a dropped file can be on a disk that answers late. One
+    /// that cannot be attached loses its chip. Answers how many stay (`attached`) and why the rest did not (`refused`).
+    pub fn attach(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) -> Task<Value> {
+        let held: Vec<bool> = paths.iter().map(|path| self.files.holds(path)).collect();
+        self.keep_files(paths.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            let checked = cx.background_executor().spawn(async move { paths.into_iter().map(|path| (attach::check(&path), path)).collect::<Vec<_>>() }).await;
+            let (mut attached, mut refused) = (std::collections::BTreeSet::new(), Vec::new());
+            for ((check, path), held) in checked.into_iter().zip(held) {
+                match check {
+                    Ok(()) if held => {}
+                    Ok(()) => _ = attached.insert(path),
+                    Err(why) => {
+                        refused.push(why);
+                        if !held {
+                            let _ = this.update(cx, |this, cx| this.forget_file(&path, cx));
+                        }
+                    }
+                }
+            }
+            json!({ "attached": attached.len(), "refused": refused })
+        })
+    }
+
+    fn forget_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let at = self.files.iter().position(|chip| chip.path == path);
+        if let Some(at) = at {
+            self.remove_file(at, cx);
+        }
     }
 
     fn keep_files(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
@@ -1372,14 +1404,35 @@ impl ConversationView {
             self.add_files(paths, cx);
             return true;
         }
-        let Some((ext, bytes)) = item.text().is_none().then(|| crate::terminal::pasted_image(&item)).flatten() else { return false };
-        match attach::stash_pasted_image(ext, &bytes) {
-            Ok(path) => self.add_files(vec![path], cx),
-            Err(e) => {
-                self.error = Some(format!("The pasted image could not be saved: {e}"));
+        let Some(image) = item.text().is_none().then(|| crate::terminal::pasted_image(item)).flatten() else { return false };
+        let path = attach::pasted_image_path(&image);
+        let (writing, saved) = async_channel::bounded(1);
+        self.saving.insert(path.clone(), saved);
+        self.files.add([path.clone()]);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let written = cx
+                .background_executor()
+                .spawn({
+                    let path = path.clone();
+                    async move { attach::stash_pasted_image(&image, &path) }
+                })
+                .await;
+            drop(writing);
+            let _ = this.update(cx, |this, cx| {
+                this.saving.remove(&path);
+                match written {
+                    Ok(()) if this.files.holds(&path) && attach::is_image(&path) => this.load_thumbnail(path, cx),
+                    Ok(()) => {}
+                    Err(e) => {
+                        this.forget_file(&path, cx);
+                        this.error = Some(format!("The pasted image could not be saved: {e}"));
+                    }
+                }
                 cx.notify();
-            }
-        }
+            });
+        })
+        .detach();
         true
     }
 
@@ -3267,6 +3320,11 @@ fn is_backspace(keystroke: &Keystroke) -> bool {
 }
 
 /// Cmd+V (Ctrl+V off macOS), where `secondary` says whether that modifier is down.
+/// Why files were not attached, from what `ConversationView::attach` answers.
+pub fn refusals(answer: &Value) -> Vec<String> {
+    answer["refused"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
 fn is_paste(keystroke: &Keystroke, secondary: bool) -> bool {
     let m = keystroke.modifiers;
     keystroke.key == "v" && secondary && !(m.shift || m.alt)
@@ -4028,6 +4086,48 @@ mod tests {
         assert_eq!(shells(cx), 2);
         view.update(cx, |view, _| view.shells.dismissed.insert("a".into()));
         assert_eq!(shells(cx), 1, "a dismissed shell leaves the list");
+    }
+
+    /// Background work runs only at `run_until_parked`: before it, the image is neither converted nor written.
+    #[gpui::test]
+    fn a_pasted_image_shows_its_chip_at_once_and_is_written_in_the_background(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, ClipboardItem, Image, ImageFormat};
+        cx.update(gpui_base::init);
+        let session = "s-paste-test";
+        crate::daemon::set_conversation(session, "claude", json!({"view": "conversation", "agent": "claude", "status": "idle", "items": []}));
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let made = slot.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session, "agent": "claude"}), window, cx));
+            *made.borrow_mut() = Some(view.clone());
+            Pane(view)
+        });
+        let view = slot.borrow_mut().take().unwrap();
+        cx.run_until_parked();
+        let paste = |bytes: Vec<u8>, cx: &mut gpui::VisualTestContext| {
+            cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Bmp, bytes)));
+            assert!(view.update(cx, |view, cx| view.paste_files(cx)));
+            view.update(cx, |view, _| view.files.iter().last().unwrap().path.clone())
+        };
+        let mut bmp = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2).write_to(&mut bmp, image::ImageFormat::Bmp).unwrap();
+
+        let path = paste(bmp.into_inner(), cx);
+        assert!(!path.exists(), "nothing is written on this thread");
+        let saving = view.update(cx, |view, _| view.saving[&path].clone());
+        assert!(saving.try_recv().is_err_and(|e| e.is_empty()), "a message sent now waits for the file");
+        cx.run_until_parked();
+        assert!(std::fs::read(&path).unwrap().starts_with(b"\x89PNG"));
+        assert!(saving.is_closed());
+        view.update(cx, |view, _| assert!(view.saving.is_empty() && view.files.holds(&path) && view.error.is_none()));
+        let _ = std::fs::remove_file(&path);
+
+        let broken = paste(b"broken".to_vec(), cx);
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            assert!(!view.files.holds(&broken) && view.files.holds(&path), "only the one that could not be saved goes");
+            assert_eq!(view.error.as_deref(), Some("The pasted image could not be saved: the image could not be read"));
+        });
     }
 
     fn redraw(cx: &mut gpui::VisualTestContext) {
