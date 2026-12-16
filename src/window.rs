@@ -8146,14 +8146,25 @@ impl AppWindow {
 
     /// Runs an action of `actions.yml` on an item (this machine's file) or a session (its machine's file), or opens its dialog first
     /// when it has inputs or starts a session.
-    fn start_action_of(&mut self, subject: crate::actions::Subject, action: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        let actions = crate::actions::fetch_actions(subject.machine(), None)?;
-        let Some(action) = actions.into_iter().find(|a| a.id == action && subject.takes(a)) else {
-            return Err(format!("no action {action:?} for this in actions.yml on {}", subject.machine()));
-        };
+    fn start_action_of(&mut self, command: &'static str, subject: crate::actions::Subject, action: String, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let machine = subject.machine().to_owned();
+            let listed = cx.background_executor().spawn(async move { crate::actions::fetch_actions(&machine, None) }).await;
+            let found = listed.and_then(|actions| {
+                let missing = || format!("no action {action:?} for this in actions.yml on {}", subject.machine());
+                actions.into_iter().find(|a| a.id == action && subject.takes(a)).ok_or_else(missing)
+            });
+            let _ = this.update_in(cx, |this, window, cx| match found {
+                Ok(action) => this.start_listed_action(subject, action, window, cx),
+                Err(e) => this.command_error(command, &e, window, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn start_listed_action(&mut self, subject: crate::actions::Subject, action: crate::actions::Action, window: &mut Window, cx: &mut Context<Self>) {
         if !action.asks() {
-            self.start_action(&action.label, crate::actions::run_params(&action.id, &subject, Default::default(), None), window, cx);
-            return Ok(());
+            return self.start_action(&action.label, crate::actions::run_params(&action.id, &subject, Default::default(), None), window, cx);
         }
         let machines = crate::daemon::with_machines(|m| m.list());
         let dialog = cx.new(|cx| crate::action_dialog::ActionDialog::new(action, subject, &machines, window, cx));
@@ -8166,7 +8177,6 @@ impl AppWindow {
         });
         self.action_dialog = Some((dialog, subscription));
         cx.notify();
-        Ok(())
     }
 
     /// `action.run` answers with the run at once, and an `open` action with its page, which opens here, on the person's computer.
@@ -8934,13 +8944,13 @@ impl AppWindow {
             }
             "inbox.action" => {
                 let (Some(item), Some(action)) = (Self::owned(a, "item"), Self::owned(a, "action")) else { return self.fail("inbox.action needs item and action") };
-                let r = self.start_action_of(crate::actions::Subject::Item(item), &action, window, cx).map(|()| json!({}));
-                self.answer(r);
+                self.start_action_of("inbox.action", crate::actions::Subject::Item(item), action, window, cx);
+                self.answer(Ok(json!({})));
             }
             "session.action" => {
                 let (Some(session), Some(action)) = (Self::owned(a, "session"), Self::owned(a, "action")) else { return self.fail("session.action needs session and action") };
-                let r = self.start_action_of(crate::actions::Subject::Session(session), &action, window, cx).map(|()| json!({}));
-                self.answer(r);
+                self.start_action_of("session.action", crate::actions::Subject::Session(session), action, window, cx);
+                self.answer(Ok(json!({})));
             }
             "workflow.edit" => {
                 let Some(workflow) = Self::owned(a, "workflow") else { return self.fail("workflow.edit needs workflow") };

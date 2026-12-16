@@ -95,6 +95,7 @@ mod tasks_view;
 mod terminal;
 mod terminal_name;
 mod ui;
+mod ui_watch;
 mod update;
 mod update_notes;
 mod views;
@@ -332,6 +333,7 @@ fn main() {
     gpui::set_svg_fonts(gpui::SvgFonts { data: settings::BUNDLED_FONTS, sans_serif: settings::DEFAULT_UI_FONT, monospace: settings::DEFAULT_FONT });
     app.run(move |cx| {
         launch_log::mark("app_running", "");
+        ui_watch::start(cx);
         let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
         if let Err(e) = cx.text_system().add_fonts(fonts) {
             tracing::warn!("bundled fonts not loaded: {e:#}");

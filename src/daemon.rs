@@ -1276,6 +1276,10 @@ const SLOTS: usize = BULK + INTERACTIVE + IMAGE;
 /// How many connections calls of one op may hold. An interactive call may use four, so an op that hangs leaves two (t-0ca6u78j).
 const PER_OP: usize = 2;
 
+/// The longest wait for a connection of a call on the UI thread, which freezes the window: opening a terminal still makes one.
+/// It goes ahead of the calls that wait off it.
+const UI_WAIT: Duration = Duration::from_secs(5);
+
 /// Ops whose calls take the bulk lane: the ones that queued the others on a slow Drive or a big checkout (t-gok1gqo6).
 const BULK_OPS: &[&str] = &["repo.info", "memory.list", "glossary.match"];
 
@@ -1361,12 +1365,17 @@ impl Pool {
     /// The first connection that comes free for `method`, oldest call first. Fails when none does within the limit.
     fn checkout(&self, method: &str) -> Result<Turn<'_>, RpcError> {
         let asked = std::time::Instant::now();
-        let limit = self.limits.wait;
+        let urgent = crate::ui_watch::on_ui_thread();
+        let limit = if urgent { UI_WAIT.min(self.limits.wait) } else { self.limits.wait };
         let ticket = self.next_ticket.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Before the lock below, so it drops after it and can take the lock itself.
         let _waiting = Waiting { pool: self, ticket };
         let mut slots = self.lock();
-        slots.waiting.push_back((ticket, method.to_owned()));
+        if urgent {
+            slots.waiting.push_front((ticket, method.to_owned()));
+        } else {
+            slots.waiting.push_back((ticket, method.to_owned()));
+        }
         let mut told = false;
         let taken = loop {
             if let Some(slot) = slots.turn(ticket, method) {
@@ -2460,6 +2469,7 @@ pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
 }
 
 fn call_through(pool: &Pool, paths: &Paths, method: &str, params: Value) -> Result<Value, RpcError> {
+    crate::ui_watch::off_ui_thread(method);
     let held = ktrlr_proto::held_reply(method, &params).is_some();
     let asked = std::time::Instant::now();
     // A held reply (session.wait, ask.wait) can take minutes: it gets a connection of its own, not one of the pool's.
