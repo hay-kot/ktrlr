@@ -43,7 +43,16 @@ fn root() -> Command {
                 .about("Run as an agent's hook: ktrlr installs these in its session agents")
                 .hide(true)
                 .subcommand_required(true)
-                .subcommand(Command::new("claude-session-start").about("claude's SessionStart hook: tell ktrlr the id of the conversation claude now runs"))
+                .subcommand(
+                    Command::new("claude-session-start")
+                        .about("claude's SessionStart hook: tell ktrlr the id of the conversation claude now runs")
+                        .arg(Arg::new("socket").long("socket").help("The socket of the daemon that started the agent")),
+                )
+                .subcommand(
+                    Command::new("pi-session-start")
+                        .about("The session_start handler of ktrlr's pi extension: tell ktrlr the id of the conversation pi now runs")
+                        .arg(Arg::new("socket").long("socket").help("The socket of the daemon that started the agent")),
+                )
                 .subcommand(
                     Command::new("agent-launch")
                         .about("Start an agent terminal's agent so herdr-core can bring it back after it loses the terminal")
@@ -215,12 +224,12 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     // A hook's stdout goes to the agent as context, and a failed hook must not get in its way: nothing on stdout, a
     // warning on stderr, and success.
     if let Some(("hook", hook)) = matches.subcommand()
-        && hook.subcommand_name() == Some("claude-session-start")
+        && let Some(("claude-session-start" | "pi-session-start", start)) = hook.subcommand()
     {
         let mut payload = String::new();
         let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut payload);
-        if let Some(input) = claude_session_start(&payload, std::env::var("HC_TERMINAL_ID").ok())
-            && let Err(e) = connect(&paths, caller).and_then(|mut client| client.call("conversation.adopt", input))
+        if let Some(input) = session_start(&payload, std::env::var("HC_TERMINAL_ID").ok())
+            && let Err(e) = report_conversation(&paths, start.get_one::<String>("socket"), caller, input)
         {
             eprintln!("ktrl: cannot tell ktrlr the agent's new conversation: {}", e.message);
         }
@@ -348,9 +357,24 @@ pub(crate) fn with_asking_terminal(method: &str, input: &mut Value, terminal: Op
     }
 }
 
-/// The `conversation.adopt` input for claude's SessionStart hook payload (`session_id`): every start names the
-/// conversation the terminal now runs, as `/clear` and `/resume` move it to another one. None outside a core terminal.
-fn claude_session_start(payload: &str, terminal: Option<String>) -> Option<Value> {
+/// Tells the daemon that started the agent which conversation it runs. With a `socket` it never starts a daemon: one
+/// started from a terminal's environment would be another home's. It waits a moment for a daemon that restarts.
+fn report_conversation(paths: &Paths, socket: Option<&String>, caller: Option<String>, input: Value) -> Result<Value, RpcError> {
+    let Some(socket) = socket else { return connect(paths, caller)?.call("conversation.adopt", input) };
+    let paths = Paths { socket: socket.into(), ..paths.clone() };
+    let started = std::time::Instant::now();
+    loop {
+        let connected = ktrlr_client::connect_with(&paths, None, agent_hello(caller.clone())).map(|(client, _)| client);
+        match connected.and_then(|mut client| client.call("conversation.adopt", input.clone())) {
+            Err(e) if e.kind() == ErrorKind::Unavailable && started.elapsed() < std::time::Duration::from_secs(3) => std::thread::sleep(std::time::Duration::from_millis(200)),
+            reply => return reply,
+        }
+    }
+}
+
+/// The `conversation.adopt` input for the payload of an agent's session start hook (`session_id`): every start names
+/// the conversation the terminal now runs, as `/clear`, `/new` and `/resume` move it to another one. None outside a core terminal.
+fn session_start(payload: &str, terminal: Option<String>) -> Option<Value> {
     let payload: Value = serde_json::from_str(payload).ok()?;
     let id = payload["session_id"].as_str().filter(|id| !id.trim().is_empty())?;
     Some(json!({"id": id, "terminal": terminal.filter(|t| !t.is_empty())?}))
@@ -524,10 +548,10 @@ mod tests {
     fn every_claude_start_names_the_conversation_it_runs() {
         let payload = |source: &str| json!({"session_id": "c-new", "transcript_path": "/x/c-new.jsonl", "cwd": "/w", "hook_event_name": "SessionStart", "source": source}).to_string();
         for source in ["startup", "resume", "clear", "compact"] {
-            assert_eq!(super::claude_session_start(&payload(source), Some("t7".into())), Some(json!({"id": "c-new", "terminal": "t7"})), "{source}");
+            assert_eq!(super::session_start(&payload(source), Some("t7".into())), Some(json!({"id": "c-new", "terminal": "t7"})), "{source}");
         }
-        assert_eq!(super::claude_session_start(&payload("clear"), None), None, "outside a core terminal");
-        assert_eq!(super::claude_session_start("not json", Some("t7".into())), None);
+        assert_eq!(super::session_start(&payload("clear"), None), None, "outside a core terminal");
+        assert_eq!(super::session_start("not json", Some("t7".into())), None);
     }
 
     #[test]

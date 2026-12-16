@@ -2092,8 +2092,10 @@ A `/clear` or `/resume` in a claude terminal moves its place to that
 conversation: every claude terminal ktrlr starts loads the `ktrlr-session`
 plugin (in the data folder's `wiring/claude-session`), whose SessionStart hook
 runs `ktrl hook claude-session-start` on every start, and that calls
-`conversation.adopt {id, terminal}` with the conversation's id. The conversation view follows `/clear` from claude's
-own stream.
+`conversation.adopt {id, terminal}` with the conversation's id. A `/new`, `/resume`, `/fork` or `/clone` in a pi
+terminal does the same through a small pi extension (`wiring/pi-session`, passed with `--extension`; your pi config is
+not touched). Codex runs no hook before you trust it, so its moves go unreported. The conversation view follows `/clear`
+from claude's own stream.
 
 When herdr-core loses an agent terminal (its holder dies, the core stops, the
 computer restarts) it brings the agent back in the same tab. On macOS and Linux
@@ -2397,9 +2399,10 @@ one, so a new agent that can't start leaves the old one running. The new agent i
 place; the old record closes. The old
 agent's transcript file stays where it is. The new agent starts on its own
 default mode, model and effort. An agent with no conversation yet and a
-working agent (without `force`) are refused with the reason. So is a pi or codex
+working agent (without `force`) are refused with the reason. So is a codex
 terminal whose program wrote a later conversation in the folder than the one
-ktrlr knows (`/new` there goes unreported): the error names both, and its hint
+ktrlr knows (`/new` there goes unreported), and a pi terminal from before ktrlr
+loaded its extension: the error names both, and its hint
 has the `ktrl conversation adopt` call that picks the right one.
 
 `how` picks the way the conversation moves. The default is `transcript` when

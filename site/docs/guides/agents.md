@@ -212,7 +212,7 @@ The move depends on the two agents:
 
 A chat can switch too. A stopped session cannot: the menu item is faded for it. A session whose agent has not started a conversation is refused with the reason.
 
-`/new` or `/resume` in a pi or Codex terminal moves it to another conversation, and ktrlr does not see that. If the folder holds a later conversation that no agent has, the switch stops, names both conversations and gives the command that picks the right one.
+`/new` or `/resume` in a Codex terminal moves it to another conversation, and ktrlr does not see that. The same holds for a pi terminal that started before you updated to a version that follows pi. If the folder holds a later conversation that no agent has, the switch stops, names both conversations and gives the command that picks the right one.
 
 In a terminal, `--to` takes the new agent's command line:
 

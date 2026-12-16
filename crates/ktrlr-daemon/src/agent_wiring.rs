@@ -13,7 +13,7 @@ use serde_json::json;
 use crate::config::AgentWiring;
 #[cfg(test)]
 use ::workspaces::driver;
-use ::workspaces::driver::{Driver, Launch, Wiring};
+use ::workspaces::driver::{Driver, Integration, Launch, Wiring};
 
 use crate::rules::shell_word;
 
@@ -96,22 +96,49 @@ fn remove_file(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Writes the ktrlr session plugin and answers its folder, for a driver whose terminal start loads one
-/// (`terminal.hooks_args`, claude). Its SessionStart hook reports the id of the conversation each start, `/clear` and
-/// `/resume` lands on (`ktrl hook claude-session-start`, then `conversation.adopt`), so the agent's place keeps
-/// following its conversation (resume model, t-c1l39iu1). The conversation view needs none: claude's stream tells it.
-/// It is not `agent_wiring`'s to turn off, because nothing else tells ktrlr the new id.
-pub(crate) fn session_hooks(dir: &Path, ktrl: &Path) -> io::Result<PathBuf> {
-    let plugin = dir.join("claude-session");
-    session_plugin(&plugin, ktrl)?;
-    Ok(plugin)
+/// The folder of the session hooks that a terminal start of `driver` loads (`terminal.hooks_args`). None for a driver
+/// that loads none. codex is one: it runs a hook only after the person trusts it on its "Hooks need review" screen,
+/// and the flag that skips the screen trusts every other hook too (codex-cli 0.174.0, t-q2obnlni).
+pub(crate) fn session_hooks_dir(dir: &Path, driver: &Driver) -> Option<PathBuf> {
+    let name = match driver.integration {
+        _ if driver.terminal.hooks_args.is_empty() => return None,
+        Integration::Claude => "claude-session",
+        Integration::Pi => "pi-session",
+        _ => return None,
+    };
+    Some(dir.join(name))
 }
 
-fn session_plugin(plugin: &Path, ktrl: &Path) -> io::Result<()> {
+/// Writes ktrlr's session hooks for `driver` and answers their folder. They report the id of the conversation each
+/// start, `/clear`, `/new`, `/resume` and fork lands on (`ktrl hook <agent>-session-start`, then
+/// `conversation.adopt`), so the agent's place keeps following its conversation (resume model, t-c1l39iu1). The
+/// conversation view needs none: the agent's stream tells it. They are not `agent_wiring`'s to turn off, because
+/// nothing else tells ktrlr the new id.
+///
+/// Each names the socket of the daemon that started the agent: core hands a terminal neither `KTRLR_APP_HOME` nor
+/// `KTRLR_SOCKET`, so without it a daemon outside the default home never hears the report.
+pub(crate) fn session_hooks(dir: &Path, driver: &Driver, ktrl: &Path, socket: &Path) -> io::Result<Option<PathBuf>> {
+    let Some(folder) = session_hooks_dir(dir, driver) else { return Ok(None) };
+    if driver.integration == Integration::Pi {
+        pi_session_extension(&folder, ktrl, socket)?
+    } else {
+        session_plugin(&folder, ktrl, socket)?
+    }
+    Ok(Some(folder))
+}
+
+fn pi_session_extension(folder: &Path, ktrl: &Path, socket: &Path) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    let quoted = |path: &Path| serde_json::to_string(&path.to_string_lossy()).expect("a string is JSON");
+    let text = include_str!("agent_wiring/pi_session.ts").replace("\"{ktrl}\"", &quoted(ktrl)).replace("\"{socket}\"", &quoted(socket));
+    write_if_changed(&folder.join("ktrlr-session.ts"), &text)
+}
+
+fn session_plugin(plugin: &Path, ktrl: &Path, socket: &Path) -> io::Result<()> {
     fs::create_dir_all(plugin.join(".claude-plugin"))?;
     fs::create_dir_all(plugin.join("hooks"))?;
     write_if_changed(&plugin.join(".claude-plugin/plugin.json"), &json!({"name": "ktrlr-session", "description": "Tells ktrlr which conversation its session's claude runs"}).to_string())?;
-    let command = format!("{} hook claude-session-start", shell_word(&ktrl.to_string_lossy()));
+    let command = format!("{} hook claude-session-start --socket {}", shell_word(&ktrl.to_string_lossy()), shell_word(&socket.to_string_lossy()));
     let hooks = json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}});
     write_if_changed(&plugin.join("hooks/hooks.json"), &hooks.to_string())
 }
@@ -165,7 +192,9 @@ mod tests {
     #[test]
     fn a_claude_terminal_gets_the_session_plugin_whose_hook_reports_every_start() {
         let dir = tempfile::tempdir().unwrap();
-        let plugin = session_hooks(dir.path(), Path::new("/opt/k trl")).unwrap();
+        let hooks_of = |agent: &str| session_hooks(dir.path(), driver::built_in(agent).unwrap(), Path::new("/opt/k trl"), Path::new("/run/d.sock")).unwrap();
+        assert_eq!(hooks_of("codex"), None);
+        let plugin = hooks_of("claude").unwrap();
         assert_eq!(plugin, dir.path().join("claude-session"));
         let with_session_hooks = |line: &str| {
             crate::conversation::driver_for(crate::conversation::identity_of(line).as_ref()).map_or(line.to_owned(), |driver| crate::conversation::terminal_start(driver, line, Some(&plugin)))
@@ -173,12 +202,25 @@ mod tests {
         let line = with_session_hooks("/opt/claude --resume c-1");
         assert_eq!(line, format!("/opt/claude --plugin-dir {} --resume c-1", shell_word(&plugin.to_string_lossy())));
         let hooks: serde_json::Value = serde_json::from_str(&fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap()).unwrap();
-        assert_eq!(hooks["hooks"]["SessionStart"][0], json!({"hooks": [{"type": "command", "command": "'/opt/k trl' hook claude-session-start"}]}));
+        assert_eq!(hooks["hooks"]["SessionStart"][0], json!({"hooks": [{"type": "command", "command": "'/opt/k trl' hook claude-session-start --socket /run/d.sock"}]}));
         assert!(plugin.join(".claude-plugin/plugin.json").is_file());
         let codex = "codex --no-daemon --config=check_for_update_on_startup=false";
-        assert_eq!(with_session_hooks(codex), codex, "only claude has the hook");
+        assert_eq!(with_session_hooks(codex), codex, "codex loads no hook");
         // t-135x278v: the hook went by the program's exact name, while the terminal flags beside it ignore case.
         assert_eq!(with_session_hooks("/Applications/Claude"), format!("/Applications/Claude --plugin-dir {}", shell_word(&plugin.to_string_lossy())));
+    }
+
+    #[test]
+    fn a_pi_terminal_gets_the_session_extension_that_reports_every_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let pi = driver::built_in("pi").unwrap();
+        let folder = session_hooks(dir.path(), pi, Path::new("/opt/k \"trl"), Path::new("/run/d.sock")).unwrap().unwrap();
+        assert_eq!(folder, dir.path().join("pi-session"));
+        let extension = folder.join("ktrlr-session.ts");
+        let text = fs::read_to_string(&extension).unwrap();
+        assert!(text.contains(r#"spawn("/opt/k \"trl", ["hook", "pi-session-start", "--socket", "/run/d.sock"]"#) && !text.contains("{ktrl}"), "{text}");
+        let line = crate::conversation::terminal_start(pi, "/opt/pi --session-id p-1", Some(&folder));
+        assert_eq!(line, format!("/opt/pi --extension {} --session-id p-1", shell_word(&extension.to_string_lossy())));
     }
 
     #[test]

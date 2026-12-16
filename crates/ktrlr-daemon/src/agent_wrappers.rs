@@ -150,7 +150,7 @@ fn needs(inner: &Inner, identity: &Identity, cwd: &Path, wrapper: &Wrapper) -> N
     let wiring = crate::agent_wiring::dir(&paths.data_home);
     let mut needs = Needs {
         workdir: workdir.clone(),
-        read: BTreeSet::from([wiring.join(&identity.driver).display().to_string(), wiring.join("claude-session").display().to_string()]),
+        read: BTreeSet::from([wiring.join(&identity.driver).display().to_string(), wiring.join(format!("{}-session", adapter(identity))).display().to_string()]),
         write: BTreeSet::from([workdir]),
         deny_write: BTreeSet::new(),
         sockets: BTreeSet::from([paths.socket.display().to_string()]),

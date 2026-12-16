@@ -241,8 +241,8 @@ fn render(inner: &Arc<Inner>, input: AgentRenderIn) -> Result<AgentRenderOut, Rp
         let line = crate::conversation::fresh_line(inner, identity.as_ref(), &line, id).unwrap_or(line);
         (line, None, vec![])
     };
-    let hooks_dir = crate::agent_wiring::dir(&inner.options.paths.data_home).join("claude-session");
-    let line = crate::conversation::terminal_start(driver, &line, Some(&hooks_dir));
+    let hooks_dir = crate::agent_wiring::session_hooks_dir(&crate::agent_wiring::dir(&inner.options.paths.data_home), driver);
+    let line = crate::conversation::terminal_start(driver, &line, hooks_dir.as_deref());
     let wrapper = identity.as_ref().and_then(|identity| identity.wrapper.clone());
     if let Some(name) = &wrapper {
         layers.push(format!("wrapper:{name}"));

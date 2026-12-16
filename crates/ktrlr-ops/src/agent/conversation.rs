@@ -1467,7 +1467,7 @@ impl Op for ConversationAdopt {
         toolset: TOOLSET,
         summary: "Tell ktrlr the conversation an agent terminal moved to (experimental)",
         guidance: "Records that the calling agent terminal now runs conversation id, as after /clear or /resume in the terminal, so its next start, reopen and view switch continue that one. \
-                   ktrlr's claude terminals call it from a SessionStart hook (`ktrl hook claude-session-start`); it is rarely called by hand. \
+                   ktrlr's claude and pi terminals call it on each session start (`ktrl hook claude-session-start`, `ktrl hook pi-session-start`); it is rarely called by hand. \
                    The caller is the session whose KTRLR_SESSION the connection sent in hello (KTRLR_TOKEN is not needed: an agent terminal opened on a running session has none), and terminal is one of its agent terminals. \
                    Fails with kind invalid without a caller, and with kind not_found when the terminal is not one of the caller's running agent terminals. \
                    It always acts on the daemon the caller is connected to and is never forwarded to another machine.",

@@ -1321,12 +1321,14 @@ fn guess_id(inner: &Arc<Inner>, slot: &Slot, agent: Agent, terminal: Option<&Ter
 }
 
 /// The conversation that shows the agent in `terminal` may have left the one it holds, `held`: its program wrote another one in the
-/// folder later, which no agent holds. pi's and codex's `/new` and `/resume` in a terminal go unreported, so the row stays on the old
-/// one (t-pdzt8a2f). It may also be a pi the person runs outside ktrlr, so this is a reason to ask, not an answer. None for an agent
-/// whose session hook reports each move (claude).
+/// folder later, which no agent holds. codex's `/new` and `/resume` in a terminal go unreported, so the row stays on the old one
+/// (t-pdzt8a2f). It may also be a codex the person runs outside ktrlr, so this is a reason to ask, not an answer. None for a terminal
+/// whose session hooks report each move (claude, pi): its own line says so, as one from before ktrlr had the hooks runs without.
 fn later_conversation(inner: &Arc<Inner>, slot: &Slot, agent: Agent, terminal: &Terminal, held: &str) -> Option<String> {
     let registry = inner.agent_drivers.registry();
-    if slot.identity.as_ref().and_then(|identity| registry.get(&identity.driver)).is_some_and(|driver| !driver.terminal.hooks_args.is_empty()) {
+    let driver = slot.identity.as_ref().and_then(|identity| registry.get(&identity.driver));
+    let hooks = driver.and_then(|driver| crate::agent_wiring::session_hooks_dir(&crate::agent_wiring::dir(&inner.options.paths.data_home), driver));
+    if hooks.is_some_and(|hooks| terminal.argv.iter().any(|word| word.contains(&*hooks.to_string_lossy()))) {
         return None;
     }
     let since = terminal_started(terminal).unwrap_or_else(|| created(&slot.session));
@@ -1506,12 +1508,12 @@ pub(crate) fn built_line(driver: &Driver, line: &str, conversation: driver::Conv
 pub(crate) fn terminal_launch(inner: &Inner, identity: Option<&Identity>, line: &str) -> String {
     let registry = inner.agent_drivers.registry();
     let Some(driver) = identity.and_then(|identity| registry.get(&identity.driver)) else { return line.to_owned() };
-    let hooks = if driver.terminal.hooks_args.is_empty() { None } else { session_hooks_dir(inner) };
+    let hooks = session_hooks_dir(inner, driver);
     terminal_start(driver, line, hooks.as_deref())
 }
 
-/// The folder of ktrlr's session hooks, written. A plugin that cannot be written starts the terminal without it.
-fn session_hooks_dir(inner: &Inner) -> Option<PathBuf> {
+/// The folder of ktrlr's session hooks for `driver`, written. Hooks that cannot be written start the terminal without them.
+fn session_hooks_dir(inner: &Inner, driver: &Driver) -> Option<PathBuf> {
     let ktrl = match std::env::current_exe() {
         Ok(ktrl) => ktrl,
         Err(e) => {
@@ -1519,10 +1521,10 @@ fn session_hooks_dir(inner: &Inner) -> Option<PathBuf> {
             return None;
         }
     };
-    match crate::agent_wiring::session_hooks(&crate::agent_wiring::dir(&inner.options.paths.data_home), &ktrl) {
-        Ok(dir) => Some(dir),
+    match crate::agent_wiring::session_hooks(&crate::agent_wiring::dir(&inner.options.paths.data_home), driver, &ktrl, &inner.options.paths.socket) {
+        Ok(dir) => dir,
         Err(e) => {
-            tracing::warn!(error = %e, "cannot write the claude session plugin; a /clear in the terminal goes unseen");
+            tracing::warn!(error = %e, agent = %driver.name, "cannot write the agent's session hooks; a new conversation in the terminal goes unseen");
             None
         }
     }
@@ -2729,8 +2731,8 @@ fn new_conversation(inner: &Arc<Inner>, input: ConversationNewIn) -> Result<Conv
     view_of(&state, &slot.key, agent.as_str(), false)
 }
 
-/// `conversation.adopt`: the calling agent terminal runs conversation `id` (claude's start, /clear or /resume, reported by
-/// the SessionStart hook `agent_wiring::session_hooks` installs), so its place holds that id from now on (resume model,
+/// `conversation.adopt`: the calling agent terminal runs conversation `id` (a start, /clear, /new or /resume of claude or
+/// pi, reported by the hooks `agent_wiring::session_hooks` installs), so its place holds that id from now on (resume model,
 /// t-c1l39iu1 slice f). The terminal is named by core's id, which `HC_TERMINAL_ID` gives without the machine.
 ///
 /// The caller need not prove itself with `KTRLR_TOKEN`: a terminal opened on a running session (a second agent, one
@@ -2752,7 +2754,7 @@ fn adopt(inner: &Arc<Inner>, caller: Option<&Caller>, input: ConversationAdoptIn
         tracing::debug!(session = %session.id, agent = %name, "the terminal that reports its conversation had no running row");
     }
     let id = input.id.trim().to_owned();
-    // Every claude start reports its conversation, so most calls name the one the place already holds.
+    // Every claude and pi start reports its conversation, so most calls name the one the place already holds.
     if agent_rows::row(&inner.state(), &session.id, &name).is_ok_and(|row| row.conversation.as_deref() == Some(id.as_str())) && terminal.labels.get(AGENT_SESSION_LABEL) == Some(&id) {
         return Ok(ConversationAdoptOut { session: session.id, terminal: name, agent_session_id: id });
     }

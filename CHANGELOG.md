@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- A pi terminal tells ktrlr when `/new`, `/resume` or `/fork` moves it to another conversation, as Claude's does. Switch agent, Start and a restart after a crash then use that conversation without a question. A pi terminal that already runs does this after its next start. Codex still can't report it.
+- A `/clear` or `/resume` in a Claude terminal now reaches a ktrl daemon that runs outside the default home. Before, the report went to another daemon.
+- A Claude or Codex command that runs inside a wrapper, such as a `srt claude` profile, gets ktrlr's flags on the agent. Before, the wrapper got them.
+
 ## [0.1.316] - 2026-12-16
 
 ### Sessions

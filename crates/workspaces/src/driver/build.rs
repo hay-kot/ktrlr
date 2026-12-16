@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::{Driver, Variant, expand, holds};
-use crate::command::{program_word, split_words};
+use crate::command::{program, program_word, split_words};
 use crate::error::Error;
 
 /// Which conversation the line picks.
@@ -117,7 +117,7 @@ impl Launch<'_> {
         let mut words = if let Some(line) = self.line.map(str::trim) {
             let line = if self.conversation == Conversation::Unset { line.to_owned() } else { driver.without_selectors(line) };
             let lead = self.terminal.map(|terminal| terminal_args(driver, &line, terminal)).unwrap_or_default();
-            match after_program(&line).filter(|_| !lead.is_empty()) {
+            match after_program(&line, &driver.command).filter(|_| !lead.is_empty()) {
                 Some((program, rest)) => std::iter::once(Word::Raw(program.to_owned())).chain(lead.into_iter().map(Word::Arg)).chain([Word::Raw(rest.trim().to_owned())]).collect(),
                 None => vec![Word::Raw(line)],
             }
@@ -202,9 +202,17 @@ fn terminal_args(driver: &Driver, line: &str, terminal: InTerminal) -> Vec<Strin
     missing.chain(hooks).collect()
 }
 
-/// The program word of a person's line and what follows it.
-fn after_program(line: &str) -> Option<(&str, &str)> {
-    let word = program_word(line)?;
+/// A person's line split behind the word that runs the agent. That is the program word, or the agent's own name later
+/// on the line when the program is a wrapper (`srt pi`), which would take the agent's flags for its own. A program that
+/// names the agent nowhere is the agent under another name.
+fn after_program<'a>(line: &'a str, command: &str) -> Option<(&'a str, &'a str)> {
+    let mut rest = line;
+    let mut words = std::iter::from_fn(|| {
+        let word = program_word(rest)?;
+        rest = &rest[word.as_ptr() as usize - rest.as_ptr() as usize + word.len()..];
+        Some(word)
+    });
+    let word = words.find(|word| program(word) == command).or_else(|| program_word(line))?;
     let end = word.as_ptr() as usize - line.as_ptr() as usize + word.len();
     Some(line.split_at(end))
 }
@@ -301,7 +309,8 @@ mod tests {
         );
         assert_eq!(start("claude", "/opt/claude --resume c-1", Some("/d/claude session")), "/opt/claude --plugin-dir '/d/claude session' --resume c-1");
         assert_eq!(start("claude", "claude --x", None), "claude --x");
-        assert_eq!(start("pi", "pi", Some("/h")), "pi");
+        assert_eq!(start("pi", "srt pi --fast", Some("/h")), "srt pi --extension /h/ktrlr-session.ts --fast");
+        assert_eq!(start("pi", "pi", None), "pi");
     }
 
     #[test]
@@ -316,7 +325,9 @@ mod tests {
 
     #[test]
     fn after_program_splits_behind_the_program_word() {
-        assert_eq!(after_program("A=1 /opt/codex -c k=v resume"), Some(("A=1 /opt/codex", " -c k=v resume")));
-        assert_eq!(after_program("A=1"), None);
+        assert_eq!(after_program("A=1 /opt/codex -c k=v resume", "codex"), Some(("A=1 /opt/codex", " -c k=v resume")));
+        assert_eq!(after_program("A=1", "codex"), None);
+        assert_eq!(after_program("srt --settings 's 1.json' /opt/pi --fast", "pi"), Some(("srt --settings 's 1.json' /opt/pi", " --fast")), "a wrapper does not take the agent's flags");
+        assert_eq!(after_program("my-pi --fast", "pi"), Some(("my-pi", " --fast")), "a renamed agent");
     }
 }

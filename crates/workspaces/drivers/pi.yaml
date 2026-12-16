@@ -15,6 +15,10 @@ session:
     - { flags: ["--resume", "-r"], value: inline }
     - { flags: ["--session-id", "--session"], value: required }
 
+terminal:
+  # The extension whose session_start handler tells ktrlr which conversation a start, /new, /resume or /fork lands on.
+  hooks_args: ["--extension", "{hooks_dir}/ktrlr-session.ts"]
+
 mcp:
   # pi reads claude's format, but only from a project it trusts: --approve trusts it for the run.
   format: claude-json
@@ -29,4 +33,4 @@ instructions: AGENTS.md
 trust: pi
 
 valued_options:
-  ["--model", "--thinking", "--mode", "--name", "-n", "--session-dir", "--provider", "--api-key", "--system-prompt", "--append-system-prompt", "--fork", "--export"]
+  ["--model", "--thinking", "--mode", "--name", "-n", "--session-dir", "--provider", "--api-key", "--system-prompt", "--append-system-prompt", "--fork", "--export", "--extension", "-e"]

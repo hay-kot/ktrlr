@@ -3984,7 +3984,8 @@ fn a_create_applies_the_agent_profile_branch_copies_and_terminals_of_the_matchin
     assert_eq!(names(&view), [("pi".into(), "agent".into()), ("dev".into(), "shell".into())]);
     let terminals = h.fake.terminals();
     let agent = terminals.iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
-    assert!(launched_line(agent).starts_with("K='a b' pi --fast "), "the profile's env and flags reach the agent: {:?}", agent.argv);
+    let line = launched_line(agent);
+    assert!(line.starts_with("K='a b' pi --extension ") && line.contains("ktrlr-session.ts --fast "), "the profile's env and flags reach the agent: {:?}", agent.argv);
     let dev = terminals.iter().find(|t| t.labels["ktrlr.terminal"] == "dev").unwrap();
     assert!(dev.argv.iter().any(|a| a.starts_with("make dev ")), "a rule terminal runs its command: {:?}", dev.argv);
 
@@ -12242,7 +12243,7 @@ fn a_pi_session_takes_its_history_from_pis_session_file_runs_in_rpc_mode_and_mov
     let back = conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
     assert_eq!((back["view"].as_str(), back["status"].as_str()), (Some("terminal"), Some("stopped")));
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
-    assert!(agent.argv.iter().any(|a| a.contains(&format!("pi --session-id {conv}"))), "{:?}", agent.argv);
+    assert!(agent.argv.iter().any(|a| a.contains(&format!("ktrlr-session.ts --session-id {conv}"))), "{:?}", agent.argv);
 }
 
 /// A short claude conversation, in the records claude writes, with content made up for the test: one question, a Write
@@ -12349,7 +12350,7 @@ fn session_switch_moves_a_terminal_view_session_to_pi_and_starts_pi_resumed_on_t
     let agents: Vec<Terminal> = h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent").collect();
     assert_eq!(agents.len(), 1, "the old agent's terminal is gone: {agents:?}");
     assert_eq!(agents[0].labels["ktrlr.terminal"], "pi");
-    assert!(agents[0].argv.iter().any(|a| a.contains(&format!("pi --session-id {pi_id}"))), "{:?}", agents[0].argv);
+    assert!(agents[0].argv.iter().any(|a| a.contains(&format!("ktrlr-session.ts --session-id {pi_id}"))), "{:?}", agents[0].argv);
     assert_eq!(first_agent(&switched)["view"], "terminal", "it stays in its terminal");
     assert_eq!(held_in(&conn.call("session.show", json!({"session": id})).unwrap()), pi_id.as_str());
 }
@@ -12386,13 +12387,17 @@ fn a_terminal_switch_trusts_the_checkout_and_never_leaves_the_session_without_a_
     assert_eq!(chat_terminals(&h).len(), 1, "and the old one is gone");
 }
 
-/// t-pdzt8a2f: pi's `/new` in its terminal goes unreported, so the switch handed over the conversation pi started on, two days old.
+/// t-pdzt8a2f: a `/new` in a terminal without ktrlr's session hooks goes unreported, so the switch handed over the conversation pi
+/// started on, two days old. codex has no hooks, and a pi terminal from before its extension runs without them.
 #[test]
 fn a_switch_refuses_a_conversation_its_agent_moved_on_from_until_the_agents_own_is_named() {
     let h = Harness::start();
     let mut conn = h.conn();
     let (id, folder) = claude_terminal_in_own_checkout(&h, &mut conn, "swap-moved");
     let first = held_in(&conn.call("session.switch", json!({"session": id, "to": "pi"})).unwrap()).as_str().unwrap().to_owned();
+    for terminal in h.fake.core.lock().unwrap().terminals.values_mut() {
+        terminal.argv.iter_mut().for_each(|word| *word = word.replace("pi-session", "before"));
+    }
     let first_file = pi_session_file(&h, &first).unwrap();
     let text = std::fs::read_to_string(&first_file).unwrap();
     let write_later = |conversation: &str, secs: u64| {
@@ -12417,6 +12422,37 @@ fn a_switch_refuses_a_conversation_its_agent_moved_on_from_until_the_agents_own_
     let switched = conn.call("session.switch", json!({"session": id, "to": "claude"})).unwrap();
     let carried = std::fs::read_to_string(claude_project(&h, &std::fs::canonicalize(&folder).unwrap().to_string_lossy()).join(format!("{}.jsonl", held_in(&switched).as_str().unwrap()))).unwrap();
     assert!(carried.contains("MANGO-4") && !carried.contains("KIWI-3"), "claude gets the conversation pi runs: {carried}");
+}
+
+/// t-q2obnlni: ktrlr's pi extension reports a `/new`, so no later conversation in the folder raises a question.
+#[test]
+fn a_pi_terminal_that_reports_its_new_conversation_switches_and_revives_on_it_with_no_question() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, folder) = claude_terminal_in_own_checkout(&h, &mut conn, "pi-reports");
+    let first = held_in(&conn.call("session.switch", json!({"session": id, "to": "pi"})).unwrap()).as_str().unwrap().to_owned();
+    let extension = h.paths.data_home.join("wiring/pi-session/ktrlr-session.ts");
+    let pi = chat_terminals(&h).pop().unwrap();
+    assert!(pi.argv.join(" ").contains(&format!("--extension {}", extension.display())), "{:?}", pi.argv);
+    assert!(std::fs::read_to_string(&extension).unwrap().contains("pi-session-start"));
+
+    let first_file = pi_session_file(&h, &first).unwrap();
+    let text = std::fs::read_to_string(&first_file).unwrap();
+    for (conversation, word, secs) in [("p-new", "MANGO-4", 30), ("p-outside-ktrlr", "PLUM-5", 60)] {
+        let file = first_file.with_file_name(format!("2026-12-16T05-28-01-300Z_{conversation}.jsonl"));
+        std::fs::write(&file, text.replace(&first, conversation).replace("KIWI-3", word)).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() + Duration::from_secs(secs)).unwrap();
+    }
+    let mut caller = conn_as_agent(&h, &id, None, Some("pi"));
+    caller.call("conversation.adopt", json!({"id": "p-new", "terminal": pi.address})).unwrap();
+
+    let revived = caller.call("session.revive", json!({"terminal": pi.address})).unwrap();
+    assert_eq!(revived["agent_session_id"], "p-new", "{revived}");
+    assert!(revived["argv"].to_string().contains("pi-session/ktrlr-session.ts"), "a revived pi reports too: {revived}");
+
+    let switched = conn.call("session.switch", json!({"session": id, "to": "claude"})).unwrap();
+    let carried = std::fs::read_to_string(claude_project(&h, &std::fs::canonicalize(&folder).unwrap().to_string_lossy()).join(format!("{}.jsonl", held_in(&switched).as_str().unwrap()))).unwrap();
+    assert!(carried.contains("MANGO-4") && !carried.contains("PLUM-5"), "claude gets the conversation pi reported: {carried}");
 }
 
 #[test]

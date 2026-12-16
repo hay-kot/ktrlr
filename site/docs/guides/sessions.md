@@ -108,7 +108,7 @@ The **x** on an agent's row under the session in the sidebar ends that agent onl
 
 Hover an agent's tab to see which conversation it has: its first message and when it was last used.
 
-After `/clear` or `/resume` in a Claude terminal, the next Start continues the conversation the terminal moved to, not the one it left. Ktrlr adds a small plugin to the Claude terminals it starts, and the plugin reports each conversation Claude starts on.
+After `/clear` or `/resume` in a Claude terminal, or `/new`, `/resume` or `/fork` in a pi terminal, the next Start continues the conversation the terminal moved to, not the one it left. Ktrlr adds a small plugin to the Claude terminals it starts and a small extension to the pi ones, and they report each conversation the agent starts on. Your Claude and pi settings stay as they are.
 
 Claude and pi continue from their first start: ktrlr gives each session's agent a conversation id. Codex and agents such as OpenCode pick their own id, so ktrlr can continue them once they have reported it.
 
