@@ -4568,7 +4568,7 @@
             ]
           },
           "agent": {
-            "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (such as `claude`, `codex`, `pi` or `gemini`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_name": {
@@ -5463,7 +5463,7 @@
             ]
           },
           "agent": {
-            "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (such as `claude`, `codex`, `pi` or `gemini`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_name": {
@@ -6597,7 +6597,7 @@
             ]
           },
           "agent": {
-            "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (such as `claude`, `codex`, `pi` or `gemini`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_name": {
@@ -7413,7 +7413,7 @@
             ]
           },
           "agent": {
-            "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (such as `claude`, `codex`, `pi` or `gemini`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_name": {
@@ -8238,7 +8238,7 @@
             ]
           },
           "agent": {
-            "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (such as `claude`, `codex`, `pi` or `gemini`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_name": {
@@ -9053,7 +9053,7 @@
             ]
           },
           "agent": {
-            "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (such as `claude`, `codex`, `pi` or `gemini`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_name": {
@@ -10056,7 +10056,7 @@
             ]
           },
           "agent": {
-            "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (such as `claude`, `codex`, `pi` or `gemini`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_name": {
@@ -10872,7 +10872,7 @@
             ]
           },
           "agent": {
-            "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (such as `claude`, `codex`, `pi` or `gemini`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_name": {
@@ -11683,7 +11683,7 @@
             ]
           },
           "agent": {
-            "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (such as `claude`, `codex`, `pi` or `gemini`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_name": {
@@ -12520,7 +12520,7 @@
             ]
           },
           "agent": {
-            "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (such as `claude`, `codex`, `pi` or `gemini`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_name": {
@@ -13421,7 +13421,7 @@
             ]
           },
           "agent": {
-            "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (such as `claude`, `codex`, `pi` or `gemini`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_name": {
@@ -60855,7 +60855,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Move one agent of the session to another agent and stop the old one, in the same place and view (terminal or conversation), on the session's machine. The target is a new agent, named for its program, that takes the old one's place among the session's agents; the old agent is closed. how transcript reads the agent's conversation from its own transcript, writes it as the target agent's own transcript under a new conversation id, and starts the target resumed on that id. The old transcript file stays where it is, untouched. Text, tool calls and their results carry over, with each tool's name and arguments mapped to the target's. Thinking, notices, harness events, images and a subagent's own steps do not. how handoff starts the target as a new conversation, in the same slot, whose first message is a summary of the old one: what was asked, what was done, the files touched, decisions, open questions and next steps, with the path of the old transcript. The old agent writes the summary when it can (claude, codex and pi, in a one-shot run of about 40 seconds at most that leaves its transcript alone); otherwise the daemon builds a digest of the asks, the files touched and the last turns, and `summary` says which. The default how is transcript when both agents keep their conversation in a file (claude, codex, pi) and handoff otherwise, so an ACP agent (gemini, copilot, opencode) on either end gets a handoff. An ACP source needs its conversation view open, since only its process holds the history. how transcript to an agent that has no transcript writer, or from one that has no readable transcript, fails with kind invalid. A transcript the daemon cannot write falls back to a handoff, and `fallback` says why. The target starts on its own default mode, model and effort. A chat, a session that is not active, and one with no conversation yet fail. A working agent fails with kind conflict unless force. Answers the session as session.show gives it, with how (the mode used), summary (handoff only) and fallback (only when the daemon did less than asked).",
+      "guidance": "Move one agent of the session to another agent and stop the old one, in the same place and view (terminal or conversation), on the session's machine. The target is a new agent, named for its program, that takes the old one's place among the session's agents; the old agent is closed. how transcript reads the agent's conversation from its own transcript, writes it as the target agent's own transcript under a new conversation id, and starts the target resumed on that id. The old transcript file stays where it is, untouched. Text, tool calls and their results carry over, with each tool's name and arguments mapped to the target's. Thinking, notices, harness events, images and a subagent's own steps do not. how handoff starts the target as a new conversation, in the same slot, whose first message is a summary of the old one: what was asked, what was done, the files touched, decisions, open questions and next steps, with the path of the old transcript. The old agent writes the summary when it can (claude, codex and pi, in a one-shot run of about 40 seconds at most that leaves its transcript alone); otherwise the daemon builds a digest of the asks, the files touched and the last turns, and `summary` says which. The default how is transcript when both agents keep their conversation in a file (claude, codex, pi) and handoff otherwise, so an ACP agent (gemini, copilot, opencode) on either end gets a handoff. An ACP source needs its conversation view open, since only its process holds the history. how transcript to an agent that has no transcript writer, or from one that has no readable transcript, fails with kind invalid. A transcript the daemon cannot write falls back to a handoff, and `fallback` says why. The target starts on its own default mode, model and effort. A session that is not active and one with no conversation yet fail. A working agent fails with kind conflict unless force. Answers the session as session.show gives it, with how (the mode used), summary (handoff only) and fallback (only when the daemon did less than asked).",
       "input_schema": {
         "$defs": {
           "SwitchHow": {

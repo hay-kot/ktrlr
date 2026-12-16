@@ -417,7 +417,7 @@ pub struct ConversationView {
     pub agent_name: Option<String>,
     pub view: AgentView,
     pub status: ConversationStatus,
-    /// The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.
+    /// The agent program (such as `claude`, `codex`, `pi` or `gemini`), or empty when the session's agent has no structured mode.
     pub agent: String,
     /// The id the agent keeps the conversation under, once known.
     #[serde(default, skip_serializing_if = "Option::is_none")]

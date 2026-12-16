@@ -196,7 +196,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "diff.overview",
         &[opt("pane")],
-        "In a diff pane, open or close the Overview page: what is compared with Walk, the files, each open agent review with its summary and Dismiss all, and every comment in order (a click opens it in the diff). While a walk is on, it replies to the walk's comment. Answers `overview`.",
+        "In a diff pane, open or close the Overview page: what is compared with Walk, the files, each open agent review with its summary and an X that dismisses it, and every comment in order (a click opens it in the diff). While a walk is on, it replies to the walk's comment. Answers `overview`.",
     ),
     cmd(
         "diff.walk",

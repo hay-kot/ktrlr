@@ -40,7 +40,7 @@ Removing the app home does not stop the core or erase its data.
 
 The daemon keeps its data in a second folder: `~/.local/share/ktrlr` by default.
 `XDG_DATA_HOME` moves its root, `KTRLR_APP_HOME` puts it at `<app home>/data`, and `KTRLR_DATA_HOME` selects it directly and wins.
-It holds SQLite databases for sessions and chats (`ktrlr.db`), the inbox, memories, runs, reviews, plugins, Ktrlr Cloud uploads and the Drive search index, plus `daemon.log`.
+It holds SQLite databases for sessions and chats (`sessions.db`), tasks (`ktrlr.db`), the inbox, memories, runs, reviews, plugins, Ktrlr Cloud uploads and the Drive search index, plus `daemon.log`.
 It also holds repository clones (`repos`), files attached in the conversation view (`attachments`), and installed plugins and their state.
 The pinned herdr-core always unpacks to `~/.local/share/ktrlr/core`, wherever the data folder is.
 The databases hold prompts, comments, memories and task text in plain form, so the folder is private to you.

@@ -924,7 +924,7 @@ impl Op for SessionSwitch {
                    The default how is transcript when both agents keep their conversation in a file (claude, codex, pi) and handoff otherwise, so an ACP agent (gemini, copilot, opencode) on either end gets a handoff. An ACP source needs its conversation view open, since only its process holds the history. \
                    how transcript to an agent that has no transcript writer, or from one that has no readable transcript, fails with kind invalid. A transcript the daemon cannot write falls back to a handoff, and `fallback` says why. \
                    The target starts on its own default mode, model and effort. \
-                   A chat, a session that is not active, and one with no conversation yet fail. A working agent fails with kind conflict unless force. \
+                   A session that is not active and one with no conversation yet fail. A working agent fails with kind conflict unless force. \
                    Answers the session as session.show gives it, with how (the mode used), summary (handoff only) and fallback (only when the daemon did less than asked).",
     };
     type In = SessionSwitchIn;
