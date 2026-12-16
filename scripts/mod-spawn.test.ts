@@ -41,6 +41,16 @@ test("a spawned body in a shipped mod uses the cx it is handed, never the caller
   expect(problems).toEqual([]);
 });
 
+test("shipped mods use the shell timer instead of browser timer globals", async () => {
+  const problems: string[] = [];
+  for (const file of await scripts(root)) {
+    (await readFile(file, "utf8")).split("\n").forEach((line, at) => {
+      if (/\bset(?:Timeout|Interval)\s*\(/.test(line)) problems.push(`${file.slice(root.length)}:${at + 1}: use cx.timer.after(...)`);
+    });
+  }
+  expect(problems).toEqual([]);
+});
+
 test("the check finds a body that keeps the caller's cx", () => {
   const kept = "  go(cx) {\n    cx.spawn(async () => {\n      await x();\n      cx.notify();\n    });\n  }\n";
   const fine = "  go(cx) {\n    cx.spawn(async () => {\n      await x();\n    });\n  }\n";

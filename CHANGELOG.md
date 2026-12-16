@@ -6,6 +6,7 @@
 
 #### Fixes
 
+- The pull request link copy button in a session clears its copied mark after a moment instead of failing because the plugin shell has no browser timer.
 - A Claude or pi agent in a session resumes only a conversation that ran in that session's folder. Before, an agent tab could resume a conversation from another checkout, show its last message and exit. Now it starts a new conversation, and `daemon.log` names the other folder.
 - `daemon.log` no longer warns that an agent exited right after a resume when you switch a new agent tab to the Conversation View. A pi tab on a conversation pi has not written yet now logs as a new start, not a reopen.
 

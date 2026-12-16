@@ -189,8 +189,7 @@ export default class SessionStatus extends View {
         cx.write_to_clipboard(markdownLink(pr, repo));
         this.copied = pr.url;
         cx.notify();
-        cx.spawn(async (cx) => {
-          await new Promise((done) => setTimeout(done, 1500));
+        cx.timer.after(1500, (cx) => {
           this.copied = null;
           cx.notify();
         });
