@@ -123,7 +123,7 @@ impl WorkspaceChoice {
     }
 
     fn item(&self) -> SelectItem {
-        let item = SelectItem::new(self.id.clone(), self.name.clone()).icon(Icon::Chat).detail(self.path.clone());
+        let item = SelectItem::new(self.id.clone(), self.name.clone()).icon(Icon::Chat).detail(self.path.clone()).keywords([self.path.clone()].into_iter().filter(|p| !p.is_empty()));
         if self.problems.is_empty() { item } else { item.disabled(self.problems.join("; ")) }
     }
 }
@@ -566,6 +566,8 @@ impl NewSession {
             let mut select = Select::new("ns-workspace", window, cx);
             select.set_leading_icon(Some(Icon::Chat));
             select.set_placeholder("Loading workspaces...", cx);
+            select.set_empty_text(format!("No {} matches.", WORKSPACE_LABEL.to_lowercase()), cx);
+            select.searchable(format!("Search {}s", WORKSPACE_LABEL.to_lowercase()), None, window, cx);
             select
         });
         let agent = cx.new(|cx| {
@@ -1742,6 +1744,54 @@ mod tests {
         let rows = cx.read(|cx| dialog.read(cx).workspace.read(cx).selected().map(|i| i.value.to_string()));
         assert_eq!(rows.as_deref(), Some("local/workspace/homelab"), "the broken one is skipped");
         assert!(cx.read(|cx| dialog.read(cx).fields().contains(&super::Field::Workspace) && !dialog.read(cx).fields().contains(&super::Field::Repo)));
+    }
+
+    /// #11: the Chats segment's workspace picker searches as the repository picker does: typing filters, the arrows move,
+    /// Enter picks, and a search that matches nothing says so.
+    #[gpui::test]
+    fn the_workspace_popover_filters_by_typing_like_the_repo_popover(cx: &mut TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(Arc::new(Fake::alone()), None, None, window, cx))));
+        cx.run_until_parked();
+        let dialog = cx.read(|cx| host.read(cx).0.clone());
+        dialog.update_in(cx, |d, window, cx| d.set_mode(Mode::Chat, window, cx));
+        cx.run_until_parked();
+        let workspace = cx.read(|cx| dialog.read(cx).workspace.clone());
+        let focus = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let handle = workspace.read(cx).focus_handle().clone();
+                handle.focus(window, cx);
+            })
+        };
+        focus(cx);
+        let search_focused = |cx: &mut VisualTestContext| cx.update(|window, cx| workspace.read(cx).has_focus(window, cx) && !workspace.read(cx).focus_handle().is_focused(window));
+        let picked = |cx: &mut VisualTestContext| cx.read(|cx| workspace.read(cx).selected().map(|s| s.label.to_string()));
+        assert_eq!(picked(cx).as_deref(), Some("homelab"));
+
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert!(search_focused(cx), "opening by key puts the caret in the search");
+        cx.simulate_input("gt");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(picked(cx).as_deref(), Some("gtm"), "typing filters by name and Enter picks");
+
+        focus(cx);
+        cx.simulate_keystrokes("down");
+        cx.simulate_input("ws/home");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(picked(cx).as_deref(), Some("homelab"), "the folder's path matches too");
+
+        focus(cx);
+        cx.simulate_keystrokes("down");
+        cx.simulate_input("zzz");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.read(|cx| workspace.read(cx).is_open()), "Enter on a search that matches nothing picks nothing");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(picked(cx).as_deref(), Some("homelab"), "Esc keeps the pick");
     }
 
     #[gpui::test]

@@ -31,7 +31,7 @@ The chat's menu has **Edit...** (name and tags), **Color**, **Notify me**, **Pin
 
 1. On the **Code** page, click **+** in the **Chats** header.
 2. Optional: pick a **Machine**.
-3. In **Workspace**, pick a workspace. A faded one has a broken manifest.
+3. In **Workspace**, pick a workspace. Type to search by name or folder, as in the repository picker. A faded one has a broken manifest.
 4. Optional: type a **Chat name**.
 5. Optional: write a **Prompt**, the agent's first message.
 6. Optional: turn on **Pin**.

@@ -8,6 +8,12 @@
 
 - [CLI only] Every op that acts on an agent takes `agent`, the agent's name in the session (`ktrl session send s-1a2b "hi" --agent pi`). `terminal` still works as its old name on the ops that had it. Without a name an op means the calling agent when it runs in that session, else the session's only agent, else its main agent. Each agent ktrlr starts has `KTRLR_AGENT` and a token of its own, so ktrl tells the daemon which agent of the session calls. `session.open` and `session.create` answer the name of the agent they start.
 
+### Chats
+
+#### Improvements
+
+- The workspace picker in the New Session dialog's Chats segment has a search box, like the repository picker. Type to filter workspaces by name or folder, then use the arrows and Enter.
+
 ### Drive
 
 #### Features
