@@ -89,14 +89,6 @@ impl Client {
         let reply = serde_json::from_value(reply).map_err(|e| unavailable(format!("bad subscribe reply: {e}")))?;
         Ok((reply, Events { client: self }))
     }
-
-    /// The connection for a byte relay. The read timeout is cleared because a
-    /// relay waits on the daemon for as long as the caller does.
-    pub fn into_stream(self) -> Stream {
-        let stream = self.writer;
-        let _ = stream.set_read_timeout(None);
-        stream
-    }
 }
 
 /// The notifications after `events.subscribe`.

@@ -35,17 +35,6 @@ impl Launcher {
     }
 }
 
-/// Which running daemon a client replaces with its own build.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Policy {
-    /// Any other version: the CLI and its daemon must be one build.
-    ReplaceDifferent,
-    /// Only an older version. A newer daemon may serve other clients that
-    /// need it, so a client that is behind uses it as long as the protocol
-    /// generation matches.
-    ReplaceOlder,
-}
-
 /// What `connect` found and did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Connected {
@@ -58,7 +47,7 @@ pub struct Connected {
 }
 
 impl Connected {
-    /// The daemon is newer than this build (only under [`Policy::ReplaceOlder`]).
+    /// The daemon is newer than this build.
     pub fn newer(&self) -> bool {
         is_newer(&self.version, VERSION)
     }
