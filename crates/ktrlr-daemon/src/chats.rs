@@ -192,8 +192,8 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         if let Some(id) = &session.agent_session_id {
             terminal.labels.insert(sessions::view::AGENT_SESSION_LABEL.to_owned(), id.clone());
         }
-        match inner.terminals.run(&terminal) {
-            Ok(address) => crate::agent_launches::launched(inner, &terminal, &address),
+        match crate::agent_launches::run(inner, &terminal) {
+            Ok(_) => {}
             Err(e) => {
                 let _ = inner.state().sessions.delete(&session.id);
                 return Err(e);
@@ -283,8 +283,8 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
         if let Some(id) = &active.session.agent_session_id {
             terminal.labels.insert(sessions::view::AGENT_SESSION_LABEL.to_owned(), id.clone());
         }
-        match inner.terminals.run(&terminal) {
-            Ok(address) => crate::agent_launches::launched(inner, &terminal, &address),
+        match crate::agent_launches::run(inner, &terminal) {
+            Ok(_) => {}
             Err(e) => {
                 agent_sessions::mark(inner, &active.session, SessionState::Stopped);
                 return Err(e);

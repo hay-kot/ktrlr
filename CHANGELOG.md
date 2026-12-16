@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- `daemon.log` no longer warns that an agent exited right after a resume when you switch a new agent tab to the Conversation View. A pi tab on a conversation pi has not written yet now logs as a new start, not a reopen.
+
 ## [0.1.309] - 2026-12-15
 
 ### Sessions

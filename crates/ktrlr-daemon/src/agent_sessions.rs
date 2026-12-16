@@ -863,13 +863,8 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
     let mut failed = Vec::new();
     for spec in &specs {
         let name = &spec.labels[TERMINAL_LABEL];
-        match inner.terminals.run(spec) {
-            Ok(address) => {
-                if spec.labels.get(ROLE_LABEL).is_some_and(|role| role == Role::Agent.as_str()) {
-                    crate::agent_launches::launched(inner, spec, &address);
-                }
-                log(format!("started terminal {name}"))
-            }
+        match crate::agent_launches::run(inner, spec) {
+            Ok(_) => log(format!("started terminal {name}")),
             Err(e) => {
                 log(format!("cannot start terminal {name}: {}", e.message));
                 failed.push(format!("{name}: {}", e.message));
@@ -1383,13 +1378,8 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
         spec.labels.insert("ktrlr.tab".into(), tab.clone());
     }
     spec.size = input.size.map(|s| (s.cols, s.rows));
-    let address = match inner.terminals.run(&spec) {
-        Ok(address) => {
-            if role == Role::Agent {
-                crate::agent_launches::launched(inner, &spec, &address);
-            }
-            address
-        }
+    let address = match crate::agent_launches::run(inner, &spec) {
+        Ok(address) => address,
         Err(e) => {
             if was_stopped {
                 mark(inner, &active, SessionState::Stopped);

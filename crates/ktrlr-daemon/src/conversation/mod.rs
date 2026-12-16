@@ -1565,6 +1565,9 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) ->
             tracing::warn!(terminal = %terminal.address, "cannot mark the agent terminal as ending for the conversation view: {}", e.message);
         }
     }
+    if let Some(terminal) = terminal {
+        crate::agent_launches::ending(&terminal.address);
+    }
     if let Some(terminal) = terminal
         && let Err(e) = inner.terminals.kill(&terminal.address)
         && e.kind() != ErrorKind::NotFound
@@ -1669,8 +1672,7 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     if let Some(id) = &session.agent_session_id {
         spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id.clone());
     }
-    let address = inner.terminals.run(&spec)?;
-    crate::agent_launches::launched(inner, &spec, &address);
+    let address = crate::agent_launches::run(inner, &spec)?;
     let terminals = agent_sessions::live_terminals(inner, &record);
     let mut state = inner.state();
     state.live.terminals.insert(record.id.clone(), terminals);
@@ -1830,6 +1832,11 @@ pub(crate) fn drop_stale_runs(props: &mut Map<String, Value>, command: &str, ide
 }
 
 /// Whether the agent keeps conversation `id` on disk, so a new process can resume it.
+/// Whether the agent `identity` names wrote conversation `id` in `folder`. None when ktrlr cannot read its store.
+pub(crate) fn conversation_written(inner: &Inner, identity: &Identity, folder: Option<&str>, id: &str) -> Option<bool> {
+    Some(Agent::stored(Some(identity))?.adapter().store(inner)?.has(folder, id))
+}
+
 fn has_transcript(inner: &Inner, session: &Session, agent: Agent, id: &str) -> bool {
     // Without a folder to look in the store cannot tell, and a wrong "absent" abandons a real conversation. An id the
     // agent names itself is not the conversation's until the agent's record of it exists.
