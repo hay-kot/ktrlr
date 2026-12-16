@@ -8,22 +8,8 @@ import XCTest
 @MainActor
 final class AddressFormSnapshotTests: XCTestCase {
     private func draw<V: View>(_ view: V, name: String) {
-        let host = UIHostingController(rootView: view.environment(\.theme, .hive).environment(\.colorScheme, .dark))
-        host.overrideUserInterfaceStyle = .dark
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
-        window.frame = CGRect(x: 0, y: 0, width: 402, height: 1500)
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        host.view.layoutIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        if let folder = ProcessInfo.processInfo.environment["ROUTE_SNAPSHOTS"], let png = image.pngData() {
-            try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-            try? png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("routes-\(name).png"))
-        }
+        let themed = view.environment(\.theme, .hive).environment(\.colorScheme, .dark)
+        _ = KtrlrTests.draw(themed, in: CGSize(width: 402, height: 1500), fitted: false, folder: "ROUTE_SNAPSHOTS", name: "routes-\(name)")
     }
 
     func testTwoAddressesDrawAsLabelledSections() {

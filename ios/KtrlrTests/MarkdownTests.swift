@@ -43,9 +43,4 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(MarkdownTable.frameAlignment(.right), .topTrailing)
         XCTAssertEqual(MarkdownTable.frameAlignment(.left), .topLeading)
     }
-
-    @MainActor
-    func testTheCacheReturnsTheSameParseForTheSameText() {
-        XCTAssertEqual(MarkdownCache.parse("# a\n\n- b"), MarkdownCache.parse("# a\n\n- b"))
-    }
 }

@@ -7,17 +7,10 @@ import XCTest
 final class NewTerminalModelTests: XCTestCase {
     private let api = TerminalFolder(label: "acme/api", path: "/srv/api")
 
-    private func machine(_ name: String) -> Machine {
-        Machine(name: name, link: "connected", error: nil, lastSeenMs: nil, version: nil, target: nil, stale: false, asOfMs: nil)
-    }
-
     private func rig(link: LinkState = .connected(kex: "k", postQuantum: false)) -> (FakeHub, HubStore) {
         let hub = FakeHub(snapshot: Snapshot(asOfMs: 1, sessions: [], machines: [machine("local"), machine("box")], looseTerminals: [], needsYou: []), link: link)
         hub.folders = ["local": NewTerminalFolders(machine: "local", folders: [terminalHomeFolder(), api], reposError: nil)]
-        let store = HubStore { listener in
-            hub.listener = listener
-            return hub
-        }
+        let store = hub.makeStore()
         return (hub, store)
     }
 

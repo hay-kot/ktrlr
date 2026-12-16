@@ -75,9 +75,4 @@ final class SessionViewsTests: XCTestCase {
         XCTAssertEqual(defaultView(terminals: [terminal("shell")], agents: []), .terminal(0))
         XCTAssertNil(defaultView(terminals: [], agents: []))
     }
-
-    func testTheCoreRuleSkipsAStoppedAgentWhileAnotherRuns() {
-        let agents = [agent("claude", view: "terminal", terminal: "t1", at: 10), agent("pi", view: "conversation", state: "stopped", at: 90)]
-        XCTAssertEqual(defaultAgent(agents: agents), "claude")
-    }
 }

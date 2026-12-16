@@ -3,16 +3,17 @@ import XCTest
 @testable import Ktrlr
 
 final class ComposerActionTests: XCTestCase {
-    func testIdleBoxSends() {
-        XCTAssertEqual(ComposerAction.primary(working: false, hasText: false), .send)
-        XCTAssertEqual(ComposerAction.primary(working: false, hasText: true), .send)
-    }
-
-    func testRunningTurnWithEmptyBoxStops() {
-        XCTAssertEqual(ComposerAction.primary(working: true, hasText: false), .stop)
-    }
-
-    func testTypedFollowUpSendsWhileATurnRuns() {
-        XCTAssertEqual(ComposerAction.primary(working: true, hasText: true), .send)
+    func testOnlyARunningTurnWithNothingToSendStops() {
+        let cases: [(name: String, working: Bool, hasText: Bool, hasAttachments: Bool, want: ComposerAction)] = [
+            ("idle and empty", false, false, false, .send),
+            ("idle with text", false, true, false, .send),
+            ("idle with files", false, false, true, .send),
+            ("a turn runs and the box is empty", true, false, false, .stop),
+            ("a follow-up typed while a turn runs", true, true, false, .send),
+            ("files with no text while a turn runs", true, false, true, .send),
+        ]
+        for row in cases {
+            XCTAssertEqual(ComposerAction.primary(working: row.working, hasText: row.hasText, hasAttachments: row.hasAttachments), row.want, row.name)
+        }
     }
 }

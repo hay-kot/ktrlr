@@ -5,19 +5,9 @@ import XCTest
 
 @MainActor
 final class ChatStoreTests: XCTestCase {
-    /// The relay hands pushes to the main queue; one more block behind them means they have all run.
-    private func flush() async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async { continuation.resume() }
-        }
-    }
-
     private func liveStore() async -> HubStore {
         let hub = FakeHub()
-        let store = HubStore { listener in
-            hub.listener = listener
-            return hub
-        }
+        let store = hub.makeStore()
         store.start()
         await flush()
         hub.listener?.onLink(link: .connected(kex: "k", postQuantum: false))

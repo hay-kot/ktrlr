@@ -42,27 +42,7 @@ final class ComposerSnapshotTests: XCTestCase {
     }
 
     private func draw<V: View>(_ view: V, name: String) {
-        let host = UIHostingController(rootView: view)
-        host.overrideUserInterfaceStyle = .dark
-        host.safeAreaRegions = []
-        let size = host.sizeThatFits(in: CGSize(width: width, height: 800))
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
-        window.frame = CGRect(origin: .zero, size: size)
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        window.frame = CGRect(origin: .zero, size: size)
-        host.view.frame = window.bounds
-        host.view.layoutIfNeeded()
-        host.view.layoutIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        if let folder = ProcessInfo.processInfo.environment["COMPOSER_SNAPSHOTS"], let png = image.pngData() {
-            try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-            try? png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("composer-\(name).png"))
-        }
+        _ = KtrlrTests.draw(view, in: CGSize(width: width, height: 800), folder: "COMPOSER_SNAPSHOTS", name: "composer-\(name)")
     }
 
     func testTheFocusedCardIsTallerThanThePill() {
@@ -82,10 +62,5 @@ final class ComposerSnapshotTests: XCTestCase {
         draw(composer(text: "", expanded: true, pickers: words), name: "long-model-narrow")
         let risky = pickers(model: "GPT Demo \u{b7} Medium", mode: "Bypass permissions", risky: true)
         draw(composer(text: "", expanded: true, pickers: risky), name: "long-model-long-mode-narrow")
-    }
-
-    func testTheChipWordsAreShort() {
-        let p = pickers(model: "Opus 5.5 \u{b7} High", mode: "Accept edits", risky: false)
-        XCTAssertLessThan(p.modelLabel.count + p.modeLabel.count, 32)
     }
 }

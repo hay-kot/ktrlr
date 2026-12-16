@@ -6,17 +6,8 @@ import XCTest
 
 @MainActor
 final class SessionLifecycleTests: XCTestCase {
-    private func flush() async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async { continuation.resume() }
-        }
-    }
-
     private func live(_ hub: FakeHub) async -> HubStore {
-        let store = HubStore { listener in
-            hub.listener = listener
-            return hub
-        }
+        let store = hub.makeStore()
         hub.listener?.onLink(link: .connected(kex: "k", postQuantum: false))
         await flush()
         return store

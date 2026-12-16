@@ -67,25 +67,7 @@ final class MarkdownSnapshotTests: XCTestCase {
             .environment(\.theme, .hive)
             .environment(\.colorScheme, .dark)
             .modifier(ChatTextScale())
-        let host = UIHostingController(rootView: view)
-        host.overrideUserInterfaceStyle = .dark
-        host.safeAreaRegions = []
-        let size = host.sizeThatFits(in: CGSize(width: width, height: 4000))
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
-        window.frame = CGRect(origin: .zero, size: size)
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        host.view.frame = window.bounds
-        host.view.layoutIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        if let folder = ProcessInfo.processInfo.environment["MARKDOWN_SNAPSHOTS"], let png = image.pngData() {
-            try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-            try? png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("markdown-\(name).png"))
-        }
+        let size = KtrlrTests.draw(view, in: CGSize(width: width, height: 4000), folder: "MARKDOWN_SNAPSHOTS", name: "markdown-\(name)").size
         XCTAssertLessThanOrEqual(size.width, width, "the transcript never grows sideways")
         return size.height
     }

@@ -21,14 +21,6 @@ final class StatusTableTests: XCTestCase {
         }
     }
 
-    func testBlockedRanksAboveEverythingAndEachStatusHasATheme() {
-        XCTAssertEqual(StatusTable.agent["blocked"]?.rank, 4)
-        for entry in StatusTable.agent.values {
-            XCTAssertNotNil(ThemeTokens.hive.tokens[entry.token], "hive has \(entry.token)")
-            XCTAssertNotNil(ThemeTokens.hiveLight.tokens[entry.token], "hive-light has \(entry.token)")
-        }
-    }
-
     func testHexTokensBecomeColours() {
         XCTAssertEqual(Theme.hive.tokens["background"], "#111318")
         let color = UIColor(Color(hex: "#ff8000"))

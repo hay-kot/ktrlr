@@ -36,26 +36,7 @@ final class QuestionCardTests: XCTestCase {
     }
 
     private func draw<V: View>(_ view: V, name: String) -> CGFloat {
-        let host = UIHostingController(rootView: view)
-        host.overrideUserInterfaceStyle = .dark
-        host.safeAreaRegions = []
-        let size = host.sizeThatFits(in: CGSize(width: width, height: 1200))
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
-        window.frame = CGRect(origin: .zero, size: size)
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        host.view.frame = window.bounds
-        host.view.layoutIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        if let folder = ProcessInfo.processInfo.environment["QUESTION_SNAPSHOTS"], let png = image.pngData() {
-            try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-            try? png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("question-\(name).png"))
-        }
-        return size.height
+        KtrlrTests.draw(view, in: CGSize(width: width, height: 1200), folder: "QUESTION_SNAPSHOTS", name: "question-\(name)").size.height
     }
 
     func testTheCardsDrawAndAMultiCardIsTallerThanASingleOne() {

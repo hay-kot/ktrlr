@@ -130,6 +130,29 @@ final class FakeHub: HubClient, @unchecked Sendable {
     func renameSession(session: String, name: String) async throws { try record(.rename(session, name)) }
 }
 
+extension FakeHub {
+    /// A store over this hub, which keeps the listener the store gives it.
+    @MainActor
+    func makeStore() -> HubStore {
+        HubStore { listener in
+            self.listener = listener
+            return self
+        }
+    }
+}
+
+/// The relay hands callbacks to the main queue; one more block behind them means they have all run.
+@MainActor
+func flush() async {
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+    }
+}
+
+func machine(_ name: String, link: String = "connected") -> Machine {
+    Machine(name: name, link: link, error: nil, lastSeenMs: nil, version: nil, target: nil, stale: false, asOfMs: nil)
+}
+
 let emptySnapshot = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], needsYou: [])
 
 func session(_ id: String, name: String, status: String? = nil, repo: String = "acme/api", machine: String = "local", tags: [String] = [], stale: Bool = false, state: String = "active", refuses: [String] = []) -> Session {
@@ -138,18 +161,8 @@ func session(_ id: String, name: String, status: String? = nil, repo: String = "
 
 @MainActor
 final class HubStoreTests: XCTestCase {
-    /// The relay hands callbacks to the main queue; one more block behind them means they have all run.
-    private func flush() async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async { continuation.resume() }
-        }
-    }
-
     private func store(_ hub: FakeHub) -> HubStore {
-        HubStore { listener in
-            hub.listener = listener
-            return hub
-        }
+        hub.makeStore()
     }
 
     func testAnSshHubThatCannotConnectShowsOfflineWithWhyAndTriesAgainOnWake() async {

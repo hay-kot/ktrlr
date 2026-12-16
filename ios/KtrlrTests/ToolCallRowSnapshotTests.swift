@@ -28,25 +28,7 @@ final class ToolCallRowSnapshotTests: XCTestCase {
         .frame(width: 402)
         .background(Theme.hive.color("background"))
         .environment(\.theme, .hive)
-        let host = UIHostingController(rootView: view)
-        host.overrideUserInterfaceStyle = .dark
-        host.safeAreaRegions = []
-        let size = host.sizeThatFits(in: CGSize(width: 402, height: 800))
+        let size = draw(view, in: CGSize(width: 402, height: 800), folder: "TOOL_SNAPSHOTS", name: "tool-rows").size
         XCTAssertLessThanOrEqual(size.height, CGFloat(rows.count) * 60, "each row is one line")
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
-        window.frame = CGRect(origin: .zero, size: size)
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        host.view.frame = window.bounds
-        host.view.layoutIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        if let folder = ProcessInfo.processInfo.environment["TOOL_SNAPSHOTS"], let png = image.pngData() {
-            try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-            try? png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("tool-rows.png"))
-        }
     }
 }

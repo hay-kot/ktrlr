@@ -150,11 +150,3 @@ final class AttachmentTrayTests: XCTestCase {
         XCTAssertEqual(tray.problem, "large.bin is 1 MB; attachments take files up to 0 MB")
     }
 }
-
-final class ComposerAttachmentActionTests: XCTestCase {
-    func testFilesWithNoTextSendEvenWhileATurnRuns() {
-        XCTAssertEqual(ComposerAction.primary(working: true, hasText: false, hasAttachments: true), .send)
-        XCTAssertEqual(ComposerAction.primary(working: false, hasText: false, hasAttachments: true), .send)
-        XCTAssertEqual(ComposerAction.primary(working: true, hasText: false, hasAttachments: false), .stop)
-    }
-}

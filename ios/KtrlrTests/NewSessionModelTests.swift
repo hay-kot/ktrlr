@@ -8,16 +8,6 @@ final class NewSessionModelTests: XCTestCase {
     private let api = RepoChoice(machine: "local", label: "acme/api", remote: "git@example.com:acme/api.git", path: nil)
     private let web = RepoChoice(machine: "local", label: "acme/web", remote: "git@example.com:acme/web.git", path: nil)
 
-    private func flush() async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async { continuation.resume() }
-        }
-    }
-
-    private func machine(_ name: String, link: String = "connected") -> Machine {
-        Machine(name: name, link: link, error: nil, lastSeenMs: nil, version: nil, target: nil, stale: false, asOfMs: nil)
-    }
-
     private func choices(_ machine: String, repos: [RepoChoice]) -> NewSessionChoices {
         NewSessionChoices(
             machine: machine, repos: repos, reposError: nil, workspaces: [], workspacesError: nil,
@@ -29,10 +19,7 @@ final class NewSessionModelTests: XCTestCase {
         let snapshot = Snapshot(asOfMs: 1, sessions: sessions, machines: [machine("local"), machine("box")], looseTerminals: [], needsYou: [])
         let hub = FakeHub(snapshot: snapshot, link: .connected(kex: "k", postQuantum: false))
         hub.choices = ["local": choices("local", repos: [api, web]), "box": choices("box", repos: [RepoChoice(machine: "box", label: "acme/api", remote: api.remote, path: "/srv/api")])]
-        let store = HubStore { listener in
-            hub.listener = listener
-            return hub
-        }
+        let store = hub.makeStore()
         return (hub, store)
     }
 
