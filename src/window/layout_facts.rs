@@ -6,12 +6,12 @@
 //! A worker reads the catalog. Draw and input paths only see its last complete
 //! snapshot, even when a plugin folder is stalled.
 
-use super::{Node, layout_path};
+use super::Node;
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 #[derive(Debug, Default, PartialEq)]
@@ -27,59 +27,86 @@ pub(super) struct LayoutFacts {
 
 type Stamp = (SystemTime, u64);
 
+/// Shared by the reader threads: each refresh has new ones.
+static CACHE: Mutex<BTreeMap<PathBuf, (Stamp, Arc<LayoutFacts>)>> = Mutex::new(BTreeMap::new());
+
 thread_local! {
-    static CACHE: RefCell<HashMap<PathBuf, (Stamp, Arc<LayoutFacts>)>> = RefCell::new(HashMap::new());
     static PUBLISHED: RefCell<Catalog> = RefCell::new(Catalog::default());
 }
 
-#[derive(Default)]
-pub(super) struct Catalog(BTreeMap<String, (Option<Arc<LayoutFacts>>, Vec<String>)>);
+#[derive(Default, PartialEq)]
+pub(super) struct Catalog {
+    /// Each layout's facts (None: unreadable) and the mods it needs that are not there.
+    pub layouts: BTreeMap<String, (Option<Arc<LayoutFacts>>, Vec<String>)>,
+    /// What has not answered yet: enabled plugins, the app's own layouts that are links, and "" for the home.
+    pub silent: BTreeSet<String>,
+    /// The daemon has named the plugin folders.
+    pub plugins_known: bool,
+}
 
 impl Catalog {
-    pub(super) fn read() -> Self {
-        let names = std::fs::read_dir(super::file("layouts"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
-            .chain(crate::mods::plugin_layout_names());
-        Self(
-            names
-                .map(|name| {
-                    let facts = facts_at(&layout_path(&name));
-                    let gone = facts.iter().flat_map(|f| &f.mods).filter(|m| if m.contains(':') { crate::mods::plugin_mod_missing(m) } else { !crate::mods::mod_exists(m) }).cloned().collect();
-                    (name, (facts, gone))
-                })
-                .collect(),
-        )
+    /// Makes it what the window draws from; true when it differs from the one before.
+    pub(super) fn publish(self) -> bool {
+        PUBLISHED.with_borrow_mut(|published| {
+            let changed = *published != self;
+            *published = self;
+            changed
+        })
     }
+}
 
-    pub(super) fn publish(self) {
-        PUBLISHED.with_borrow_mut(|published| *published = self);
-    }
+/// The layouts in `dir` whose name `takes` accepts, each name with `prefix` in front.
+pub(super) fn read_folder(dir: &Path, prefix: &str, takes: impl Fn(&str) -> bool) -> BTreeMap<String, Option<Arc<LayoutFacts>>> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let names = files.filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned)).filter(|name| takes(name));
+    names.map(|name| (format!("{prefix}{name}"), facts_at(&dir.join(format!("{name}.json"))))).collect()
 }
 
 pub(super) fn names() -> Vec<String> {
-    PUBLISHED.with_borrow(|catalog| catalog.0.iter().filter(|(_, (_, gone))| gone.is_empty()).map(|(name, _)| name.clone()).collect())
+    PUBLISHED.with_borrow(|catalog| catalog.layouts.iter().filter(|(_, (_, gone))| gone.is_empty()).map(|(name, _)| name.clone()).collect())
 }
 
 pub(super) fn missing_mods(name: &str) -> Vec<String> {
-    PUBLISHED.with_borrow(|catalog| catalog.0.get(name).map(|(_, gone)| gone.clone()).unwrap_or_default())
+    PUBLISHED.with_borrow(|catalog| catalog.layouts.get(name).map(|(_, gone)| gone.clone()).unwrap_or_default())
 }
 
 pub(super) fn layout_facts(name: &str) -> Option<Arc<LayoutFacts>> {
-    PUBLISHED.with_borrow(|catalog| catalog.0.get(name)?.0.clone())
+    PUBLISHED.with_borrow(|catalog| catalog.layouts.get(name)?.0.clone())
+}
+
+/// Makes `to`, a copy just made of `from`, known before the next refresh reads it: the window switches to it at once.
+pub(super) fn copied(from: &str, to: &str) {
+    PUBLISHED.with_borrow_mut(|catalog| {
+        if let Some(layout) = catalog.layouts.get(from).cloned() {
+            catalog.layouts.insert(to.to_owned(), layout);
+        }
+    });
+}
+
+/// Whether the layout `name` was deleted, or its plugin is off. Not while the folder it comes from is unknown or has yet to answer.
+pub(super) fn layout_gone(name: &str) -> bool {
+    PUBLISHED.with_borrow(|catalog| {
+        let waits = match name.split_once(':') {
+            Some((plugin, _)) => !catalog.plugins_known || catalog.silent.contains(plugin),
+            None => catalog.silent.contains(name) || catalog.silent.contains(""),
+        };
+        !catalog.layouts.contains_key(name) && !waits
+    })
+}
+
+fn cache() -> MutexGuard<'static, BTreeMap<PathBuf, (Stamp, Arc<LayoutFacts>)>> {
+    CACHE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn facts_at(path: &Path) -> Option<Arc<LayoutFacts>> {
     let meta = std::fs::metadata(path).ok()?;
     let stamp = (meta.modified().ok()?, meta.len());
-    if let Some(facts) = CACHE.with_borrow(|c| c.get(path).filter(|(s, _)| *s == stamp).map(|(_, f)| f.clone())) {
-        return Some(facts);
+    if let Some((_, facts)) = cache().get(path).filter(|(s, _)| *s == stamp) {
+        return Some(facts.clone());
     }
     let text = std::fs::read_to_string(path).ok()?;
     let facts = Arc::new(LayoutFacts { text: text.clone().into(), ..parse(&text) });
-    CACHE.with_borrow_mut(|c| c.insert(path.to_owned(), (stamp, facts.clone())));
+    cache().insert(path.to_owned(), (stamp, facts.clone()));
     Some(facts)
 }
 
@@ -147,6 +174,17 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(facts_at(&path).is_none());
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_folder_gives_its_json_files_with_a_usable_name() {
+        let dir = std::env::temp_dir().join(format!("ktrlr-layout-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["board.json", "bad name.json", "notes.md"] {
+            std::fs::write(dir.join(name), "{}").unwrap();
+        }
+        assert_eq!(read_folder(&dir, "lab:", crate::mods::valid_name).into_keys().collect::<Vec<_>>(), ["lab:board"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

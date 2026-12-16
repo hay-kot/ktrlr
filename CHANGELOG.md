@@ -19,7 +19,7 @@
 
 #### Fixes
 
-- The window keeps drawing while ktrlr reads layout and mod folders in the background. Slow folders, including ones in iCloud Drive, no longer hold up that part of drawing.
+- The window keeps drawing while ktrlr reads layout and mod folders in the background. Slow folders, including ones in iCloud Drive, no longer hold up that part of drawing. A plugin folder that does not answer keeps its last known layouts and mods, and changes everywhere else still show.
 
 ## [0.1.317] - 2026-12-16
 

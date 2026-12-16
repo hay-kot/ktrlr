@@ -125,41 +125,40 @@ fn asset_parts(path: &str) -> Option<(&str, &str)> {
 
 static ASSET_FOLDERS: std::sync::RwLock<BTreeMap<String, PathBuf>> = std::sync::RwLock::new(BTreeMap::new());
 
-/// Read alongside the mod scan. Asset lookup must never stat a folder on a draw.
-pub(crate) fn scan_asset_folders() -> BTreeMap<String, PathBuf> {
-    scan_asset_folders_in(&mods_dir(), &shipped_mods_dir(), &plugin_roots())
+/// Every name in the mods folder `dir` that `takes` accepts, and whether it is a folder.
+pub(crate) fn read_folders(dir: &Path, takes: impl Fn(&str) -> bool) -> BTreeMap<String, bool> {
+    folder_names(dir).into_iter().filter(|name| takes(name)).filter_map(|name| std::fs::metadata(dir.join(&name)).ok().map(|meta| (name, meta.is_dir()))).collect()
 }
 
-fn scan_asset_folders_in(own: &Path, shipped: &Path, roots: &[PluginRoot]) -> BTreeMap<String, PathBuf> {
-    let own_names: std::collections::BTreeSet<_> = folder_names(own).into_iter().filter(|name| own.join(name).exists()).collect();
-    let mut found = BTreeMap::new();
-    for name in folder_names(shipped).into_iter().filter(|name| !own_names.contains(name)) {
-        found.insert(name.clone(), shipped.join(name));
-    }
-    for root in roots {
+/// Where each mod's assets are, from the names in `mods/` and in each plugin's. Read with the mods: an asset lookup must
+/// never stat a folder on a draw.
+pub(crate) fn asset_folders<'a>(own: &BTreeMap<String, bool>, shipped: &Path, plugins: impl Iterator<Item = (&'a PluginRoot, &'a BTreeMap<String, bool>)>) -> BTreeMap<String, PathBuf> {
+    let mut found: BTreeMap<String, PathBuf> = folder_names(shipped).into_iter().filter(|name| !own.contains_key(name)).map(|name| (name.clone(), shipped.join(name))).collect();
+    for (root, folders) in plugins {
         let Some(dir) = &root.mods else { continue };
-        for name in folder_names(dir) {
-            let path = dir.join(&name);
-            if !path.is_dir() {
-                continue;
-            }
-            found.insert(format!("{}{}", root.prefix(), name), path.clone());
-            if !own_names.contains(&name) {
-                found.entry(name).or_insert(path);
+        for name in folders.iter().filter(|(_, is_folder)| **is_folder).map(|(name, _)| name) {
+            found.insert(format!("{}{}", root.prefix(), name), dir.join(name));
+            if !own.contains_key(name) {
+                found.entry(name.clone()).or_insert_with(|| dir.join(name));
             }
         }
     }
     found
 }
 
-pub(crate) fn publish_asset_folders(found: BTreeMap<String, PathBuf>) {
-    *ASSET_FOLDERS.write().unwrap_or_else(std::sync::PoisonError::into_inner) = found;
+/// Makes `found` what asset lookups use; true when it differs from before.
+pub(crate) fn publish_asset_folders(found: BTreeMap<String, PathBuf>) -> bool {
+    let mut published = ASSET_FOLDERS.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let changed = *published != found;
+    *published = found;
+    changed
 }
 
 #[cfg(test)]
 fn plugin_asset_in(path: &str, roots: &[PluginRoot], mods: &Path) -> Option<PathBuf> {
     let (name, rest) = asset_parts(path)?;
-    scan_asset_folders_in(mods, &shipped_mods_dir(), roots).get(name).map(|dir| dir.join(rest))
+    let plugins: Vec<_> = roots.iter().map(|root| (root, root.mods.as_ref().map(|dir| read_folders(dir, |_| true)).unwrap_or_default())).collect();
+    asset_folders(&read_folders(mods, |_| true), &shipped_mods_dir(), plugins.iter().map(|(root, folders)| (*root, folders))).get(name).map(|dir| dir.join(rest))
 }
 
 /// The `mods/` and `layouts/` folders of one enabled plugin on this computer, as the daemon's `plugin.mod_roots` names them.
@@ -183,18 +182,17 @@ impl PluginRoot {
 static PLUGIN_ROOTS: std::sync::Mutex<Option<Vec<PluginRoot>>> = std::sync::Mutex::new(None);
 
 pub fn plugin_roots() -> Vec<PluginRoot> {
-    PLUGIN_ROOTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or_default()
+    known_plugin_roots().unwrap_or_default()
+}
+
+/// The plugin folders, None until the daemon named them.
+pub fn known_plugin_roots() -> Option<Vec<PluginRoot>> {
+    PLUGIN_ROOTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
 }
 
 /// Whether the daemon has named the plugin folders since the app started.
 pub fn plugin_roots_known() -> bool {
     PLUGIN_ROOTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
-}
-
-/// Whether a plugin mod's folder is known to be missing, not just not listed yet: at start the window opens before the daemon names
-/// the plugin folders, and a layout of plugin mods must not look broken then.
-pub fn plugin_mod_missing(name: &str) -> bool {
-    name.contains(':') && PLUGIN_ROOTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() && !mod_dir(name).is_dir()
 }
 
 /// Replaces the plugin folders; true when they changed.
@@ -297,7 +295,9 @@ pub fn adopt_moves(home: &Path, mods: &[(String, String)], layouts: &[(String, S
 /// `approvals`). Once that folder is an enabled plugin's, its own copy loads as `<plugin>:<name>`, so the link goes: the mod's data
 /// folder, the `mod` names in the app's own layouts and a layout's clicks move to the new name first. A link that points anywhere else,
 /// or whose new name has data already, stays as it is.
-pub fn adopt_plugin_links(home: &Path, roots: &[PluginRoot]) -> Adopted {
+///
+/// Links into the `silent` folders stay for a later call: following one would wait for a folder that does not answer.
+pub(crate) fn adopt_plugin_links(home: &Path, roots: &[PluginRoot], silent: &[PathBuf]) -> Adopted {
     let owner = |target: &Path, folder: fn(&PluginRoot) -> Option<&PathBuf>| {
         let parent = target.parent()?.canonicalize().ok()?;
         roots.iter().find(|root| folder(root).and_then(|dir| dir.canonicalize().ok()).as_deref() == Some(parent.as_path())).map(|root| root.plugin.clone())
@@ -308,6 +308,7 @@ pub fn adopt_plugin_links(home: &Path, roots: &[PluginRoot]) -> Adopted {
             .flatten()
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+            .filter(|e| !std::fs::read_link(e.path()).is_ok_and(|to| silent.iter().any(|folder| dir.join(&to).starts_with(folder))))
             .filter_map(|e| Some((e.file_name().to_str()?.to_owned(), e.path(), e.path().canonicalize().ok()?)))
             .collect()
     };
@@ -389,24 +390,6 @@ fn rename_layout_mods(dir: &Path, renames: &[(String, String)]) {
             }
         }
     }
-}
-
-/// The layouts of the enabled plugins, by name.
-pub fn plugin_layout_names() -> Vec<String> {
-    plugin_layout_names_in(&plugin_roots())
-}
-
-fn plugin_layout_names_in(roots: &[PluginRoot]) -> Vec<String> {
-    roots
-        .iter()
-        .filter_map(|root| Some((root.prefix(), std::fs::read_dir(root.layouts.as_ref()?).ok()?)))
-        .flat_map(|(prefix, entries)| {
-            entries.flatten().filter_map(move |e| {
-                let stem = e.file_name().to_str()?.strip_suffix(".json")?.to_owned();
-                (valid_name(&stem)).then(|| format!("{prefix}{stem}"))
-            })
-        })
-        .collect()
 }
 
 /// The person's home: HOME, or the profile folder on Windows. Tests get a
@@ -901,6 +884,9 @@ pub struct Found {
     pub renamed: Vec<String>,
     /// A shipped or frame mod running from the binary, not from a folder.
     pub embedded: bool,
+    /// Its source files when a scan found them changed. A copy that loads later compares file events with this: at worst it
+    /// is older than the code that loaded, and one event reloads the same code.
+    pub source: crate::files::ModStamp,
 }
 
 /// `ktrlr check`'s warnings about a mod folder's mod.json `views`: each kind whose icon draws the plain page because
@@ -926,25 +912,17 @@ fn read_hint(source: &str, path: &Path) -> (Hint, Vec<String>) {
     (serde_json::from_value(manifest).unwrap_or_default(), renamed)
 }
 
-/// Every mod: `mods/`, then each shipped mod no folder there shadows, then each enabled plugin's as `<plugin>:<name>`,
-/// then the frame's own.
-pub fn scan(previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
-    let mut found = scan_with(&mods_dir(), &shipped_mods_dir(), &plugin_roots(), previous);
-    found.extend(scan_dir(&frame_dir(), "frame-", previous));
-    found
+/// The frame's own mods.
+pub(crate) fn scan_frame(previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
+    scan_dir(&frame_dir(), "frame-", |_| true, previous)
 }
 
-fn scan_with(mods: &Path, shipped: &Path, roots: &[PluginRoot], previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
-    let mut found = scan_dir(mods, "", previous);
-    for (name, mod_found) in scan_dir(shipped, "", previous) {
-        found.entry(name).or_insert(mod_found);
+/// `own`, and each shipped mod that none of them shadows.
+pub(crate) fn with_shipped(mut own: BTreeMap<String, Found>, shipped: impl IntoIterator<Item = (String, Found)>) -> BTreeMap<String, Found> {
+    for (name, found) in shipped {
+        own.entry(name).or_insert(found);
     }
-    for root in roots {
-        if let Some(mods) = &root.mods {
-            found.extend(scan_dir(mods, &root.prefix(), previous));
-        }
-    }
-    found
+    own
 }
 
 /// The folder names in `root`, a folder or the embedded files of the shipped or frame mods.
@@ -972,9 +950,11 @@ pub fn read_mod_file(path: &Path) -> std::io::Result<String> {
     }
 }
 
-fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
+/// The mods in `root` whose folder name `takes` accepts, each name with `prefix` in front.
+pub(crate) fn scan_dir(root: &Path, prefix: &str, takes: impl Fn(&str) -> bool, previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
     folder_names(root)
         .into_iter()
+        .filter(|name| takes(name))
         .filter_map(|name| {
             if name.starts_with('.') {
                 return None;
@@ -1006,7 +986,12 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
             }
             let stamp = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| f.metadata().ok()?.modified().ok()).max().unwrap_or(SystemTime::UNIX_EPOCH);
             let embedded = ktrlr_shell::embedded::contains(&dir);
-            Some((id, Found { dir, hint, has_view, link_rules, stamp, manifest_error, renamed, embedded }))
+            let source = match previous.get(&id).filter(|old| old.dir == dir && old.stamp == stamp) {
+                Some(old) => old.source.clone(),
+                None if embedded => None,
+                None => crate::files::mod_stamp(&dir),
+            };
+            Some((id, Found { dir, hint, has_view, link_rules, stamp, manifest_error, renamed, embedded, source }))
         })
         .collect()
 }
@@ -1170,7 +1155,7 @@ impl SharedStore {
         }
         self.values.insert(key, value);
         if self.writable {
-            let (writer, _) = self.writer.get_or_insert_with(|| shared_writer(self.path.clone()));
+            let (writer, _) = self.writer.get_or_insert_with(|| shared_writer(self.path.clone(), || {}));
             if let Err(error) = writer.send(serde_json::to_string(&self.values).expect("shared values encode as JSON")) {
                 tracing::warn!("shared writer stopped: {error}");
             }
@@ -1188,7 +1173,8 @@ impl SharedStore {
     }
 }
 
-pub(crate) fn shared_writer(path: PathBuf) -> (std::sync::mpsc::Sender<String>, std::thread::JoinHandle<()>) {
+/// Writes each text sent to `path`, newest last. `failed` hears of a write that did not work.
+pub(crate) fn shared_writer(path: PathBuf, failed: fn()) -> (std::sync::mpsc::Sender<String>, std::thread::JoinHandle<()>) {
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     let worker = std::thread::spawn(move || {
         while let Ok(mut text) = rx.recv() {
@@ -1198,6 +1184,7 @@ pub(crate) fn shared_writer(path: PathBuf) -> (std::sync::mpsc::Sender<String>, 
             }
             if let Err(error) = crate::persist::write_atomic(&path, text) {
                 tracing::warn!("cannot write {}: {error}", path.display());
+                failed();
             }
         }
     });
@@ -2895,7 +2882,9 @@ mod tests {
         let shipped = root.join(".shipped/mods");
         ktrlr_shell::embedded::register(shipped.clone(), SHIPPED);
 
-        let found = scan_with(&mods, &shipped, &roots, &BTreeMap::new());
+        let scan = |dir: &Path, prefix: &str| scan_dir(dir, prefix, |_| true, &BTreeMap::new());
+        let mut found = with_shipped(scan(&mods, ""), scan(&shipped, ""));
+        found.extend(roots.iter().flat_map(|root| scan(root.mods.as_ref().unwrap(), &root.prefix())));
         assert_eq!(found.keys().map(String::as_str).collect::<Vec<_>>(), ["bar", "help", "orchestration:board", "orchestration:help", "plain", "scratch:plain"]);
         assert_eq!(found["plain"].dir, mods.join("plain"), "a folder in mods/ shadows the shipped mod, and a plugin's mod never takes a bare name");
         assert_eq!(found["bar"].dir, shipped.join("bar"), "a shipped mod with no folder runs from the binary");
@@ -2906,8 +2895,6 @@ mod tests {
         assert_eq!(mod_dir_in("orchestration:board", &roots), orchestration.join("board"));
         assert_eq!(mod_dir_in("plain", &roots), mods_dir().join("plain"), "a bare name is the app's own mod");
         assert!(!mod_dir_in("off:board", &roots).is_dir(), "a plugin that is off has no mods");
-        let without = scan_with(&mods, &shipped, &roots[..1], &found);
-        assert!(!without.contains_key("orchestration:board"), "a plugin switched off unloads its mods");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2943,15 +2930,12 @@ mod tests {
         let root = crate::test_tmp().join(format!("ktrlr-plugin-layouts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (scratch, orchestration) = (root.join("scratch/layouts"), root.join("orchestration/layouts"));
-        for (dir, name) in [(&scratch, "mine.json"), (&orchestration, "board.json"), (&orchestration, "bad name.json"), (&orchestration, "notes.md")] {
+        for (dir, name) in [(&scratch, "mine.json"), (&orchestration, "board.json")] {
             std::fs::create_dir_all(dir).unwrap();
             std::fs::write(dir.join(name), "{}").unwrap();
         }
         let roots =
             [PluginRoot { plugin: "scratch".into(), mods: None, layouts: Some(scratch.clone()) }, PluginRoot { plugin: "orchestration".into(), mods: None, layouts: Some(orchestration.clone()) }];
-        let mut names = plugin_layout_names_in(&roots);
-        names.sort();
-        assert_eq!(names, ["orchestration:board", "scratch:mine"]);
         assert_eq!(plugin_layout_file_in("orchestration:board", &roots), Some(orchestration.join("board.json")));
         assert_eq!(plugin_layout_file_in("scratch:mine", &roots), Some(scratch.join("mine.json")));
         assert_eq!(plugin_layout_file_in("mine", &roots), None, "a bare name is the app's own");
@@ -2989,7 +2973,7 @@ mod tests {
         std::fs::write(home.join("layouts/main.json"), serde_json::to_string_pretty(&main).unwrap()).unwrap();
         let roots = [PluginRoot { plugin: "orchestration".into(), mods: Some(plugin.join("mods")), layouts: Some(plugin.join("layouts")) }];
 
-        let adopted = adopt_plugin_links(&home, &roots);
+        let adopted = adopt_plugin_links(&home, &roots, &[]);
         assert_eq!(adopted, Adopted { mods: vec![("board".into(), "orchestration:board".into())], layouts: vec![("board".into(), "orchestration:board".into())] });
         assert!(!home.join("mods/board").exists() && home.join("data/orchestration--board").is_dir() && !home.join("data/board").exists());
         assert!(home.join("mods/approvals").exists() && home.join("data/approvals").is_dir(), "the new name has data already: the link stays");
@@ -2997,8 +2981,8 @@ mod tests {
         assert!(!home.join("layouts/board.json").exists() && home.join("layouts/.state/orchestration--board.json").is_file());
         let main: Value = serde_json::from_str(&std::fs::read_to_string(home.join("layouts/main.json")).unwrap()).unwrap();
         assert_eq!((main["children"][0]["content"]["mod"].as_str(), main["children"][1]["content"]["mod"].as_str()), (Some("orchestration:board"), Some("other")));
-        assert_eq!(adopt_plugin_links(&home, &roots).mods, [], "a second pass changes nothing");
-        assert_eq!(adopt_plugin_links(&home, &[]), Adopted::default(), "without the plugin nothing is adopted");
+        assert_eq!(adopt_plugin_links(&home, &roots, &[]).mods, [], "a second pass changes nothing");
+        assert_eq!(adopt_plugin_links(&home, &[], &[]), Adopted::default(), "without the plugin nothing is adopted");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -3050,7 +3034,7 @@ mod tests {
         let text = "{\n  \"place\": \"none\",\n  \"slot\": \"status\",\n  \"slot_size\": 60,\n  \"focusable\": true,\n  \"overlay\": { \"kind\": \"popup\", \"width\": 560, \"height\": 520 }\n}";
         std::fs::write(dir.join("mod.json"), text).unwrap();
 
-        let found = scan_dir(&root, "orc:", &BTreeMap::new());
+        let found = scan_dir(&root, "orc:", |_| true, &BTreeMap::new());
         let approvals = &found["orc:approvals"];
         assert_eq!(approvals.hint.slot.as_deref(), Some("bar"));
         assert_eq!(approvals.hint.slot_size, Some(60.0));
@@ -3058,7 +3042,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("mod.json")).unwrap(), text, "a plugin's file is never written");
 
         std::fs::write(dir.join("mod.json"), text.replace("status", "bar")).unwrap();
-        assert!(scan_dir(&root, "orc:", &found)["orc:approvals"].renamed.is_empty());
+        assert!(scan_dir(&root, "orc:", |_| true, &found)["orc:approvals"].renamed.is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -3070,13 +3054,13 @@ mod tests {
         std::fs::write(dir.join("main.js"), "export default class {}").unwrap();
         std::fs::write(dir.join("mod.json"), r#"{"place":"none",}"#).unwrap();
 
-        let views = scan_dir(&root, "", &BTreeMap::new());
+        let views = scan_dir(&root, "", |_| true, &BTreeMap::new());
         assert!(!check_link_mod(&dir).unwrap(), "a plain view still runs the normal view check");
         assert!(views["example"].manifest_error.is_none());
 
         std::fs::write(dir.join("link.js"), "export function helper() {}").unwrap();
         assert!(!check_link_mod(&dir).unwrap(), "a view with an ordinary helper still uses the view check");
-        let helpers = scan_dir(&root, "", &views);
+        let helpers = scan_dir(&root, "", |_| true, &views);
         assert!(helpers["example"].manifest_error.is_none());
 
         let manifest = dir.join("mod.json");
@@ -3087,7 +3071,7 @@ mod tests {
         std::fs::write(&manifest, r#"{"place":"none",}"#).unwrap();
         let error = check_link_mod(&dir).unwrap_err().to_string();
         assert!(error.starts_with("mod.json:"), "{error}");
-        let links = scan_dir(&root, "", &views);
+        let links = scan_dir(&root, "", |_| true, &views);
         assert_eq!(links["example"].manifest_error.as_deref(), Some(error.as_str()));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -3100,21 +3084,21 @@ mod tests {
         std::fs::write(dir.join("link.js"), "export function handleLink() {}").unwrap();
         let manifest = dir.join("mod.json");
         std::fs::write(&manifest, r#"{"link_handlers":[{"kind":"url","pattern":"^http://localhost:"}]}"#).unwrap();
-        let original = scan_dir(&root, "", &BTreeMap::new());
+        let original = scan_dir(&root, "", |_| true, &BTreeMap::new());
         assert_eq!(original["example"].link_rules.len(), 1);
 
         for invalid in ["[]", "null", "\"rules\"", "7", "false"] {
             std::fs::write(&manifest, invalid).unwrap();
             let error = "mod.json: expected a top-level object";
             assert_eq!(check_link_mod(&dir).unwrap_err().to_string(), error);
-            let found = scan_dir(&root, "", &original);
+            let found = scan_dir(&root, "", |_| true, &original);
             assert_eq!(found["example"].manifest_error.as_deref(), Some(error));
             assert!(Arc::ptr_eq(&found["example"].link_rules, &original["example"].link_rules));
         }
 
         std::fs::write(&manifest, "{}").unwrap();
         assert!(check_link_mod(&dir).unwrap());
-        let found = scan_dir(&root, "", &original);
+        let found = scan_dir(&root, "", |_| true, &original);
         assert!(found["example"].link_rules.is_empty());
         assert!(found["example"].manifest_error.is_none());
         std::fs::remove_dir_all(root).unwrap();

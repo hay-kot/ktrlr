@@ -7,6 +7,7 @@
 use crate::ui::side_width::SidebarFold;
 use crate::ui::tokens;
 use core_client::Core;
+mod catalog;
 mod corners;
 mod empty_view;
 mod floats;
@@ -447,6 +448,9 @@ fn write_atomic(path: &std::path::Path, text: &str) -> bool {
     }
 }
 
+/// The last view sent to the writer is not on disk: the next save sends it again, changed or not.
+static VIEW_SAVE_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 type ViewWriter = (std::sync::mpsc::Sender<String>, std::thread::JoinHandle<()>);
 
 thread_local! {
@@ -455,7 +459,9 @@ thread_local! {
 }
 
 fn queue_view_save(text: &str) -> bool {
-    VIEW_WRITER.with_borrow_mut(|slot| slot.get_or_insert_with(|| mods::shared_writer(file("view.json"))).0.send(text.to_owned()).is_ok())
+    VIEW_WRITER.with_borrow_mut(|slot| {
+        slot.get_or_insert_with(|| mods::shared_writer(file("view.json"), || VIEW_SAVE_FAILED.store(true, std::sync::atomic::Ordering::SeqCst))).0.send(text.to_owned()).is_ok()
+    })
 }
 
 pub(crate) fn finish_view_saves() {
@@ -487,18 +493,18 @@ fn install_layouts() {
 /// Prepare the first catalog before the application starts dispatching input.
 /// Subsequent snapshots are read by the window's background executor.
 pub(crate) fn prepare_layouts() {
-    let (snapshot, folders, assets) = std::thread::spawn(|| {
+    let snapshot = std::thread::spawn(|| {
         install_layouts();
         for changed in crate::renames::migrate_home(&mods::app_dir()) {
             tracing::info!("rewrote old names: {changed}");
         }
-        (layout_facts::Catalog::read(), mods::scan(&BTreeMap::new()), mods::scan_asset_folders())
+        catalog::read(None, BTreeMap::new(), false, catalog::START_LIMIT)
     })
     .join()
     .unwrap_or_default();
-    snapshot.publish();
-    mods::publish_asset_folders(assets);
-    INITIAL_FOLDERS.with_borrow_mut(|initial| *initial = folders);
+    snapshot.catalog.publish();
+    mods::publish_asset_folders(snapshot.assets);
+    INITIAL_FOLDERS.with_borrow_mut(|initial| *initial = snapshot.mods);
 }
 
 fn clone_destination(home: &std::path::Path, source: &str, requested: Option<String>, last_good: &Value) -> std::io::Result<String> {
@@ -833,6 +839,11 @@ pub struct AppWindow {
     catalog_refreshing: bool,
     catalog_pending: bool,
     catalog_adopt: bool,
+    /// Links into a plugin whose folder did not answer are still to be taken over.
+    catalog_adopt_late: bool,
+    catalog_limit: Duration,
+    /// `written_layout` as a refresh first saw it, and when: a read that began earlier has an older layout.
+    layout_noted: (String, Instant),
     /// settings.json: zoom and sounds.
     person: settings::Person,
     /// What the last command made or why it didn't (for callers that wait for it).
@@ -1160,6 +1171,9 @@ impl AppWindow {
             catalog_refreshing: false,
             catalog_pending: false,
             catalog_adopt: false,
+            catalog_adopt_late: false,
+            catalog_limit: catalog::LIMIT,
+            layout_noted: (String::new(), Instant::now()),
             person: settings::Person::default(),
             reply: None,
             written_where: HashMap::new(),
@@ -4142,6 +4156,8 @@ impl AppWindow {
                 }
             }
         };
+        // A saved layout whose plugin answers late must not replace what the person chose meanwhile.
+        self.waiting_layout = None;
         self.show_page_tab(&next, window, cx);
         self.save();
         self.float_drag = None;
@@ -4279,6 +4295,9 @@ impl AppWindow {
             view.preserve_unloaded(saved, |machine| self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.document.is_some()));
         }
         let view = serde_json::to_string_pretty(&view).unwrap_or_default() + "\n";
+        if VIEW_SAVE_FAILED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.written_view.clear();
+        }
         if self.documents.values().any(|s| s.document.is_some()) && view != self.written_view && queue_view_save(&view) {
             self.written_view = view;
         }
@@ -5165,6 +5184,7 @@ impl AppWindow {
             return copy;
         };
         copy.id = mods::prepare_load(&copy.inst, &folder.dir);
+        self.mod_stamps.borrow_mut().entry(copy.inst.name.clone()).or_insert_with(|| folder.source.clone());
         match runtime.try_load(&folder.dir, window, cx) {
             Ok(root) => {
                 // The app's file events cover its home only: a plugin's mod folder is somewhere else. An embedded mod
@@ -9758,6 +9778,7 @@ impl AppWindow {
                 {
                     layouts.remove(&to);
                 }
+                layout_facts::copied(&name, &to);
                 self.switch_layout(Some(&to), window, cx);
                 if let Some(warning) = warning
                     && warning.has_choices.unwrap_or(had_choices)
@@ -11696,9 +11717,10 @@ impl AppWindow {
 
     fn apply_plugin_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.option_projection_dirty = true;
-        if let Some(saved) = self.waiting_layout.take().filter(|n| layout_facts::layout_facts(n).is_some()) {
+        self.waiting_layout.take_if(|name| layout_facts::layout_gone(name));
+        if let Some(saved) = self.waiting_layout.clone().filter(|n| layout_facts::layout_facts(n).is_some()) {
             self.switch_layout(Some(&saved), window, cx);
-        } else if layout_facts::layout_facts(&self.layout_name).is_none() {
+        } else if layout_facts::layout_gone(&self.layout_name) {
             // The layout's plugin was switched off.
             let start = start_layout(None);
             self.switch_layout(Some(&start), window, cx);
@@ -11732,8 +11754,10 @@ impl AppWindow {
             return;
         }
         if cfg!(test) {
-            layout_facts::Catalog::read().publish();
-            self.apply_folders(mods::scan(&self.folders), window, cx);
+            let snapshot = catalog::read(mods::known_plugin_roots(), self.folders.clone(), false, self.catalog_limit);
+            snapshot.catalog.publish();
+            mods::publish_asset_folders(snapshot.assets);
+            self.apply_folders(snapshot.mods, window, cx);
             return;
         }
         self.refresh_catalog(window, cx);
@@ -11749,47 +11773,52 @@ impl AppWindow {
             return;
         }
         self.catalog_refreshing = true;
-        let adopt = std::mem::take(&mut self.catalog_adopt);
+        let plugins_changed = std::mem::take(&mut self.catalog_adopt);
+        let adopting = std::mem::take(&mut self.catalog_adopt_late) || plugins_changed;
+        // Taken here, not by the reader: a change after this starts a refresh of its own.
+        let roots = mods::known_plugin_roots();
         let previous = self.folders.clone();
+        let limit = self.catalog_limit;
         let (layout, written_layout) = (self.layout_name.clone(), self.written_layout.clone());
+        if self.layout_noted.0 != written_layout {
+            self.layout_noted = (written_layout.clone(), Instant::now());
+        }
         cx.spawn_in(window, async move |this, cx| {
-            let (adopted, catalog, found, assets) = cx
+            let snapshot = cx
                 .background_executor()
                 .spawn(async move {
                     ready.await;
-                    let adopted = adopt.then(|| mods::adopt_plugin_links(&mods::app_dir(), &mods::plugin_roots()));
-                    (adopted, layout_facts::Catalog::read(), mods::scan(&previous), mods::scan_asset_folders())
+                    catalog::read(roots, previous, adopting, limit)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.catalog_refreshing = false;
-                if let Some(adopted) = adopted {
-                    this.note_adopted(&adopted);
-                }
-                if std::mem::take(&mut this.catalog_pending) {
-                    this.catalog_adopt |= adopt;
-                    this.refresh_catalog(window, cx);
-                    return;
-                }
+                this.catalog_adopt_late |= adopting && snapshot.unanswered;
+                this.note_adopted(&snapshot.adopted);
                 let was_page = crate::pages::kinds().iter().any(|kind| kind.layout == this.layout_name);
-                catalog.publish();
-                mods::publish_asset_folders(assets);
-                this.apply_folders(found, window, cx);
-                if adopt {
+                let changed = snapshot.catalog.publish() | mods::publish_asset_folders(snapshot.assets);
+                this.apply_folders(snapshot.mods, window, cx);
+                if plugins_changed || (changed && this.waiting_layout.is_some()) {
                     this.apply_plugin_folders(window, cx);
                 }
                 if this.layout_name == layout
                     && this.written_layout == written_layout
+                    && snapshot.read_at.get(&layout).is_some_and(|began| *began >= this.layout_noted.1)
                     && let Some(facts) = layout_facts::layout_facts(&layout)
                 {
                     this.apply_layout_text(&facts.text, window, cx);
                 }
-                if !was_page && crate::pages::kinds().iter().any(|kind| kind.layout == this.layout_name) {
-                    this.show_page_tab(&this.layout_name.clone(), window, cx);
+                if changed {
+                    if !was_page && crate::pages::kinds().iter().any(|kind| kind.layout == this.layout_name) {
+                        this.show_page_tab(&this.layout_name.clone(), window, cx);
+                    }
+                    #[cfg(target_os = "macos")]
+                    crate::macos::refresh_menus(cx);
+                    cx.notify();
                 }
-                #[cfg(target_os = "macos")]
-                crate::macos::refresh_menus(cx);
-                cx.notify();
+                if std::mem::take(&mut this.catalog_pending) {
+                    this.refresh_catalog(window, cx);
+                }
             });
         })
         .detach();
@@ -15208,7 +15237,10 @@ mod tests {
         let mut other = layout;
         other["page"] = json!({ "title": "Other" });
         std::fs::write(crate::mods::app_dir().join("layouts/other.json"), other.to_string()).unwrap();
-        view.update_in(cx, |this, window, cx| this.run("page.open", json!({ "kind": "other" }), window, cx));
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            this.run("page.open", json!({ "kind": "other" }), window, cx);
+        });
         draw(cx);
         assert_ne!(tabs().active.as_deref(), Some(id.as_str()));
         double_click(cx);
@@ -15249,6 +15281,7 @@ mod tests {
             this.documents.entry(String::new()).or_default().available = true;
             this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
             this.live.insert("t1".into(), json!({ "address": "t1" }));
+            this.sync_folders(window, cx);
             this.switch_layout(Some("code"), window, cx);
         });
         let page_tab = |kind: &str| crate::pages::load(&crate::pages::kinds()).open.iter().find(|t| t.kind == kind).map(|t| t.id.clone()).unwrap_or_else(|| panic!("a {kind} page tab"));
@@ -16608,6 +16641,7 @@ mod tests {
             {"id":"side","type":"block","content":{"view":"chats"}}, {"id":"main","type":"block","content":{"panes": "active"}}] });
         std::fs::write(crate::window::layout_path("my-chats"), mine.to_string()).unwrap();
         view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
             let a = crate::pages::load(&crate::pages::kinds()).open.first().expect("Code A").id.clone();
             assert!(this.run_as("page.open", json!({ "kind": "my-chats" }), false, window, cx).get("error").is_none());
             this.run_as("space.select", json!({ "id": "s-2" }), false, window, cx);
@@ -21569,6 +21603,130 @@ export default class Pill extends View {
         assert!(super::layout_names().contains(&"slow:board".into()), "publishes after the worker completes");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_folder_that_never_answers_holds_up_no_other() {
+        in_own_process("silent_plugin_folder");
+    }
+
+    /// t-tmhqcmz2: one dead plugin folder stopped every later layout and mod change. The folder here holds a FIFO nobody
+    /// writes to, so its read never ends.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn silent_plugin_folder(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use std::io::Write as _;
+        if !running_alone("silent_plugin_folder") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", json!({"id":"sessions","type":"block","content":{"view":"sessions"}}));
+        cx.run_until_parked();
+        let folder = |plugin: &str| {
+            let dir = crate::mods::app_dir().join("elsewhere").join(plugin);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        };
+        let (dead, fine) = (folder("dead"), folder("fine"));
+        let board = r#"{"id":"board","type":"block","content":{"view":"sessions"}}"#;
+        let pipe = dead.join("board.json");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        std::fs::write(fine.join("one.json"), board).unwrap();
+        // A link of the home's into a folder that is as dead.
+        let far = folder("far").join("linked.json");
+        assert!(std::process::Command::new("mkfifo").arg(&far).status().unwrap().success());
+        std::os::unix::fs::symlink(&far, super::layout_path("linked")).unwrap();
+        let root = |plugin: &str, dir: &std::path::Path| crate::mods::PluginRoot { plugin: plugin.into(), mods: None, layouts: Some(dir.to_owned()) };
+        // The saved layout is a plugin's, and a layout changes before the daemon has named the plugins.
+        std::fs::write(super::layout_path("early"), board).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            this.catalog_limit = std::time::Duration::from_millis(200);
+            this.waiting_layout = Some("fine:one".into());
+            this.refresh_catalog(window, cx);
+        });
+        cx.run_until_parked();
+        crate::mods::set_plugin_roots(vec![root("dead", &dead), root("fine", &fine)]);
+        let shown = |name: &str| super::layout_names().contains(&name.to_owned());
+        let refresh_until = |name: &str, cx: &mut gpui::VisualTestContext| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !shown(name) {
+                assert!(std::time::Instant::now() < deadline, "{name} never showed: {:?}", super::layout_names());
+                view.update_in(cx, |this, window, cx| this.refresh_catalog(window, cx));
+                cx.run_until_parked();
+            }
+        };
+
+        view.update_in(cx, |this, window, cx| this.plugin_folders_changed(window, cx));
+        cx.run_until_parked();
+        refresh_until("early", cx);
+        refresh_until("fine:one", cx);
+        assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "fine:one", "the saved layout shows once its plugin answers");
+        assert!(!shown("dead:board"));
+
+        let limit = std::time::Duration::from_secs(60);
+        view.update(cx, |this, _| this.catalog_limit = limit);
+        let started = std::time::Instant::now();
+        std::fs::write(fine.join("two.json"), board).unwrap();
+        std::fs::write(super::layout_path("mine"), board).unwrap();
+        view.update_in(cx, |this, window, cx| this.refresh_catalog(window, cx));
+        cx.run_until_parked();
+        assert!(shown("fine:two") && shown("mine"), "the next refresh shows a second change");
+        assert!(started.elapsed() < limit, "and does not wait for the dead folders again");
+        assert!(!super::layout_facts::layout_gone("dead:board") && !super::layout_facts::layout_gone("linked") && super::layout_facts::layout_gone("fine:three"));
+
+        let mut late = std::fs::OpenOptions::new().write(true).open(&pipe).unwrap();
+        std::fs::remove_file(&pipe).unwrap();
+        std::fs::write(&pipe, board).unwrap();
+        late.write_all(board.as_bytes()).unwrap();
+        drop(late);
+        refresh_until("dead:board", cx);
+        assert!(shown("fine:two"));
+    }
+
+    #[test]
+    fn a_refresh_that_finds_nothing_new_draws_nothing() {
+        in_own_process("quiet_refresh");
+    }
+
+    #[gpui::test]
+    fn quiet_refresh(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("quiet_refresh") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", json!({"id":"sessions","type":"block","content":{"view":"sessions"}}));
+        cx.run_until_parked();
+        let refresh = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| this.refresh_catalog(window, cx));
+            cx.run_until_parked();
+        };
+        refresh(cx);
+        let draws = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = draws.clone();
+        cx.update(|_, cx| cx.observe(&view, move |_, _| seen.set(seen.get() + 1)).detach());
+        refresh(cx);
+        assert_eq!(draws.get(), 0);
+        std::fs::write(super::layout_path("mine"), r#"{"id":"mine","type":"block","content":{"view":"sessions"}}"#).unwrap();
+        refresh(cx);
+        assert!(draws.get() > 0, "a new layout draws");
+    }
+
+    #[test]
+    fn a_view_that_could_not_be_saved_is_saved_again() {
+        in_own_process("failed_view_save");
+    }
+
+    #[test]
+    fn failed_view_save() {
+        if !running_alone("failed_view_save") {
+            return;
+        }
+        let path = super::file("view.json");
+        std::fs::create_dir_all(path.join("in the way")).unwrap();
+        assert!(super::queue_view_save("{}"));
+        super::finish_view_saves();
+        assert!(super::VIEW_SAVE_FAILED.load(std::sync::atomic::Ordering::SeqCst), "the next save forgets what it thought was written");
+    }
+
     #[gpui::test]
     fn plugin_mod_roots(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
@@ -21613,6 +21771,7 @@ export default class Probe extends View {
         };
         set_roots(&view, cx, vec![mods_only]);
         assert_eq!(loaded(&view, cx), [true], "the mod loads from its plugin's folder");
+        assert!(view.update(cx, |this, _| this.mod_stamps.borrow().get("lab:probe").is_some_and(Option::is_some)), "a file event that changed nothing has a stamp to match");
         assert!(crate::mods::app_dir().join("data/lab--probe").is_dir(), "its data folder is namespaced");
         set_roots(&view, cx, Vec::new());
         assert_eq!(loaded(&view, cx), [false], "switched off, it unloads and the layout shows that it is gone");

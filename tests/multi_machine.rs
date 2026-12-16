@@ -399,6 +399,7 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/update.rs", "app state: self-update of the app bundle"),
     ("src/update_notes.rs", "app state: notes cache"),
     ("src/window.rs", "app state: layouts"),
+    ("src/window/catalog.rs", "app state: which of the app's layouts and mods are links into other folders"),
     ("src/window/layout_facts.rs", "app state: layout files, parsed once per version"),
     ("src/window/movable.rs", "app state: movable window state"),
     ("src/window/reopen.rs", "app state: a closed page tab's layout clicks, kept for tab.reopen"),
