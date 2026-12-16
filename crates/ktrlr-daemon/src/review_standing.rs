@@ -126,12 +126,9 @@ fn read((path, description, head): &Pair) -> Standing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     fn git_in(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        test_support::git(dir, args).trim().to_owned()
     }
 
     fn repo() -> (tempfile::TempDir, String) {

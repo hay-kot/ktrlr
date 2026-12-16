@@ -866,8 +866,7 @@ fn a_recycled_clone_is_reset_and_reused_by_the_next_session_of_its_repo() {
     let seed = Path::new(&h.folder("seed")).to_path_buf();
     git(&seed, &["commit", "-q", "--allow-empty", "-m", "one"]);
     let origin = h.dir.path().join("origin.git");
-    let status = Command::new("git").args(["clone", "-q", "--bare"]).arg(&seed).arg(&origin).status().unwrap();
-    assert!(status.success());
+    git(&seed, &["clone", "-q", "--bare", ".", &origin.to_string_lossy()]);
     let remote = origin.to_string_lossy().into_owned();
 
     let first = create(&mut conn, json!({"name": "one", "remote": remote, "no_agent": true})).unwrap();
@@ -925,14 +924,12 @@ fn origin(h: &Harness) -> String {
     let seed = Path::new(&h.folder("seed")).to_path_buf();
     git(&seed, &["commit", "-q", "--allow-empty", "-m", "one"]);
     let origin = h.dir.path().join("origin.git");
-    let status = Command::new("git").args(["clone", "-q", "--bare"]).arg(&seed).arg(&origin).status().unwrap();
-    assert!(status.success());
+    git(&seed, &["clone", "-q", "--bare", ".", &origin.to_string_lossy()]);
     origin.to_string_lossy().into_owned()
 }
 
 fn git_out(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    test_support::git(dir, args).trim().to_owned()
 }
 
 #[test]
@@ -4032,7 +4029,7 @@ fn a_create_with_branch_starts_on_the_remotes_existing_branch_in_a_clone_or_a_wo
     git(&seed, &["commit", "-q", "-m", "pr"]);
     git(&seed, &["checkout", "-q", "main"]);
     let origin = h.dir.path().join("origin.git");
-    assert!(Command::new("git").args(["clone", "-q", "--bare"]).arg(&seed).arg(&origin).status().unwrap().success());
+    git(&seed, &["clone", "-q", "--bare", ".", &origin.to_string_lossy()]);
     let remote = origin.to_string_lossy().into_owned();
     set_config(&h, &mut sub, json!({"rules": [{"pattern": "", "branch_template": "me/{slug}"}]}));
 
@@ -6100,10 +6097,7 @@ fn review_checkout(h: &Harness) -> String {
 
 /// The review checkout with `base` files also on main, and `change` run in the work tree before the branch's commit.
 fn review_checkout_with(h: &Harness, base: &[(&str, &str)], change: impl FnOnce(&Path)) -> String {
-    let run = |dir: &Path, args: &[&str]| {
-        let status = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).status().unwrap();
-        assert!(status.success(), "git {args:?}");
-    };
+    let run = git;
     let root = h.dir.path().canonicalize().unwrap().join("review");
     let seed = root.join("seed");
     std::fs::create_dir_all(&seed).unwrap();
@@ -6306,10 +6300,7 @@ fn a_description_follows_the_checkouts_branch_says_where_its_commit_stands_and_c
     let mut conn = h.conn();
     let folder = review_checkout(&h);
     let id = create(&mut conn, json!({"name": "Reviewed", "path": folder, "agent": "claude"})).unwrap()["id"].as_str().unwrap().to_owned();
-    let git = |args: &[&str]| {
-        let status = Command::new("git").arg("-C").arg(&folder).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).status().unwrap();
-        assert!(status.success(), "git {args:?}");
-    };
+    let git = |args: &[&str]| git(Path::new(&folder), args);
     let described = |conn: &mut Conn| conn.call("review.state", json!({"session": id})).unwrap()["description"].clone();
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();
@@ -13486,8 +13477,7 @@ fn publishing_session(h: &Harness, conn: &mut Conn) -> Publishing {
 }
 
 fn head_of(folder: &str, rev: &str) -> String {
-    let out = Command::new("git").arg("-C").arg(folder).args(["rev-parse", rev]).output().unwrap();
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    git_out(Path::new(folder), &["rev-parse", rev])
 }
 
 fn session_folder(conn: &mut Conn, id: &str) -> String {

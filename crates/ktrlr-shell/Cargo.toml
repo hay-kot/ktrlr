@@ -87,6 +87,7 @@ usvg = { version = "0.46", default-features = false }
 tracing = "0.1.41"
 
 [dev-dependencies]
+ktrlr-test-support = { path = "../test-support" }
 tempfile = "3"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "registry"] }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }

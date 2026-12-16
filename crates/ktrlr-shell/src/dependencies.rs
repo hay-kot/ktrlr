@@ -462,7 +462,6 @@ mod tests {
     use std::{
         ffi::OsString,
         path::{Path, PathBuf},
-        process::Command,
         sync::{
             Arc, Barrier,
             atomic::{AtomicU64, Ordering},
@@ -641,14 +640,11 @@ mod tests {
     }
 
     fn git(directory: &Path, arguments: &[&str]) {
-        let output = Command::new("git").args(arguments).current_dir(directory).output().expect("git must be installed for the test");
-        assert!(output.status.success(), "git {} failed: {}", arguments.join(" "), String::from_utf8_lossy(&output.stderr));
+        test_support::git(directory, arguments);
     }
 
     fn git_output(directory: &Path, arguments: &[&str]) -> String {
-        let output = Command::new("git").args(arguments).current_dir(directory).output().expect("git must be installed for the test");
-        assert!(output.status.success(), "git {} failed: {}", arguments.join(" "), String::from_utf8_lossy(&output.stderr));
-        String::from_utf8(output.stdout).expect("git fixture output should be UTF-8").trim().to_owned()
+        test_support::git(directory, arguments).trim().to_owned()
     }
 
     #[test]

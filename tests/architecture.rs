@@ -330,6 +330,38 @@ fn every_crate_links_only_the_workspace_crates_its_role_allows() {
 
 // ---- Ratchets: known exceptions that may shrink, never grow ------------------
 
+/// Test files that run git themselves and read the person's git config, how many times, and why. A fixture goes through
+/// `test_support::git`, which reads no global or system config: a person's hook, signing key or locked signing agent broke
+/// fixtures on one machine only (53e9b77b, 73a2e7b1). A call that sets `GIT_CONFIG_GLOBAL` is fine. These may only shrink.
+const RAW_TEST_GIT: &[(&str, usize, &str)] =
+    &[("src/files.rs", 3, "init and add only, nothing that commits, and the app has no test-support dependency"), ("tests/no_herdr_analytics.rs", 1, "lists the files of this checkout")];
+
+fn raw_git_calls(text: &str) -> usize {
+    let statement = |at: usize| &text[at..text[at..].find(';').map_or(text.len(), |end| at + end)];
+    text.match_indices("Command::new(\"git\")").filter(|(at, _)| !statement(*at).contains("GIT_CONFIG_GLOBAL")).count()
+}
+
+#[test]
+fn tests_run_git_without_the_persons_config() {
+    let planted = r#"Command::new("git").args(["commit"]).status(); Command::new("git").env("GIT_CONFIG_GLOBAL", empty).output();"#;
+    assert_eq!(raw_git_calls(planted), 1, "only the call that reads the person's config counts");
+    let mut sources = Vec::new();
+    for dir in ["src", "tests", "crates"] {
+        files(&root().join(dir), &["rs"], &mut sources);
+    }
+    let mut wrong = Vec::new();
+    for path in sources.iter().filter(|path| relative(path) != "tests/architecture.rs") {
+        let file = relative(path);
+        let count = raw_git_calls(&test_code(path));
+        let cap = RAW_TEST_GIT.iter().find(|(f, _, _)| *f == file).map_or(0, |(_, n, _)| *n);
+        if count != cap {
+            wrong.push(format!("{file}: {count} test calls run git with the person's config, listed {cap}. Use test_support::git (ktrlr-test-support), or lower the entry when it shrinks"));
+        }
+    }
+    wrong.extend(RAW_TEST_GIT.iter().filter(|(file, _, _)| !root().join(file).is_file()).map(|(file, _, _)| format!("{file}: listed but gone; drop the entry")));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The source up to its inline `mod tests`, whatever `cfg(... test ...)` gates it.
 fn without_unit_tests(path: &Path) -> String {
     let text = read(path);

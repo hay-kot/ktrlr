@@ -5083,6 +5083,7 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "jiff",
+ "ktrlr-test-support",
  "libc",
  "quickjs-jit",
  "quickjs-jit-runtime",

@@ -788,7 +788,6 @@ pub fn risk(path: &Path) -> Risk {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
     use test_support::git as run;
 
     use super::*;
@@ -1132,7 +1131,7 @@ mod tests {
         run(&other, &["push", "-q", "origin", "feat/x"]);
         commit(&checkout, "four");
         assert_eq!(push(&checkout), Err(PushError::Rejected));
-        let remote_tip = |dir: &Path| String::from_utf8(Command::new("git").arg("-C").arg(dir).args(["rev-parse", "feat/x"]).output().unwrap().stdout).unwrap();
+        let remote_tip = |dir: &Path| run(dir, &["rev-parse", "feat/x"]);
         assert_eq!(remote_tip(&bare), remote_tip(&other), "the refused push left the remote's commit in place");
 
         run(&checkout, &["switch", "-q", "--detach"]);

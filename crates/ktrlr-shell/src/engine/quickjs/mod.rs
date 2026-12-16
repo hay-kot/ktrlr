@@ -7101,7 +7101,6 @@ mod module_lifecycle_tests {
     use super::{AppModules, ShellRuntime};
     use crate::dependencies::{GitDependencyStore, MaterializedDependency};
     use std::collections::BTreeMap;
-    use std::process::Command;
 
     #[test]
     fn gpui_module_exports_div() {
@@ -7275,10 +7274,7 @@ export default class Panel extends View { render() { return div(); } }
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&application).expect("application directory");
         std::fs::create_dir_all(&remote).expect("remote directory");
-        let git = |arguments: &[&str]| {
-            let output = Command::new("git").args(arguments).current_dir(&remote).output().expect("git fixture command");
-            assert!(output.status.success(), "git {} failed: {}", arguments.join(" "), String::from_utf8_lossy(&output.stderr));
-        };
+        let git = |arguments: &[&str]| test_support::git(&remote, arguments);
         git(&["init", "--initial-branch=main"]);
         git(&["config", "user.name", "gpui-shell test"]);
         git(&["config", "user.email", "gpui-shell@example.invalid"]);
