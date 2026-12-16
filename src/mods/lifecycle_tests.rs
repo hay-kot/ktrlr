@@ -727,7 +727,7 @@ export default class extends View {
     let calls = seen.clone();
     ktrlr_shell::policy::set_default(
         Policy::new()
-            .with_host_module(module(Instance { name: "test".into(), props: Value::Null }, 0))
+            .with_host_module(module(Instance { name: "test".into(), props: Value::Null }, 0, &mods_dir()))
             .unwrap()
             .with_host_module(HostModule::new("fixture").function("note", move |a| {
                 calls.borrow_mut().push(a.string(0)?.to_owned());
@@ -773,7 +773,7 @@ export default class extends View {
     let calls = notes.clone();
     ktrlr_shell::policy::set_default(
         Policy::new()
-            .with_host_module(module(Instance { name: "focus-test".into(), props: Value::Null }, 42))
+            .with_host_module(module(Instance { name: "focus-test".into(), props: Value::Null }, 42, &mods_dir()))
             .unwrap()
             .with_host_module(HostModule::new("fixture").function("note", move |a| {
                 calls.borrow_mut().push(a.string(0)?.to_owned());
@@ -812,7 +812,7 @@ export default class extends View {
     let calls = seen.clone();
     ktrlr_shell::policy::set_default(
         Policy::new()
-            .with_host_module(module(Instance { name: "test".into(), props: Value::Null }, 0))
+            .with_host_module(module(Instance { name: "test".into(), props: Value::Null }, 0, &mods_dir()))
             .unwrap()
             .with_host_module(HostModule::new("fixture").function("note", move |a| {
                 calls.borrow_mut().push(a.string(0)?.to_owned());
@@ -993,7 +993,7 @@ export default class extends View {
     ktrlr_shell::policy::set_default(
         Policy::new()
             .with_capabilities(capabilities())
-            .with_host_module(module(Instance { name: "read-test".into(), props: Value::Null }, 44))
+            .with_host_module(module(Instance { name: "read-test".into(), props: Value::Null }, 44, &mods_dir()))
             .unwrap()
             .with_host_module(HostModule::new("fixture").function("noteRead", move |_| {
                 started.set(true);

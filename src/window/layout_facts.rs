@@ -3,20 +3,20 @@
 //! `pages::kinds()` runs several times per frame (the sessions filter, the
 //! history key, the page bar), and each call read and parsed every layout
 //! twice: milliseconds a frame in a debug build, more with large layouts.
-//! The cache is keyed by the file's modification time and size, so any write
-//! (the window's own, a mod's, an editor's) is seen on the next call without
-//! anyone having to invalidate it.
+//! A worker reads the catalog. Draw and input paths only see its last complete
+//! snapshot, even when a plugin folder is stalled.
 
 use super::{Node, layout_path};
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct LayoutFacts {
+    pub text: Arc<str>,
     /// The layout's `page` object; Null when it has none.
     pub page: Value,
     /// The mods the layout needs, frame mods left out, before checking which are installed.
@@ -28,22 +28,57 @@ pub(super) struct LayoutFacts {
 type Stamp = (SystemTime, u64);
 
 thread_local! {
-    static CACHE: RefCell<HashMap<PathBuf, (Stamp, Rc<LayoutFacts>)>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<HashMap<PathBuf, (Stamp, Arc<LayoutFacts>)>> = RefCell::new(HashMap::new());
+    static PUBLISHED: RefCell<Catalog> = RefCell::new(Catalog::default());
 }
 
-/// The facts of layouts/<name>.json as it is on disk now; None when it can't be read.
-pub(super) fn layout_facts(name: &str) -> Option<Rc<LayoutFacts>> {
-    facts_at(&layout_path(name))
+#[derive(Default)]
+pub(super) struct Catalog(BTreeMap<String, (Option<Arc<LayoutFacts>>, Vec<String>)>);
+
+impl Catalog {
+    pub(super) fn read() -> Self {
+        let names = std::fs::read_dir(super::file("layouts"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
+            .chain(crate::mods::plugin_layout_names());
+        Self(
+            names
+                .map(|name| {
+                    let facts = facts_at(&layout_path(&name));
+                    let gone = facts.iter().flat_map(|f| &f.mods).filter(|m| if m.contains(':') { crate::mods::plugin_mod_missing(m) } else { !crate::mods::mod_exists(m) }).cloned().collect();
+                    (name, (facts, gone))
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn publish(self) {
+        PUBLISHED.with_borrow_mut(|published| *published = self);
+    }
 }
 
-fn facts_at(path: &Path) -> Option<Rc<LayoutFacts>> {
+pub(super) fn names() -> Vec<String> {
+    PUBLISHED.with_borrow(|catalog| catalog.0.iter().filter(|(_, (_, gone))| gone.is_empty()).map(|(name, _)| name.clone()).collect())
+}
+
+pub(super) fn missing_mods(name: &str) -> Vec<String> {
+    PUBLISHED.with_borrow(|catalog| catalog.0.get(name).map(|(_, gone)| gone.clone()).unwrap_or_default())
+}
+
+pub(super) fn layout_facts(name: &str) -> Option<Arc<LayoutFacts>> {
+    PUBLISHED.with_borrow(|catalog| catalog.0.get(name)?.0.clone())
+}
+
+fn facts_at(path: &Path) -> Option<Arc<LayoutFacts>> {
     let meta = std::fs::metadata(path).ok()?;
     let stamp = (meta.modified().ok()?, meta.len());
     if let Some(facts) = CACHE.with_borrow(|c| c.get(path).filter(|(s, _)| *s == stamp).map(|(_, f)| f.clone())) {
         return Some(facts);
     }
     let text = std::fs::read_to_string(path).ok()?;
-    let facts = Rc::new(parse(&text));
+    let facts = Arc::new(LayoutFacts { text: text.clone().into(), ..parse(&text) });
     CACHE.with_borrow_mut(|c| c.insert(path.to_owned(), (stamp, facts.clone())));
     Some(facts)
 }
@@ -51,7 +86,7 @@ fn facts_at(path: &Path) -> Option<Rc<LayoutFacts>> {
 fn parse(text: &str) -> LayoutFacts {
     let Ok(mut layout) = serde_json::from_str::<Value>(text) else { return LayoutFacts::default() };
     crate::renames::migrate_layout_in_memory(&mut layout);
-    LayoutFacts { page: layout["page"].clone(), mods: needed_mods(text, &layout), pane_area: has_pane_area(&layout) }
+    LayoutFacts { page: layout["page"].clone(), mods: needed_mods(text, &layout), pane_area: has_pane_area(&layout), ..Default::default() }
 }
 
 fn has_pane_area(v: &Value) -> bool {
@@ -103,7 +138,7 @@ mod tests {
         std::fs::write(&path, r#"{ "id": "root", "page": { "title": "Mine" }, "mod": "a" }"#).unwrap();
         let first = facts_at(&path).unwrap();
         assert_eq!((first.page["title"].as_str(), first.mods.as_slice()), (Some("Mine"), ["a".to_owned()].as_slice()));
-        assert!(Rc::ptr_eq(&first, &facts_at(&path).unwrap()), "an unchanged file is not read again");
+        assert!(Arc::ptr_eq(&first, &facts_at(&path).unwrap()), "an unchanged file is not read again");
 
         std::fs::write(&path, r#"{ "id": "root", "page": { "title": "Renamed" }, "mod": "frame-x" }"#).unwrap();
         let second = facts_at(&path).unwrap();

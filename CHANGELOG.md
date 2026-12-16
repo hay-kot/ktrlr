@@ -15,6 +15,12 @@
 - Running an action on a session or an inbox item no longer freezes the window while the daemon lists the actions.
 - Switching, pushing or catching up a session's branch no longer waits until ktrlr has read the git status of every other session. With many sessions, or one slow repository, the answer could take many seconds.
 
+### Plugins
+
+#### Fixes
+
+- The window keeps drawing while ktrlr reads layout and mod folders in the background. Slow folders, including ones in iCloud Drive, no longer hold up that part of drawing.
+
 ## [0.1.317] - 2026-12-16
 
 ### Sessions

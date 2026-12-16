@@ -317,6 +317,7 @@ fn main() {
         eprintln!("ktrlr: cannot set up {}: {problem}", mods::app_dir().display());
     }
     launch_log::mark("mods_workspace", "");
+    window::prepare_layouts();
 
     let app = gpui_platform::application()
         // Mods run programs already; the user's own links (dotfiles, Nix) may point out.
@@ -365,6 +366,7 @@ fn main() {
                 }
             }
             mods::finish_shared();
+            window::finish_view_saves();
             let _ = update::apply();
             async {}
         })

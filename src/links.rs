@@ -297,7 +297,7 @@ impl TryFrom<RuleSpec> for Rule {
     }
 }
 
-pub type Handlers = Vec<(String, std::rc::Rc<[Rule]>)>;
+pub type Handlers = Vec<(String, std::sync::Arc<[Rule]>)>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Click {
@@ -758,7 +758,7 @@ mod tests {
         assert_eq!(join_file_path(Path::new("/home/alice"), "src/main.rs", false), Path::new("/home/alice").join("src/main.rs"));
     }
 
-    fn rules(value: Value) -> std::rc::Rc<[Rule]> {
+    fn rules(value: Value) -> std::sync::Arc<[Rule]> {
         serde_json::from_value::<Vec<Rule>>(value).unwrap().into()
     }
 

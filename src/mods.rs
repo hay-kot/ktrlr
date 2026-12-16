@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::{Rc, Weak};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 include!(concat!(env!("OUT_DIR"), "/default_mods.rs"));
@@ -110,25 +110,56 @@ pub fn plugin_asset(path: &str) -> Option<PathBuf> {
     if let Some(rest) = path.strip_prefix("frame/") {
         return Some(frame_dir().join(rest));
     }
-    plugin_asset_in(path, &plugin_roots(), &mods_dir())
+    let (name, rest) = asset_parts(path)?;
+    ASSET_FOLDERS.read().ok()?.get(name).map(|dir| dir.join(rest))
 }
 
-fn plugin_asset_in(path: &str, roots: &[PluginRoot], mods: &Path) -> Option<PathBuf> {
+fn asset_parts(path: &str) -> Option<(&str, &str)> {
     let (name, rest) = path.strip_prefix("mods/")?.split_once('/')?;
     let plain = |p: &str| !p.is_empty() && Path::new(p).components().all(|c| matches!(c, std::path::Component::Normal(_)));
     if !plain(rest) || name.is_empty() {
         return None;
     }
-    let found = if name.contains(':') {
-        Some(mod_dir_in(name, roots)).filter(|dir| dir.is_dir())
-    } else if mods.join(name).exists() {
-        None
-    } else if ships(name) {
-        Some(shipped_mods_dir().join(name))
-    } else {
-        roots.iter().filter_map(|root| root.mods.as_ref()).map(|dir| dir.join(name)).find(|dir| dir.is_dir())
-    };
-    found.map(|dir| dir.join(rest))
+    Some((name, rest))
+}
+
+static ASSET_FOLDERS: std::sync::RwLock<BTreeMap<String, PathBuf>> = std::sync::RwLock::new(BTreeMap::new());
+
+/// Read alongside the mod scan. Asset lookup must never stat a folder on a draw.
+pub(crate) fn scan_asset_folders() -> BTreeMap<String, PathBuf> {
+    scan_asset_folders_in(&mods_dir(), &shipped_mods_dir(), &plugin_roots())
+}
+
+fn scan_asset_folders_in(own: &Path, shipped: &Path, roots: &[PluginRoot]) -> BTreeMap<String, PathBuf> {
+    let own_names: std::collections::BTreeSet<_> = folder_names(own).into_iter().filter(|name| own.join(name).exists()).collect();
+    let mut found = BTreeMap::new();
+    for name in folder_names(shipped).into_iter().filter(|name| !own_names.contains(name)) {
+        found.insert(name.clone(), shipped.join(name));
+    }
+    for root in roots {
+        let Some(dir) = &root.mods else { continue };
+        for name in folder_names(dir) {
+            let path = dir.join(&name);
+            if !path.is_dir() {
+                continue;
+            }
+            found.insert(format!("{}{}", root.prefix(), name), path.clone());
+            if !own_names.contains(&name) {
+                found.entry(name).or_insert(path);
+            }
+        }
+    }
+    found
+}
+
+pub(crate) fn publish_asset_folders(found: BTreeMap<String, PathBuf>) {
+    *ASSET_FOLDERS.write().unwrap_or_else(std::sync::PoisonError::into_inner) = found;
+}
+
+#[cfg(test)]
+fn plugin_asset_in(path: &str, roots: &[PluginRoot], mods: &Path) -> Option<PathBuf> {
+    let (name, rest) = asset_parts(path)?;
+    scan_asset_folders_in(mods, &shipped_mods_dir(), roots).get(name).map(|dir| dir.join(rest))
 }
 
 /// The `mods/` and `layouts/` folders of one enabled plugin on this computer, as the daemon's `plugin.mod_roots` names them.
@@ -863,7 +894,7 @@ pub struct Found {
     pub dir: PathBuf,
     pub hint: Hint,
     pub has_view: bool,
-    pub link_rules: Rc<[links::Rule]>,
+    pub link_rules: Arc<[links::Rule]>,
     pub stamp: SystemTime,
     pub manifest_error: Option<String>,
     /// Old words the mod.json still uses. The file is not written (a plugin's is not ours), so the mod loads as if it said the new word and these name the file and what to change.
@@ -1157,7 +1188,7 @@ impl SharedStore {
     }
 }
 
-fn shared_writer(path: PathBuf) -> (std::sync::mpsc::Sender<String>, std::thread::JoinHandle<()>) {
+pub(crate) fn shared_writer(path: PathBuf) -> (std::sync::mpsc::Sender<String>, std::thread::JoinHandle<()>) {
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     let worker = std::thread::spawn(move || {
         while let Ok(mut text) = rx.recv() {
@@ -2059,7 +2090,7 @@ fn settings_frame_declarations() -> String {
     format!("{DECLARATIONS}\nexport function unavailableLayoutOptions(): unknown;")
 }
 
-fn module(inst: Instance, copy: u64) -> HostModule {
+fn module(inst: Instance, copy: u64, dir: &Path) -> HostModule {
     let reads = Rc::new(RefCell::new(LiveReads::default()));
     LIVE_READS.with_borrow_mut(|copies| {
         copies.retain(|_, reads| reads.strong_count() > 0);
@@ -2318,7 +2349,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .function("paletteEntries", |_| Ok(to_host(&palette_rows())))
         .function("modDir", {
-            let dir = mod_dir(&inst.name).to_string_lossy().into_owned();
+            let dir = dir.to_string_lossy().into_owned();
             move |_| Ok(dir.clone().into())
         })
         .function("openPath", |a| {
@@ -2637,7 +2668,7 @@ pub fn install_check_policy() {
 /// What mods may touch, and the `ktrlr` module they import.
 pub fn install_policy() -> async_channel::Receiver<Request> {
     ktrlr_shell::policy::update_default(|p| {
-        with_ui_module(p.with_capabilities(capabilities()).with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0)).expect("ktrlr module is valid"))
+        with_ui_module(p.with_capabilities(capabilities()).with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0, &mods_dir())).expect("ktrlr module is valid"))
     });
     let (tx, rx) = async_channel::unbounded();
     let _ = REQUESTS.set(tx);
@@ -2649,13 +2680,13 @@ pub fn install_policy() -> async_channel::Receiver<Request> {
 /// view a copy of the default, so each copy needs a fresh policy for its host
 /// module. Persistent storage is shared by path.
 /// Readies the next load of `inst`; returns the copy's number (for commands).
-pub fn prepare_load(inst: &Instance) -> u64 {
-    let (copy, policy) = mod_policy(inst);
+pub fn prepare_load(inst: &Instance, dir: &Path) -> u64 {
+    let (copy, policy) = mod_policy(inst, dir);
     ktrlr_shell::policy::set_default(policy);
     copy
 }
 
-fn mod_policy(inst: &Instance) -> (u64, ktrlr_shell::policy::Policy) {
+fn mod_policy(inst: &Instance, dir: &Path) -> (u64, ktrlr_shell::policy::Policy) {
     let copy = COPY_SEQ.with(|s| {
         s.set(s.get() + 1);
         s.get()
@@ -2668,7 +2699,7 @@ fn mod_policy(inst: &Instance) -> (u64, ktrlr_shell::policy::Policy) {
         // The shipped palette reads manifests even when the app home is outside the login home.
         .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
         .with_shared_storage_path(path)
-        .with_host_module(module(inst.clone(), copy))
+        .with_host_module(module(inst.clone(), copy, dir))
         .expect("ktrlr module is valid");
     let policy = with_ui_module(policy);
     (copy, policy)
@@ -2692,7 +2723,7 @@ pub fn handle_link(name: &str, dir: &Path, click: &Value, window: &mut gpui::Win
         pin::pin,
         task::Poll,
     };
-    let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null });
+    let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null }, dir);
     let call = ktrlr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
     async move {
@@ -3078,7 +3109,7 @@ mod tests {
             assert_eq!(check_link_mod(&dir).unwrap_err().to_string(), error);
             let found = scan_dir(&root, "", &original);
             assert_eq!(found["example"].manifest_error.as_deref(), Some(error));
-            assert!(Rc::ptr_eq(&found["example"].link_rules, &original["example"].link_rules));
+            assert!(Arc::ptr_eq(&found["example"].link_rules, &original["example"].link_rules));
         }
 
         std::fs::write(&manifest, "{}").unwrap();
@@ -3503,13 +3534,13 @@ mod tests {
     fn loading_copies_reclaims_closed_command_channels_without_dispatch() {
         std::thread::spawn(|| {
             let inst = Instance { name: "test".into(), props: Value::Null };
-            let live = module(inst.clone(), 1);
+            let live = module(inst.clone(), 1, &mods_dir());
             for copy in 2..102 {
-                drop(module(inst.clone(), copy));
+                drop(module(inst.clone(), copy, &mods_dir()));
                 COMMANDS.with_borrow(|commands| assert!(commands.len() <= 2));
             }
             drop(live);
-            let last = module(inst, 102);
+            let last = module(inst, 102, &mods_dir());
             COMMANDS.with_borrow(|commands| assert_eq!(commands.len(), 1));
             drop(last);
         })

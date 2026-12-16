@@ -155,6 +155,7 @@ Statuses and sizes have one owner. `src/status.rs` gives each status (agent, not
 
 ## Code
 
+- While drawing or handling input, the UI thread never reads or writes files, starts processes, or waits on the daemon. Do that work in the background, keep the result in memory, and draw from it.
 - Run `mise run fmt` before you commit. `rustfmt.toml` sets the style; do not hand-format against it.
 - Comment the why, never the what. Patches to vendored crates carry `HERDR:` markers, and `vendor/PATCHES.md` is their ledger; keep both up to date when you change `vendor/`.
 - A landed store migration never changes and never goes: put a schema change in a new migration at the end of the store's `MIGRATIONS`. A database records only how far it migrated, so an edited or reset list makes old databases read as the new schema (e7a0001d, repaired in 49e648b0). `api/migrations/<store>.sql` keeps every landed migration and each store's `landed_migrations_are_unchanged` test compares against it; `mise run migrations-update` writes new ones and refuses a changed one.
