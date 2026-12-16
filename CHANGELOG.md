@@ -7,7 +7,7 @@
 #### Improvements
 
 - The question card in the Conversation View is a raised panel with a rim and a shadow, so it stands apart from the transcript. Its picked row and the key chip on Next stay visible on the raised fill in light and dark themes.
-- [Backend only] A session or chat keeps each of its agents as a record of its own. `session.list` and `session.show` answer them as `agents`, with each agent's name, driver, view, state, conversation id and terminal address. Nothing else reads them yet.
+- [Backend only] A session or chat keeps each of its agents as a record of its own. `session.list` and `session.show` answer them as `agents`, with each agent's name, driver, view, state, conversation id and terminal address. Nothing else reads them yet. Try it: `ktrl session show <session>`.
 
 #### Fixes
 
