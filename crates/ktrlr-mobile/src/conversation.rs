@@ -1,6 +1,7 @@
-//! One open conversation: reads a session's `conversation.show`, follows its `conversation.item` and `conversation.changed` events
-//! through the hub's events connection, and pushes a [`ChatView`] to the screen after each batch of changes. It also sends a
-//! message and stops the turn. Nothing is queued: a call made while the hub is away fails with `unavailable`.
+//! One open conversation, of one agent of a session: reads its `conversation.show`, follows its `conversation.item` and
+//! `conversation.changed` events through the hub's events connection, and pushes a [`ChatView`] to the screen after each batch of
+//! changes. It also sends a message and stops the turn. Every call names the agent, so a session with several agents never takes
+//! one agent's message for another's. Nothing is queued: a call made while the hub is away fails with `unavailable`.
 //!
 //! The daemon has no paging for a conversation, so the whole item list is read once and the older turns are held back here:
 //! the view shows the last [`PAGE_TURNS`] and `show_earlier` widens the window.
@@ -12,6 +13,7 @@ use crate::needs_you;
 use crate::rpc::Notice;
 use base64::Engine as _;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 #[uniffi::export(with_foreign)]
@@ -41,6 +43,9 @@ struct State {
     reading: Option<Vec<(String, Value)>>,
     loaded: bool,
     dirty: bool,
+    /// The first read named no agent: a daemon older than `agent_name` answered it, and its events for the session's main agent name
+    /// none either. Only then does an event with no name belong to this conversation.
+    nameless: bool,
 }
 
 impl State {
@@ -59,6 +64,7 @@ impl State {
             _ => Vec::new(),
         };
         self.items = items.into_iter().map(|raw| Item { turn: chat::turn_of(&raw), raw }).collect();
+        self.nameless = reply["agent_name"].is_null() && reply["terminal"].is_null();
         self.meta = reply;
     }
 
@@ -72,16 +78,20 @@ impl State {
         self.dirty = true;
     }
 
-    fn view(&self, session: &str) -> ChatView {
+    fn view(&self, session: &str, agent: &str) -> ChatView {
         let turns: Vec<&ChatTurn> = self.items.iter().filter_map(|i| i.turn.as_ref()).collect();
         let raws: Vec<Value> = self.items.iter().filter(|i| i.raw["tool"]["status"] == "asking").map(|i| i.raw.clone()).collect();
-        chat::view_of(session, &self.meta, &turns, self.window, &needs_you::decode_requests_in(&raws))
+        chat::view_of(session, agent, &self.meta, &turns, self.window, &needs_you::decode_requests_in(&raws))
     }
 }
 
 pub(crate) struct Shared {
     hub: Arc<Inner>,
     session: String,
+    /// The agent's name in the session, as every op takes it in `agent`.
+    agent: String,
+    /// Set by `close`: a read or a call still in flight then pushes nothing, so a screen that moved to another agent never hears this one.
+    closed: AtomicBool,
     listener: Arc<dyn ConversationListener>,
     state: Mutex<State>,
     /// Serialises pushes so a slow listener never hears an older view after a newer one.
@@ -89,18 +99,31 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    fn matches(&self, data: &Value) -> bool {
-        data["terminal"].is_null() && data["session"].as_str().is_some_and(|s| bare(s) == bare(&self.session))
+    /// The agent an event names: `agent_name`, or `terminal` from a daemon older than that field.
+    fn named(data: &Value) -> Option<&str> {
+        data["agent_name"].as_str().or(data["terminal"].as_str())
+    }
+
+    fn in_session(&self, data: &Value) -> bool {
+        data["session"].as_str().is_some_and(|s| bare(s) == bare(&self.session))
+    }
+
+    /// Whether the event is about this agent's conversation. One that names nobody belongs to the conversation only when its first read
+    /// named nobody either.
+    fn accepts(&self, state: &State, data: &Value) -> bool {
+        self.in_session(data) && Self::named(data).map_or(state.nameless, |name| name == self.agent)
     }
 
     fn route(&self, kind: &str, data: &Value) {
-        if !self.matches(data) {
+        if !self.in_session(data) || Self::named(data).is_some_and(|name| name != self.agent) {
             return;
         }
         let mut state = self.state.lock().unwrap();
-        match state.reading.as_mut() {
-            Some(buffer) => buffer.push((kind.to_owned(), data.clone())),
-            None => state.apply(kind, data.clone()),
+        if let Some(buffer) = state.reading.as_mut() {
+            // Whether a nameless event is ours is known once the read answers.
+            buffer.push((kind.to_owned(), data.clone()));
+        } else if self.accepts(&state, data) {
+            state.apply(kind, data.clone());
         }
     }
 
@@ -113,7 +136,10 @@ impl Shared {
 
     fn push(&self) {
         let _order = self.push.lock().unwrap();
-        let view = self.state.lock().unwrap().view(&self.session);
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let view = self.state.lock().unwrap().view(&self.session, &self.agent);
         self.listener.on_chat(view);
     }
 
@@ -121,7 +147,7 @@ impl Shared {
     async fn read(self: &Arc<Self>) -> Result<(), HubError> {
         let client = self.hub.client().ok_or_else(|| HubError::unavailable("the hub is not connected"))?;
         self.state.lock().unwrap().reading = Some(Vec::new());
-        let reply = client.call("conversation.show", json!({"session": self.session})).await;
+        let reply = client.call("conversation.show", self.params()).await;
         {
             let mut state = self.state.lock().unwrap();
             let buffered = state.reading.take().unwrap_or_default();
@@ -131,13 +157,17 @@ impl Shared {
                     state.loaded = true;
                     state.dirty = true;
                     for (kind, data) in buffered {
-                        state.apply(&kind, data);
+                        if self.accepts(&state, &data) {
+                            state.apply(&kind, data);
+                        }
                     }
                 }
                 Err(error) => {
                     // Events that came meanwhile still belong to what the screen already holds.
                     for (kind, data) in buffered {
-                        state.apply(&kind, data);
+                        if self.accepts(&state, &data) {
+                            state.apply(&kind, data);
+                        }
                     }
                     drop(state);
                     self.flush();
@@ -147,6 +177,11 @@ impl Shared {
         }
         self.flush();
         Ok(())
+    }
+
+    /// The params every call of this conversation starts from.
+    fn params(&self) -> Value {
+        json!({"session": self.session, "agent": self.agent})
     }
 
     async fn call(self: &Arc<Self>, method: &str, params: Value) -> Result<(), HubError> {
@@ -227,16 +262,16 @@ fn too_big(name: &str, len: u64) -> String {
     format!("{name} is {} MB; attachments take files up to {} MB", len.div_ceil(1024 * 1024), MAX_ATTACHMENT / 1024 / 1024)
 }
 
-fn send_params(session: &str, text: &str, attachments: &[String]) -> Value {
-    let mut params = json!({"session": session, "text": text});
+fn send_params(session: &str, agent: &str, text: &str, attachments: &[String]) -> Value {
+    let mut params = json!({"session": session, "agent": agent, "text": text});
     if !attachments.is_empty() {
         params["attachments"] = json!(attachments);
     }
     params
 }
 
-fn attach_params(session: &str, name: &str, bytes: &[u8], append: Option<&str>) -> Value {
-    let mut params = json!({"session": session, "name": name, "data": base64::engine::general_purpose::STANDARD.encode(bytes)});
+fn attach_params(session: &str, agent: &str, name: &str, bytes: &[u8], append: Option<&str>) -> Value {
+    let mut params = json!({"session": session, "agent": agent, "name": name, "data": base64::engine::general_purpose::STANDARD.encode(bytes)});
     if let Some(path) = append {
         params["append"] = json!(path);
     }
@@ -250,13 +285,15 @@ pub struct Conversation {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Hub {
-    /// Reads a session's conversation and follows it until the object is closed or dropped. The listener hears the first view
-    /// before this returns. A session in the terminal view answers a view with `in_chat_view` false and no turns; the
-    /// object keeps following, so the view says when the session switches to the conversation. Fails with `unavailable` while the
-    /// hub is not connected and with the daemon's kind otherwise (`not_found` for a session that is gone).
-    pub async fn open_conversation(&self, session: String, listener: Arc<dyn ConversationListener>) -> Result<Arc<Conversation>, HubError> {
+    /// Reads the conversation of agent `agent` of a session (`SessionAgent.name`) and follows it until the object is closed or dropped.
+    /// The listener hears the first view before this returns. An agent in its terminal answers a view with `in_chat_view` false and no
+    /// turns; the object keeps following, so the view says when the agent switches to the conversation. Fails with `unavailable` while the
+    /// hub is not connected and with the daemon's kind otherwise (`not_found` for a session that is gone, `invalid` for an agent that
+    /// is not one of its agents or is closed).
+    pub async fn open_conversation(&self, session: String, agent: String, listener: Arc<dyn ConversationListener>) -> Result<Arc<Conversation>, HubError> {
         let hub = self.inner();
-        let shared = Arc::new(Shared { hub: hub.clone(), session, listener, state: Mutex::new(State { window: PAGE_TURNS, ..State::default() }), push: Mutex::new(()) });
+        let shared =
+            Arc::new(Shared { hub: hub.clone(), session, agent, closed: AtomicBool::new(false), listener, state: Mutex::new(State { window: PAGE_TURNS, ..State::default() }), push: Mutex::new(()) });
         // Registered before the read starts, so an event during it is buffered and not lost.
         hub.conversations.add(&shared);
         shared.read().await?;
@@ -268,7 +305,7 @@ impl Hub {
 impl Conversation {
     /// Sends the person's message as the next turn (the agent queues one sent while it works). The item arrives as an event.
     pub async fn send(&self, text: String, attachments: Vec<String>) -> Result<(), HubError> {
-        self.shared.call("conversation.send", send_params(&self.shared.session, &text, &attachments)).await
+        self.shared.call("conversation.send", send_params(&self.shared.session, &self.shared.agent, &text, &attachments)).await
     }
 
     /// Puts a file on the session's machine (`conversation.attach`) and answers its absolute path there, to give `send` as an
@@ -286,7 +323,7 @@ impl Conversation {
             parts.push(&[]);
         }
         for part in parts {
-            let params = attach_params(&self.shared.session, &name, part, stored.as_deref());
+            let params = attach_params(&self.shared.session, &self.shared.agent, &name, part, stored.as_deref());
             let reply = client.call("conversation.attach", params).await?;
             let path = reply["path"].as_str().map(str::to_owned).ok_or_else(|| HubError::Failed { kind: "internal".into(), message: format!("{name}: the daemon gave no path") })?;
             // An older daemon ignores `append` and answers a new file for each part.
@@ -300,13 +337,13 @@ impl Conversation {
 
     /// Asks the agent to stop its turn.
     pub async fn stop(&self) -> Result<(), HubError> {
-        self.shared.call("conversation.interrupt", json!({"session": self.shared.session})).await
+        self.shared.call("conversation.interrupt", self.shared.params()).await
     }
 
     /// Sets the model, the effort level or both (`conversation.model`): `model` is a `ChatModel.value`, `effort` a level of the model.
     /// The daemon's kind says why it refused (`conflict` while claude works and an effort is asked, `invalid` for a value it does not list).
     pub async fn set_model(&self, model: Option<String>, effort: Option<String>) -> Result<(), HubError> {
-        let mut params = json!({"session": self.shared.session});
+        let mut params = self.shared.params();
         if let Some(model) = model {
             params["model"] = json!(model);
         }
@@ -318,13 +355,18 @@ impl Conversation {
 
     /// Sets the permission mode (`conversation.mode`): `mode` is a `ChatMode.value`. A working codex answers `conflict`.
     pub async fn set_mode(&self, mode: String) -> Result<(), HubError> {
-        self.shared.call("conversation.mode", json!({"session": self.shared.session, "mode": mode})).await
+        let mut params = self.shared.params();
+        params["mode"] = json!(mode);
+        self.shared.call("conversation.mode", params).await
     }
 
-    /// Moves the session's agent to its terminal (`conversation.switch`) and sends it `command` there once it is ready:
+    /// Moves the agent to its terminal (`conversation.switch`) and sends it `command` there once it is ready:
     /// a command only the terminal runs, a `ChatCommandKind::Terminal`. A working agent answers `conflict`.
     pub async fn run_in_terminal(&self, command: String) -> Result<(), HubError> {
-        self.shared.call("conversation.switch", json!({"session": self.shared.session, "view": "terminal", "send": command})).await
+        let mut params = self.shared.params();
+        params["view"] = json!("terminal");
+        params["send"] = json!(command);
+        self.shared.call("conversation.switch", params).await
     }
 
     /// Reads the conversation again.
@@ -337,7 +379,7 @@ impl Conversation {
 impl Conversation {
     /// The screen state as last pushed.
     pub fn view(&self) -> ChatView {
-        self.shared.state.lock().unwrap().view(&self.shared.session)
+        self.shared.state.lock().unwrap().view(&self.shared.session, &self.shared.agent)
     }
 
     /// Widens the window by a page of older turns and pushes the view.
@@ -350,8 +392,9 @@ impl Conversation {
         self.shared.flush();
     }
 
-    /// Stops following. The object may be dropped after.
+    /// Stops following. The object may be dropped after. A read or a call still in flight pushes nothing more.
     pub fn close(&self) {
+        self.shared.closed.store(true, Ordering::SeqCst);
         let mut open = self.shared.hub.conversations.open.lock().unwrap();
         open.retain(|w| w.upgrade().is_some_and(|s| !Arc::ptr_eq(&s, &self.shared)));
     }

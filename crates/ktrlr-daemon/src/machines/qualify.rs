@@ -134,6 +134,9 @@ pub(crate) fn session_view(machine: &str, view: &mut Value) {
     if let Some(slot) = view.get_mut("machine") {
         set_machine(slot, machine);
     }
+    if machine != LOCAL {
+        super::older_agents::list_agents(view);
+    }
     if let Some(Value::Array(terminals)) = view.get_mut("terminals") {
         for terminal in terminals {
             if let Some(Value::String(address)) = terminal.get_mut("address") {

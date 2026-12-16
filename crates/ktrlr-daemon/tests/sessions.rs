@@ -7474,6 +7474,27 @@ fn terminal_hc_runs_hc_with_the_terminal_after_the_command_and_answers_its_code_
     assert_eq!(kind(&conn.call("terminal.hc", json!({"session": "s", "machine": "local", "args": ["read"]})).unwrap_err()), "invalid");
 }
 
+#[test]
+fn terminal_hc_names_an_agent_of_a_session_with_several_and_a_command_without_a_terminal_needs_none() {
+    let hc = Arc::new(FakeHc { calls: Mutex::new(Vec::new()), answer: Mutex::new((0, String::new(), String::new())) });
+    let h = Harness::start_with_hc(hc.clone());
+    let mut conn = h.conn();
+    create(&mut conn, json!({"name": "s", "path": h.folder("w")})).unwrap();
+    let second = conn.call("session.open", json!({"session": "s", "terminal": "agent", "agent": "codex"})).unwrap();
+    let (name, address) = (second["agent"].as_str().unwrap(), second["terminal"].as_str().unwrap());
+
+    let unnamed = conn.call("terminal.hc", json!({"session": "s", "args": ["read"]})).unwrap_err();
+    assert_eq!(kind(&unnamed), "invalid");
+    assert!(unnamed["data"]["hint"].as_str().unwrap().contains("pass --agent <name>"), "{unnamed}");
+    let read = conn.call("terminal.hc", json!({"session": "s", "agent": name, "args": ["read"]})).unwrap();
+    assert_eq!(read["terminal"].as_str(), Some(address), "{read}");
+    let listed = conn.call("terminal.hc", json!({"session": "s", "args": ["ls"]})).unwrap();
+    assert_eq!(listed["terminal"], Value::Null, "{listed}");
+    assert_eq!(*hc.calls.lock().unwrap(), [vec!["read".to_owned(), address.to_owned()], vec!["ls".to_owned()]]);
+    assert_eq!(kind(&conn.call("terminal.hc", json!({"session": "nope", "args": ["ls"]})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("terminal.hc", json!({"agent": name, "args": ["read"]})).unwrap_err()), "invalid", "an agent is named in its session");
+}
+
 // ---- inbox script nodes ----------------------------------------------------------
 
 /// A search answer of pull requests in several repositories: `(repo, number, title)`.
@@ -10109,6 +10130,9 @@ fn a_turns_status_changes_carry_no_items_so_the_streamed_feed_survives_them() {
         if !data["session"].as_str().is_some_and(|s| s.ends_with(&bare)) {
             return false;
         }
+        if kind.starts_with("conversation.") {
+            assert!(data["agent_name"].is_string() && data["terminal"] == data["agent_name"], "the only agent is named in `terminal` too, so an older app or hub reads it: {data}");
+        }
         match kind {
             "conversation.item" => match feed.iter_mut().find(|i| i["id"] == data["item"]["id"]) {
                 Some(held) => *held = data["item"].clone(),
@@ -10126,6 +10150,8 @@ fn a_turns_status_changes_carry_no_items_so_the_streamed_feed_survives_them() {
     let kinds: Vec<_> = feed.iter().map(|i| i["kind"].as_str().unwrap_or_default()).collect();
     assert_eq!(kinds, ["user", "tool", "assistant"], "the feed holds the message, the tool call and the reply: {feed:?}");
     assert_eq!((feed[0]["text"].as_str(), feed[2]["text"].as_str()), (Some("Hello world"), Some("done")));
+    let shown = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert!(shown["agent_name"].is_string() && shown["terminal"] == shown["agent_name"], "{shown}");
 }
 
 /// A `claude` whose turn n says "first n", waits for the file `$0.go<n>`, then says "second n" and ends the turn.

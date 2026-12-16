@@ -3,19 +3,24 @@ import SwiftUI
 
 /// Which view of a session is on screen.
 enum SessionView: Hashable {
-    case chat
+    /// The conversation of the agent with this name.
+    case chat(String)
+    /// The terminal at this index of the session's terminals.
     case terminal(Int)
 }
 
-/// A session: Chat and Terminal are two views of it. With no choice made, the session's own default view opens: Chat when its agent
-/// runs the conversation, Terminal otherwise. The terminal attaches only while it is the view on screen.
+/// A session holds peer agents: each one in the conversation view is a Chat, and each terminal is a Terminal, as chips of one row. With no
+/// choice made, the view of the session's last-active agent opens (`defaultAgent` in the core): its chat when it runs in the conversation
+/// view, its own terminal otherwise. The conversation and the terminal attach only while they are the view on screen.
 struct SessionScreen: View {
     @Environment(HubStore.self) private var store
     @Environment(AppNavigation.self) private var nav
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
     let id: String
-    @State private var choice: SessionView?
+    /// The view on screen once there is one: what the person picked, else what opened by default. It stays until it is gone, so a change
+    /// of which agent was active last does not move the screen under the person.
+    @State private var current: SessionView?
     @State private var chat = ChatStore()
     @State private var lifecycle = SessionLifecycle()
 
@@ -36,7 +41,7 @@ struct SessionScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
-            if isChat && chat.view?.inChatView == true {
+            if chatAgentOnScreen != nil && chat.view?.inChatView == true {
                 ToolbarItem(placement: .topBarTrailing) { ChatTextSizeMenu() }
             }
             if let session, !sessionActions(session: session).isEmpty {
@@ -44,8 +49,13 @@ struct SessionScreen: View {
             }
         }
         .sessionLifecycle(lifecycle)
-        .task(id: store.isLive) {
-            chat.attach(session: id, hub: store)
+        .onChange(of: latchable, initial: true) { _, view in current = view }
+        .task(id: ChatTarget(agent: chatAgentOnScreen, live: store.isLive)) {
+            guard let agent = chatAgentOnScreen else {
+                chat.close()
+                return
+            }
+            chat.attach(session: id, agent: agent, hub: store)
             if store.isLive { await chat.open() }
         }
         .onAppear {
@@ -72,32 +82,39 @@ struct SessionScreen: View {
         .accessibilityIdentifier("session-actions")
     }
 
-    private var isChat: Bool {
-        guard let session else { return false }
-        return effective(session) == .chat
+    /// The view to keep as the current one. A row that lists no agents yet (a cached copy) opens on a terminal and must not hold it
+    /// once the live row names the last-active agent.
+    private var latchable: SessionView? {
+        guard let session, !session.agents.isEmpty else { return nil }
+        return effective(session)
     }
 
-    /// The view on screen, or nil while the session's default is still being read.
+    /// The agent whose conversation is on screen.
+    private var chatAgentOnScreen: String? {
+        guard let session, case .chat(let agent)? = effective(session) else { return nil }
+        return agent
+    }
+
+    /// The view on screen: the current one while it still exists, else the session's default. Nil when the session has no agent to show
+    /// and no terminal.
     private func effective(_ session: Session) -> SessionView? {
-        if let choice { return choice }
-        switch chat.phase {
-        case .idle where store.isLive, .loading:
-            return nil
-        case .ready where chat.view?.inChatView == true:
-            return .chat
-        default:
-            return session.terminals.isEmpty ? .chat : .terminal(0)
-        }
+        let views = availableViews(terminals: session.terminals, chatAgents: chatAgents(session.agents))
+        if let current, views.contains(current) { return current }
+        return defaultView(terminals: session.terminals, agents: session.agents)
     }
 
     @ViewBuilder
     private func screen(_ session: Session) -> some View {
         let shown = effective(session)
-        if shown != nil, session.state == "stopped", chat.view?.inChatView != true {
+        if session.state == "stopped", !isChat(shown) {
             stopped(session)
         } else {
             views(session, shown: shown)
         }
+    }
+
+    private func isChat(_ view: SessionView?) -> Bool {
+        if case .chat? = view { true } else { false }
     }
 
     /// A stopped session has no terminal to show. A stopped chat still shows its conversation, with Start in the menu.
@@ -119,10 +136,11 @@ struct SessionScreen: View {
     @ViewBuilder
     private func views(_ session: Session, shown: SessionView?) -> some View {
         VStack(spacing: 0) {
-            ViewChips(terminals: session.terminals, chatEnabled: chat.view?.inChatView == true, shown: shown) { choice = $0 }
+            ViewChips(terminals: session.terminals, chatAgents: chatAgents(session.agents), shown: shown) { current = $0 }
             switch shown {
-            case .chat:
-                ChatScreen(chat: chat) { choice = nil }
+            case .chat(let agent):
+                ChatScreen(chat: chat) { current = nil }
+                    .id(agent)
             case .terminal(let index) where session.terminals.indices.contains(index):
                 let terminal = session.terminals[index]
                 TerminalScreen(
@@ -137,11 +155,7 @@ struct SessionScreen: View {
                         .padding(.bottom, 8)
                 }
             case .terminal, nil:
-                if shown == nil {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ContentUnavailableView("No terminal", systemImage: "terminal", description: Text(noTerminalReason(session)))
-                }
+                ContentUnavailableView("No terminal", systemImage: "terminal", description: Text(noTerminalReason(session)))
             }
         }
     }
@@ -156,28 +170,66 @@ struct SessionScreen: View {
     }
 }
 
-/// The views of a session that work now: Chat only while its agent runs the conversation, and one per terminal.
-func availableViews(terminals: [SessionTerminal], chatEnabled: Bool) -> [SessionView] {
-    (chatEnabled ? [SessionView.chat] : []) + terminals.indices.map { SessionView.terminal($0) }
+/// What the conversation task is keyed by: it restarts when the agent on screen changes or the link goes or comes.
+private struct ChatTarget: Equatable {
+    var agent: String?
+    var live: Bool
 }
 
-/// The chip row, shown only when there is a choice. A single view gets no row, and neither does a session whose default view is
-/// still being read (`shown` is nil): the spinner fills the screen then, so the row appears once with the content and never
-/// flashes in and out.
+/// The agents that run in the conversation view and are not closed, oldest first: each one is a Chat chip.
+func chatAgents(_ agents: [SessionAgent]) -> [String] {
+    agents.filter { $0.view == "conversation" && $0.state != "closed" }.map(\.name)
+}
+
+/// The views of a session that work now: one Chat per agent in the conversation view, and one per terminal.
+func availableViews(terminals: [SessionTerminal], chatAgents: [String]) -> [SessionView] {
+    chatAgents.map { SessionView.chat($0) } + terminals.indices.map { SessionView.terminal($0) }
+}
+
+/// The view that opens when nothing was picked: the last-active agent's chat when it runs in the conversation view, else its own terminal.
+/// A session whose agents show no terminal opens on its first one.
+func defaultView(terminals: [SessionTerminal], agents: [SessionAgent]) -> SessionView? {
+    if let name = defaultAgent(agents: agents), let agent = agents.first(where: { $0.name == name }) {
+        if agent.view == "conversation" { return .chat(name) }
+        if let address = agent.terminal, let index = terminals.firstIndex(where: { $0.address == address }) { return .terminal(index) }
+    }
+    return terminals.isEmpty ? nil : .terminal(0)
+}
+
+/// One chip of the row: with a single agent in the conversation view it says "Chat", with several each says its agent's name.
+struct ViewChip: Equatable {
+    let view: SessionView
+    let title: String
+    let id: String
+}
+
+func viewChips(terminals: [SessionTerminal], chatAgents: [String]) -> [ViewChip] {
+    availableViews(terminals: terminals, chatAgents: chatAgents).map { view in
+        switch view {
+        case .chat(let agent):
+            chatAgents.count > 1 ? ViewChip(view: view, title: agent, id: "view-chat-\(agent)") : ViewChip(view: view, title: "Chat", id: "view-chat")
+        case .terminal(let index):
+            ViewChip(view: view, title: terminals.count > 1 ? terminals[index].name : "Terminal", id: "view-terminal-\(terminals[index].name)")
+        }
+    }
+}
+
+/// The chip row, shown only when there is a choice. A single view gets no row, and neither does a session with no view to show
+/// (`shown` is nil).
 struct ViewChips: View {
     @Environment(\.theme) private var theme
     let terminals: [SessionTerminal]
-    let chatEnabled: Bool
+    let chatAgents: [String]
     let shown: SessionView?
     let choose: (SessionView) -> Void
 
-    static func isVisible(terminals: [SessionTerminal], chatEnabled: Bool, shown: SessionView?) -> Bool {
-        shown != nil && availableViews(terminals: terminals, chatEnabled: chatEnabled).count > 1
+    static func isVisible(terminals: [SessionTerminal], chatAgents: [String], shown: SessionView?) -> Bool {
+        shown != nil && availableViews(terminals: terminals, chatAgents: chatAgents).count > 1
     }
 
     @ViewBuilder
     var body: some View {
-        if Self.isVisible(terminals: terminals, chatEnabled: chatEnabled, shown: shown) {
+        if Self.isVisible(terminals: terminals, chatAgents: chatAgents, shown: shown) {
             row
         }
     }
@@ -185,14 +237,8 @@ struct ViewChips: View {
     private var row: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(availableViews(terminals: terminals, chatEnabled: chatEnabled), id: \.self) { view in
-                    switch view {
-                    case .chat:
-                        chip("Chat", symbol: "bubble.left", selected: shown == .chat, id: "view-chat") { choose(.chat) }
-                    case .terminal(let index):
-                        let terminal = terminals[index]
-                        chip(terminals.count > 1 ? terminal.name : "Terminal", symbol: "terminal", selected: shown == view, id: "view-terminal-\(terminal.name)") { choose(view) }
-                    }
+                ForEach(viewChips(terminals: terminals, chatAgents: chatAgents), id: \.view) { item in
+                    chip(item.title, symbol: item.view.isChat ? "bubble.left" : "terminal", selected: shown == item.view, id: item.id) { choose(item.view) }
                 }
             }
             .padding(.horizontal, 16)
@@ -215,5 +261,11 @@ struct ViewChips: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+extension SessionView {
+    var isChat: Bool {
+        if case .chat = self { true } else { false }
     }
 }

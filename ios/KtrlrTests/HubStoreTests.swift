@@ -52,7 +52,7 @@ final class FakeHub: HubClient, @unchecked Sendable {
         throw HubError.Failed(kind: "unavailable", message: "a fake has no terminals")
     }
 
-    func openConversation(session: String, listener: ConversationListener) async throws -> Conversation {
+    func openConversation(session: String, agent: String, listener: ConversationListener) async throws -> Conversation {
         throw HubError.Failed(kind: "unavailable", message: "a fake has no conversations")
     }
 
@@ -111,7 +111,7 @@ final class FakeHub: HubClient, @unchecked Sendable {
 let emptySnapshot = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], needsYou: [])
 
 func session(_ id: String, name: String, status: String? = nil, repo: String = "acme/api", machine: String = "local", tags: [String] = [], stale: Bool = false, state: String = "active", refuses: [String] = []) -> Session {
-    Session(id: id, name: name, machine: machine, kind: "code", state: state, status: status, repo: repo, workspace: nil, branch: nil, tags: tags, terminals: [], pr: nil, refuses: refuses, updatedMs: 0, stale: stale)
+    Session(id: id, name: name, machine: machine, kind: "code", state: state, status: status, repo: repo, workspace: nil, branch: nil, tags: tags, terminals: [], agents: [], pr: nil, refuses: refuses, updatedMs: 0, stale: stale)
 }
 
 @MainActor
@@ -269,7 +269,7 @@ final class HubStoreTests: XCTestCase {
     }
 
     private func item(_ id: String, answer: Answer? = .terminalDigit(terminal: "t1", digit: 2)) -> NeedsYouItem {
-        NeedsYouItem(id: id, source: .terminalQuestion, machine: "local", session: "local/s-1", title: "review", repo: "acme/api", terminal: "t1", question: "Which first?",
+        NeedsYouItem(id: id, source: .terminalQuestion, machine: "local", session: "local/s-1", title: "review", repo: "acme/api", terminal: "t1", agent: "claude", question: "Which first?",
             options: [NeedsYouOption(label: "One", detail: nil, answer: answer), NeedsYouOption(label: "Two", detail: nil, answer: answer)], header: nil, multi: false, other: false, atMs: 1)
     }
 

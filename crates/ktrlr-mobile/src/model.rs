@@ -22,6 +22,53 @@ pub struct SessionTerminal {
     pub report_msg: Option<String>,
 }
 
+/// One agent of a session, as the daemon's row lists it (`agents` in `session.list`). A hub fills the list for a machine whose ktrl
+/// predates it, so the phone never works the agents out from the terminals.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct SessionAgent {
+    /// Unique within the session; what every op that acts on one agent takes as `agent`.
+    pub name: String,
+    /// What it runs (`claude`, `pi`), when the row says.
+    #[serde(default)]
+    pub driver: Option<String>,
+    /// `terminal` or `conversation`.
+    pub view: String,
+    /// running, stopped or closed.
+    pub state: String,
+    /// blocked, done, working or idle; None for an agent that does not run and one that has not reported.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// The address of its live terminal, machine-qualified as the session's terminals are. None in the conversation view.
+    #[serde(default)]
+    pub terminal: Option<String>,
+    /// When it last changed (opened, closed, stopped, started), in Unix milliseconds. None for a running terminal that has no record yet.
+    #[serde(default)]
+    pub active_at_ms: Option<i64>,
+}
+
+impl SessionAgent {
+    pub fn is_open(&self) -> bool {
+        self.state != "closed"
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.state == "running"
+    }
+
+    pub fn in_conversation(&self) -> bool {
+        self.view == "conversation"
+    }
+}
+
+/// The agent a session opens when the person has chosen none: the one that changed last among those running, else among those that are
+/// not closed. The same rule as the desktop's click on a session row (`last_active` in src/sessions/agents.rs). Agents with equal or no
+/// stamps keep their order and the later one wins, as the daemon lists them oldest first.
+#[uniffi::export]
+pub fn default_agent(agents: Vec<SessionAgent>) -> Option<String> {
+    let newest = |keep: fn(&SessionAgent) -> bool| agents.iter().filter(|a| keep(a)).max_by_key(|a| a.active_at_ms).map(|a| a.name.clone());
+    newest(SessionAgent::is_running).or_else(|| newest(SessionAgent::is_open))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct PullRequest {
     pub number: u64,
@@ -51,6 +98,9 @@ pub struct Session {
     pub branch: Option<String>,
     pub tags: Vec<String>,
     pub terminals: Vec<SessionTerminal>,
+    /// Its agents, oldest first. Empty for a row cached before the field existed.
+    #[serde(default)]
+    pub agents: Vec<SessionAgent>,
     pub pr: Option<PullRequest>,
     /// The ops this session's kind does not support, such as a chat's `session.recycle`; the screens do not offer them.
     #[serde(default)]
@@ -140,6 +190,23 @@ struct WireReport {
 }
 
 #[derive(Deserialize)]
+struct WireAgent {
+    name: String,
+    #[serde(default)]
+    driver: Option<String>,
+    #[serde(default)]
+    view: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    terminal: Option<String>,
+    #[serde(default)]
+    active_at: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct WirePr {
     number: u64,
     state: String,
@@ -171,6 +238,8 @@ struct WireSession {
     tags: Vec<String>,
     #[serde(default)]
     terminals: Vec<WireTerminal>,
+    #[serde(default)]
+    agents: Vec<WireAgent>,
     #[serde(default)]
     pr: Option<WirePr>,
     #[serde(default)]
@@ -228,6 +297,19 @@ pub fn decode_session(value: &Value, stale: bool) -> Result<Session, String> {
                 status: t.status,
                 report_kind: t.report.as_ref().and_then(|r| r.kind.clone()),
                 report_msg: t.report.and_then(|r| r.msg),
+            })
+            .collect(),
+        agents: wire
+            .agents
+            .into_iter()
+            .map(|a| SessionAgent {
+                name: a.name,
+                driver: a.driver,
+                view: a.view,
+                state: a.state,
+                status: a.status,
+                terminal: a.terminal,
+                active_at_ms: a.active_at.as_deref().and_then(parse_rfc3339_ms),
             })
             .collect(),
         pr: wire.pr.map(|p| PullRequest { number: p.number, state: p.state, draft: p.draft, checks: p.checks }),
@@ -390,6 +472,48 @@ mod tests {
         assert_eq!((session.id.as_str(), session.machine.as_str(), session.status.as_deref(), session.updated_ms), ("box/s-1", "box", Some("blocked"), 1_796_982_060_000));
         assert_eq!(session.pr, Some(PullRequest { number: 88, state: "open".into(), draft: true, checks: Some("passing".into()) }));
         assert_eq!((session.terminals[0].address.as_str(), session.terminals[0].machine.as_str()), ("box/t7", "box"));
+    }
+
+    #[test]
+    fn a_row_lists_its_agents_and_a_row_without_the_field_lists_none() {
+        let row = json!({"id": "box/s-1", "name": "api", "agents": [
+            {"name": "claude", "driver": "claude", "view": "terminal", "state": "running", "terminal": "box/t7", "status": "working", "active_at": "2026-12-16T10:00:00.000000000Z"},
+            {"name": "pi", "view": "conversation", "state": "closed"}]});
+        let agents = decode_session(&row, false).unwrap().agents;
+        assert_eq!(
+            agents,
+            [
+                SessionAgent {
+                    name: "claude".into(),
+                    driver: Some("claude".into()),
+                    view: "terminal".into(),
+                    state: "running".into(),
+                    status: Some("working".into()),
+                    terminal: Some("box/t7".into()),
+                    active_at_ms: Some(1_797_415_200_000)
+                },
+                SessionAgent { name: "pi".into(), view: "conversation".into(), state: "closed".into(), ..SessionAgent::default() },
+            ]
+        );
+        assert!(decode_session(&json!({"id": "s-3", "name": "n"}), false).unwrap().agents.is_empty());
+    }
+
+    fn agent(name: &str, view: &str, state: &str, active_at_ms: Option<i64>) -> SessionAgent {
+        SessionAgent { name: name.into(), view: view.into(), state: state.into(), active_at_ms, ..SessionAgent::default() }
+    }
+
+    #[test]
+    fn the_default_agent_is_the_running_one_that_changed_last_and_a_closed_one_never_wins() {
+        let agents = vec![agent("claude", "terminal", "running", Some(10)), agent("pi", "conversation", "running", Some(30)), agent("codex", "terminal", "closed", Some(40))];
+        assert_eq!(default_agent(agents).as_deref(), Some("pi"));
+        let stopped = vec![agent("claude", "terminal", "stopped", Some(10)), agent("pi", "conversation", "stopped", Some(5)), agent("codex", "terminal", "closed", Some(40))];
+        assert_eq!(default_agent(stopped).as_deref(), Some("claude"), "a stopped session opens the agent that changed last");
+        let running_over_newer_stopped = vec![agent("claude", "terminal", "running", Some(10)), agent("pi", "conversation", "stopped", Some(90))];
+        assert_eq!(default_agent(running_over_newer_stopped).as_deref(), Some("claude"));
+        assert_eq!(default_agent(vec![agent("pi", "conversation", "running", None)]).as_deref(), Some("pi"), "one agent, no stamp");
+        assert_eq!(default_agent(vec![agent("a", "terminal", "running", None), agent("b", "terminal", "running", None)]).as_deref(), Some("b"), "equal stamps: the later one");
+        assert_eq!(default_agent(vec![agent("a", "terminal", "closed", Some(1))]), None);
+        assert_eq!(default_agent(Vec::new()), None);
     }
 
     #[test]

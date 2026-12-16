@@ -834,12 +834,7 @@ impl Backend for DaemonBackend {
     }
 
     fn send(&self, session: &str, text: &str) -> Result<(), WriteError> {
-        let mut params = json!({ "session": session, "text": text });
-        // A session with several agents takes the text in the one that changed last, as a click on its row opens it.
-        if let Some(agent) = crate::sessions::agents::item(&crate::daemon::own_id(session)).and_then(|item| crate::sessions::agents::last_active(&item)) {
-            params["agent"] = json!(agent);
-        }
-        write("session.send", params).map(drop)
+        write("session.send", crate::sessions::agents::send_params(session, text)).map(drop)
     }
 
     fn share(&self, project: &str, path: &str) -> Result<String, WriteError> {

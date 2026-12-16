@@ -149,13 +149,18 @@ impl Rig {
         }
     }
 
-    /// Opens the conversation of local/s-1 and answers its read with `view`.
+    /// Opens the conversation of agent claude of local/s-1 and answers its read with `view`.
     async fn open(&mut self, view: Value) -> (Arc<Conversation>, Views) {
+        self.open_agent("claude", view).await
+    }
+
+    async fn open_agent(&mut self, agent: &str, view: Value) -> (Arc<Conversation>, Views) {
         let (tx, rx) = mpsc::unbounded_channel();
         let hub = self.hub.clone();
-        let opening = tokio::spawn(async move { hub.open_conversation("local/s-1".into(), Arc::new(Chat(Mutex::new(tx)))).await });
+        let name = agent.to_owned();
+        let opening = tokio::spawn(async move { hub.open_conversation("local/s-1".into(), name, Arc::new(Chat(Mutex::new(tx)))).await });
         let show = self.calls.request().await;
-        assert_eq!((show["method"].as_str(), show["params"].clone()), (Some("conversation.show"), json!({"session": "local/s-1"})));
+        assert_eq!((show["method"].as_str(), show["params"].clone()), (Some("conversation.show"), json!({"session": "local/s-1", "agent": agent})));
         self.calls.answer(&show, view).await;
         (opening.await.unwrap().unwrap(), Views(rx))
     }
@@ -174,11 +179,25 @@ fn assistant(id: &str, text: &str, streaming: bool) -> Value {
 }
 
 fn show(items: Vec<Value>, status: &str) -> Value {
-    json!({"session": "s-1", "machine": "local", "view": "conversation", "status": status, "agent": "claude", "items": items})
+    show_of("claude", items, status)
+}
+
+/// A read of the conversation of agent `name`, which runs claude's program too.
+fn show_of(name: &str, items: Vec<Value>, status: &str) -> Value {
+    json!({"session": "s-1", "machine": "local", "agent_name": name, "view": "conversation", "status": status, "agent": "claude", "items": items})
+}
+
+/// What a call answers: the view without its items.
+fn answer_of(name: &str, status: &str) -> Value {
+    json!({"session": "s-1", "machine": "local", "agent_name": name, "view": "conversation", "status": status, "agent": "claude"})
+}
+
+fn item_of(name: &str, item: Value) -> Value {
+    json!({"session": "s-1", "machine": "local", "agent_name": name, "item": item})
 }
 
 fn item_event(item: Value) -> Value {
-    json!({"session": "s-1", "machine": "local", "item": item})
+    json!({"session": "s-1", "machine": "local", "agent_name": "claude", "item": item})
 }
 
 #[tokio::test]
@@ -215,7 +234,7 @@ async fn items_arrive_live_and_a_streaming_answer_grows_in_place() {
     rig.events
         .event(
             "conversation.changed",
-            json!({"session": "s-1", "machine": "local", "view": "conversation", "status": "working", "agent": "claude", "activity": "Running cargo test", "turn_started_at": 5_000}),
+            json!({"session": "s-1", "machine": "local", "agent_name": "claude", "view": "conversation", "status": "working", "agent": "claude", "activity": "Running cargo test", "turn_started_at": 5_000}),
         )
         .await;
     let view = views.until(|v| v.status == ChatStatus::Working).await;
@@ -229,7 +248,7 @@ async fn a_change_that_carries_items_replaces_them_and_other_conversations_are_i
     views.until(|_| true).await;
 
     rig.events.event("conversation.item", json!({"session": "s-2", "machine": "local", "item": user("x", "another session")})).await;
-    rig.events.event("conversation.item", json!({"session": "s-1", "terminal": "pi-2", "machine": "local", "item": user("y", "an extra agent")})).await;
+    rig.events.event("conversation.item", json!({"session": "s-1", "agent_name": "pi-2", "machine": "local", "item": user("y", "an extra agent")})).await;
     let mut replaced = show(vec![user("n1", "new one"), user("n2", "new two")], "idle");
     replaced["session"] = json!("local/s-1");
     rig.events.event("conversation.changed", replaced).await;
@@ -242,7 +261,7 @@ async fn an_event_that_arrives_during_the_read_is_applied_after_it() {
     let mut rig = Rig::new().await;
     let (tx, rx) = mpsc::unbounded_channel();
     let hub = rig.hub.clone();
-    let opening = tokio::spawn(async move { hub.open_conversation("local/s-1".into(), Arc::new(Chat(Mutex::new(tx)))).await });
+    let opening = tokio::spawn(async move { hub.open_conversation("local/s-1".into(), "claude".into(), Arc::new(Chat(Mutex::new(tx)))).await });
     let show_request = rig.calls.request().await;
     rig.events.event("conversation.item", item_event(assistant("a2", "arrived mid-read", false))).await;
     // The event reaches the hub on its own connection: let the hub hear it before the answer goes out.
@@ -267,7 +286,7 @@ async fn send_posts_the_message_and_takes_the_status_from_the_answer() {
         tokio::spawn(async move { conversation.send("run the tests".into(), vec![]).await })
     };
     let request = rig.calls.request().await;
-    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.send"), json!({"session": "local/s-1", "text": "run the tests"})));
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.send"), json!({"session": "local/s-1", "agent": "claude", "text": "run the tests"})));
     rig.calls.answer(&request, json!({"session": "s-1", "machine": "local", "view": "conversation", "status": "working", "agent": "claude"})).await;
     sending.await.unwrap().unwrap();
     views.until(|v| v.status == ChatStatus::Working).await;
@@ -284,7 +303,7 @@ async fn send_names_the_attached_paths_and_may_have_no_text() {
     views.until(|_| true).await;
     let sending = tokio::spawn(async move { conversation.send(String::new(), vec!["/m/a/one.png".into(), "/m/a/two.txt".into()]).await });
     let request = rig.calls.request().await;
-    assert_eq!(request["params"], json!({"session": "local/s-1", "text": "", "attachments": ["/m/a/one.png", "/m/a/two.txt"]}));
+    assert_eq!(request["params"], json!({"session": "local/s-1", "agent": "claude", "text": "", "attachments": ["/m/a/one.png", "/m/a/two.txt"]}));
     rig.calls.answer(&request, json!({"session": "s-1", "machine": "local", "view": "conversation", "status": "working", "agent": "claude"})).await;
     sending.await.unwrap().unwrap();
 }
@@ -297,7 +316,7 @@ async fn a_small_file_goes_in_one_attach_call_and_answers_its_path() {
     let attaching = tokio::spawn(async move { conversation.attach("notes.txt".into(), b"foobar".to_vec()).await });
     let request = rig.calls.request().await;
     assert_eq!(request["method"], "conversation.attach");
-    assert_eq!(request["params"], json!({"session": "local/s-1", "name": "notes.txt", "data": "Zm9vYmFy"}));
+    assert_eq!(request["params"], json!({"session": "local/s-1", "agent": "claude", "name": "notes.txt", "data": "Zm9vYmFy"}));
     rig.calls.answer(&request, json!({"session": "s-1", "machine": "local", "path": "/m/a/notes.txt", "name": "notes.txt", "size": 6})).await;
     assert_eq!(attaching.await.unwrap().unwrap(), "/m/a/notes.txt");
 }
@@ -375,7 +394,7 @@ async fn stop_interrupts_the_turn() {
     views.until(|v| v.status == ChatStatus::Working).await;
     let stopping = tokio::spawn(async move { conversation.stop().await });
     let request = rig.calls.request().await;
-    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.interrupt"), json!({"session": "local/s-1"})));
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.interrupt"), json!({"session": "local/s-1", "agent": "claude"})));
     rig.calls.answer(&request, json!({"session": "s-1", "machine": "local", "view": "conversation", "status": "idle", "agent": "claude"})).await;
     stopping.await.unwrap().unwrap();
     views.until(|v| v.status == ChatStatus::Idle).await;
@@ -392,11 +411,11 @@ async fn a_tool_that_asks_is_docked_and_a_tap_goes_to_conversation_answer() {
     assert_eq!(view.turns[1].tool.as_ref().unwrap().state, ToolState::Asking);
 
     let answer = ask.options[0].answer.clone().unwrap();
-    assert_eq!(answer, Answer::Permission { session: "local/s-1".into(), request: "r7".into(), allow: true });
+    assert_eq!(answer, Answer::Permission { session: "local/s-1".into(), agent: "claude".into(), request: "r7".into(), allow: true });
     let hub = rig.hub.clone();
     let answering = tokio::spawn(async move { hub.answer(answer).await });
     let request = rig.calls.request().await;
-    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.answer"), json!({"session": "local/s-1", "request": "r7", "allow": true})));
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.answer"), json!({"session": "local/s-1", "agent": "claude", "request": "r7", "allow": true})));
     rig.calls.answer(&request, json!({})).await;
     answering.await.unwrap().unwrap();
 
@@ -486,7 +505,7 @@ async fn a_closed_conversation_hears_nothing_more_and_an_offline_hub_sends_nothi
 }
 
 fn pickers() -> Value {
-    json!({"session": "s-1", "machine": "local", "view": "conversation", "status": "idle", "agent": "claude", "model": "opus", "effort": "low", "mode": "default",
+    json!({"session": "s-1", "machine": "local", "agent_name": "claude", "view": "conversation", "status": "idle", "agent": "claude", "model": "opus", "effort": "low", "mode": "default",
         "models": [{"value": "opus", "label": "Opus 5.5", "efforts": ["low", "high"]}, {"value": "haiku", "label": "Haiku 4"}], "modes": ["default", "plan"], "items": []})
 }
 
@@ -502,7 +521,7 @@ async fn set_model_and_set_mode_call_the_daemon_and_show_what_it_answers() {
         tokio::spawn(async move { conversation.set_model(Some("haiku".into()), None).await })
     };
     let request = rig.calls.request().await;
-    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.model"), json!({"session": "local/s-1", "model": "haiku"})));
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.model"), json!({"session": "local/s-1", "agent": "claude", "model": "haiku"})));
     let mut answer = pickers();
     answer["model"] = json!("haiku");
     answer.as_object_mut().unwrap().remove("items");
@@ -517,7 +536,7 @@ async fn set_model_and_set_mode_call_the_daemon_and_show_what_it_answers() {
         tokio::spawn(async move { conversation.set_model(None, Some("high".into())).await })
     };
     let request = rig.calls.request().await;
-    assert_eq!(request["params"], json!({"session": "local/s-1", "effort": "high"}));
+    assert_eq!(request["params"], json!({"session": "local/s-1", "agent": "claude", "effort": "high"}));
     rig.calls.answer(&request, json!({"session": "s-1", "machine": "local", "view": "conversation", "status": "idle", "agent": "claude", "effort": "high"})).await;
     setting.await.unwrap().unwrap();
 
@@ -526,7 +545,7 @@ async fn set_model_and_set_mode_call_the_daemon_and_show_what_it_answers() {
         tokio::spawn(async move { conversation.set_mode("plan".into()).await })
     };
     let request = rig.calls.request().await;
-    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.mode"), json!({"session": "local/s-1", "mode": "plan"})));
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.mode"), json!({"session": "local/s-1", "agent": "claude", "mode": "plan"})));
     rig.calls.send(reply(request["id"].clone(), Err(ktrlr_proto::RpcError::new(ErrorKind::Conflict, "codex is working")))).await;
     let HubError::Failed { kind, message } = setting.await.unwrap().unwrap_err();
     assert_eq!((kind.as_str(), message.as_str()), ("conflict", "codex is working"));
@@ -562,8 +581,98 @@ async fn the_agents_commands_arrive_once_it_lists_them_and_a_terminal_one_switch
 
     let switching = tokio::spawn(async move { conversation.run_in_terminal("/login".into()).await });
     let request = rig.calls.request().await;
-    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.switch"), json!({"session": "local/s-1", "view": "terminal", "send": "/login"})));
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.switch"), json!({"session": "local/s-1", "agent": "claude", "view": "terminal", "send": "/login"})));
     rig.calls.answer(&request, json!({"session": "s-1", "machine": "local", "view": "terminal", "status": "idle", "agent": "claude"})).await;
     switching.await.unwrap().unwrap();
     views.until(|v| !v.in_chat_view).await;
+}
+
+#[tokio::test]
+async fn two_agents_of_a_session_follow_only_their_own_events_and_every_call_names_its_agent() {
+    let mut rig = Rig::new().await;
+    let (claude, mut claude_views) = rig.open(show(vec![user("u1", "for claude")], "idle")).await;
+    let (pi, mut pi_views) = rig.open_agent("pi", show_of("pi", vec![user("p1", "for pi")], "idle")).await;
+    claude_views.until(|_| true).await;
+    pi_views.until(|_| true).await;
+
+    rig.events.event("conversation.item", item_of("pi", assistant("p2", "pi says", false))).await;
+    pi_views.until(|v| v.turns.len() == 2).await;
+    rig.events.event("conversation.item", item_of("claude", user("u2", "claude again"))).await;
+    let view = claude_views.until(|v| v.turns.len() == 2).await;
+    assert_eq!(view.turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["for claude", "claude again"]);
+    let texts = |c: &Conversation| c.view().turns.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&pi), ["for pi", "pi says"], "claude's item never reached pi's chat");
+
+    // An event with no agent name is no one's while the daemon names its agents.
+    rig.events.event("conversation.item", json!({"session": "s-1", "machine": "local", "item": user("x", "nobody's")})).await;
+    rig.events.event("conversation.item", json!({"session": "s-1", "machine": "local", "terminal": "pi", "item": user("y", "pi by its old field")})).await;
+    pi_views.until(|v| v.turns.len() == 3).await;
+    assert_eq!((texts(&claude), texts(&pi).len()), (vec!["for claude".to_owned(), "claude again".to_owned()], 3));
+
+    let sending = {
+        let pi = pi.clone();
+        tokio::spawn(async move { pi.send("hi pi".into(), vec![]).await })
+    };
+    let request = rig.calls.request().await;
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.send"), json!({"session": "local/s-1", "agent": "pi", "text": "hi pi"})));
+    rig.calls.answer(&request, answer_of("pi", "working")).await;
+    sending.await.unwrap().unwrap();
+
+    let stopping = tokio::spawn(async move { claude.stop().await });
+    let request = rig.calls.request().await;
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.interrupt"), json!({"session": "local/s-1", "agent": "claude"})));
+    rig.calls.answer(&request, json!({})).await;
+    stopping.await.unwrap().unwrap();
+
+    let answer = Answer::Permission { session: "local/s-1".into(), agent: "pi".into(), request: "r3".into(), allow: false };
+    let hub = rig.hub.clone();
+    let answering = tokio::spawn(async move { hub.answer(answer).await });
+    let request = rig.calls.request().await;
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.answer"), json!({"session": "local/s-1", "agent": "pi", "request": "r3", "allow": false})));
+    rig.calls.answer(&request, json!({})).await;
+    answering.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_read_or_call_that_answers_after_the_chat_moved_to_another_agent_pushes_nothing() {
+    let mut rig = Rig::new().await;
+    let (claude, mut claude_views) = rig.open(show(vec![user("u1", "for claude")], "idle")).await;
+    claude_views.until(|_| true).await;
+    let reloading = {
+        let claude = claude.clone();
+        tokio::spawn(async move { claude.reload().await })
+    };
+    let late_read = rig.calls.request().await;
+    assert_eq!((late_read["method"].as_str(), late_read["params"].clone()), (Some("conversation.show"), json!({"session": "local/s-1", "agent": "claude"})));
+    let sending = {
+        let claude = claude.clone();
+        tokio::spawn(async move { claude.send("late".into(), vec![]).await })
+    };
+    let late_send = rig.calls.request().await;
+
+    claude.close();
+    let (_pi, mut pi_views) = rig.open_agent("pi", show_of("pi", vec![user("p1", "for pi")], "idle")).await;
+    pi_views.until(|_| true).await;
+
+    rig.calls.answer(&late_read, show(vec![user("u1", "for claude"), assistant("a9", "too late", false)], "working")).await;
+    rig.calls.answer(&late_send, answer_of("claude", "working")).await;
+    reloading.await.unwrap().unwrap();
+    sending.await.unwrap().unwrap();
+    assert!(claude_views.0.try_recv().is_err(), "the chat that was closed hears nothing of what was in flight");
+    assert!(pi_views.0.try_recv().is_err(), "and the chat of the agent now on screen hears nothing of it either");
+}
+
+#[tokio::test]
+async fn a_daemon_that_names_no_agent_in_its_events_is_followed_for_the_agent_it_read_without_a_name() {
+    let mut rig = Rig::new().await;
+    let mut older = show(vec![user("u1", "first")], "idle");
+    older.as_object_mut().unwrap().remove("agent_name");
+    let (_conversation, mut views) = rig.open(older).await;
+    views.until(|_| true).await;
+    rig.events.event("conversation.item", json!({"session": "s-1", "machine": "local", "item": assistant("a1", "main agent", false)})).await;
+    views.until(|v| v.turns.len() == 2).await;
+    rig.events.event("conversation.item", json!({"session": "s-1", "machine": "local", "terminal": "pi-2", "item": user("y", "an extra agent")})).await;
+    rig.events.event("conversation.item", json!({"session": "s-1", "machine": "local", "item": assistant("a2", "main again", false)})).await;
+    let view = views.until(|v| v.turns.len() == 3).await;
+    assert_eq!(view.turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["first", "main agent", "main again"]);
 }

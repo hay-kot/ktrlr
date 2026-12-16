@@ -1,7 +1,7 @@
 //! A session's agents as its record lists them (`agents` in the session view). Every pane, row and call of the app names an agent by the
 //! name here: the terminal's name when it runs in a terminal, and the key of its conversation when it runs in the conversation view.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::daemon;
 
@@ -80,6 +80,20 @@ pub fn item(session: &str) -> Option<Value> {
     daemon::with_sessions(|d| d.items.get(session).cloned())
 }
 
+/// The params of `session.send` for a text a person sends to a session, not to one of its agents: the one that changed last takes it, as a
+/// click on the session's row opens it.
+pub fn send_params(session: &str, text: &str) -> Value {
+    send_params_for(session, text, item(&daemon::own_id(session)).as_ref())
+}
+
+fn send_params_for(session: &str, text: &str, item: Option<&Value>) -> Value {
+    let mut params = json!({ "session": session, "text": text });
+    if let Some(agent) = item.and_then(last_active) {
+        params["agent"] = json!(agent);
+    }
+    params
+}
+
 /// The name of the agent of `session` whose terminal is at `address`.
 pub fn at_terminal(session: &str, address: &str) -> Option<String> {
     daemon::with_sessions(|d| name_of_terminal(d.items.get(session)?, address))
@@ -93,7 +107,6 @@ pub fn of_pane(props: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn session() -> Value {
         json!({ "id": "s-1", "terminals": [{ "name": "claude", "role": "agent", "address": "t1" }, { "name": "shell", "role": "shell", "address": "t2" }],
@@ -102,6 +115,12 @@ mod tests {
                 { "name": "pi", "state": "running", "view": "conversation", "active_at": "2026-12-16T11:00:00.000000000Z" },
                 { "name": "codex", "state": "closed", "view": "terminal", "active_at": "2026-12-16T12:00:00.000000000Z" },
             ] })
+    }
+
+    #[test]
+    fn a_text_sent_to_a_session_names_its_last_active_agent_and_one_without_agents_names_none() {
+        assert_eq!(send_params_for("local/s-1", "hi", Some(&session())), json!({ "session": "local/s-1", "text": "hi", "agent": "pi" }));
+        assert_eq!(send_params_for("local/s-1", "hi", None), json!({ "session": "local/s-1", "text": "hi" }));
     }
 
     #[test]

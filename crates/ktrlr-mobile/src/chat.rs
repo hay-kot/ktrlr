@@ -530,9 +530,9 @@ fn status_of(word: &str) -> ChatStatus {
 }
 
 /// The docked ask of the oldest request that waits: its question and one tap per option.
-fn ask_of(session: &str, requests: &[ConversationRequest]) -> Option<ChatAsk> {
+fn ask_of(session: &str, agent: &str, requests: &[ConversationRequest]) -> Option<ChatAsk> {
     let request = requests.first()?;
-    let (source, question, options) = needs_you::request_options(session, request);
+    let (source, question, options) = needs_you::request_options(session, agent, request);
     Some(ChatAsk { request: request.request.clone(), source, question, options })
 }
 
@@ -638,7 +638,7 @@ fn mode_info(meta: &Value, mode: &str) -> ChatMode {
 
 /// The screen's state: the `conversation.show` answer without its items (`meta`), the turns of every item, and the window of them
 /// to show (the last `window`).
-pub fn view_of(session: &str, meta: &Value, turns: &[&ChatTurn], window: usize, requests: &[ConversationRequest]) -> ChatView {
+pub fn view_of(session: &str, agent: &str, meta: &Value, turns: &[&ChatTurn], window: usize, requests: &[ConversationRequest]) -> ChatView {
     let from = turns.len().saturating_sub(window);
     let text = |key: &str| meta[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     ChatView {
@@ -660,7 +660,7 @@ pub fn view_of(session: &str, meta: &Value, turns: &[&ChatTurn], window: usize, 
         activity: text("activity"),
         turn_started_ms: meta["turn_started_at"].as_i64(),
         error: text("error"),
-        ask: ask_of(session, requests),
+        ask: ask_of(session, agent, requests),
         commands: crate::commands::commands_of(meta),
     }
 }
@@ -860,7 +860,7 @@ mod tests {
     fn view(items: Vec<Value>, meta: Value, window: usize) -> ChatView {
         let turns: Vec<ChatTurn> = items.iter().filter_map(turn_of).collect();
         let requests = needs_you::decode_requests(&json!({"items": items}));
-        view_of("local/s-1", &meta, &turns.iter().collect::<Vec<_>>(), window, &requests)
+        view_of("local/s-1", "claude", &meta, &turns.iter().collect::<Vec<_>>(), window, &requests)
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //!
 //! Every blocked session gets at least one item, so the Sessions "Needs you" chip and this list always agree.
 
-use crate::model::{LooseTerminal, Session, SessionTerminal, Snapshot, parse_rfc3339_ms};
+use crate::model::{LooseTerminal, Session, SessionAgent, SessionTerminal, Snapshot, parse_rfc3339_ms};
 use crate::terminal_question::{self, TerminalQuestion};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,10 +36,10 @@ pub enum NeedsYouSource {
 pub enum Answer {
     /// `ask.answer`.
     Ask { id: String, options: Vec<String> },
-    /// `conversation.answer` with allow.
-    Permission { session: String, request: String, allow: bool },
-    /// `conversation.answer` with answers by question id.
-    Question { session: String, request: String, answers: HashMap<String, Vec<String>> },
+    /// `conversation.answer` with allow, to the agent whose conversation holds the request.
+    Permission { session: String, agent: String, request: String, allow: bool },
+    /// `conversation.answer` with answers by question id, to the agent whose conversation holds the request.
+    Question { session: String, agent: String, request: String, answers: HashMap<String, Vec<String>> },
     /// `terminal.keys` with one digit.
     TerminalDigit { terminal: String, digit: u8 },
 }
@@ -55,7 +55,8 @@ pub struct NeedsYouOption {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct NeedsYouItem {
-    /// Stable across refreshes: `terminal:box/t7`, `ask:box/ask-1a2b`, `request:box/s-1:r9`, `approval:box:12`.
+    /// Stable across refreshes and unique across the agents of a session: `terminal:box/t7`, `ask:box/ask-1a2b`, `request:box/s-1:pi:r9`,
+    /// `approval:box:12`.
     pub id: String,
     pub source: NeedsYouSource,
     pub machine: String,
@@ -67,6 +68,9 @@ pub struct NeedsYouItem {
     pub repo: String,
     /// The blocked terminal's address, for "Open terminal".
     pub terminal: Option<String>,
+    /// The agent of the session the item is about: its name in the session. None for a shell, a loose terminal, an ask from outside the
+    /// session's agents and a plugin approval. The title adds it when the session has several agents that are not closed.
+    pub agent: Option<String>,
     pub question: String,
     pub options: Vec<NeedsYouOption>,
     /// A `ktrl ask` tag shown before the question.
@@ -95,6 +99,8 @@ pub struct Ask {
     pub id: String,
     pub machine: String,
     pub session: Option<String>,
+    /// The agent that asks, by its name in the session.
+    pub agent: Option<String>,
     pub terminal: Option<String>,
     pub header: Option<String>,
     pub question: String,
@@ -146,8 +152,8 @@ pub struct Evidence {
     pub approvals: Vec<Approval>,
     /// A blocked terminal's visible text by address, with the key it was read under.
     pub screens: HashMap<String, Reading<Option<String>>>,
-    /// A blocked conversation session's pending requests by session id.
-    pub requests: HashMap<String, Reading<Vec<ConversationRequest>>>,
+    /// A blocked conversation agent's pending requests by session id and agent name.
+    pub requests: HashMap<(String, String), Reading<Vec<ConversationRequest>>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -174,14 +180,20 @@ pub fn screens_to_read(snapshot: &Snapshot, evidence: &Evidence) -> Vec<(String,
     sessions.chain(loose).filter(|(address, key)| evidence.screens.get(address).is_none_or(|r| &r.key != key)).collect()
 }
 
-/// A blocked session with no blocked terminal waits on its conversation: its id and the key to read it under.
-pub fn conversations_to_read(snapshot: &Snapshot, evidence: &Evidence) -> Vec<(String, String)> {
+/// The agents of `session` that wait on their conversation: in the conversation view, not closed, and blocked.
+fn blocked_in_conversation(session: &Session) -> impl Iterator<Item = &SessionAgent> {
+    session.agents.iter().filter(|a| a.is_open() && a.in_conversation() && a.status.as_deref() == Some("blocked"))
+}
+
+/// The blocked conversation agents whose requests are out of date: session id, agent name and the key to read them under. A blocked
+/// terminal agent beside them does not make them wait less.
+pub fn conversations_to_read(snapshot: &Snapshot, evidence: &Evidence) -> Vec<(String, String, String)> {
     snapshot
         .sessions
         .iter()
-        .filter(|s| !s.stale && s.status.as_deref() == Some("blocked") && !s.terminals.iter().any(|t| t.status.as_deref() == Some("blocked")))
-        .map(|s| (s.id.clone(), s.updated_ms.to_string()))
-        .filter(|(id, key)| evidence.requests.get(id).is_none_or(|r| &r.key != key))
+        .filter(|s| !s.stale)
+        .flat_map(|s| blocked_in_conversation(s).map(move |a| (s.id.clone(), a.name.clone(), s.updated_ms.to_string())))
+        .filter(|(session, agent, key)| evidence.requests.get(&(session.clone(), agent.clone())).is_none_or(|r| &r.key != key))
         .collect()
 }
 
@@ -191,7 +203,7 @@ pub fn prune(snapshot: &Snapshot, evidence: &mut Evidence) {
     let loose_terminals = snapshot.loose_terminals.iter().filter(|t| t.status.as_deref() == Some("blocked")).map(|t| t.address.as_str());
     let blocked: Vec<&str> = session_terminals.chain(loose_terminals).collect();
     evidence.screens.retain(|address, _| blocked.contains(&address.as_str()));
-    evidence.requests.retain(|id, _| snapshot.sessions.iter().any(|s| &s.id == id && s.status.as_deref() == Some("blocked")));
+    evidence.requests.retain(|(session, agent), _| snapshot.sessions.iter().any(|s| &s.id == session && blocked_in_conversation(s).any(|a| &a.name == agent)));
 }
 
 /// Every item that needs the person, newest first.
@@ -237,11 +249,20 @@ pub fn ask_answer(item: NeedsYouItem, picks: Vec<u32>, text: Option<String>) -> 
     Some(Answer::Ask { id: id.to_owned(), options })
 }
 
-/// The items that belong inside one session's own screen: its `ktrl ask` questions and its blocked terminal's menu. A
-/// conversation's question or permission request is left out, because the chat docks it from its own view.
+/// The items that belong inside one session's own screen. `chat_agent` is the agent whose conversation is on screen: its own requests
+/// are left out, because the chat docks them from its own view. Another agent's request stays, since nothing else on that screen says
+/// the agent waits.
 #[uniffi::export]
-pub fn session_needs(items: Vec<NeedsYouItem>, session: String) -> Vec<NeedsYouItem> {
-    items.into_iter().filter(|item| item.session.as_deref() == Some(session.as_str()) && matches!(item.source, NeedsYouSource::Ask | NeedsYouSource::TerminalQuestion)).collect()
+pub fn session_needs(items: Vec<NeedsYouItem>, session: String, chat_agent: Option<String>) -> Vec<NeedsYouItem> {
+    items
+        .into_iter()
+        .filter(|item| item.session.as_deref() == Some(session.as_str()))
+        .filter(|item| match item.source {
+            NeedsYouSource::Ask | NeedsYouSource::TerminalQuestion => true,
+            NeedsYouSource::ConversationQuestion | NeedsYouSource::Permission => item.agent.is_none() || item.agent != chat_agent,
+            NeedsYouSource::PluginApproval | NeedsYouSource::Blocked => false,
+        })
+        .collect()
 }
 
 /// The items by machine, the hub's own first and the others A-Z, each machine's newest first.
@@ -272,6 +293,11 @@ fn session_matches(session: &Session, ask: &Ask) -> bool {
 
 fn ask_item(ask: &Ask, snapshot: &Snapshot) -> NeedsYouItem {
     let session = snapshot.sessions.iter().find(|s| session_matches(s, ask));
+    let agent = ask.agent.clone().or_else(|| {
+        let address = ask.terminal.as_deref()?;
+        let session = session?;
+        session.terminals.iter().find(|t| t.address == address).and_then(|t| agent_of_terminal(session, t))
+    });
     // One tap answers one question, so an ask of several lists its first question's words and opens the session.
     let several = ask.questions > 1;
     let one_pick = !ask.multi && !several;
@@ -285,9 +311,10 @@ fn ask_item(ask: &Ask, snapshot: &Snapshot) -> NeedsYouItem {
         source: NeedsYouSource::Ask,
         machine: ask.machine.clone(),
         session: session.map(|s| s.id.clone()),
-        title: session.map(|s| s.name.clone()).or_else(|| ask.header.clone()).unwrap_or_else(|| "Question".into()),
+        title: session.map(|s| titled(s, agent.as_deref())).or_else(|| ask.header.clone()).unwrap_or_else(|| "Question".into()),
         repo: session.map(|s| s.repo.clone()).unwrap_or_default(),
         terminal: ask.terminal.clone(),
+        agent,
         question: ask.question.clone(),
         options,
         header: if several { Some(format!("{} questions", ask.questions)) } else { ask.header.clone() },
@@ -297,32 +324,46 @@ fn ask_item(ask: &Ask, snapshot: &Snapshot) -> NeedsYouItem {
     }
 }
 
+/// What each blocked terminal and each blocked conversation agent of the session waits on. Each agent counts for itself: a blocked terminal
+/// does not hide a blocked conversation beside it.
 fn session_items(session: &Session, evidence: &Evidence, items: &mut Vec<NeedsYouItem>) {
-    let mut blocked = session.terminals.iter().filter(|t| t.status.as_deref() == Some("blocked")).peekable();
-    if blocked.peek().is_some() {
-        for terminal in blocked {
-            let screen = evidence.screens.get(&terminal.address).and_then(|r| r.value.as_deref());
-            items.push(terminal_item(session, terminal, screen));
-        }
-        return;
+    for terminal in session.terminals.iter().filter(|t| t.status.as_deref() == Some("blocked")) {
+        let screen = evidence.screens.get(&terminal.address).and_then(|r| r.value.as_deref());
+        items.push(terminal_item(session, terminal, screen));
     }
-    if let Some(reading) = evidence.requests.get(&session.id) {
-        for request in &reading.value {
-            items.push(request_item(session, request));
+    for agent in blocked_in_conversation(session) {
+        if let Some(reading) = evidence.requests.get(&(session.id.clone(), agent.name.clone())) {
+            items.extend(reading.value.iter().map(|request| request_item(session, &agent.name, request)));
         }
+    }
+}
+
+/// The name of the agent whose terminal is `terminal`. A row with no `agents` names an agent terminal by its own name.
+fn agent_of_terminal(session: &Session, terminal: &SessionTerminal) -> Option<String> {
+    let listed = session.agents.iter().find(|a| a.terminal.as_deref() == Some(terminal.address.as_str())).map(|a| a.name.clone());
+    listed.or_else(|| (terminal.role == "agent").then(|| terminal.name.clone()))
+}
+
+/// The session's name, with the agent after it when the session has several that are not closed: the item says which one it is about.
+fn titled(session: &Session, agent: Option<&str>) -> String {
+    match agent {
+        Some(agent) if session.agents.iter().filter(|a| a.is_open()).count() > 1 => format!("{} \u{b7} {agent}", session.name),
+        _ => session.name.clone(),
     }
 }
 
 fn terminal_item(session: &Session, terminal: &SessionTerminal, screen: Option<&str>) -> NeedsYouItem {
     let (question, options) = terminal_menu(&terminal.address, terminal.report_msg.as_deref(), screen);
+    let agent = agent_of_terminal(session, terminal);
     NeedsYouItem {
         id: format!("terminal:{}", terminal.address),
         source: NeedsYouSource::TerminalQuestion,
         machine: terminal.machine.clone(),
         session: Some(session.id.clone()),
-        title: session.name.clone(),
+        title: titled(session, agent.as_deref()),
         repo: session.repo.clone(),
         terminal: Some(terminal.address.clone()),
+        agent,
         question,
         options,
         header: None,
@@ -343,6 +384,7 @@ fn loose_item(terminal: &LooseTerminal, evidence: &Evidence) -> NeedsYouItem {
         title: terminal.name.clone(),
         repo: String::new(),
         terminal: Some(terminal.address.clone()),
+        agent: None,
         question,
         options,
         header: None,
@@ -366,14 +408,14 @@ fn terminal_menu(address: &str, report: Option<&str>, screen: Option<&str>) -> (
 }
 
 /// What a pending request asks and the taps that answer it, for the Needs you row and the chat's docked ask.
-pub fn request_options(session: &str, request: &ConversationRequest) -> (NeedsYouSource, String, Vec<NeedsYouOption>) {
+pub fn request_options(session: &str, agent: &str, request: &ConversationRequest) -> (NeedsYouSource, String, Vec<NeedsYouOption>) {
     match &request.kind {
         RequestKind::Permission { tool, summary } => {
             let question = if summary.is_empty() { format!("Allow {tool}?") } else { format!("Allow {tool}: {summary}") };
             let option = |label: &str, allow: bool| NeedsYouOption {
                 label: label.into(),
                 detail: None,
-                answer: Some(Answer::Permission { session: session.to_owned(), request: request.request.clone(), allow }),
+                answer: Some(Answer::Permission { session: session.to_owned(), agent: agent.to_owned(), request: request.request.clone(), allow }),
             };
             (NeedsYouSource::Permission, question, vec![option("Allow", true), option("Deny", false)])
         }
@@ -388,7 +430,12 @@ pub fn request_options(session: &str, request: &ConversationRequest) -> (NeedsYo
                         .map(|o| NeedsYouOption {
                             label: o.label.clone(),
                             detail: o.description.clone(),
-                            answer: single.map(|q| Answer::Question { session: session.to_owned(), request: request.request.clone(), answers: HashMap::from([(q.id.clone(), vec![o.label.clone()])]) }),
+                            answer: single.map(|q| Answer::Question {
+                                session: session.to_owned(),
+                                agent: agent.to_owned(),
+                                request: request.request.clone(),
+                                answers: HashMap::from([(q.id.clone(), vec![o.label.clone()])]),
+                            }),
                         })
                         .collect()
                 })
@@ -398,17 +445,19 @@ pub fn request_options(session: &str, request: &ConversationRequest) -> (NeedsYo
     }
 }
 
-fn request_item(session: &Session, request: &ConversationRequest) -> NeedsYouItem {
+fn request_item(session: &Session, agent: &str, request: &ConversationRequest) -> NeedsYouItem {
     let at_ms = request.at_ms.unwrap_or(session.updated_ms);
-    let (source, question, options) = request_options(&session.id, request);
+    let (source, question, options) = request_options(&session.id, agent, request);
     NeedsYouItem {
-        id: format!("request:{}:{}", session.id, request.request),
+        // Request ids belong to one conversation, so two agents of a session can hold the same one.
+        id: format!("request:{}:{agent}:{}", session.id, request.request),
         source,
         machine: session.machine.clone(),
         session: Some(session.id.clone()),
-        title: session.name.clone(),
+        title: titled(session, Some(agent)),
         repo: session.repo.clone(),
         terminal: None,
+        agent: Some(agent.to_owned()),
         question,
         options,
         header: None,
@@ -429,6 +478,7 @@ fn fallback_item(session: &Session) -> NeedsYouItem {
         title: session.name.clone(),
         repo: session.repo.clone(),
         terminal: session.terminals.first().map(|t| t.address.clone()),
+        agent: None,
         question,
         options: Vec::new(),
         header: None,
@@ -447,6 +497,7 @@ fn approval_item(approval: &Approval) -> NeedsYouItem {
         title: approval.title.clone(),
         repo: String::new(),
         terminal: None,
+        agent: None,
         question: approval.body.clone().unwrap_or_else(|| approval.title.clone()),
         options: Vec::new(),
         header: None,
@@ -475,6 +526,7 @@ pub fn decode_asks(reply: &Value) -> Vec<Ask> {
             id: text(&a["id"]),
             machine: a["machine"].as_str().unwrap_or("local").to_owned(),
             session: a["session"].as_str().map(str::to_owned),
+            agent: a["agent"].as_str().filter(|n| !n.is_empty()).map(str::to_owned),
             terminal: a["terminal"].as_str().map(str::to_owned),
             header: a["header"].as_str().filter(|h| !h.is_empty()).map(str::to_owned),
             question: text(&a["question"]),
@@ -580,6 +632,23 @@ mod tests {
         Snapshot { as_of_ms: 1, sessions, ..Snapshot::default() }
     }
 
+    fn agent(name: &str, view: &str, state: &str, status: Option<&str>, terminal: Option<&str>) -> SessionAgent {
+        SessionAgent { name: name.into(), view: view.into(), state: state.into(), status: status.map(str::to_owned), terminal: terminal.map(str::to_owned), ..SessionAgent::default() }
+    }
+
+    /// A session whose agent `name` runs in the conversation view and is blocked.
+    fn chat_waiting(id: &str, name: &str, updated_ms: i64) -> Session {
+        Session { agents: vec![agent(name, "conversation", "running", Some("blocked"), None)], ..session(id, "chat", "blocked", vec![], updated_ms) }
+    }
+
+    fn requests(session: &str, name: &str, reply: &Value) -> ((String, String), Reading<Vec<ConversationRequest>>) {
+        ((session.to_owned(), name.to_owned()), Reading { key: "1".into(), value: decode_requests(reply) })
+    }
+
+    fn permission(request: &str, command: &str) -> Value {
+        json!({"id": "i", "kind": "tool", "started_at": 8_500, "tool": {"name": "Bash", "status": "asking", "request": request, "input": {"command": command}}})
+    }
+
     fn screen(text: &str) -> Reading<Option<String>> {
         Reading { key: String::new(), value: Some(text.to_owned()) }
     }
@@ -620,36 +689,37 @@ mod tests {
 
     #[test]
     fn a_session_that_waits_on_its_conversation_lists_its_requests() {
-        let snap = snapshot(vec![session("local/s-3", "chat", "blocked", vec![], 9_000)]);
+        let snap = snapshot(vec![chat_waiting("local/s-3", "claude", 9_000)]);
         let reply = json!({"items": [
             {"id": "i1", "kind": "assistant", "text": "hi"},
             {"id": "i2", "kind": "tool", "started_at": 8_500, "tool": {"name": "Bash", "status": "asking", "request": "r1", "input": {"command": "rm -rf build"}}},
             {"id": "i3", "kind": "tool", "started_at": 8_700, "tool": {"name": "AskUserQuestion", "status": "asking", "request": "r2", "input": {"questions": [{"question": "Which db?", "options": [{"label": "Postgres", "description": "boring"}, {"label": "SQLite"}], "multiSelect": false}]}}},
             {"id": "i4", "kind": "tool", "tool": {"name": "Bash", "status": "done", "request": "r0", "input": {}}}]});
         let mut evidence = Evidence::default();
-        evidence.requests.insert("local/s-3".into(), Reading { key: "9000".into(), value: decode_requests(&reply) });
+        evidence.requests.insert(("local/s-3".into(), "claude".into()), Reading { key: "9000".into(), value: decode_requests(&reply) });
         let items = derive(&snap, &evidence);
         assert_eq!(
             items.iter().map(|i| (i.id.as_str(), i.source)).collect::<Vec<_>>(),
-            [("request:local/s-3:r2", NeedsYouSource::ConversationQuestion), ("request:local/s-3:r1", NeedsYouSource::Permission)],
+            [("request:local/s-3:claude:r2", NeedsYouSource::ConversationQuestion), ("request:local/s-3:claude:r1", NeedsYouSource::Permission)],
             "newest first"
         );
         assert_eq!(
             items[0].options[0].answer,
-            Some(Answer::Question { session: "local/s-3".into(), request: "r2".into(), answers: HashMap::from([("Which db?".to_owned(), vec!["Postgres".to_owned()])]) })
+            Some(Answer::Question { session: "local/s-3".into(), agent: "claude".into(), request: "r2".into(), answers: HashMap::from([("Which db?".to_owned(), vec!["Postgres".to_owned()])]) })
         );
         assert_eq!(items[0].options[0].detail.as_deref(), Some("boring"));
         assert_eq!(items[1].question, "Allow Bash: rm -rf build");
-        assert_eq!(items[1].options[1].answer, Some(Answer::Permission { session: "local/s-3".into(), request: "r1".into(), allow: false }));
+        assert_eq!(items[1].options[1].answer, Some(Answer::Permission { session: "local/s-3".into(), agent: "claude".into(), request: "r1".into(), allow: false }));
+        assert_eq!((items[1].title.as_str(), items[1].agent.as_deref()), ("chat", Some("claude")), "one agent: the words stay as they are");
     }
 
     #[test]
     fn several_questions_or_a_multi_pick_are_opened_not_answered_on_the_phone() {
         let reply = json!({"items": [{"id": "i", "kind": "tool", "tool": {"name": "AskUserQuestion", "status": "asking", "request": "r", "input": {"questions": [
             {"question": "One?", "options": [{"label": "a"}], "multiSelect": false}, {"question": "Two?", "options": [{"label": "b"}], "multiSelect": false}]}}}]});
-        let snap = snapshot(vec![session("local/s-1", "x", "blocked", vec![], 1)]);
+        let snap = snapshot(vec![chat_waiting("local/s-1", "claude", 1)]);
         let mut evidence = Evidence::default();
-        evidence.requests.insert("local/s-1".into(), Reading { key: "1".into(), value: decode_requests(&reply) });
+        evidence.requests.extend([requests("local/s-1", "claude", &reply)]);
         let item = &derive(&snap, &evidence)[0];
         assert_eq!((item.question.as_str(), item.options.len(), item.options[0].answer.is_none()), ("One?", 1, true));
     }
@@ -733,17 +803,22 @@ mod tests {
     }
 
     #[test]
-    fn a_session_screen_gets_its_asks_and_terminal_menus_but_not_its_conversation_request() {
+    fn a_session_screen_gets_its_asks_and_terminal_menus_and_the_requests_of_agents_whose_chat_is_not_shown() {
         let ask = json!({"asks": [{"id": "ask-1", "machine": "local", "session": "local/s-1", "question": "Q?", "options": [{"label": "A"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"},
             {"id": "ask-2", "machine": "local", "session": "local/s-2", "question": "Other?", "options": [{"label": "B"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"}]});
-        let snap = snapshot(vec![session("local/s-1", "one", "blocked", vec![], 5), session("local/s-2", "two", "idle", vec![], 5)]);
+        let snap = snapshot(vec![chat_waiting("local/s-1", "claude", 5), session("local/s-2", "two", "idle", vec![], 5)]);
         let mut evidence = Evidence { asks: decode_asks(&ask), ..Evidence::default() };
         let request = json!({"items": [{"tool": {"status": "asking", "request": "r1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Which?", "options": [{"label": "X"}]}]}}}]});
-        evidence.requests.insert("local/s-1".into(), Reading { key: "5".into(), value: decode_requests(&request) });
+        evidence.requests.extend([requests("local/s-1", "claude", &request)]);
         let items = derive(&snap, &evidence);
         assert_eq!(items.len(), 3);
-        let mine = session_needs(items, "local/s-1".into());
-        assert_eq!(mine.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["ask:ask-1"]);
+        let on_screen = |agent: Option<&str>| session_needs(items.clone(), "local/s-1".into(), agent.map(str::to_owned)).into_iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!(on_screen(Some("claude")), ["ask:ask-1"], "the chat docks its own agent's request");
+        for other in [Some("pi"), None] {
+            let shown = on_screen(other);
+            assert_eq!(shown.len(), 2, "{shown:?}");
+            assert!(shown.contains(&"request:local/s-1:claude:r1".to_owned()), "{shown:?}");
+        }
     }
 
     #[test]
@@ -829,14 +904,108 @@ mod tests {
     }
 
     #[test]
-    fn conversation_sessions_are_read_only_when_blocked_without_a_blocked_terminal() {
+    fn a_blocked_conversation_agent_is_read_whatever_else_the_session_holds_and_a_cached_row_is_left_alone() {
         let snap = snapshot(vec![
-            session("local/s-1", "chat", "blocked", vec![], 3),
-            session("local/s-2", "term", "blocked", vec![terminal("t1", "blocked", None)], 3),
-            session("nuc/s-3", "gone", "blocked", vec![], 3),
+            chat_waiting("local/s-1", "claude", 3),
+            Session {
+                terminals: vec![terminal("t1", "blocked", None)],
+                agents: vec![agent("claude", "terminal", "running", Some("blocked"), Some("t1")), agent("pi", "conversation", "running", Some("blocked"), None)],
+                ..session("local/s-2", "mixed", "blocked", vec![], 3)
+            },
+            Session {
+                agents: vec![agent("pi", "conversation", "running", Some("working"), None), agent("old", "conversation", "closed", Some("blocked"), None)],
+                ..session("local/s-4", "quiet", "working", vec![], 3)
+            },
+            Session { stale: true, ..chat_waiting("nuc/s-3", "claude", 3) },
         ]);
-        let snap = Snapshot { sessions: snap.sessions.into_iter().map(|s| if s.id == "nuc/s-3" { Session { stale: true, ..s } } else { s }).collect(), ..snap };
-        assert_eq!(conversations_to_read(&snap, &Evidence::default()), [("local/s-1".to_owned(), "3".to_owned())]);
+        assert_eq!(conversations_to_read(&snap, &Evidence::default()), [("local/s-1".to_owned(), "claude".to_owned(), "3".to_owned()), ("local/s-2".to_owned(), "pi".to_owned(), "3".to_owned())]);
+    }
+
+    #[test]
+    fn a_reading_is_kept_per_agent_and_dropped_when_that_agent_stops_waiting() {
+        let mut snap = snapshot(vec![Session {
+            agents: vec![agent("claude", "conversation", "running", Some("blocked"), None), agent("pi", "conversation", "running", Some("blocked"), None)],
+            ..session("local/s-1", "two", "blocked", vec![], 7)
+        }]);
+        let mut evidence = Evidence::default();
+        for (session, name, key) in conversations_to_read(&snap, &evidence) {
+            evidence.requests.insert((session, name), Reading { key, value: Vec::new() });
+        }
+        assert!(conversations_to_read(&snap, &evidence).is_empty(), "each agent is read once per change of the session");
+        snap.sessions[0].updated_ms = 8;
+        assert_eq!(conversations_to_read(&snap, &evidence).len(), 2, "a change of the session reads both again");
+        snap.sessions[0].agents[0].status = Some("working".into());
+        prune(&snap, &mut evidence);
+        assert_eq!(evidence.requests.keys().cloned().collect::<Vec<_>>(), [("local/s-1".to_owned(), "pi".to_owned())], "claude moved on, pi still waits");
+        snap.sessions[0].agents[1].state = "closed".into();
+        prune(&snap, &mut evidence);
+        assert!(evidence.requests.is_empty());
+    }
+
+    #[test]
+    fn two_blocked_conversation_agents_give_two_sets_of_items_and_each_answer_names_its_agent() {
+        let snap = snapshot(vec![Session {
+            agents: vec![agent("claude", "conversation", "running", Some("blocked"), None), agent("pi", "conversation", "running", Some("blocked"), None)],
+            ..session("local/s-1", "api", "blocked", vec![], 7)
+        }]);
+        let mut evidence = Evidence::default();
+        // Both conversations hold a request with the same id: ids are only unique within one conversation.
+        evidence.requests.extend([requests("local/s-1", "claude", &json!({"items": [permission("r1", "rm -rf build")]})), requests("local/s-1", "pi", &json!({"items": [permission("r1", "ls")]}))]);
+        let items = derive(&snap, &evidence);
+        let mut ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, ["request:local/s-1:claude:r1", "request:local/s-1:pi:r1"]);
+        for item in &items {
+            let agent = item.agent.as_deref().unwrap();
+            assert_eq!(item.title, format!("api \u{b7} {agent}"), "several agents: the item says which one it is about");
+            assert_eq!(item.options[0].answer, Some(Answer::Permission { session: "local/s-1".into(), agent: agent.into(), request: "r1".into(), allow: true }));
+            assert_eq!(item.question, if agent == "pi" { "Allow Bash: ls" } else { "Allow Bash: rm -rf build" });
+        }
+    }
+
+    #[test]
+    fn a_blocked_terminal_agent_does_not_hide_a_blocked_conversation_agent() {
+        let snap = snapshot(vec![Session {
+            agents: vec![
+                agent("claude", "terminal", "running", Some("blocked"), Some("t1")),
+                agent("pi", "conversation", "running", Some("blocked"), None),
+                agent("old", "terminal", "closed", None, None),
+            ],
+            ..session("local/s-1", "api", "blocked", vec![terminal("t1", "blocked", Some("answer: Q? (a · b)"))], 7)
+        }]);
+        let mut evidence = Evidence::default();
+        evidence.requests.extend([requests("local/s-1", "pi", &json!({"items": [permission("r9", "make")]}))]);
+        let items = derive(&snap, &evidence);
+        let mut found: Vec<(&str, Option<&str>, &str)> = items.iter().map(|i| (i.id.as_str(), i.agent.as_deref(), i.title.as_str())).collect();
+        found.sort();
+        assert_eq!(found, [("request:local/s-1:pi:r9", Some("pi"), "api \u{b7} pi"), ("terminal:t1", Some("claude"), "api \u{b7} claude")], "a closed agent is not counted");
+    }
+
+    #[test]
+    fn a_session_with_one_agent_names_it_in_the_item_but_not_in_the_words() {
+        let snap = snapshot(vec![Session {
+            agents: vec![agent("claude", "terminal", "running", Some("blocked"), Some("t1")), agent("old", "terminal", "closed", None, None)],
+            ..session("local/s-1", "api", "blocked", vec![terminal("t1", "blocked", None)], 1)
+        }]);
+        let item = &derive(&snap, &Evidence::default())[0];
+        assert_eq!((item.title.as_str(), item.agent.as_deref(), item.id.as_str()), ("api", Some("claude"), "terminal:t1"));
+        let asking = json!({"asks": [{"id": "ask-1", "machine": "local", "session": "local/s-1", "agent": "claude", "question": "Q?", "options": [{"label": "A"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"}]});
+        let with_ask = derive(&snap, &Evidence { asks: decode_asks(&asking), ..Evidence::default() });
+        let ask = with_ask.iter().find(|i| i.source == NeedsYouSource::Ask).unwrap();
+        assert_eq!((ask.title.as_str(), ask.agent.as_deref()), ("api", Some("claude")));
+    }
+
+    #[test]
+    fn an_ask_of_a_session_with_several_agents_says_which_agent_asks() {
+        let snap = snapshot(vec![Session {
+            agents: vec![agent("claude", "terminal", "running", None, Some("t1")), agent("pi", "conversation", "running", None, None)],
+            ..session("local/s-1", "api", "idle", vec![terminal("t1", "idle", None)], 1)
+        }]);
+        let by_name = json!({"asks": [{"id": "ask-1", "machine": "local", "session": "local/s-1", "agent": "pi", "question": "Q?", "options": [{"label": "A"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"}]});
+        let by_terminal = json!({"asks": [{"id": "ask-2", "machine": "local", "session": "local/s-1", "terminal": "t1", "question": "Q?", "options": [{"label": "A"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"}]});
+        let titles = |asks: &Value| derive(&snap, &Evidence { asks: decode_asks(asks), ..Evidence::default() }).iter().map(|i| (i.title.clone(), i.agent.clone())).collect::<Vec<_>>();
+        assert_eq!(titles(&by_name), [("api \u{b7} pi".to_owned(), Some("pi".to_owned()))]);
+        assert_eq!(titles(&by_terminal), [("api \u{b7} claude".to_owned(), Some("claude".to_owned()))], "an older ask names its terminal only");
     }
 
     #[test]
@@ -849,6 +1018,7 @@ mod tests {
             title: String::new(),
             repo: String::new(),
             terminal: None,
+            agent: None,
             question: String::new(),
             options: vec![],
             header: None,

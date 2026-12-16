@@ -1,8 +1,10 @@
 import KtrlrCore
 import SwiftUI
 
-/// One open conversation: opens it through the hub, keeps the view the Rust core pushes, and sends, stops and answers. The core owns
-/// the turns and the status; this holds only what the screen needs between pushes (loading, sending, what went wrong).
+/// One open conversation, of one agent of a session: opens it through the hub, keeps the view the Rust core pushes, and sends, stops and
+/// answers. The core owns the turns and the status; this holds only what the screen needs between pushes (loading, sending, what went
+/// wrong). Attaching another agent drops everything held for the previous one, and each open, push and call checks that it still belongs
+/// to the agent on screen, so a late answer for the previous agent never shows under the new one.
 @MainActor @Observable
 final class ChatStore {
     enum Phase: Equatable {
@@ -25,36 +27,58 @@ final class ChatStore {
     let tray = AttachmentTray()
     private var conversation: Conversation?
     private var session: String?
+    private(set) var agent: String?
     var sessionID: String? { session }
     private var hub: HubStore?
-    private let relay = ChatRelay()
+    /// Moves on whenever the conversation on screen is dropped or replaced. Work that started under an older number is abandoned.
+    private(set) var generation = 0
 
-    init() {
-        relay.store = self
+    func attach(session: String, agent: String, hub: HubStore) {
+        if self.session != session || self.agent != agent { reset() }
+        self.session = session
+        self.agent = agent
+        self.hub = hub
     }
 
-    func attach(session: String, hub: HubStore) {
-        self.session = session
-        self.hub = hub
+    /// Drops the conversation and everything the screen held for it: its turns, its draft attachments and what its calls left behind.
+    private func reset() {
+        close()
+        view = nil
+        sending = false
+        stopping = false
+        changing = false
+        problem = nil
+        answered = []
+        answering = nil
+        tray.clear()
     }
 
     /// Opens the conversation unless it is open or opening. A failure leaves the phase `failed` and a later call tries again.
     func open() async {
-        guard let session, let hub, conversation == nil, phase != .loading else { return }
+        guard let session, let agent, let hub, conversation == nil, phase != .loading else { return }
+        let mine = generation
         phase = .loading
         do {
-            let opened = try await hub.openConversation(session: session, listener: relay)
+            let opened = try await hub.openConversation(session: session, agent: agent, listener: ChatRelay(store: self, generation: mine))
+            guard mine == generation else {
+                opened.close()
+                return
+            }
             conversation = opened
             view = opened.view()
             phase = .ready
-        } catch HubError.Failed(_, let message) {
-            phase = .failed(message)
         } catch {
-            phase = .failed(error.plainText)
+            guard mine == generation else { return }
+            if case HubError.Failed(_, let message) = error {
+                phase = .failed(message)
+            } else {
+                phase = .failed(error.plainText)
+            }
         }
     }
 
     func close() {
+        generation += 1
         conversation?.close()
         conversation = nil
         if phase == .loading || phase == .ready { phase = .idle }
@@ -70,36 +94,43 @@ final class ChatStore {
     /// event. A failure keeps the tray (and the paths of the files already up), so the person can send again.
     func send(_ text: String) async -> Bool {
         guard let conversation, !sending else { return false }
+        let mine = generation
         sending = true
         problem = nil
         tray.dismissProblem()
         defer {
-            sending = false
-            tray.stopUploading()
+            if mine == generation {
+                sending = false
+                tray.stopUploading()
+            }
         }
         do {
             for item in tray.pending {
                 tray.setUploading(item.id, true)
-                tray.setPath(item.id, try await conversation.attach(name: item.name, bytes: item.data))
+                let path = try await conversation.attach(name: item.name, bytes: item.data)
+                guard mine == generation else { return false }
+                tray.setPath(item.id, path)
             }
             try await conversation.send(text: text, attachments: tray.paths)
+            guard mine == generation else { return false }
             tray.clear()
             return true
         } catch {
-            problem = Self.words(error)
+            if mine == generation { problem = Self.words(error) }
             return false
         }
     }
 
     func stop() async {
         guard let conversation, !stopping else { return }
+        let mine = generation
         stopping = true
         problem = nil
-        defer { stopping = false }
+        defer { if mine == generation { stopping = false } }
         do {
             try await conversation.stop()
         } catch {
-            problem = Self.words(error)
+            if mine == generation { problem = Self.words(error) }
         }
     }
 
@@ -115,27 +146,29 @@ final class ChatStore {
     }
 
     private func change(_ call: () async throws -> Void) async {
+        let mine = generation
         changing = true
         problem = nil
-        defer { changing = false }
+        defer { if mine == generation { changing = false } }
         do {
             try await call()
         } catch {
-            problem = Self.words(error)
+            if mine == generation { problem = Self.words(error) }
         }
     }
 
     /// Moves the agent to its terminal and runs `command` there, for a command only the terminal runs. True when the daemon took it.
     func runInTerminal(_ command: String) async -> Bool {
         guard let conversation, !changing else { return false }
+        let mine = generation
         changing = true
         problem = nil
-        defer { changing = false }
+        defer { if mine == generation { changing = false } }
         do {
             try await conversation.runInTerminal(command: command)
-            return true
+            return mine == generation
         } catch {
-            problem = Self.words(error)
+            if mine == generation { problem = Self.words(error) }
             return false
         }
     }
@@ -147,13 +180,15 @@ final class ChatStore {
     /// Sends one tap of the docked ask. `not_found` and `conflict` mean it was answered elsewhere.
     func answer(_ ask: ChatAsk, option: NeedsYouOption) async {
         guard let answer = option.answer, let hub, answering == nil else { return }
+        let mine = generation
         answering = ask.request
         problem = nil
-        defer { answering = nil }
+        defer { if mine == generation { answering = nil } }
         do {
             try await hub.send(answer: answer)
-            answered.insert(ask.request)
+            if mine == generation { answered.insert(ask.request) }
         } catch HubError.Failed(let kind, let message) {
+            guard mine == generation else { return }
             if kind == "not_found" || kind == "conflict" {
                 answered.insert(ask.request)
                 problem = "Answered elsewhere"
@@ -161,11 +196,12 @@ final class ChatStore {
                 problem = message
             }
         } catch {
-            problem = error.plainText
+            if mine == generation { problem = error.plainText }
         }
     }
 
-    fileprivate func apply(view: ChatView) {
+    fileprivate func apply(view: ChatView, generation pushed: Int) {
+        guard pushed == generation else { return }
         self.view = view
         if phase == .ready || conversation != nil { phase = .ready }
         let asking = view.ask?.request
@@ -178,13 +214,21 @@ final class ChatStore {
     }
 }
 
-/// Receives the core's pushes on its own threads and hands them to the store on the main queue, in order.
+/// Receives one conversation's pushes on the core's threads and hands them to the store on the main queue, in order. It belongs to the
+/// generation that opened it, so a push that was already queued when the screen moved to another agent is dropped.
 final class ChatRelay: ConversationListener, @unchecked Sendable {
-    weak var store: ChatStore?
+    private weak var store: ChatStore?
+    private let generation: Int
+
+    init(store: ChatStore, generation: Int) {
+        self.store = store
+        self.generation = generation
+    }
 
     func onChat(view: ChatView) {
+        let generation = generation
         DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?.store?.apply(view: view) }
+            MainActor.assumeIsolated { self?.store?.apply(view: view, generation: generation) }
         }
     }
 }

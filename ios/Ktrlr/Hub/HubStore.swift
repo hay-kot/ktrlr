@@ -226,9 +226,9 @@ final class HubStore {
         return try await client.openTerminal(address: address, cols: cols, rows: rows, palette: palette, listener: listener)
     }
 
-    func openConversation(session: String, listener: ConversationListener) async throws -> Conversation {
+    func openConversation(session: String, agent: String, listener: ConversationListener) async throws -> Conversation {
         guard let client else { throw HubError.Failed(kind: "unavailable", message: "no hub") }
-        return try await client.openConversation(session: session, listener: listener)
+        return try await client.openConversation(session: session, agent: agent, listener: listener)
     }
 
     /// The hub for a write. Nothing is queued: with the hub away the call fails and nothing is sent.

@@ -33,8 +33,7 @@ pub fn load(session: &str, agent: &str, image: &str) -> Result<Arc<RenderImage>,
     if cfg!(test) {
         return Err("no daemon under test".to_owned());
     }
-    let mut params = json!({ "session": session, "image": image });
-    crate::daemon::name_conversation_agent(&mut params, session, agent);
+    let params = json!({ "session": session, "agent": agent, "image": image });
     let result = crate::daemon::call("conversation.image", params).map_err(|e| e.message).and_then(|reply| decode(&reply));
     if let Err(e) = &result {
         tracing::warn!(session, image, "cannot show a conversation image: {}", ktrlr_proto::log::redact(e));

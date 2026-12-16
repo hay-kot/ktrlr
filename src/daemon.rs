@@ -1621,15 +1621,6 @@ pub fn with_conversation<T>(session: &str, agent: &str, f: impl FnOnce(Option<&C
     f(shared().conversations.get(&conversation_key(session, agent)))
 }
 
-/// Names the agent in the params of a `conversation.*` call as `agent`. A machine whose ktrl predates that field reads `terminal`
-/// for the same name, so it is sent too.
-pub fn name_conversation_agent(params: &mut Value, session: &str, agent: &str) {
-    params["agent"] = json!(agent);
-    if supports(machine_of_id(session), "conversation.show", Some("agent")).is_err() {
-        params["terminal"] = json!(agent);
-    }
-}
-
 /// Starts a read of a conversation: call it before `conversation.show`, and end it with `set_conversation` or
 /// `abandon_conversation_read`. Its events from now on are kept for the answer.
 pub fn begin_conversation_read(session: &str, agent: &str) {

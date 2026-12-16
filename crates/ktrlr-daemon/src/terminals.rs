@@ -263,28 +263,38 @@ pub fn terminal_handlers(router: &mut Router) {
         Ok(sent(&input.terminal, result.turn, result.status))
     });
 
-    router.bind_free::<TerminalHc>(|inner, _, input| run_hc(inner, &input));
+    router.bind_free::<TerminalHc>(|inner, caller, input| run_hc(inner, caller, &input));
 }
 
 /// The arguments for `hc`: `args` as given, with `terminal` right after the command name when the command takes one.
 /// Flags before the command name (`--json`) stay in front.
 pub(crate) fn hc_argv(args: &[String], terminal: Option<&str>) -> Vec<String> {
     let mut argv = args.to_vec();
-    if let Some(terminal) = terminal
-        && let Some(at) = argv.iter().position(|a| !a.starts_with('-'))
-        && TERMINAL_COMMANDS.contains(&argv[at].as_str())
-    {
+    if let (Some(terminal), Some(at)) = (terminal, terminal_command(args)) {
         argv.insert(at + 1, terminal.to_owned());
     }
     argv
 }
 
+/// Where in `args` the command name is, when it is a command that takes a terminal.
+fn terminal_command(args: &[String]) -> Option<usize> {
+    args.iter().position(|a| !a.starts_with('-')).filter(|at| TERMINAL_COMMANDS.contains(&args[*at].as_str()))
+}
+
 /// Runs the hc command in this machine's core session and answers what it did. The daemon adds no check and no reading of the output:
 /// a failing hc is an answer with its `code`, so the caller sees what hc itself said.
-fn run_hc(inner: &Arc<crate::Inner>, input: &TerminalHcIn) -> Result<TerminalHcOut, RpcError> {
+fn run_hc(inner: &Arc<crate::Inner>, caller: Option<&crate::Caller>, input: &TerminalHcIn) -> Result<TerminalHcOut, RpcError> {
     let catalog = inner.machines.catalog().ok_or_else(|| RpcError::new(ErrorKind::Unavailable, "this daemon has no herdr-core to run hc"))?;
     let terminal = match &input.session {
-        Some(session) => Some(crate::agent_sessions::target(inner, session, input.terminal.as_deref())?.2),
+        Some(session) if terminal_command(&input.args).is_some() => {
+            let (terminal, _) = crate::agent_address::terminal_target(inner, caller, session, input.agent.as_deref(), input.terminal.as_deref())?;
+            Some(crate::agent_sessions::target(inner, session, terminal.as_deref())?.2)
+        }
+        // `ls` on a session with several agents needs no name, but the session must still exist.
+        Some(session) => {
+            crate::agent_sessions::resolve(&inner.state(), session)?;
+            None
+        }
         None => input.terminal.clone(),
     };
     let argv = hc_argv(&input.args, terminal.as_deref());

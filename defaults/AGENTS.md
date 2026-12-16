@@ -2117,7 +2117,7 @@ closed: `session.list` and `session.show` list them as `agents`. Without a name
 the op means the calling agent when it runs in that session (`KTRLR_AGENT`),
 else the session's only agent that is not closed. A session with several agents and
 no name fails with kind `invalid` and the hint `session s-1a2b has agents claude, pi: pass --agent <name>`.
-The same rule holds for `session.read`, `session.send`, `session.switch`, `session.revive`, `review.send`,
+The same rule holds for `session.read`, `session.send`, `session.switch`, `session.revive`, `terminal.hc`, `review.send`,
 `drive.send_comments` and `session.ship`; `ask.create` with no name from outside the session's agents names no agent
 and goes to the bell. A claude or pi starts with its own id (`--session-id`,
 kept on its terminal as `ktrlr.agent_session`), so its view never resumes another
@@ -2129,9 +2129,11 @@ own conversation, or starts a new one (`claude`, then `claude-2`); an agent that
 marks it `closed`, and the other agents keep running. A chat stops when its last agent closes; a coding session keeps its
 shells. A stop marks each agent that ran `stopped`, and `session.start` brings every one back in its own
 view on its own id, in coding sessions and chats alike. `conversation.changed` and `conversation.item`
-carry `agent_name`, the agent's name. They also carry `terminal`, except for the only agent of a session that is not closed: the
-phone reads a conversation with no `terminal` as the session's agent until it picks an agent by name. The record of a session
+carry `agent_name`, the agent's name, and `terminal`, the same name, which an older app or hub reads. `conversation.show`
+answers both too. The record of a session
 (`session.show`, `session.list`) has no main agent: `launch` keeps only the shells and their commands, and each agent is an entry of `agents`.
+A linked machine on a ktrl older than 0.1.311 reads the same: the hub lists its agents in `agents` and passes an agent's name on in the
+machine's own words. An op of that machine that cannot name an agent (`session.switch`) is `unsupported` until you update it.
 
 Each entry of `agents` has a `status` (blocked, done, working or idle) from its terminal, or from its
 conversation while it runs in the Conversation View, and the session's own `status` is the one that needs
@@ -2183,10 +2185,9 @@ doesn't show.
   put it (`ask.create {agent?}`: `ktrl` sends `KTRLR_AGENT`, so an agent never
   gives it), and its card shows in that agent's conversation only, never in another
   agent's. An agent in a terminal also names its terminal (`ktrl` names it from
-  `HC_TERMINAL_ID`), and the card shows over that terminal only. A call from a person's
-  shell or an outside client that names no agent follows the rule for `agent` above: a session
-  with several agents refuses it and lists them. An ask in no session names no agent and
-  shows in the bell and in the pane of the agent that was active last. `ask.list {session, agent}` lists one agent's asks. When
+  `HC_TERMINAL_ID`), and the card shows over that terminal only. An ask from a person's
+  shell or an outside client that names no agent goes to the session's only agent. In a session
+  with several agents it names none, and shows in the bell and in the pane of the agent that was active last. `ask.list {session, agent}` lists one agent's asks. When
   an agent closes, its asks are cancelled and the other agents' stay; a stopped session
   cancels them all.
   `conversation.question {pane?, key?, other?}` sends
@@ -3801,7 +3802,7 @@ unavailable (exit 5) with the reason and both paths.
   blocked program without `--force`, and `--if idle|working` types only on
   that exact status. `ktrl terminal list|read|send|keys` do the same for any core terminal.
   `ktrl hc --session <session> <hc command...>` runs any herdr-core `hc` command against a session's terminal on the machine it lives on
-  (`--machine <name>` instead of a session runs it there with no terminal; `--terminal` names another terminal of the session). The terminal
+  (`--machine <name>` instead of a session runs it there with no terminal; `--agent pi-2` names the agent when the session has several, `--terminal shell` another terminal of the session). The terminal
   goes right after the command name for send, keys, read, get, wait, interrupt, kill, rm, label, keep and put, so
   `ktrl hc --session s-1a2b wait --output done` is `hc wait <its terminal> --output done` there. Nothing is added: hc's stdout and stderr print as they
   are and `ktrl` exits with hc's exit code. A path in the arguments is a path on that machine, and nothing is piped to hc.

@@ -108,6 +108,7 @@ features:
   - { id: ports-listening, area: Machines, title: Listening ports of remote sessions in the machine menu, page: guides/machines.md#forward-a-port, status: page, media: none, since: 0.1.257 }
   - { id: remote-access, area: Machines, title: Reach ktrlr from a phone or another computer, page: guides/remote-access.md, status: page, media: none, since: 0.1.39 }
   - { id: phone-pair, area: Machines, title: Pair a phone with a QR code (experimental iPhone app), page: guides/remote-access.md#pair-the-iphone-app, status: page, media: none, since: 0.1.306 }
+  - { id: phone-agent-picker, area: Sessions, title: Pick one of a session's agents on the iPhone app (experimental), page: guides/remote-access.md#pair-the-iphone-app, status: page, media: none, since: 0.1.314 }
   - { id: debug, area: Machines, title: ktrl debug stats and profile, page: guides/machines.md#troubleshoot-a-machine, status: page, media: none, since: 0.1.200 }
 
   # Plugins and customizing

@@ -142,6 +142,7 @@ ktrl session wait api-auth web-export --until ready --timeout 600
 - `--if idle` types only when the agent is idle. `--wait` returns when the agent finishes the turn.
 - `session wait` waits until a session reaches a status. `ready` means idle or done. Use it instead of polling.
 - `--key esc` sends keys instead of text.
+- A session with several agents needs `--agent <name>`, such as `--agent pi`, for `session read`, `session send` and `ktrl hc`. Without it the command fails and lists the agents. An agent that calls `ktrl` on its own session means itself.
 
 `ktrl terminal list`, `read`, `send` and `keys` do the same for any terminal. `ktrl hc --session <session> <hc command>` runs a herdr-core command on a session's machine.
 

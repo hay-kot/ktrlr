@@ -582,11 +582,11 @@ async fn an_ask_event_reads_the_asks_again_and_a_conversation_answer_goes_to_con
     let snapshot = rig.heard.snapshot(|s| !s.needs_you.is_empty()).await;
     assert_eq!((snapshot.needs_you[0].title.as_str(), snapshot.needs_you[0].session.as_deref()), ("api", Some("local/s-1")));
 
-    let permission = ktrlr_mobile::needs_you::Answer::Permission { session: "local/s-1".into(), request: "r1".into(), allow: true };
+    let permission = ktrlr_mobile::needs_you::Answer::Permission { session: "local/s-1".into(), agent: "claude".into(), request: "r1".into(), allow: true };
     let hub = rig.hub.clone();
     let sending = tokio::spawn(async move { hub.answer(permission).await });
     let request = daemon.calls.request().await;
-    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.answer"), json!({"session": "local/s-1", "request": "r1", "allow": true})));
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.answer"), json!({"session": "local/s-1", "agent": "claude", "request": "r1", "allow": true})));
     daemon.calls.send(reply(request["id"].clone(), Ok(json!({})))).await;
     sending.await.unwrap().unwrap();
 }

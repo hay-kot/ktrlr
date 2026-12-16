@@ -409,8 +409,7 @@ pub struct ModeInfo {
 pub struct ConversationView {
     pub session: String,
     pub machine: String,
-    /// The agent this conversation belongs to; absent for the only agent of a session that is not closed. The phone reads this one as "the
-    /// session's agent" until it picks an agent by name; every other client reads `agent_name`.
+    /// The agent this conversation belongs to, by its name: the same as `agent_name`, kept so that an older app or hub reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
     /// The name of the agent this conversation belongs to, as every op takes it in `agent`. Absent from a daemon older than the field.
@@ -512,7 +511,7 @@ impl Op for ConversationShow {
                    user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. \
                    A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (claude, codex and pi, and gemini, copilot and opencode through ACP, have one so far). \
                    agent picks one of the session's agents by name (terminal is its old name): each agent has its own conversation, view and settings. Absent, it is the calling agent when it runs in this session, else the session's only agent. A session with several agents fails and lists them. A name that is no agent of the session, or an agent that is closed, fails with kind invalid and lists the names. \
-                   Events: conversation.item carries one changed item with the session and agent_name (and terminal, unless the agent is its session's only one); conversation.changed carries the view without items.",
+                   Events: conversation.item carries one changed item with the session and agent_name (and terminal, the same name, for an older app or hub); conversation.changed carries the view without items.",
     };
     type In = ConversationRef;
     type Out = ConversationView;

@@ -528,16 +528,6 @@ impl ConvKey {
     }
 }
 
-/// The name the phone reads in `ConversationView.terminal` and in the conversation events: absent for the only agent of the session that is not
-/// closed, which the phone reads as "the session's agent", else the agent's name. The phone names no agent until slice 6 of the no-main-agent
-/// design gives it an agent picker; every other client reads `agent_name`.
-fn phone_terminal(state: &State, key: &ConvKey) -> Option<String> {
-    let rows = agent_rows::rows(state, &key.session);
-    let mut open = rows.iter().filter(|row| row.state != AgentState::Closed);
-    let alone = open.next().is_some_and(|only| only.name == key.agent) && open.next().is_none();
-    (!alone).then(|| key.agent.clone())
-}
-
 /// The labels that carry `identity` on an agent terminal.
 pub(crate) fn identity_labels(identity: Option<&Identity>) -> Vec<(String, String)> {
     let Some(identity) = identity else { return Vec::new() };
@@ -910,7 +900,7 @@ fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord,
     ConversationView {
         session: session.id.clone(),
         machine: session.machine.clone(),
-        terminal: phone_terminal(state, key),
+        terminal: Some(key.agent.clone()),
         agent_name: Some(key.agent.clone()),
         view: agent_rows::view_of(row),
         status: conversation.map(|c| c.status).unwrap_or_default(),
@@ -965,10 +955,7 @@ fn publish_restarted(state: &mut State, key: &ConvKey) {
 }
 
 fn publish_item(state: &mut State, key: &ConvKey, item: &Item) {
-    let mut data = json!({ "session": key.session, "machine": sessions::LOCAL_MACHINE, "agent_name": key.agent, "item": item });
-    if let Some(name) = phone_terminal(state, key) {
-        data["terminal"] = Value::String(name);
-    }
+    let data = json!({ "session": key.session, "machine": sessions::LOCAL_MACHINE, "agent_name": key.agent, "terminal": key.agent, "item": item });
     state.hub.publish(Topic::Sessions, "conversation.item", data);
 }
 

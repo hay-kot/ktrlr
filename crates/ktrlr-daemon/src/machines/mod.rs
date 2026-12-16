@@ -17,6 +17,7 @@ pub(crate) mod inputs;
 pub(crate) mod install;
 mod link;
 pub(crate) mod memory_route;
+mod older_agents;
 pub(crate) mod owner;
 mod plugin_route;
 pub(crate) mod qualify;

@@ -425,11 +425,11 @@ impl Inner {
                 evidence.screens.insert(address, Reading { key, value: reply["text"].as_str().map(str::to_owned) });
             }
         }
-        for (session, key) in needs_you::conversations_to_read(snapshot, &evidence) {
-            match call("conversation.show", json!({"session": session})).await {
-                Some(Ok(reply)) => drop(evidence.requests.insert(session, Reading { key, value: needs_you::decode_requests(&reply) })),
-                // A session in the terminal view has no conversation to read: that answer is final until the session changes.
-                Some(Err(error)) if error.kind() != ktrlr_proto::ErrorKind::Unavailable => drop(evidence.requests.insert(session, Reading { key, value: Vec::new() })),
+        for (session, agent, key) in needs_you::conversations_to_read(snapshot, &evidence) {
+            match call("conversation.show", json!({"session": session, "agent": agent})).await {
+                Some(Ok(reply)) => drop(evidence.requests.insert((session, agent), Reading { key, value: needs_you::decode_requests(&reply) })),
+                // An agent that moved to its terminal has no conversation to read: that answer is final until the session changes.
+                Some(Err(error)) if error.kind() != ktrlr_proto::ErrorKind::Unavailable => drop(evidence.requests.insert((session, agent), Reading { key, value: Vec::new() })),
                 _ => {}
             }
         }
@@ -454,8 +454,8 @@ impl Dirty {
 pub fn answer_call(answer: &Answer) -> (&'static str, Value) {
     match answer {
         Answer::Ask { id, options } => ("ask.answer", json!({"id": id, "answer": options})),
-        Answer::Permission { session, request, allow } => ("conversation.answer", json!({"session": session, "request": request, "allow": allow})),
-        Answer::Question { session, request, answers } => ("conversation.answer", json!({"session": session, "request": request, "answers": answers})),
+        Answer::Permission { session, agent, request, allow } => ("conversation.answer", json!({"session": session, "agent": agent, "request": request, "allow": allow})),
+        Answer::Question { session, agent, request, answers } => ("conversation.answer", json!({"session": session, "agent": agent, "request": request, "answers": answers})),
         Answer::TerminalDigit { terminal, digit } => ("terminal.keys", json!({"terminal": terminal, "keys": [digit.to_string()]})),
     }
 }

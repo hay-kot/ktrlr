@@ -1121,7 +1121,7 @@ impl ConversationView {
     /// `params` with the session and agent that every `conversation.*` call names.
     fn params(&self, mut params: Value) -> Value {
         params["session"] = json!(self.session);
-        daemon::name_conversation_agent(&mut params, &self.session, &self.agent);
+        params["agent"] = json!(self.agent);
         params
     }
 

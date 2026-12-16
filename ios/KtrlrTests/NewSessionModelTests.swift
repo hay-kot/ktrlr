@@ -42,7 +42,7 @@ final class NewSessionModelTests: XCTestCase {
     }
 
     private func created(_ state: String) -> Session {
-        Session(id: "local/s-9", name: "fix-it", machine: "local", kind: "code", state: state, status: nil, repo: "acme/api", workspace: nil, branch: nil, tags: [], terminals: [], pr: nil, refuses: [], updatedMs: 0, stale: false)
+        Session(id: "local/s-9", name: "fix-it", machine: "local", kind: "code", state: state, status: nil, repo: "acme/api", workspace: nil, branch: nil, tags: [], terminals: [], agents: [], pr: nil, refuses: [], updatedMs: 0, stale: false)
     }
 
     func testItOpensOnTheLastMachineAndItsMostRecentRepository() async {

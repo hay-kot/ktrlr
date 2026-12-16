@@ -14,7 +14,7 @@ protocol HubClient: AnyObject, Sendable {
     func disconnect() async
     func answer(answer: Answer) async throws
     func openTerminal(address: String, cols: UInt16, rows: UInt16, palette: TermPalette, listener: TerminalListener) async throws -> Terminal
-    func openConversation(session: String, listener: ConversationListener) async throws -> Conversation
+    func openConversation(session: String, agent: String, listener: ConversationListener) async throws -> Conversation
     func newSessionChoices(machine: String) async throws -> NewSessionChoices
     func newSessionDefaultAgent(machine: String, repo: RepoChoice?) async -> String?
     func createSession(form: NewSessionForm) async throws -> CreatedSession

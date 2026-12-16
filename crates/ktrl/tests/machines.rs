@@ -129,6 +129,24 @@ fn a_call_that_an_older_machines_surface_lacks_is_unsupported_and_nothing_is_sen
     assert!(there["error"].as_str().is_some_and(|e| e.contains("has no memory.list")), "{merged}");
 }
 
+/// A machine whose ktrl predates `agent` reads an agent's name from `terminal`, so the hub sends it there. An op with no such field refuses the
+/// call: sent without the name it would act on another agent.
+#[test]
+fn an_agent_is_named_to_an_older_machine_by_terminal_and_refused_where_it_has_no_word_for_it() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let older = [("KTRLR_TEST_VERSION", "0.0.1"), ("KTRLR_TEST_SURFACE_DROP", "session.send.agent, session.switch.agent")];
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&older), json!({})));
+    wait_for_link(&machines.local, REMOTE, "connected");
+
+    let sent = machines.local.run(&["session", "send", "box/s-none0001", "hi", "--agent", "pi"]);
+    let said = String::from_utf8_lossy(&sent.stderr);
+    assert!(said.contains("not_found") && !said.contains("unsupported"), "the machine itself answers: {said}");
+    let switched = machines.local.run(&["session", "switch", "box/s-none0001", "--to", "codex", "--agent", "pi"]);
+    let said = String::from_utf8_lossy(&switched.stderr);
+    assert!(said.contains("whose session.switch has no agent"), "{said}");
+}
+
 /// A machine added with `hc machine add --via '<command>'`: core lists the command as its target.
 /// The hub reaches it the way core does, by running that command with `<remote ktrl> daemon stdio` as its last argument.
 #[test]

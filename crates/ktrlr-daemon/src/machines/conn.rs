@@ -108,7 +108,10 @@ impl Conn {
 
     /// Sends `method` and waits for its reply. The remote's own error comes back as it is.
     /// Every other failure is `unavailable` and says whether the change may have applied.
-    pub(crate) fn call(&self, method: &str, params: Value, deadline: Deadline) -> Result<Value, RpcError> {
+    pub(crate) fn call(&self, method: &str, mut params: Value, deadline: Deadline) -> Result<Value, RpcError> {
+        if let Some(surface) = &self.surface {
+            super::older_agents::address(surface, method, &mut params);
+        }
         self.supports(method, &params)?;
         let until = Instant::now() + deadline.within;
         let _turn = loop {

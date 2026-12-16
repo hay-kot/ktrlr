@@ -111,6 +111,7 @@
 		C74245345E795231FC319AA8 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D805B1E0C45FD64950E550AE /* Assets.xcassets */; };
 		CBBC1829AA5BAFB92418FF3D /* LockCover.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4416175801727A6D9A8EA3D /* LockCover.swift */; };
 		D1B7CE135FD906E28E043A44 /* LockPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74383CA76178F8D55A93AA73 /* LockPolicy.swift */; };
+		D39183D519C6E15E95BFDA12 /* ChatStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 992326002B0558A2D6DFB395 /* ChatStoreTests.swift */; };
 		D63B5E1C47D0254C7FC173EE /* StatusTableTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82BFD1B8BC59D78609693732 /* StatusTableTests.swift */; };
 		D63C8CE0A6E37BAED1851DEA /* NewSessionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A5F287748D699AAB10DB2D9 /* NewSessionSheet.swift */; };
 		D8825796FBE31874D99ED045 /* AttachmentTray.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB1573FBA94173F039D10A20 /* AttachmentTray.swift */; };
@@ -234,6 +235,7 @@
 		90AEB8185349EAB697EC801D /* ToolCallRowSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolCallRowSnapshotTests.swift; sourceTree = "<group>"; };
 		91373D9450EBE369E28C409D /* TerminalPolishUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPolishUITests.swift; sourceTree = "<group>"; };
 		97B7704AACD1DFA829EB47C1 /* MarkdownSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownSnapshotTests.swift; sourceTree = "<group>"; };
+		992326002B0558A2D6DFB395 /* ChatStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStoreTests.swift; sourceTree = "<group>"; };
 		9B5CE8DAF315350EA3F6C722 /* SettingsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsScreen.swift; sourceTree = "<group>"; };
 		A1EB2F2B8DB6A59F21FA2CEF /* TerminalHelperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalHelperTests.swift; sourceTree = "<group>"; };
 		A35B123841B719AD75179B82 /* ChatTextSize.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTextSize.swift; sourceTree = "<group>"; };
@@ -510,6 +512,7 @@
 				52E8BB891892734C3B21BD0F /* AttachmentTests.swift */,
 				D3C5349A01190E457E58D357 /* BannerPolicyTests.swift */,
 				DF4A0386487509075EF99952 /* ChatSpacingTests.swift */,
+				992326002B0558A2D6DFB395 /* ChatStoreTests.swift */,
 				2EB13F66FED0286C879A7BF3 /* ChatTextSizeTests.swift */,
 				7F34B47DDDE3F301B8D2638B /* ComposerActionTests.swift */,
 				B6E88E2695E83FB4DBEBB17A /* ComposerPickersTests.swift */,
@@ -761,6 +764,7 @@
 				B8F56A01E97DA0903850D2FA /* AttachmentTests.swift in Sources */,
 				5706804839DC356B6F06639A /* BannerPolicyTests.swift in Sources */,
 				3185B1F2156DB2774D5737DD /* ChatSpacingTests.swift in Sources */,
+				D39183D519C6E15E95BFDA12 /* ChatStoreTests.swift in Sources */,
 				A60C564B240EE1143B773A0E /* ChatTextSizeTests.swift in Sources */,
 				79F195FC74BEDFF4DCCCF73E /* ComposerActionTests.swift in Sources */,
 				E80E9949C4D7985941439A57 /* ComposerPickersTests.swift in Sources */,

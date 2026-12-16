@@ -77,6 +77,8 @@ When the computer runs Tailscale, the code also holds its Tailscale name. The iP
 
 To send the code without a camera, click **Copy link** and open the link on the iPhone, or use **Paste a link** in **Add a device**.
 
+A session or chat with several agents shows one chip per agent in the conversation view, and the iPhone app opens the agent that changed last. Update the iPhone app together with ktrlr: an older iPhone app no longer follows a chat live.
+
 To show the code of another machine, run `phone.pair` with the machine's name. This example uses the machine `box`:
 
 ```sh

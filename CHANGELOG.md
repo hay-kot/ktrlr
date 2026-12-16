@@ -4,11 +4,21 @@
 
 ### Sessions
 
+#### Features
+
+- The iPhone app shows a session or chat with several agents as one chip per agent in the conversation view, beside the chips of its terminals, and opens the agent that changed last. Update the iPhone app together with ktrlr: an older iPhone app no longer follows a chat live. A session with one agent looks as before. A blocked agent's question or permission request is its own item in Needs you, and says which agent it is about.
+
 #### Improvements
 
 - An op on a session with several agents now fails when it names no agent. The error lists the agents: `session s-1a2b has agents claude, pi: pass --agent <name>`. Without a name, an agent's own call still means itself and a session with one agent still means that agent. This holds for the `conversation.*` ops, `session.read`, `session.send`, `session.switch`, `session.revive`, `review.send`, `drive.send_comments` and `session.ship`. Before, such a call went to the oldest agent. An ask with no name from outside the session's agents names no agent and goes to the bell.
 - [CLI only] A session's record no longer shows a main agent. `session.show` and `session.list` have no `launch.agent`, `launch.identity`, `agent_session_id`, `ktrlr.view`, `ktrlr.mode`, `ktrlr.model`, `ktrlr.effort`, `ktrlr.agent_command` or `conversations` prop and no `slot` on a terminal: each agent is an entry of `agents`. `session.read` and `session.send` answer the address `conversation/<session>/<agent>` for every agent, and `session.open` names the agent in `conversation.terminal` as well as in `agent`.
 - Right-click menus on agents, panes, tabs, sessions and chats group their items under headings (Agent, Pane, Tab, Session), and fold rarely used groups into a row that opens under it: an agent's notify modes, the views to split with, and more than three session actions. A session or chat with several agents has one such row per agent (#10).
+- [CLI only] `ktrl hc --session <session>` takes `--agent <name>` and follows the same rule: your own agent, else the session's only agent, else an error that lists the agents. A command that takes no terminal, such as `ls`, needs no name.
+
+#### Fixes
+
+- Sessions and chats on a linked machine with an older ktrl list their agents, and the app's Conversation View, Close agent and Send to agent work on them again. Before, the app named the agent in a way that machine refused.
+- Send to session in the Inbox works on a session with several agents: the agent that changed last gets the item.
 
 ## [0.1.313] - 2026-12-16
 

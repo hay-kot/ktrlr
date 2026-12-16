@@ -1,14 +1,17 @@
 import KtrlrCore
 import SwiftUI
 
-/// The `ktrl ask` questions and terminal menus of one session, shown inside that session's screen. Which items belong to a session is
-/// the core's rule (`sessionNeeds`); a conversation's own question is docked by the chat from its view, so it is not repeated here.
+/// What waits on the person in one session, shown inside that session's screen: its `ktrl ask` questions, its terminal menus and the
+/// requests of agents whose chat is not on screen. Which items belong is the core's rule (`sessionNeeds`); the shown chat docks its own
+/// agent's request from its view, so it is not repeated here.
 struct SessionNeedsDock: View {
     @Environment(HubStore.self) private var store
     let session: String
+    /// The agent whose conversation is on screen, nil on a terminal.
+    var chatAgent: String?
 
     var body: some View {
-        let items = sessionNeeds(items: store.needsYou, session: session)
+        let items = sessionNeeds(items: store.needsYou, session: session, chatAgent: chatAgent)
         if !items.isEmpty {
             VStack(spacing: 8) {
                 ForEach(items, id: \.id) { item in
@@ -25,9 +28,17 @@ private struct SessionNeedsCard: View {
     @Environment(\.theme) private var theme
     let item: NeedsYouItem
 
+    private var tag: String? {
+        switch item.source {
+        case .ask: item.header
+        case .conversationQuestion, .permission: item.agent
+        default: nil
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            QuestionHeader(title: item.source == .ask ? "Asks" : "Waiting", tag: item.source == .ask ? item.header : nil)
+            QuestionHeader(title: item.source == .ask ? "Asks" : "Waiting", tag: tag)
             Text(item.question)
                 .font(.subheadline)
                 .foregroundStyle(theme.color("foreground"))

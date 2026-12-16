@@ -3,6 +3,7 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::agent::conversation::named_agent;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "terminals";
@@ -21,10 +22,16 @@ pub struct TerminalHcIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub session: Option<String>,
-    /// With a session, the terminal's name in it (default: its agent). Without one, a terminal address on the machine, as hc takes it: `t7`.
+    /// With a session, the name of one of its terminals, such as a shell. Without one, a terminal address on the machine, as hc takes it: `t7`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
+    /// With a session, the agent whose terminal to use, by its name in the session (`claude`, `pi-2`): one of its agents that is not closed.
+    /// Absent with no terminal: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
+    /// Given with terminal, they must be the same name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
     /// The machine to run hc on. Default: local, the daemon's own machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -46,6 +53,10 @@ impl Validate for TerminalHcIn {
         if self.session.is_some() && self.machine.is_some() {
             return Err(RpcError::new(ErrorKind::Invalid, "a session names its machine: give session or machine, not both"));
         }
+        if self.session.is_none() && self.agent.is_some() {
+            return Err(RpcError::new(ErrorKind::Invalid, "an agent is named in its session: give session too"));
+        }
+        named_agent(self.agent.as_deref(), self.terminal.as_deref())?;
         if self.session.is_none() && self.terminal.as_deref().is_some_and(|t| t.trim().is_empty()) {
             return Err(RpcError::new(ErrorKind::Invalid, "terminal cannot be empty"));
         }
@@ -61,7 +72,7 @@ impl Validate for TerminalHcIn {
 pub struct TerminalHcOut {
     /// The machine hc ran on.
     pub machine: String,
-    /// The terminal that was given to hc, as an address; None when no session or terminal was named.
+    /// The terminal that was given to hc, as an address; None when no session or terminal was named, and for an hc command of a session that takes no terminal.
     pub terminal: Option<String>,
     pub code: i32,
     pub stdout: String,

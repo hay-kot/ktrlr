@@ -3361,8 +3361,7 @@ impl AppWindow {
         self.require_document(self.machine_of(&session).as_deref())?;
         let force = args["force"].as_bool().unwrap_or(false);
         let calls = self.session_calls.clone();
-        let mut params = json!({ "session": session, "view": view, "force": force });
-        crate::daemon::name_conversation_agent(&mut params, &session, &agent);
+        let mut params = json!({ "session": session, "agent": agent, "view": view, "force": force });
         if let Some(send) = args["send"].as_str().filter(|_| view == "terminal") {
             params["send"] = json!(send);
         }
@@ -3405,8 +3404,7 @@ impl AppWindow {
         crate::daemon::supports(machine.as_deref().unwrap_or(""), "conversation.new", None)?;
         let force = args["force"].as_bool().unwrap_or(false);
         let calls = self.session_calls.clone();
-        let mut params = json!({ "session": session, "force": force });
-        crate::daemon::name_conversation_agent(&mut params, &session, &agent);
+        let params = json!({ "session": session, "agent": agent, "force": force });
         crate::daemon::begin_conversation_read(&session, &agent);
         cx.spawn_in(window, {
             let (pane, session, agent) = (pane.clone(), session.clone(), agent.clone());
@@ -3466,8 +3464,7 @@ impl AppWindow {
     fn close_agent(&mut self, session: String, agent: String, window: &mut Window, cx: &mut Context<Self>) {
         let calls = self.session_calls.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let mut params = json!({ "session": session });
-            crate::daemon::name_conversation_agent(&mut params, &session, &agent);
+            let params = json!({ "session": session, "agent": agent });
             let reply = cx.background_executor().spawn(async move { calls.lifecycle("conversation.close", params) }).await;
             if let Err(e) = reply {
                 let _ = this.update_in(cx, |this, window, cx| this.error_notice("Couldn't end the agent", &e.message, window, cx));
@@ -6698,8 +6695,7 @@ impl AppWindow {
             self.shown_terminal_view(&terminal, window, cx)?.update(cx, |view, cx| view.send_key("escape", cx))?;
             return Ok(json!({ "session": session, "agent": agent, "terminal": terminal }));
         }
-        let mut params = json!({ "session": session });
-        crate::daemon::name_conversation_agent(&mut params, &session, &agent);
+        let params = json!({ "session": session, "agent": agent });
         let (key_session, key_agent) = (session.clone(), agent.clone());
         let calls = self.session_calls.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -8267,9 +8263,9 @@ impl AppWindow {
     /// answer closes an open Send to session dialog, or shows in its band; with no dialog a failure raises a toast when `toast`.
     fn send_inbox_item(&mut self, item: crate::inbox_view::Item, session: String, toast: bool, done: DriveReply, window: &mut Window, cx: &mut Context<Self>) {
         let text = crate::inbox_view::handoff::item_text(&item);
-        let asked = session.clone();
+        let params = crate::sessions::agents::send_params(&session, &text);
         cx.spawn_in(window, async move |this, cx| {
-            let sent = cx.background_executor().spawn(async move { crate::daemon::call("session.send", json!({ "session": asked, "text": text })) }).await.map_err(|e| format!("{e:#}"));
+            let sent = cx.background_executor().spawn(async move { crate::daemon::call("session.send", params) }).await.map_err(|e| format!("{e:#}"));
             let _ = this.update_in(cx, |this, window, cx| match sent {
                 Ok(_) => {
                     this.close_inbox_send(window, cx);
