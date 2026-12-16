@@ -352,7 +352,7 @@ fn main() {
             tracing::warn!("bundled fonts not loaded: {e:#}");
         }
         launch_log::mark("fonts_bundled", "");
-        settings::load_home_fonts(cx);
+        settings::load_home_fonts(cx.text_system());
         launch_log::mark("fonts_home", "");
         settings::list_fonts_in_background(cx.text_system().clone());
         mods::init(cx);
@@ -380,6 +380,9 @@ fn main() {
             mods::finish_shared();
             window::finish_view_saves();
             window::layout_files::finish(std::time::Duration::from_secs(2));
+            if let Err(e) = settings::save_person_changes() {
+                tracing::warn!("cannot write settings.json: {e}");
+            }
             let _ = update::apply();
             async {}
         })

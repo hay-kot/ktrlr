@@ -280,6 +280,48 @@ pub fn install_themes() {
     for (name, text) in THEMES {
         install_theme(&theme_path(name), name, text);
     }
+    publish_theme_files(read_theme_files());
+}
+
+/// Each file in `themes/` by theme name.
+pub type ThemeFiles = BTreeMap<String, String>;
+
+/// What drawing and input use, so neither opens a file there. The window reads the folder again when it changes.
+static THEME_FILES: std::sync::RwLock<Option<std::sync::Arc<ThemeFiles>>> = std::sync::RwLock::new(None);
+
+pub fn read_theme_files() -> ThemeFiles {
+    let entries = std::fs::read_dir(crate::mods::app_dir().join("themes")).into_iter().flatten().flatten();
+    entries.filter_map(|e| Some((e.file_name().to_str()?.strip_suffix(".json")?.to_owned(), std::fs::read_to_string(e.path()).ok()?))).collect()
+}
+
+/// Makes `files` the themes there are; true when that changed.
+pub fn publish_theme_files(files: ThemeFiles) -> bool {
+    let mut published = THEME_FILES.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if published.as_deref() == Some(&files) {
+        return false;
+    }
+    *published = Some(std::sync::Arc::new(files));
+    true
+}
+
+/// The published theme files. A process without a window (`ktrlr check`) reads them on its first call.
+pub fn theme_files() -> std::sync::Arc<ThemeFiles> {
+    if let Some(files) = THEME_FILES.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
+        return files;
+    }
+    let files = read_theme_files();
+    THEME_FILES.write().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| files.into()).clone()
+}
+
+/// Reads `name`'s file when it is not known yet: an agent may use a theme it has just written, before the file event.
+pub fn learn_theme(name: &str) {
+    if name.contains(['/', '\\']) || preset(name).is_some() || theme_files().contains_key(name) {
+        return;
+    }
+    if let Ok(text) = std::fs::read_to_string(theme_path(name)) {
+        let mut published = THEME_FILES.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::sync::Arc::make_mut(published.get_or_insert_default()).insert(name.to_owned(), text);
+    }
 }
 
 fn install_theme(path: &std::path::Path, name: &str, text: &str) {
@@ -295,9 +337,9 @@ fn palette(name: &str) -> Result<(Palette, BTreeMap<String, String>), String> {
         let overrides = p.colors.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         return Ok((p.clone(), overrides));
     }
-    let path = theme_path(name);
-    let text = std::fs::read_to_string(&path).map_err(|_| format!("theme {name:?} is not one of {} and there is no themes/{name}.json", PRESETS.join(", ")))?;
-    parse_theme_file(name, &text)
+    let files = theme_files();
+    let text = files.get(name).ok_or_else(|| format!("theme {name:?} is not one of {} and there is no themes/{name}.json", PRESETS.join(", ")))?;
+    parse_theme_file(name, text)
 }
 
 fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String, String>), String> {
@@ -378,36 +420,11 @@ fn is_light(c: u32) -> bool {
     luma(c) > 0.5
 }
 
-/// A theme file's name, size and last change, which tell a cached list of themes that it is stale.
-pub type ThemeFileStamp = (std::ffi::OsString, u64, Option<std::time::SystemTime>);
-
-/// The stamp of every file in the themes folder, sorted by name. `DirEntry::metadata` needs no extra call per file on
-/// Windows, so this stays cheap where reading the files is not.
-pub fn theme_file_stamps() -> Vec<ThemeFileStamp> {
-    let mut stamps: Vec<ThemeFileStamp> = std::fs::read_dir(crate::mods::app_dir().join("themes"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| {
-            let meta = e.metadata().ok();
-            (e.file_name(), meta.as_ref().map_or(0, std::fs::Metadata::len), meta.and_then(|m| m.modified().ok()))
-        })
-        .collect();
-    stamps.sort();
-    stamps
-}
-
 /// Every theme that can be shown, presets first, each with its colors
 /// (the settings screen draws them as swatches).
 pub fn themes() -> Vec<(String, Theme)> {
-    let mut files: Vec<String> = std::fs::read_dir(crate::mods::app_dir().join("themes"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
-        .filter(|n| !PRESETS.contains(&n.as_str()))
-        .collect();
-    files.sort();
+    let files = theme_files();
+    let files = files.keys().filter(|n| !PRESETS.contains(&n.as_str())).cloned();
     PRESETS.iter().map(|n| n.to_string()).chain(files).filter_map(|n| palette(&n).ok().map(|(p, o)| (n, resolve(&p, &o)))).collect()
 }
 
@@ -1645,6 +1662,44 @@ fn migrate_sound_files(person: &mut Person, text: &str) {
     person.sounds.file = ["blocked", "done"].iter().filter_map(|key| raw.pointer(&format!("/sounds/{key}")).and_then(serde_json::Value::as_str)).find(|path| !path.is_empty()).map(str::to_owned);
 }
 
+type PersonChange = Box<dyn Fn(&mut Person) + Send>;
+
+static PERSON_CHANGES: Mutex<Vec<PersonChange>> = Mutex::new(Vec::new());
+
+/// What settings.json holds after a save: the parsed file and its text.
+pub type SavedPerson = (Person, String);
+
+/// Adds a change for the next `save_person_changes`.
+pub fn queue_person_change(change: impl Fn(&mut Person) + Send + 'static) {
+    PERSON_CHANGES.lock().unwrap().push(Box::new(change));
+}
+
+/// Makes the queued changes in settings.json, in order, on what the file holds now: an edit by hand or by another writer stays.
+/// Waits for a save that runs, so when it returns every change queued before is written. Answers with the last save; a file
+/// that does not parse stays as it is, and its changes are dropped.
+pub fn save_person_changes() -> std::io::Result<Option<SavedPerson>> {
+    static LAST: Mutex<Option<SavedPerson>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let changes = std::mem::take(&mut *PERSON_CHANGES.lock().unwrap());
+    if changes.is_empty() {
+        return Ok(last.clone());
+    }
+    *last = None;
+    let mut saved = None;
+    edit_person_file(&path(), |raw| {
+        let raw = raw.unwrap_or("{}");
+        let mut person = parse_person(raw).map_err(std::io::Error::other)?;
+        for change in &changes {
+            change(&mut person);
+        }
+        let text = person_text(&person, raw)?;
+        saved = Some((parse_person(&text).map_err(std::io::Error::other)?, text.clone()));
+        Ok(Some(text))
+    })?;
+    *last = saved;
+    Ok(last.clone())
+}
+
 pub fn write_person(person: &Person) -> std::io::Result<()> {
     edit_person_file(&path(), |raw| person_text(person, raw.unwrap_or("{}")).map(Some))
 }
@@ -1883,16 +1938,18 @@ impl FontListing {
     }
 }
 
+static HOME_FONTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
 /// Font files the home brings: `fonts/` and each mod's `fonts/` (a layout's
 /// look travels with its mod, as Ktrlr 98's does). Loads the ones not loaded
-/// yet; true when any was, and then the font lists need `note_fonts` again.
-pub fn load_home_fonts(cx: &mut gpui::App) -> bool {
-    static LOADED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// yet; true when any was, and then `home_fonts_added` must hear the new
+/// font list. Blocking: a mod's folder can be a link to a slow disk.
+pub fn load_home_fonts(text_system: &gpui::TextSystem) -> bool {
     let home = crate::mods::app_dir();
     let mut dirs = vec![home.join("fonts")];
     dirs.extend(std::fs::read_dir(home.join("mods")).into_iter().flatten().flatten().map(|e| e.path().join("fonts")));
-    let mut new = Vec::new();
-    let mut loaded = LOADED.lock().unwrap();
+    let loaded = HOME_FONTS.lock().unwrap().clone();
+    let (mut new, mut paths) = (Vec::new(), Vec::new());
     for dir in dirs {
         for path in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
             let font = path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_lowercase().as_str(), "ttf" | "otf" | "ttc"));
@@ -1901,18 +1958,25 @@ pub fn load_home_fonts(cx: &mut gpui::App) -> bool {
                 && let Ok(bytes) = std::fs::read(&path)
             {
                 new.push(std::borrow::Cow::Owned(bytes));
-                loaded.push(path);
+                paths.push(path);
             }
         }
     }
     if new.is_empty() {
         return false;
     }
-    if let Err(e) = cx.text_system().add_fonts(new) {
+    HOME_FONTS.lock().unwrap().extend(paths);
+    if let Err(e) = text_system.add_fonts(new) {
         tracing::warn!("fonts in {} not loaded: {e:#}", home.display());
     }
-    FONTS_ADDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     true
+}
+
+/// Makes the fonts `load_home_fonts` added known to the window.
+pub fn home_fonts_added(names: Vec<String>) {
+    await_fonts();
+    note_fonts(names);
+    FONTS_ADDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 static FONTS_ADDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

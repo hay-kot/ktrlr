@@ -1581,23 +1581,23 @@ fn read_updates(reads: &RefCell<LiveReads>) -> HostValue {
 }
 
 thread_local! {
-    static THEMES_SHOWN: RefCell<Option<(Vec<crate::settings::ThemeFileStamp>, ktrlr_shell::HostValue)>> = const { RefCell::new(None) };
+    static THEMES_SHOWN: RefCell<Option<(Arc<crate::settings::ThemeFiles>, ktrlr_shell::HostValue)>> = const { RefCell::new(None) };
 }
 
-/// `themes()` for mods, read again only when a file in the themes folder changes. Settings calls it on every render,
+/// `themes()` for mods, made again only when a file in the themes folder changes. Settings calls it on every render,
 /// whose CPU budget is 50 ms, and reading and resolving every theme file there ran past that on Windows CI
 /// (t-7y479lkq), which left Settings showing a stale tree.
 fn themes_for_mods() -> ktrlr_shell::HostValue {
-    let stamps = crate::settings::theme_file_stamps();
+    let files = crate::settings::theme_files();
     THEMES_SHOWN.with_borrow_mut(|shown| {
         if let Some((seen, list)) = shown.as_ref()
-            && *seen == stamps
+            && Arc::ptr_eq(seen, &files)
         {
             return list.clone();
         }
         let list: Vec<Value> = crate::settings::themes().into_iter().map(|(name, colors)| json!({ "light": crate::settings::theme_is_light(&name), "name": name, "colors": colors })).collect();
         let list = to_host(&Value::Array(list));
-        *shown = Some((stamps, list.clone()));
+        *shown = Some((files, list.clone()));
         list
     })
 }
@@ -3392,6 +3392,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             let theme = |background: &str| json!({"background": background, "foreground": "#808080", "selection": "#404040", "ansi": vec!["#000000"; 16]});
             let light = |name: &str| {
+                crate::settings::publish_theme_files(crate::settings::read_theme_files());
                 let list = from_host(&themes_for_mods());
                 list.as_array().unwrap().iter().find(|t| t["name"] == name).map(|t| t["light"].clone())
             };

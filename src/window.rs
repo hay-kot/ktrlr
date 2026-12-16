@@ -137,11 +137,14 @@ fn with_theme(was: Option<crate::layout::ThemeChoice>, name: String) -> crate::l
 /// A hash of a config file's bytes, to see that it changed. Not its mtime: two writes in one clock tick keep the
 /// time, and on Windows a tick is up to about 15 ms.
 fn stamp(p: &std::path::Path) -> Option<u64> {
+    Some(stamp_of(&std::fs::read(p).ok()?))
+}
+
+fn stamp_of(bytes: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
-    let bytes = std::fs::read(p).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);
-    Some(hasher.finish())
+    hasher.finish()
 }
 
 pub fn shell() -> String {
@@ -724,12 +727,42 @@ struct Drag {
     axis: Axis,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Watched {
     settings: Option<u64>,
     keys: Option<u64>,
     programs: Option<u64>,
     features: Option<u64>,
+}
+
+impl Watched {
+    fn read() -> Self {
+        Watched { settings: stamp(&settings::path()), keys: stamp(&crate::keys::path()), programs: stamp(&crate::programs::path()), features: stamp(&crate::features::path()) }
+    }
+
+    /// `read_config` makes a missing file again.
+    fn misses_a_file(&self) -> bool {
+        self.settings.is_none() || self.keys.is_none() || self.features.is_none()
+    }
+}
+
+/// A look at files off the UI thread. One runs at a time; an ask meanwhile looks once more after it.
+#[derive(Default)]
+struct Look {
+    running: bool,
+    again: bool,
+}
+
+impl Look {
+    fn begin(&mut self) -> bool {
+        self.again = self.running;
+        !std::mem::replace(&mut self.running, true)
+    }
+
+    fn end(&mut self) -> bool {
+        self.running = false;
+        std::mem::take(&mut self.again)
+    }
 }
 
 /// A history row's terminal as the window names it: qualified with its machine when that is not this one.
@@ -846,6 +879,15 @@ pub struct AppWindow {
     layout_file_ok: bool,
     written_view: String,
     catalog_refreshing: bool,
+    config_look: Look,
+    theme_look: Look,
+    font_look: Look,
+    /// What reads a theme's name waits for the themes: read the config files and the layouts after them.
+    after_themes: (bool, bool),
+    /// Counts the changes to settings.json; the save of the last one answers for all.
+    person_changes: u64,
+    /// A change of the person's is not in settings.json yet, so the file is older than `person`.
+    person_saving: bool,
     catalog_pending: bool,
     catalog_adopt: bool,
     /// Links into a plugin whose folder did not answer are still to be taken over.
@@ -1196,6 +1238,12 @@ impl AppWindow {
             layout_file_ok: true,
             written_view: String::new(),
             catalog_refreshing: false,
+            config_look: Look::default(),
+            theme_look: Look::default(),
+            font_look: Look::default(),
+            after_themes: (false, false),
+            person_changes: 0,
+            person_saving: false,
             catalog_pending: false,
             catalog_adopt: false,
             catalog_adopt_late: false,
@@ -1800,22 +1848,128 @@ impl AppWindow {
 
     // ---- config files ------------------------------------------------------
 
-    /// Changes settings.json from inside the app (the zoom keys). If the file
-    /// is broken mid-edit, the change applies for now without touching it.
-    fn write_person(&mut self, change: impl FnOnce(&mut settings::Person), window: &mut Window, cx: &mut Context<Self>) {
-        let broken = settings::load_person().is_err();
-        change(&mut self.person);
-        if !broken {
-            match settings::write_person(&self.person) {
-                Ok(()) => {
-                    self.watched.settings = None;
-                    self.reload_config(window, cx);
+    /// Changes settings.json from inside the app (the zoom keys). It shows at once and is written in the background. If the
+    /// file is broken mid-edit, the change applies for now without touching it.
+    fn write_person(&mut self, change: impl Fn(&mut settings::Person) + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        let mut person = self.person.clone();
+        change(&mut person);
+        settings::queue_person_change(change);
+        self.set_person(person);
+        self.settings_changed(window, cx);
+        self.save_person(async {}, window, cx);
+    }
+
+    fn save_person(&mut self, ready: impl std::future::Future<Output = ()> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        self.person_changes += 1;
+        self.person_saving = true;
+        let change = self.person_changes;
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = cx
+                .background_executor()
+                .spawn(async move {
+                    ready.await;
+                    settings::save_person_changes()
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if change != this.person_changes {
                     return;
                 }
-                Err(e) => tracing::warn!("cannot write settings.json: {e}"),
-            }
+                this.person_saving = false;
+                match saved {
+                    Ok(Some((person, text))) => {
+                        this.watched.settings = Some(stamp_of(text.as_bytes()));
+                        if person != this.person {
+                            this.set_person(person);
+                            this.settings_changed(window, cx);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!("cannot write settings.json: {e}"),
+                }
+                this.check_config(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn set_person(&mut self, person: settings::Person) {
+        self.option_projection_dirty = true;
+        crate::launchers::publish(&person.launchers);
+        crate::views::publish(&person.views);
+        crate::markdown::reader::publish(person.drive.reader, person.markdown, person.conversation);
+        self.person = person;
+    }
+
+    /// Reads the config files again when one changed. The look at them is in the background, so a file event that changed
+    /// nothing here costs the window nothing.
+    fn check_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.person_saving || !self.config_look.begin() {
+            return;
         }
-        self.apply_look(window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let now = cx.background_executor().spawn(async { Watched::read() }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let again = this.config_look.end();
+                // A change since then is newer than what was read; its save looks again.
+                if !this.person_saving && (now != this.watched || now.misses_a_file() || this.features_dirty || !crate::features::layout_enabled(&this.layout_name)) {
+                    this.reload_config(window, cx);
+                }
+                if again {
+                    this.check_config(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn check_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.theme_look.begin() {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let files = cx.background_executor().spawn(async { settings::read_theme_files() }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let again = this.theme_look.end();
+                if settings::publish_theme_files(files) {
+                    this.apply_look(window, cx);
+                }
+                if again {
+                    return this.check_themes(window, cx);
+                }
+                let (config, layouts) = std::mem::take(&mut this.after_themes);
+                if config {
+                    this.check_config(window, cx);
+                }
+                if layouts {
+                    this.refresh_catalog(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A layout's fonts arrive with its mod: added since the start, they load now.
+    fn check_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.font_look.begin() {
+            return;
+        }
+        let text_system = cx.text_system().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let names = cx.background_executor().spawn(async move { settings::load_home_fonts(&text_system).then(|| text_system.all_font_names()) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(names) = names {
+                    settings::home_fonts_added(names);
+                    this.apply_look(window, cx);
+                    this.refresh_mods(cx);
+                    window.refresh();
+                }
+                if this.font_look.end() {
+                    this.check_fonts(window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn shown_chrome(&self) -> &Node {
@@ -1909,10 +2063,6 @@ impl AppWindow {
     /// Runs with the shown layout's look (its root node) at the person's zoom.
     fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_option_projection();
-        // A layout's fonts arrive with its mod: added since the start, they load now.
-        if settings::load_home_fonts(cx) {
-            settings::note_fonts(cx.text_system().all_font_names());
-        }
         let s = settings::Settings::compose(&self.person, &self.shown_chrome().look, self.system_dark);
         let problems = s.problems();
         if !problems.is_empty() {
@@ -1930,17 +2080,19 @@ impl AppWindow {
     }
 
     fn read_config(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
+        if std::mem::take(&mut self.person_saving) {
+            self.person_changes += 1;
+            if let Err(e) = settings::save_person_changes() {
+                tracing::warn!("cannot write settings.json: {e}");
+            }
+        }
         let s_stamp = stamp(&settings::path());
         let settings_changed = s_stamp.is_none() || s_stamp != self.watched.settings;
         if settings_changed {
             let loaded = settings::load_person();
             match loaded {
                 Ok(p) => {
-                    self.option_projection_dirty = true;
-                    crate::launchers::publish(&p.launchers);
-                    crate::views::publish(&p.views);
-                    crate::markdown::reader::publish(p.drive.reader, p.markdown, p.conversation);
-                    self.person = p;
+                    self.set_person(p);
                     let _ = std::fs::remove_file(file("settings.error"));
                 }
                 Err(e) => self.report("settings", &e),
@@ -2050,22 +2202,26 @@ impl AppWindow {
             self.switch_layout(Some(&start_layout(None)), window, cx);
         }
         if settings_changed {
-            let changed = self.refresh_option_projection();
-            self.apply_look(window, cx);
-            if changed {
-                self.reset_divider_interaction();
-                self.sync(window, cx);
-            } else if self.publish_layout_options() {
-                self.refresh_snapshot_mods(cx);
-            }
-            // The bell's count follows the notification settings.
-            mods::publish_notifications(self.notifications_value());
-            // features() and notifications() readers, when only those changed.
-            self.refresh_snapshot_mods(cx);
+            self.settings_changed(window, cx);
         }
         if programs_changed {
             self.publish(cx);
         }
+    }
+
+    fn settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = self.refresh_option_projection();
+        self.apply_look(window, cx);
+        if changed {
+            self.reset_divider_interaction();
+            self.sync(window, cx);
+        } else if self.publish_layout_options() {
+            self.refresh_snapshot_mods(cx);
+        }
+        // The bell's count follows the notification settings.
+        mods::publish_notifications(self.notifications_value());
+        // features() and notifications() readers, when only those changed.
+        self.refresh_snapshot_mods(cx);
     }
 
     fn load_initial_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Vec<String>)> {
@@ -8802,7 +8958,7 @@ impl AppWindow {
                         None
                     }
                 };
-                self.write_person(|p| p.sounds = settings::Sounds { enabled: true, file }, window, cx);
+                self.write_person(move |p| p.sounds = settings::Sounds { enabled: true, file: file.clone() }, window, cx);
             }
             "sound.preview" => crate::sound::play(crate::sound::Alert::Blocked),
             "session.notify" => {
@@ -10602,7 +10758,7 @@ impl AppWindow {
                     self.chrome_mut().look.theme = None;
                     self.picked_theme = None;
                     self.save();
-                    self.write_person(|p| p.theme = Some(choice), window, cx);
+                    self.write_person(move |p| p.theme = Some(choice.clone()), window, cx);
                 } else {
                     self.chrome_mut().look.theme = Some(with_theme(Some(current), name));
                     self.picked_theme = self.chrome.look.theme.clone();
@@ -10616,7 +10772,7 @@ impl AppWindow {
                     "app.zoom_out" => -1,
                     _ => 0,
                 });
-                self.write_person(|p| p.zoom = zoom, window, cx);
+                self.write_person(move |p| p.zoom = zoom, window, cx);
             }
             "app.copy" => {
                 let Some(text) = Self::owned(a, "text") else { return self.fail("app.copy needs text") };
@@ -11621,10 +11777,10 @@ impl AppWindow {
         // was missed.
         self.polls += 1;
         if self.file_events.is_none() || self.polls.is_multiple_of(25) {
-            self.reload_config(window, cx);
-            if !self.catalog_refreshing {
-                self.refresh_catalog(window, cx);
-            }
+            self.after_themes.0 = true;
+            self.after_themes.1 |= !self.catalog_refreshing;
+            self.check_themes(window, cx);
+            self.check_fonts(window, cx);
         }
         let active = window.is_window_active();
         if active != self.window_active {
@@ -11653,41 +11809,44 @@ impl AppWindow {
 
     /// Files people or agents edited: apply what they change.
     fn files_changed(&mut self, changed: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        for path in changed_asset_paths(&mods::app_dir(), &changed) {
-            invalidate_asset(&path, window, cx);
-        }
         let top = |p: &std::path::PathBuf| p.components().next().and_then(|c| c.as_os_str().to_str().map(str::to_owned)).unwrap_or_default();
-        if changed.iter().any(|p| matches!(top(p).as_str(), "settings.json" | "keys.json" | "programs.json" | "themes")) {
-            self.reload_config(window, cx);
-        }
-        // The theme showing may be the file that changed.
+        let config = changed.iter().any(|p| matches!(top(p).as_str(), "settings.json" | "keys.json" | "programs.json"));
+        let layouts = changed.iter().any(|p| p == std::path::Path::new("layouts") || p.parent() == Some(std::path::Path::new("layouts")));
         if changed.iter().any(|p| top(p) == "themes") {
-            self.apply_look(window, cx);
+            self.after_themes.0 |= config;
+            self.after_themes.1 |= layouts;
+            self.check_themes(window, cx);
+        } else {
+            if config {
+                self.check_config(window, cx);
+            }
+            if layouts {
+                self.refresh_catalog(window, cx);
+            }
         }
-        if changed.iter().any(|p| p == std::path::Path::new("layouts") || p.parent() == Some(std::path::Path::new("layouts"))) {
-            self.refresh_catalog(window, cx);
+        // A new mod folder can bring fonts.
+        if changed.iter().any(|p| top(p) == "fonts" || (top(p) == "mods" && (p.components().count() <= 2 || p.iter().nth(2).is_some_and(|dir| dir == "fonts")))) {
+            self.check_fonts(window, cx);
         }
         let changed_mods: BTreeSet<String> = changed.iter().filter_map(|p| crate::files::mod_of(p)).collect();
-        if changed_mods.is_empty() {
-            return;
-        }
         let folders = self.folders.clone();
+        let events = changed.clone();
         let read = move || {
-            changed_mods
-                .into_iter()
-                .map(|name| {
-                    let stamp = folders.get(&name).and_then(|folder| crate::files::mod_stamp(&folder.dir));
-                    (name, stamp)
-                })
-                .collect::<Vec<_>>()
+            let assets = changed_asset_paths(&mods::app_dir(), &events);
+            let stamps = changed_mods.into_iter().map(|name| {
+                let stamp = folders.get(&name).and_then(|folder| crate::files::mod_stamp(&folder.dir));
+                (name, stamp)
+            });
+            (assets, stamps.collect::<Vec<_>>())
         };
-        if cfg!(test) {
-            self.apply_mod_edits(read(), changed, window, cx);
-            return;
-        }
         cx.spawn_in(window, async move |this, cx| {
-            let stamps = cx.background_executor().spawn(async move { read() }).await;
-            let _ = this.update_in(cx, |this, window, cx| this.apply_mod_edits(stamps, changed, window, cx));
+            let (assets, stamps) = cx.background_executor().spawn(async move { read() }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                for path in assets {
+                    invalidate_asset(&path, window, cx);
+                }
+                this.apply_mod_edits(stamps, changed, window, cx);
+            });
         })
         .detach();
     }
@@ -14504,8 +14663,8 @@ fn invalidate_image(resource: &gpui::Resource, window: &mut Window, cx: &mut gpu
 }
 
 /// The changed paths, plus the files inside changed mod folders (a folder
-/// renamed into place arrives as one event). Runs on the UI thread: skips what
-/// the watcher ignores (hidden, `node_modules`) and stops at a mod-sized limit.
+/// renamed into place arrives as one event). Skips what the watcher ignores
+/// (hidden, `node_modules`) and stops at a mod-sized limit.
 fn changed_asset_paths(home: &std::path::Path, changed: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
     const MAX_FILES: usize = 2000;
     let mut paths: std::collections::BTreeSet<_> = changed.iter().cloned().collect();
@@ -20407,7 +20566,11 @@ mod tests {
         std::fs::write(&source, b"RIFF").unwrap();
         std::fs::write(home.join("notes.txt"), b"x").unwrap();
         let saved = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(crate::settings::path()).unwrap()).unwrap();
-        let run = |cx: &mut gpui::VisualTestContext, args: serde_json::Value| view.update_in(cx, |this, window, cx| this.run_as("sound.set", args, false, window, cx));
+        let run = |cx: &mut gpui::VisualTestContext, args: serde_json::Value| {
+            let reply = view.update_in(cx, |this, window, cx| this.run_as("sound.set", args, false, window, cx));
+            cx.run_until_parked();
+            reply
+        };
 
         assert!(run(cx, json!({ "path": home.join("notes.txt") }))["error"].is_string(), "a bad extension is refused");
         assert!(run(cx, json!({ "path": home.join("gone.wav") }))["error"].is_string(), "a missing file is refused");
@@ -22256,6 +22419,87 @@ export default class Pill extends View {
     #[test]
     fn a_plugin_mod_loads_from_its_plugin_folder_and_unloads_when_the_plugin_is_off() {
         in_own_process("plugin_mod_roots");
+    }
+
+    #[test]
+    fn settings_show_at_once_and_reach_the_file_in_the_background() {
+        in_own_process("settings_in_memory");
+    }
+
+    /// Background work runs only at `run_until_parked`, so before it the disk is as slow as can be.
+    #[gpui::test]
+    fn settings_in_memory(cx: &mut gpui::TestAppContext) {
+        use crate::settings;
+        use serde_json::{Value, json};
+        if !running_alone("settings_in_memory") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", json!({"id":"sessions","type":"block","content":{"view":"sessions"}}));
+        cx.run_until_parked();
+        let home = crate::mods::app_dir();
+        let text = || std::fs::read_to_string(settings::path()).unwrap();
+        let saved = || serde_json::from_str::<Value>(&text()).unwrap();
+        let run = |cx: &mut gpui::VisualTestContext, name: &str| view.update_in(cx, |this, window, cx| this.run(name, json!({}), window, cx));
+        let files_changed = |cx: &mut gpui::VisualTestContext, paths: &[&str]| {
+            let paths = paths.iter().map(std::path::PathBuf::from).collect();
+            view.update_in(cx, |this, window, cx| this.files_changed(paths, window, cx));
+        };
+
+        // A held zoom key, and an edit by hand that the window has not seen yet.
+        let mut by_hand = saved();
+        by_hand["session_age_days"] = json!(3);
+        by_hand["theirs"] = json!("kept");
+        std::fs::write(settings::path(), by_hand.to_string()).unwrap();
+        for _ in 0..3 {
+            run(cx, "app.zoom_in");
+        }
+        files_changed(cx, &["settings.json"]);
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!((settings::zoom() - 1.3).abs() < 1e-5, "shown before the file is written");
+        assert_eq!(saved(), by_hand, "nothing was written on this thread");
+        cx.run_until_parked();
+        assert!((saved()["zoom"].as_f64().unwrap() - 1.3).abs() < 1e-5 && (settings::zoom() - 1.3).abs() < 1e-5);
+        assert_eq!((&saved()["session_age_days"], &saved()["theirs"]), (&json!(3), &json!("kept")), "the edit by hand stays");
+        assert_eq!(view.update(cx, |this, _| this.person.session_age_days), 3, "and shows");
+
+        // The app quits before the background gets to it.
+        run(cx, "app.zoom_reset");
+        settings::save_person_changes().unwrap();
+        assert!((saved()["zoom"].as_f64().unwrap() - 1.0).abs() < 1e-5);
+        cx.run_until_parked();
+
+        std::fs::write(settings::path(), "{ broken").unwrap();
+        run(cx, "app.zoom_in");
+        cx.run_until_parked();
+        assert!((settings::zoom() - 1.1).abs() < 1e-5, "it applies for now");
+        assert_eq!(text(), "{ broken", "the file a person is editing stays");
+
+        // A theme and the setting that names it, saved together.
+        let theme = |background: &str| json!({"background": background, "foreground": "#808080", "selection": "#404040", "ansi": vec!["#000000"; 16]}).to_string();
+        std::fs::write(home.join("themes/dusk.json"), theme("#000000")).unwrap();
+        std::fs::write(settings::path(), r#"{"theme":"dusk"}"#).unwrap();
+        files_changed(cx, &["settings.json", "themes/dusk.json"]);
+        assert!(!settings::theme_exists("dusk"), "no theme is read on this thread");
+        cx.run_until_parked();
+        assert_eq!(settings::get().theme, "dusk");
+        assert!(!home.join("layout.error").exists(), "the setting waits for its theme");
+        std::fs::write(home.join("themes/late.json"), theme("#111111")).unwrap();
+        settings::learn_theme("late");
+        assert!(settings::theme_exists("late"), "an agent can use a theme it has just written");
+
+        std::fs::create_dir_all(home.join("fonts")).unwrap();
+        std::fs::write(home.join("fonts/Mine.ttf"), "").unwrap();
+        let fonts = settings::fonts_added();
+        files_changed(cx, &["fonts/Mine.ttf"]);
+        assert_eq!(settings::fonts_added(), fonts);
+        cx.run_until_parked();
+        assert_eq!(settings::fonts_added(), fonts + 1);
+        files_changed(cx, &["fonts/Mine.ttf"]);
+        cx.run_until_parked();
+        assert_eq!(settings::fonts_added(), fonts + 1, "a font loads once");
     }
 
     #[test]

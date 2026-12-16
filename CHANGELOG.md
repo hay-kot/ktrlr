@@ -15,6 +15,12 @@
 
 - An approval that a chat already answered no longer shows as open for a moment after the daemon restarts. An answer sent in that moment is refused until the chat finishes catching up with its agent.
 
+### Settings
+
+#### Fixes
+
+- Zooming, picking a theme and saving a file in ktrlr's config folder no longer make the window wait for the disk. The change shows at once and `settings.json` is written right after. An edit you make to the file by hand at the same moment stays.
+
 ## [0.1.319] - 2026-12-17
 
 ### CLI

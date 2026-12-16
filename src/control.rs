@@ -64,6 +64,11 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
             let starts = command.is_some_and(crate::commands::starts_terminals);
             let slow = starts || cmd.get("shot").is_some() || command.is_some_and(crate::commands::replies_later);
             let timeout = Duration::from_secs(if slow { 30 } else { 5 });
+            if name == "app.theme"
+                && let Some(theme) = cmd.pointer("/args/name").and_then(Value::as_str)
+            {
+                crate::settings::learn_theme(theme);
+            }
             let (reply_tx, reply_rx) = std::sync::mpsc::channel();
             let _ = tx.send_blocking(Request::Control { cmd, reply: reply_tx });
             match reply_rx.recv_timeout(timeout) {
