@@ -574,7 +574,7 @@
             "properties": {
               "current": {
                 "$ref": "#/$defs/AgentView",
-                "description": "What the machine's `agents.open_in` sets for the agent; `terminal` when it sets nothing."
+                "description": "The view a new agent of it opens in on the machine; `terminal` when nothing sets one."
               },
               "unavailable": {
                 "description": "Why the agent has no conversation view, in words for a person. None: it has one.",
@@ -594,7 +594,7 @@
             "properties": {
               "current": {
                 "$ref": "#/$defs/WiringFlags",
-                "description": "What this machine's `agent_wiring` gives its sessions now."
+                "description": "What its sessions on this machine start with now."
               },
               "mcp": {
                 "description": "The agent can take the ktrl MCP server.",
@@ -698,7 +698,7 @@
                 "type": "array"
               },
               "level": {
-                "description": "The permission level the profile's flags match. None: the agent has no levels.",
+                "description": "The permission level a start uses: `agents.settings.<name>.permission`, else the one the profile's flags match. None: the agent has no levels.",
                 "type": [
                   "string",
                   "null"
@@ -948,7 +948,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Writes agents.profiles.<name> (and agents.default with default) in that machine's daemon.json, keeping the rest of the file as written. level sets the agent's permission flags (claude and codex: ask, auto, full) and keeps its other flags and env. The change applies to sessions created after it; a running session keeps the command it started with.",
+      "guidance": "Writes agents.profiles.<name> (and agents.default with default) in that machine's daemon.json, keeping the rest of the file as written. level sets the agent's permission flags (the levels of its driver: ask, auto, full), clears agents.settings.<name>.permission, and keeps its other flags and env. The change applies to sessions created after it; a running session keeps the command it started with.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -965,7 +965,7 @@
             "type": "boolean"
           },
           "level": {
-            "description": "How much the agent may do without asking: ask, auto or full. Replaces the profile's permission flags and keeps its other flags.\nOnly agents with permission levels take it (claude, codex).",
+            "description": "How much the agent may do without asking: ask, auto or full. Replaces the profile's permission flags and keeps its other flags.\nOnly agents whose driver has permission levels take it (claude, codex, a custom driver with `permissions`).",
             "type": [
               "string",
               "null"
@@ -1050,7 +1050,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Writes agents.open_in.<agent> in that machine's daemon.json: the view a newly started agent of that program opens in, in a new session (session.create) or a new tab (session.open agent). terminal is the default. With conversation the agent starts in the conversation view and never in a terminal, and a create prompt is its first message. An agent already started keeps the view it was left in, and any agent with a conversation view can still switch either way. An agent without a conversation view cannot take conversation: the error says why.",
+      "guidance": "Writes agents.open_in.<agent> in that machine's daemon.json, or agents.settings.<agent>.open_in for a custom driver or an agent that has that key, which wins: the view a newly started agent of that program opens in, in a new session (session.create) or a new tab (session.open agent). terminal is the default. With conversation the agent starts in the conversation view and never in a terminal, and a create prompt is its first message. An agent already started keeps the view it was left in, and any agent with a conversation view can still switch either way. An agent without a conversation view cannot take conversation: the error says why.",
       "input_schema": {
         "$defs": {
           "AgentView": {
@@ -1065,7 +1065,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent program: claude, codex, pi, gemini, copilot or opencode.",
+            "description": "The agent: claude, codex, pi, gemini, copilot, opencode or a custom driver's name.",
             "type": "string"
           },
           "machine": {
@@ -1123,12 +1123,12 @@
     },
     {
       "effect": "write",
-      "guidance": "Writes agent_wiring.<agent> in that machine's daemon.json. Each session start then adds flags to the agent's command line (claude: --plugin-dir, codex: -c mcp_servers.ktrl...., pi: --skill) and nothing is written into the person's own agent config. claude takes both, codex only mcp and pi only skills; asking for one an agent cannot take is an error. It applies to every session's next start, also of sessions created before.",
+      "guidance": "Writes agent_wiring.<agent> in that machine's daemon.json, or agents.settings.<agent>.wire for a custom driver or an agent that has that key, which wins. Each session start then adds flags to the agent's command line (claude: --plugin-dir, codex: -c mcp_servers.ktrl...., pi: --skill) and nothing is written into the person's own agent config. claude takes both, codex only mcp and pi only skills; asking for one an agent cannot take is an error. It applies to every session's next start, also of sessions created before.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent program: claude (tools and skills), codex (tools) or pi (skills).",
+            "description": "The agent: claude (tools and skills), codex (tools), pi (skills) or a custom driver's name.",
             "type": "string"
           },
           "machine": {

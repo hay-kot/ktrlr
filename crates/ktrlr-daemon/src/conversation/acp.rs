@@ -179,7 +179,7 @@ impl AgentAdapter for Program {
         let command = self.without_resume_flags(&command);
         let mut fold = Fold::new(self.name, slot.conversation().map(str::to_owned), &session.path);
         fold.wanted = Wanted { mode: settings.mode.map(str::to_owned), model: settings.model.map(str::to_owned), effort: settings.effort.map(str::to_owned) };
-        fold.mcp_servers = mcp_servers(inner, self.name, &slot.session.id, slot.agent_name());
+        fold.mcp_servers = mcp_servers(inner, slot.identity.as_ref().map_or(self.name, |identity| &identity.driver), self.name, &slot.session.id, slot.agent_name());
         let line = self.acp_line(&command);
         fold.known = Some((inner.acp_capabilities.clone(), line.clone()));
         Ok((line, Box::new(fold)))
@@ -234,10 +234,11 @@ struct Options {
     current_effort: Option<String>,
 }
 
-/// ktrl's MCP server for the session, when this machine's `agent_wiring` turns MCP on for the program: ACP takes MCP
+/// ktrl's MCP server for the session, when this machine's wiring turns MCP on for the agent's `driver`: ACP takes MCP
 /// servers in `session/new`, not on the command line.
-fn mcp_servers(inner: &Arc<Inner>, program: &str, session: &str, agent: &str) -> Value {
-    let on = crate::lock(&inner.config).agent_wiring.get(program).is_some_and(|w| w.mcp);
+fn mcp_servers(inner: &Arc<Inner>, driver: &str, program: &str, session: &str, agent: &str) -> Value {
+    let registry = inner.agent_drivers.registry();
+    let on = crate::agents::wiring_in_use(&crate::lock(&inner.config), &registry, driver, program).mcp;
     let Some(ktrl) = std::env::current_exe().ok().filter(|_| on) else { return json!([]) };
     let id = format!("{}/{session}", inner.machines.machine_id);
     json!([{ "name": "ktrl", "command": ktrl, "args": ["mcp"], "env": [{ "name": "KTRLR_SESSION", "value": id }, { "name": crate::agent_sessions::AGENT_ENV, "value": agent }] }])

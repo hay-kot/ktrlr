@@ -1,38 +1,29 @@
 //! How much an agent may do without asking, as the flags each agent CLI takes.
-//! The flags are each built-in driver's `permissions`. The workspace presets and
+//! The flags are each driver's `permissions`. The workspace presets and
 //! the daemon's agent profiles both read them here, so a level means the same
 //! flags in a chat and in a session.
 
-use crate::driver;
+use crate::driver::Driver;
 
 /// The levels, least to most: the agent asks before it edits or runs anything,
 /// edits files on its own, or runs anything without asking.
 pub const LEVELS: [&str; 3] = ["ask", "auto", "full"];
 
-/// The flags that give `agent` the permission `level`. None: that agent has no such level here.
-pub fn flags(agent: &str, level: &str) -> Option<&'static [String]> {
-    driver::built_in(agent)?.permission(level)
-}
-
-/// Whether `agent` has permission levels at all.
-pub fn has_levels(agent: &str) -> bool {
-    driver::built_in(agent).is_some_and(|driver| !driver.permissions.is_empty())
-}
-
 /// The level whose flags `given` holds, the highest that matches. A profile with
 /// other flags beside them still reads as that level.
-pub fn level_of(agent: &str, given: &[String]) -> Option<&'static str> {
+pub fn level_of(driver: &Driver, given: &[String]) -> Option<&'static str> {
     LEVELS
         .iter()
         .rev()
         .copied()
-        .find(|level| flags(agent, level).is_some_and(|want| !want.is_empty() && want.iter().all(|w| given.iter().any(|g| g == w))))
-        .or_else(|| has_levels(agent).then_some("ask"))
+        .find(|level| driver.permission(level).is_some_and(|want| !want.is_empty() && want.iter().all(|w| given.iter().any(|g| g == w))))
+        .or_else(|| (!driver.permissions.is_empty()).then_some("ask"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::driver::{self, built_in};
     use crate::template::presets;
 
     #[test]
@@ -46,7 +37,7 @@ mod tests {
             ("codex", "full", &["--dangerously-bypass-approvals-and-sandbox"]),
         ];
         for (agent, level, want) in table {
-            assert_eq!(flags(agent, level).unwrap(), want, "{agent} {level}");
+            assert_eq!(built_in(agent).unwrap().permission(level).unwrap(), want, "{agent} {level}");
         }
         let levels: usize = driver::built_ins().iter().map(|driver| driver.permissions.len()).sum();
         assert_eq!(levels, table.len(), "a new level needs its row here");
@@ -69,11 +60,11 @@ mod tests {
     #[test]
     fn level_of_reads_profile_flags_back() {
         let given = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(level_of("claude", &given(&["--dangerously-skip-permissions", "--verbose"])), Some("full"));
-        assert_eq!(level_of("claude", &given(&["--permission-mode", "acceptEdits"])), Some("auto"));
-        assert_eq!(level_of("claude", &[]), Some("ask"));
-        assert_eq!(level_of("codex", &given(&["--ask-for-approval", "on-request", "--sandbox", "workspace-write"])), Some("auto"));
-        assert_eq!(level_of("pi", &[]), None);
-        assert!(flags("pi", "full").is_none());
+        assert_eq!(level_of(built_in("claude").unwrap(), &given(&["--dangerously-skip-permissions", "--verbose"])), Some("full"));
+        assert_eq!(level_of(built_in("claude").unwrap(), &given(&["--permission-mode", "acceptEdits"])), Some("auto"));
+        assert_eq!(level_of(built_in("claude").unwrap(), &[]), Some("ask"));
+        assert_eq!(level_of(built_in("codex").unwrap(), &given(&["--ask-for-approval", "on-request", "--sandbox", "workspace-write"])), Some("auto"));
+        assert_eq!(level_of(built_in("pi").unwrap(), &[]), None);
+        assert!(built_in("pi").unwrap().permission("full").is_none());
     }
 }

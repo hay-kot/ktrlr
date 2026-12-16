@@ -28,7 +28,7 @@ ktrl agent wire codex --mcp true
 ktrl agent wire pi --skills true
 ```
 
-Claude Code takes both. Codex takes only the MCP server. pi takes only skills. The setting goes into `agent_wiring` in that machine's `daemon.json` (`--machine box` for another machine). It applies at each session's next start.
+Claude Code takes both. Codex takes only the MCP server. pi takes only skills. The setting goes into `agent_wiring` in that machine's `daemon.json` (`--machine box` for another machine). A custom driver, or an agent that already has `agents.settings.<name>.wire`, gets it there instead, and that key wins. It applies at each session's next start.
 
 ktrlr adds flags to the agent's command line and writes the files they name under `wiring/` in the data folder. It never writes to `~/.claude`, `~/.codex` or `~/.pi`, so an agent you start outside a ktrlr session gets nothing. To check an agent:
 

@@ -15062,6 +15062,75 @@ fn an_agents_open_in_setting_picks_the_view_its_new_sessions_and_tabs_start_in()
     assert_eq!(conn.call("conversation.show", json!({"session": first, "agent": "claude"})).unwrap()["view"], "conversation", "a restart keeps the view the agent was left in");
 }
 
+/// t-jjkgmk44: a start reads `agents.settings.<driver>` before the older `agent_wiring` and `agents.open_in`, while the listing read
+/// only the older keys and the writers changed only them, so Settings showed one thing and sessions did another.
+#[test]
+fn the_agent_listing_and_its_writers_follow_the_settings_a_start_uses() {
+    let h = Harness::start_seeded(|paths, _| {
+        std::fs::create_dir_all(&paths.config_home).unwrap();
+        let settings = json!({"claude": {"wire": {"mcp": true, "skills": true}, "open_in": "conversation", "permission": "full"}});
+        let config = json!({"agent_wiring": {"codex": {"mcp": true}}, "agents": {"profiles": {"claude": {"command": "claude"}}, "settings": settings}});
+        std::fs::write(paths.config_home.join("daemon.json"), config.to_string()).unwrap();
+    });
+    let mut conn = h.conn();
+    let detect = |conn: &mut Conn| conn.call("agent.detect", json!({"commands": ["claude", "codex"]})).unwrap()["agents"].clone();
+    let render = |conn: &mut Conn| conn.call("agent.render", json!({"agent": "claude"})).unwrap()["argv"].to_string();
+    let file = || serde_json::from_str::<Value>(&std::fs::read_to_string(h.paths.config_home.join("daemon.json")).unwrap()).unwrap();
+
+    let listed = detect(&mut conn);
+    assert_eq!(listed[0]["wiring"]["current"], json!({"mcp": true, "skills": true}), "{listed}");
+    assert_eq!(listed[0]["view"]["current"], "conversation", "{listed}");
+    assert_eq!(listed[0]["profile"]["level"], "full", "{listed}");
+    assert_eq!(listed[1]["wiring"]["current"], json!({"mcp": true, "skills": false}), "the older key still counts: {listed}");
+
+    conn.call("agent.wire", json!({"agent": "claude", "mcp": false, "skills": false})).unwrap();
+    conn.call("agent.view", json!({"agent": "claude", "view": "terminal"})).unwrap();
+    conn.call("agent.set", json!({"name": "claude", "level": "ask"})).unwrap();
+    conn.call("agent.wire", json!({"agent": "codex", "mcp": false})).unwrap();
+    let listed = detect(&mut conn);
+    assert_eq!(listed[0]["wiring"]["current"], json!({"mcp": false, "skills": false}), "{listed}");
+    assert_eq!(listed[0]["view"]["current"], "terminal", "{listed}");
+    assert_eq!(listed[0]["profile"]["level"], "ask", "{listed}");
+    assert_eq!(listed[1]["wiring"]["current"], json!({"mcp": false, "skills": false}), "{listed}");
+    assert_eq!(file()["agent_wiring"]["codex"]["mcp"], false, "an agent with only the older key keeps it: {}", file());
+    assert!(!render(&mut conn).contains("--dangerously-skip-permissions"), "a start asks too");
+
+    let view = create(&mut conn, json!({"name": "off", "path": h.folder("off"), "agent": "claude"})).unwrap();
+    let id = bare(view["id"].as_str().unwrap()).to_owned();
+    let line = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent" && t.labels["ktrlr.space"] == id).expect("it starts in a terminal").argv.join(" ");
+    assert!(!line.contains(&*h.paths.data_home.join("wiring/claude ").to_string_lossy()), "a start has no wiring either: {line}");
+}
+
+#[test]
+fn a_custom_drivers_levels_wiring_and_view_are_listed_and_set() {
+    let h = Harness::start_seeded(|paths, _| {
+        std::fs::create_dir_all(paths.config_home.join("agents")).unwrap();
+        std::fs::write(paths.config_home.join("agents/work.yaml"), "version: 1\nname: work\ninherit: claude\ncommand: work-claude\npermissions: { full: ['--yolo'] }\n").unwrap();
+        let config = json!({"agent_wiring": {"claude": {"mcp": true, "skills": true}}, "agents": {"open_in": {"claude": "conversation"}}});
+        std::fs::write(paths.config_home.join("daemon.json"), config.to_string()).unwrap();
+    });
+    let mut conn = h.conn();
+    let detect = |conn: &mut Conn| conn.call("agent.detect", json!({"commands": ["work"]})).unwrap()["agents"][0].clone();
+    let listed = detect(&mut conn);
+    let levels: Vec<(&str, &Value)> = listed["levels"].as_array().unwrap().iter().map(|l| (l["level"].as_str().unwrap(), &l["flags"])).collect();
+    assert_eq!(levels, [("ask", &json!([])), ("auto", &json!(["--permission-mode", "acceptEdits"])), ("full", &json!(["--yolo"]))], "{listed}");
+    assert_eq!(listed["wiring"], json!({"mcp": true, "skills": true, "current": {"mcp": true, "skills": true}}), "what it inherits: {listed}");
+    assert_eq!(listed["view"], json!({"current": "conversation"}), "{listed}");
+
+    let set = conn.call("agent.set", json!({"name": "work", "level": "full"})).unwrap();
+    assert_eq!((set["profile"]["command"].as_str(), &set["profile"]["flags"]), (Some("work-claude"), &json!(["--yolo"])), "{set}");
+    conn.call("agent.wire", json!({"agent": "work", "skills": false})).unwrap();
+    conn.call("agent.view", json!({"agent": "work", "view": "terminal"})).unwrap();
+    let listed = detect(&mut conn);
+    assert_eq!(listed["profile"]["level"], "full", "{listed}");
+    assert_eq!(listed["wiring"]["current"], json!({"mcp": true, "skills": false}), "{listed}");
+    assert_eq!(listed["view"]["current"], "terminal", "its own setting wins over claude's: {listed}");
+    let rendered = conn.call("agent.render", json!({"agent": "work"})).unwrap();
+    assert_eq!((rendered["argv"][0].as_str(), rendered["argv"].to_string().matches("--yolo").count()), (Some("work-claude"), 1), "{rendered}");
+    let claude = conn.call("agent.detect", json!({"commands": ["claude"]})).unwrap()["agents"][0].clone();
+    assert_eq!((&claude["wiring"]["current"]["skills"], &claude["view"]["current"]), (&json!(true), &json!("conversation")), "claude keeps its own: {claude}");
+}
+
 /// claude's structured mode skips its folder-trust question, so an agent that starts in the conversation view would meet
 /// it only when the person switches it to a terminal. The daemon trusts the checkout first, as it does a chat's folder
 /// (t-vmrnnwoa).

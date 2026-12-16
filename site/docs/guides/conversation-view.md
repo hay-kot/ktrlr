@@ -222,7 +222,7 @@ Each agent of a session has its own conversation. A session with more than one a
 | Setting or file | What it does |
 | --- | --- |
 | **Settings > Features > Conversation view** (`features.json` `conversation`) | Turns it on. Off by default. |
-| **Settings > Agents** (`daemon.json` `agents.open_in`) | Per agent: `terminal` (default) or `conversation`. |
+| **Settings > Agents** (`daemon.json` `agents.open_in`) | Per agent: `terminal` (default) or `conversation`. `agents.settings.<name>.open_in` wins over it. |
 | **Settings > Look > Conversation > Line length** (`settings.json` `conversation.width`) | Column width, 400 to 1600 points. Default 760. |
 | **Settings > Look > Markdown text size > Conversations** (`settings.json` `markdown.conversation`) | Message text size. Default 14. |
 

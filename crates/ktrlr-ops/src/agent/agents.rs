@@ -63,7 +63,7 @@ pub struct DetectedProfile {
     pub name: String,
     pub command: String,
     pub flags: Vec<String>,
-    /// The permission level the profile's flags match. None: the agent has no levels.
+    /// The permission level a start uses: `agents.settings.<name>.permission`, else the one the profile's flags match. None: the agent has no levels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
     /// Whether it is `agents.default`.
@@ -89,7 +89,7 @@ pub struct AgentWiringInfo {
     pub mcp: bool,
     /// The agent can take the ktrl-* skills.
     pub skills: bool,
-    /// What this machine's `agent_wiring` gives its sessions now.
+    /// What its sessions on this machine start with now.
     pub current: WiringFlags,
 }
 
@@ -119,7 +119,7 @@ pub struct DetectedAgent {
 /// An agent's view setting on one machine.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct AgentViewInfo {
-    /// What the machine's `agents.open_in` sets for the agent; `terminal` when it sets nothing.
+    /// The view a new agent of it opens in on the machine; `terminal` when nothing sets one.
     pub current: AgentView,
     /// Why the agent has no conversation view, in words for a person. None: it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -161,7 +161,7 @@ pub struct AgentSetIn {
     #[arg(long)]
     pub command: Option<String>,
     /// How much the agent may do without asking: ask, auto or full. Replaces the profile's permission flags and keeps its other flags.
-    /// Only agents with permission levels take it (claude, codex).
+    /// Only agents whose driver has permission levels take it (claude, codex, a custom driver with `permissions`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub level: Option<String>,
@@ -218,7 +218,7 @@ impl Op for AgentSet {
         toolset: TOOLSET,
         summary: "Add or change an agent profile in a machine's daemon.json",
         guidance: "Writes agents.profiles.<name> (and agents.default with default) in that machine's daemon.json, keeping the rest of the file as written. \
-                   level sets the agent's permission flags (claude and codex: ask, auto, full) and keeps its other flags and env. \
+                   level sets the agent's permission flags (the levels of its driver: ask, auto, full), clears agents.settings.<name>.permission, and keeps its other flags and env. \
                    The change applies to sessions created after it; a running session keeps the command it started with.",
     };
     type In = AgentSetIn;
@@ -227,7 +227,7 @@ impl Op for AgentSet {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct AgentWireIn {
-    /// The agent program: claude (tools and skills), codex (tools) or pi (skills).
+    /// The agent: claude (tools and skills), codex (tools), pi (skills) or a custom driver's name.
     #[arg(index = 1)]
     pub agent: String,
     /// Give its sessions the ktrl MCP server. Unset: keep what is set.
@@ -270,7 +270,7 @@ impl Op for AgentWire {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Give an agent's sessions the ktrl MCP server and skills",
-        guidance: "Writes agent_wiring.<agent> in that machine's daemon.json. Each session start then adds flags to the agent's command line \
+        guidance: "Writes agent_wiring.<agent> in that machine's daemon.json, or agents.settings.<agent>.wire for a custom driver or an agent that has that key, which wins. Each session start then adds flags to the agent's command line \
                    (claude: --plugin-dir, codex: -c mcp_servers.ktrl...., pi: --skill) and nothing is written into the person's own agent config. \
                    claude takes both, codex only mcp and pi only skills; asking for one an agent cannot take is an error. \
                    It applies to every session's next start, also of sessions created before.",
@@ -281,7 +281,7 @@ impl Op for AgentWire {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct AgentViewIn {
-    /// The agent program: claude, codex, pi, gemini, copilot or opencode.
+    /// The agent: claude, codex, pi, gemini, copilot, opencode or a custom driver's name.
     #[arg(index = 1)]
     pub agent: String,
     /// The view a newly started agent of this program opens in: terminal (the default) or conversation.
@@ -318,7 +318,7 @@ impl Op for AgentViewSet {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Set the view new agents of a program open in",
-        guidance: "Writes agents.open_in.<agent> in that machine's daemon.json: the view a newly started agent of that program opens in, in a new session \
+        guidance: "Writes agents.open_in.<agent> in that machine's daemon.json, or agents.settings.<agent>.open_in for a custom driver or an agent that has that key, which wins: the view a newly started agent of that program opens in, in a new session \
                    (session.create) or a new tab (session.open agent). terminal is the default. With conversation the agent starts in the conversation view \
                    and never in a terminal, and a create prompt is its first message. An agent already started keeps the view it was left in, and any agent with a \
                    conversation view can still switch either way. An agent without a conversation view cannot take conversation: the error says why.",

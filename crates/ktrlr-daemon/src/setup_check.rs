@@ -72,8 +72,9 @@ fn run(inner: &Arc<Inner>, input: SetupCheckIn) -> Result<SetupCheckOut, RpcErro
             Some(None) => check(id, title, CheckState::Fail, format!("{program} is not on the PATH of a login shell here")),
         });
     }
+    let registry = inner.agent_drivers.registry();
     let agents: Vec<String> = config.agents.profiles.keys().map(|name| crate::conversation::agent_key(&config.agents, name)).collect();
-    checks.extend(wiring(&config.agent_wiring, &agents));
+    checks.extend(wiring(|agent| crate::agents::wiring_in_use(&config, &registry, agent, agent), &agents));
     checks.push(match path_of("ktrl") {
         None => timed_out("ktrl", "ktrl on PATH", SHELL_DEADLINE),
         Some(Some(path)) => check("ktrl", "ktrl on PATH", CheckState::Ok, path),
@@ -97,10 +98,10 @@ fn core(inner: &Arc<Inner>) -> Check {
     }
 }
 
-fn wiring(wiring: &std::collections::BTreeMap<String, AgentWiring>, agents: &[String]) -> Vec<Check> {
+fn wiring(in_use: impl Fn(&str) -> AgentWiring, agents: &[String]) -> Vec<Check> {
     let mut out = Vec::new();
     for (agent, can) in wirable() {
-        let w = wiring.get(agent).copied().unwrap_or_default();
+        let w = in_use(agent);
         let used = agents.iter().any(|a| a == agent);
         let id = format!("wiring:{agent}");
         let title = format!("ktrl in {agent} sessions");
@@ -195,7 +196,7 @@ mod tests {
 
     #[test]
     fn an_agent_in_use_without_wiring_offers_the_fix() {
-        let checks = wiring(&Default::default(), &["claude".to_owned()]);
+        let checks = wiring(|_| AgentWiring::default(), &["claude".to_owned()]);
         assert_eq!(checks.len(), 1, "unused agents are not listed");
         assert_eq!(checks[0].state, CheckState::Warn);
         assert_eq!(checks[0].fix.as_ref().unwrap().input, json!({"agent": "claude", "mcp": true, "skills": true}));

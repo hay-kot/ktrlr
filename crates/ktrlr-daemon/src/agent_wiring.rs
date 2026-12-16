@@ -2,7 +2,6 @@
 //! line and files under the data home. The person's own agent config is never touched, and the stored command stays
 //! theirs: the flags are added at each start, so a change of `agent_wiring` or of the `ktrl` binary reaches the next start.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,12 +22,12 @@ fn session_skill(slug: &str, mcp: bool) -> bool {
     slug.starts_with("ktrl-") || slug == "ktrlr-render" || (mcp && slug == "ktrlr-mcp")
 }
 
-/// `command` with the wiring of the agent it runs (`identity`) added, and the files those arguments name written under
-/// `dir`. The driver says which arguments (`mcp.session_args`, `skills.session_args`). An agent with no driver, or
-/// wiring that is all off, gets `command` back unchanged.
-pub(crate) fn wired(command: &str, driver: Option<&Driver>, wiring: &BTreeMap<String, AgentWiring>, dir: &Path, ktrl: &Path, skills: &[RenderedSkill]) -> io::Result<String> {
-    let Some(driver) = driver else { return Ok(command.to_owned()) };
-    let Some(w) = wiring.get(&driver.name).copied().filter(|w| w.mcp || w.skills) else { return Ok(command.to_owned()) };
+/// `command` with the wiring `w` of the agent it runs added, and the files those arguments name written under `dir`. The driver says
+/// which arguments (`mcp.session_args`, `skills.session_args`). Wiring that is all off gives `command` back unchanged.
+pub(crate) fn wired(command: &str, driver: &Driver, w: AgentWiring, dir: &Path, ktrl: &Path, skills: &[RenderedSkill]) -> io::Result<String> {
+    if !w.mcp && !w.skills {
+        return Ok(command.to_owned());
+    }
     let skills: Vec<&RenderedSkill> = skills.iter().filter(|s| w.skills && session_skill(&s.slug, w.mcp)).collect();
     let folder = dir.join(&driver.name);
     if driver.takes_plugin() {
@@ -156,15 +155,11 @@ mod tests {
         ["ktrl-tasks", "ktrlr-mcp", "ktrlr-layouts"].map(|slug| RenderedSkill::new(slug, format!("---\nname: {slug}\n---\n"))).to_vec()
     }
 
-    fn wiring(agent: &str, mcp: bool, skills: bool) -> BTreeMap<String, AgentWiring> {
-        [(agent.to_owned(), AgentWiring { mcp, skills })].into()
-    }
-
     #[test]
     fn claude_gets_one_plugin_with_the_server_and_the_session_skills() {
         let dir = tempfile::tempdir().unwrap();
         let ktrl = Path::new("/opt/ktrlr/ktrl");
-        let line = wired("claude --dangerously-skip-permissions", driver::built_in("claude"), &wiring("claude", true, true), dir.path(), ktrl, &skills()).unwrap();
+        let line = wired("claude --dangerously-skip-permissions", driver::built_in("claude").unwrap(), AgentWiring { mcp: true, skills: true }, dir.path(), ktrl, &skills()).unwrap();
         let plugin = dir.path().join("claude");
         assert_eq!(line, format!("claude --dangerously-skip-permissions --plugin-dir {}", shell_word(&plugin.to_string_lossy())));
         let mcp: serde_json::Value = serde_json::from_str(&fs::read_to_string(plugin.join(".mcp.json")).unwrap()).unwrap();
@@ -173,19 +168,19 @@ mod tests {
         names.sort();
         assert_eq!(names, ["ktrl-tasks", "ktrlr-mcp"], "the app's own config skills stay out of sessions");
 
-        wired("claude", driver::built_in("claude"), &wiring("claude", false, true), dir.path(), ktrl, &skills()).unwrap();
+        wired("claude", driver::built_in("claude").unwrap(), AgentWiring { mcp: false, skills: true }, dir.path(), ktrl, &skills()).unwrap();
         assert!(!plugin.join(".mcp.json").exists() && !plugin.join("skills/ktrlr-mcp").exists(), "turning the server off removes it and its skill");
     }
 
     #[test]
     fn codex_gets_the_server_with_the_session_env_and_pi_gets_skills() {
         let dir = tempfile::tempdir().unwrap();
-        let line = wired("codex --no-daemon", driver::built_in("codex"), &wiring("codex", true, false), dir.path(), Path::new("/opt/k trl"), &skills()).unwrap();
+        let line = wired("codex --no-daemon", driver::built_in("codex").unwrap(), AgentWiring { mcp: true, skills: false }, dir.path(), Path::new("/opt/k trl"), &skills()).unwrap();
         assert_eq!(
             line,
             r#"codex --no-daemon -c 'mcp_servers.ktrl.command="/opt/k trl"' -c 'mcp_servers.ktrl.args=["mcp"]' -c 'mcp_servers.ktrl.env_vars=["KTRLR_SESSION","KTRLR_TOKEN","KTRLR_AGENT"]'"#
         );
-        let line = wired("pi", driver::built_in("pi"), &wiring("pi", false, true), dir.path(), Path::new("/k"), &skills()).unwrap();
+        let line = wired("pi", driver::built_in("pi").unwrap(), AgentWiring { mcp: false, skills: true }, dir.path(), Path::new("/k"), &skills()).unwrap();
         assert_eq!(line, format!("pi --skill {}", shell_word(&dir.path().join("pi").join("skills").join("ktrl-tasks").to_string_lossy())));
     }
 
@@ -224,10 +219,9 @@ mod tests {
     }
 
     #[test]
-    fn unwired_programs_and_all_off_keep_the_command() {
+    fn wiring_that_is_all_off_keeps_the_command() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(wired("claude -c", driver::built_in("claude"), &wiring("codex", true, false), dir.path(), Path::new("/k"), &skills()).unwrap(), "claude -c");
-        assert_eq!(wired("claude", driver::built_in("claude"), &wiring("claude", false, false), dir.path(), Path::new("/k"), &skills()).unwrap(), "claude");
+        assert_eq!(wired("claude", driver::built_in("claude").unwrap(), AgentWiring { mcp: false, skills: false }, dir.path(), Path::new("/k"), &skills()).unwrap(), "claude");
         assert!(fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing written");
     }
 }

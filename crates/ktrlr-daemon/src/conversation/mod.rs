@@ -847,12 +847,7 @@ pub(crate) fn agent_picks_its_id(inner: &Inner, identity: Option<&Identity>) -> 
 
 pub(crate) fn opens_in_conversation(inner: &Inner, identity: Option<&Identity>) -> bool {
     let Some(identity) = identity else { return false };
-    Agent::stored(Some(identity)).is_some_and(|agent| {
-        let config = crate::lock(&inner.config);
-        let view = &config.agents.open_in;
-        let explicit = config.agents.settings.get(&identity.driver).and_then(|settings| settings.open_in);
-        explicit.or_else(|| view.get(&identity.driver).or_else(|| view.get(agent.as_str())).copied()) == Some(AgentView::Conversation)
-    })
+    Agent::stored(Some(identity)).is_some_and(|agent| crate::agents::view_in_use(&lock(&inner.config).agents, &identity.driver, agent.as_str()) == AgentView::Conversation)
 }
 
 /// Whether agent `name` of the session runs in the conversation view: a process is up for its conversation. A stop ends

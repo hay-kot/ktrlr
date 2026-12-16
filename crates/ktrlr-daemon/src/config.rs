@@ -129,11 +129,16 @@ pub fn check_wiring(agent: &str, wiring: AgentWiring) -> Result<(), String> {
         let names: Vec<&str> = wirable.iter().map(|(name, _)| *name).collect();
         return Err(format!("agent_wiring.{agent}: ktrlr can wire {}", names.join(", ")));
     };
+    check_takes(&format!("agent_wiring.{agent}"), agent, wiring, *can)
+}
+
+/// Whether `agent` can take `wiring`, set at `key` of daemon.json, given what its driver `can` take.
+pub fn check_takes(key: &str, agent: &str, wiring: AgentWiring, can: AgentWiring) -> Result<(), String> {
     if wiring.mcp && !can.mcp {
-        return Err(format!("agent_wiring.{agent}.mcp: {agent} takes MCP servers only from its own config"));
+        return Err(format!("{key}.mcp: {agent} takes MCP servers only from its own config"));
     }
     if wiring.skills && !can.skills {
-        return Err(format!("agent_wiring.{agent}.skills: {agent} takes skills only from files in the checkout"));
+        return Err(format!("{key}.skills: {agent} takes skills only from files in the checkout"));
     }
     Ok(())
 }

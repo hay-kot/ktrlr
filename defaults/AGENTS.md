@@ -2049,8 +2049,8 @@ no credentials. Then send the message again.
 Each machine sets, per agent program, the view a newly started agent opens in:
 Settings > Agents ("Open new claude agents in"), `ktrl agent view <agent>
 conversation|terminal [--machine box]`, or `agents.open_in` in its
-`daemon.json` (`{ "claude": "conversation" }`). Terminal is the default for
-every agent. With `conversation`, a new session or chat (`session.create`, its
+`daemon.json` (`{ "claude": "conversation" }`). `agents.settings.<name>.open_in`
+wins over it. Terminal is the default for every agent. With `conversation`, a new session or chat (`session.create`, its
 prompt the first message) and a new agent tab (`session.open <session> agent`, which
 then answers `conversation` instead of `terminal`) start in the conversation
 view and never in a terminal. An agent already started keeps the view it was
@@ -3662,15 +3662,17 @@ unavailable (exit 5) with the reason and both paths.
   `agent wire` can give it (`wiring`: `mcp`, `skills`, `current`).
   `ktrl agent set claude --level full
   [--default] [--command PATH] [--machine box]` writes the profile into that
-  machine's `daemon.json` (levels `ask`, `auto`, `full` for claude and codex
-  replace the permission flags and keep the others); the rest of the file stays
+  machine's `daemon.json` (levels `ask`, `auto`, `full` for claude, codex and a
+  driver of your own with `permissions` replace the permission flags and
+  `agents.settings.<name>.permission`, and keep the other flags); the rest of the file stays
   as written, and the change applies to sessions created after it. Ktrlr adds
   its own session flag and drops `--continue`, `-c` and `--resume` (for codex,
   a `resume` subcommand) from a profile's command; `agent detect` flags such a
   profile in `warning`.
 - `ktrl agent view <agent> conversation|terminal [--machine box]` sets the view
   new sessions and tabs of that agent open in on the machine (`agents.open_in`
-  in its `daemon.json`; see "The conversation view").
+  in its `daemon.json`, or `agents.settings.<agent>.open_in`, which wins, for a
+  driver of your own or an agent that has it; see "The conversation view").
 - `ktrl agent wire claude --mcp true --skills true [--machine box]` gives that
   agent's sessions the `ktrl` MCP server, the `ktrl-*` skills and `ktrlr-render`
   (the fences their replies can draw: charts, diagrams, trees, call paths, PR
@@ -4452,7 +4454,9 @@ unavailable (exit 5) with the reason and both paths.
   program, is `conversation` or `terminal`, the default, as `ktrl agent view`
   sets it), `agent_wiring`
   (`{ "claude": { "mcp": true, "skills": true }, "codex": { "mcp": true } }`:
-  what `ktrl agent wire` sets; applies at each session start),
+  what `ktrl agent wire` sets; applies at each session start;
+  `agents.settings.<name>.wire` wins over it, and is what the command sets for a
+  driver of your own or an agent that has it),
   `max_idle_clones` (default 5: the recycled clones of one repository this
   machine keeps for reuse; a recycle deletes the oldest above it), `updates`
   (`{ "channel": "dev" }`: the release channel `ktrl update` follows, `stable`

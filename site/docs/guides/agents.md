@@ -242,7 +242,7 @@ Every command takes `--machine` for another machine. The full input of each op i
 | --- | --- |
 | `daemon.json` `agents.default` | The agent of a session that names none. Default `claude`. |
 | `daemon.json` `agents.profiles` | Named agent launches: `command`, `flags`, `env`. |
-| `daemon.json` `agent_wiring` | Which agents get the ktrl MCP server and skills, as `ktrl agent wire` sets it. |
+| `daemon.json` `agent_wiring` | Which agents get the ktrl MCP server and skills, as `ktrl agent wire` sets it. `agents.settings.<name>.wire` wins over it, and is where the command writes for your own drivers. |
 | `daemon.json` `rules` | Per-repo setup rules; `agent` picks the agent for a matching repo. |
 | `programs.json` | How programs show (name, icon). Which agents a machine can start comes from its agent drivers. |
 

@@ -1037,43 +1037,23 @@ fn hold_conversation(inner: &Arc<Inner>, session: &str, name: &str, id: Option<S
     }
 }
 
-/// The agent's command with this machine's `agent_wiring` added, for a process that has no run log.
+/// The agent's command with this machine's wiring for it added, for a process that has no run log.
 pub(crate) fn wired(inner: &Arc<Inner>, identity: Option<&Identity>, agent: &str) -> String {
     wired_agent(inner, identity, agent, &mut |_| {})
 }
 
-/// The agent's command with this machine's `agent_wiring` added. Wiring that cannot be written starts the agent
+/// The agent's command with this machine's wiring for it added (`agents::wiring_in_use`). Wiring that cannot be written starts the agent
 /// without it: a session that runs beats one that fails over its extras.
 fn wired_agent(inner: &Arc<Inner>, identity: Option<&Identity>, agent: &str, log: &mut dyn FnMut(String)) -> String {
     let registry = inner.agent_drivers.registry();
-    let driver = identity.and_then(|i| registry.get(&i.driver));
-    let mut wiring = {
-        let config = lock(&inner.config);
-        let mut wiring = config.agent_wiring.clone();
-        if let Some(driver) = driver {
-            let explicit = config.agents.settings.get(&driver.name).and_then(|settings| settings.wire);
-            if let Some(explicit) = explicit {
-                wiring.insert(driver.name.clone(), crate::config::AgentWiring { mcp: explicit.mcp, skills: explicit.skills });
-            } else if !wiring.contains_key(&driver.name)
-                && let Some(inherited) = registry.bases(&driver.name).find_map(|base| wiring.get(base).copied())
-            {
-                wiring.insert(driver.name.clone(), inherited);
-            }
-        }
-        wiring
-    };
-    if let Some(driver) = driver {
-        wiring.values_mut().for_each(|wire| {
-            wire.mcp &= !driver.mcp.session_args.is_empty();
-            wire.skills &= !driver.skills.session_args.is_empty();
-        });
-    }
-    if wiring.is_empty() {
+    let Some((identity, driver)) = identity.and_then(|i| Some((i, registry.get(&i.driver)?))) else { return agent.to_owned() };
+    let wiring = crate::agents::wiring_in_use(&lock(&inner.config), &registry, &driver.name, identity.adapter_name());
+    if !wiring.mcp && !wiring.skills {
         return agent.to_owned();
     }
     let Ok(ktrl) = std::env::current_exe() else { return agent.to_owned() };
     let skills = crate::skills::shipped_skills(&ktrlr_ops::Catalog::all(), &inner.options.paths.config_home);
-    match crate::agent_wiring::wired(agent, driver, &wiring, &crate::agent_wiring::dir(&inner.options.paths.data_home), &ktrl, &skills) {
+    match crate::agent_wiring::wired(agent, driver, wiring, &crate::agent_wiring::dir(&inner.options.paths.data_home), &ktrl, &skills) {
         Ok(line) => line,
         Err(e) => {
             tracing::warn!(error = %e, "cannot write the agent's ktrl wiring; it starts without it");

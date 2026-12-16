@@ -23,6 +23,13 @@
 
 - Drive links in a session or chat open beside it with the document’s project picked and the file selected in the tree.
 
+### Settings
+
+#### Fixes
+
+- Settings > Agents shows the ktrl tools, view and permission level that an agent really starts with, also when `daemon.json` sets them under `agents.settings`. A change there now takes effect. Before, the page showed and changed only the older keys, which a start read last. `ktrl agent detect`, `wire`, `view` and `set` had the same problem.
+- [CLI only] `ktrl agent detect`, `set`, `wire` and `view` work with your own agent drivers: their permission levels, tools and view show and can be changed.
+
 ## [0.1.316] - 2026-12-16
 
 ### Sessions
