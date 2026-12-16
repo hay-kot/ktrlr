@@ -134,6 +134,9 @@ private struct Transcript: View {
     let view: ChatView
     @State private var expanded: Set<String> = []
     @State private var atBottom = true
+    /// From a tap on the jump button until the end is in view or a finger takes the list again.
+    @State private var jumping = false
+    @State private var position = ScrollPosition(edge: .bottom)
     @State private var unseen = 0
     @State private var seenCount = 0
     @State private var anchorAfterEarlier: String?
@@ -175,6 +178,7 @@ private struct Transcript: View {
                 .padding(.top, 8)
                 .padding(.bottom, 4)
             }
+            .scrollPosition($position)
             .scrollBounceBehavior(.basedOnSize)
             .defaultScrollAnchor(.bottom)
             .simultaneousGesture(
@@ -197,8 +201,19 @@ private struct Transcript: View {
                     proxy.scrollTo("chat-bottom", anchor: .bottom)
                     return
                 }
-                atBottom = new.nearBottom
-                if new.nearBottom { unseen = 0 }
+                if new.nearBottom {
+                    jumping = false
+                    unseen = 0
+                }
+                atBottom = new.nearBottom || jumping
+            }
+            .onScrollPhaseChange { _, phase in
+                switch phase {
+                case .tracking, .interacting: jumping = false
+                // An answer that grows during the jump moves the end away from where the jump was going.
+                case .idle where jumping: position.scrollTo(edge: .bottom)
+                default: break
+                }
             }
             .onChange(of: tail) { old, new in
                 if atBottom {
@@ -216,8 +231,11 @@ private struct Transcript: View {
             .overlay(alignment: .bottomTrailing) {
                 if !atBottom {
                     Button {
-                        withAnimation { proxy.scrollTo("chat-bottom", anchor: .bottom) }
+                        jumping = true
+                        atBottom = true
                         unseen = 0
+                        // Not the proxy: its scrollTo does nothing while the list coasts from a flick.
+                        withAnimation { position.scrollTo(edge: .bottom) }
                     } label: {
                         Image(systemName: "arrow.down")
                             .font(.subheadline.weight(.semibold))

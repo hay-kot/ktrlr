@@ -11,6 +11,12 @@
 - A Claude or Codex command that runs inside a wrapper, such as a `srt claude` profile, gets ktrlr's flags on the agent. Before, the wrapper got them.
 - A Codex session waiting for sign-in shows as blocked, with a message to sign in from its terminal.
 
+### Chats
+
+#### Fixes
+
+- The iPhone app's button that jumps to the latest message works while the chat still scrolls. One tap stops the scroll, goes to the end and follows new text again. Before, it did nothing until the chat stood still.
+
 ## [0.1.316] - 2026-12-16
 
 ### Sessions
