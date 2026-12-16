@@ -733,9 +733,7 @@ impl AppWindow {
                 ("Edit...".to_owned(), "square-pen", "schedule.edit", json!({ "id": id }), false),
                 ("Open workspace".to_owned(), "file-text", "workspace.open", json!({ "id": workspace }), false),
             ]),
-            (Section::Drive, _) => {
-                items_menu(&[("Open".to_owned(), "file-text", "drive.open", drive_open_args(id), false), ("Edit tags...".to_owned(), "tag", "drive.edit", json!({ "id": id }), false)])
-            }
+            (Section::Drive, _) => drive_item_menu(id),
             (Section::Runs, _) => items_menu(&[("Open".to_owned(), "file-text", "runs.open", json!({ "id": id }), false), ("Edit tags...".to_owned(), "tag", "run.edit", json!({ "id": id }), false)]),
             _ => items_menu(&[("Open".to_owned(), "file-text", "tasks.open", json!({ "id": id }), false), ("Edit...".to_owned(), "square-pen", "task.edit", json!({ "id": id }), false)]),
         };
@@ -2105,6 +2103,20 @@ fn drive_open_args(id: &str) -> serde_json::Value {
     if crate::sidebar_list::is_drive_document(path) { json!({ "project": project, "path": path }) } else { json!({ "project": project }) }
 }
 
+/// A tagged Drive item's menu. Copy path gives the absolute path on the item's machine, the form an agent there reads,
+/// so a document can go to an agent as context (#13).
+fn drive_item_menu(id: &str) -> serde_json::Value {
+    let mut copy = drive_open_args(id);
+    if let Some((_, full)) = id.split_once("/drive/") {
+        copy["path"] = json!(split_drive_project(full).1);
+    }
+    items_menu(&[
+        ("Open".to_owned(), "file-text", "drive.open", drive_open_args(id), false),
+        ("Copy path".to_owned(), "files", "drive.copy_path", copy, false),
+        ("Edit tags...".to_owned(), "tag", "drive.edit", json!({ "id": id }), false),
+    ])
+}
+
 /// `<project>/<path>` at its project: `shared` and `personal` are one segment, `workspaces/<name>` and `<owner>/<repo>` two.
 fn split_drive_project(full: &str) -> (&str, &str) {
     let take = if matches!(full.split('/').next(), Some("shared" | "personal")) { 1 } else { 2 };
@@ -2120,7 +2132,7 @@ fn hidden_on_hover_slot(slot: impl IntoElement, group: &'static str) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{drive_open_args, terminal_mark};
+    use super::{drive_item_menu, drive_open_args, terminal_mark};
     use gpui::{IntoElement, Render, TestAppContext, Window, div, prelude::*};
     use serde_json::json;
 
@@ -2155,5 +2167,19 @@ mod tests {
         assert_eq!(drive_open_args("local/drive/shared/notes.md"), json!({ "project": "local/drive/shared", "path": "notes.md" }));
         assert_eq!(drive_open_args("local/drive/workspaces/home/plans"), json!({ "project": "local/drive/workspaces/home" }));
         assert_eq!(drive_open_args("local/drive/shared"), json!({ "project": "local/drive/shared" }));
+    }
+
+    #[test]
+    fn a_tagged_drive_items_menu_copies_its_path_documents_and_folders_alike() {
+        let picks = |id: &str| -> Vec<(String, String, serde_json::Value)> {
+            let menu = drive_item_menu(id);
+            menu["props"]["items"].as_array().unwrap().iter().map(|i| (i["label"].as_str().unwrap().to_owned(), i["command"].as_str().unwrap().to_owned(), i["args"].clone())).collect()
+        };
+        let doc = picks("box/drive/hay-kot/ktrlr/plans/a.md");
+        assert_eq!(doc.iter().map(|(label, _, _)| label.as_str()).collect::<Vec<_>>(), ["Open", "Copy path", "Edit tags..."]);
+        assert_eq!(doc[1].1, "drive.copy_path");
+        assert_eq!(doc[1].2, json!({ "project": "box/drive/hay-kot/ktrlr", "path": "plans/a.md" }));
+        assert_eq!(picks("local/drive/workspaces/home/plans")[1].2, json!({ "project": "local/drive/workspaces/home", "path": "plans" }), "a folder copies its own path");
+        assert_eq!(picks("local/drive/shared")[1].2, json!({ "project": "local/drive/shared", "path": "" }), "a project copies its folder");
     }
 }

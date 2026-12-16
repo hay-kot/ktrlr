@@ -2645,6 +2645,14 @@ fn no_project(projects: &Load<Projects>) -> String {
 }
 
 /// The projects the picker lists: those on the window's machine scope, in the picker's order.
+/// Copy path's text for `rel` in `project` (`<machine>/drive/<project>`), from a `drive.projects` list: for a caller with no
+/// Drive view to ask, as the sidebar's Drive section.
+pub fn project_path_text(projects: &[data::Project], project: &str, rel: &str) -> Result<String, String> {
+    let found = projects.iter().find(|p| p.id == project).ok_or_else(|| format!("Drive has no project {project}"))?;
+    let root = found.root.as_deref().ok_or(actions::NO_ROOT)?;
+    Ok(actions::path_text(&found.machine, found.machine == crate::daemon::LOCAL_MACHINE, root, rel))
+}
+
 fn in_scope(projects: &[data::Project]) -> Vec<&data::Project> {
     let scope = crate::machine_scope::get();
     data::grouped(projects).into_iter().filter(|p| scope.shows(Some(&p.machine))).collect()
@@ -5217,6 +5225,23 @@ mod tests {
         });
         let remote = view.update(cx, |v, cx| v.copy_path("box/drive/shared", "a.md", cx));
         assert_eq!(remote, Err(super::actions::NO_ROOT.to_owned()), "a project the list does not know has no path to give");
+    }
+
+    #[test]
+    fn a_project_path_from_the_list_names_its_machine_when_it_is_another() {
+        let project = |id: &str, machine: &str, root: Option<&str>| super::data::Project {
+            id: id.into(),
+            machine: machine.into(),
+            kind: super::data::ProjectKind::Repo,
+            name: String::new(),
+            documents: 0,
+            root: root.map(str::to_owned),
+        };
+        let list = [project("local/drive/a/app", "local", Some("/srv/drive/a/app")), project("box/drive/shared", "box", Some("/home/demo/drive/shared")), project("old/drive/shared", "old", None)];
+        assert_eq!(super::project_path_text(&list, "local/drive/a/app", "plans/a.md"), Ok("/srv/drive/a/app/plans/a.md".to_owned()));
+        assert_eq!(super::project_path_text(&list, "box/drive/shared", ""), Ok("box:/home/demo/drive/shared".to_owned()));
+        assert_eq!(super::project_path_text(&list, "old/drive/shared", "a.md"), Err(super::actions::NO_ROOT.to_owned()));
+        assert_eq!(super::project_path_text(&list, "gone/drive/x", "a.md"), Err("Drive has no project gone/drive/x".to_owned()));
     }
 
     const FRONT_MATTER_DOC: &[u8] = b"---\ntitle: Plan\n---\n# Plan\r\n";

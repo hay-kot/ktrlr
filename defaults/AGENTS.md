@@ -1397,6 +1397,9 @@ The main ones:
   machine; `drive.copy_path {path?}` copies the absolute path (with
   `<machine>:` in front when it is not this computer) and answers `{text}`;
   with `relative: true` it copies the path inside the project instead.
+  With `project` and no Drive view on screen it reads the project's folder
+  from the daemon (`drive.projects`), answers `{pending, project, path}` and
+  copies when the reply comes, with a notice.
   `drive.collapse_all` folds every folder of the Files tree and `drive.expand_all`
   opens them (both answer `{folded}`); `drive.locate {path?, alone?}` opens the
   folders above the item (default: the open document), puts the tree's cursor on
@@ -2610,7 +2613,9 @@ when the feature is on again; only closing a tab removes it.
   (`{"view": "drive-panel"}`, hidden until shown) lists the tagged Drive
   documents and folders the filter lets through (`kind:drive`, `tag:`,
   `machine:`, `repo:` on a repo's project); a click opens a document on the
-  Drive page (a folder opens its project), and its menu has Edit tags...
+  Drive page (a folder opens its project), and its menu has Copy path
+  (`drive.copy_path {project, path}`: the absolute path on the item's machine,
+  to hand a document to an agent there) and Edit tags...
   (`drive.edit {"id": "local/drive/hay-kot/ktrlr/plans/a.md"}`), as a Drive
   row's menu does. On a Tasks tab `page.filter` sets its
   search instead, in the tasks grammar. The filter bar at the top of the

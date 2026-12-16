@@ -448,8 +448,13 @@ pub fn move_choices(entries: &[Entry], moving: &Target, current_parent: &str, pr
 /// What Copy path puts on the clipboard: the absolute path on the project's machine, with the machine in
 /// front when that is another one, so the text never reads as a path of this computer.
 pub fn copy_path_text(facts: &Facts, rel: &str) -> Option<String> {
-    let abs = join(facts.root.as_deref()?, rel);
-    Some(if facts.local { abs } else { format!("{}:{abs}", facts.machine) })
+    Some(path_text(&facts.machine, facts.local, facts.root.as_deref()?, rel))
+}
+
+/// [`copy_path_text`] for a project of `machine` whose folder is `root` there.
+pub fn path_text(machine: &str, local: bool, root: &str, rel: &str) -> String {
+    let abs = join(root, rel);
+    if local { abs } else { format!("{machine}:{abs}") }
 }
 
 /// `rel` under `root`, with the separator `root` was written with: a Windows daemon sends `C:\...`.

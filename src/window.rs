@@ -2659,13 +2659,48 @@ impl AppWindow {
     }
 
     /// `drive.reveal` and `drive.copy_path`: the item (default: the open document, else the project folder) as a path.
-    fn drive_path_command(&mut self, name: &str, args: &Value, cx: &mut Context<Self>) -> Result<Value, String> {
+    fn drive_path_command(&mut self, name: &str, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let relative = args.get("relative").and_then(Value::as_bool) == Some(true);
+        if name == "drive.copy_path" && !relative && Self::arg(args, "pane").is_none() && self.drive_views_on_screen().is_empty() {
+            if let Some(project) = Self::owned(args, "project") {
+                return Ok(self.copy_drive_path_from_daemon(project, Self::owned(args, "path").unwrap_or_default(), window, cx));
+            }
+        }
         let (view, project, path) = self.drive_target(args, cx)?;
         let path = path.or_else(|| view.read(cx).open_document().map(str::to_owned)).unwrap_or_default();
-        if name == "drive.copy_path" && args.get("relative").and_then(Value::as_bool) == Some(true) {
+        if name == "drive.copy_path" && relative {
             return Ok(view.update(cx, |view, cx| view.copy_relative_path(&path, cx)));
         }
         if name == "drive.reveal" { view.read(cx).reveal(&project, &path) } else { view.update(cx, |view, cx| view.copy_path(&project, &path, cx)) }
+    }
+
+    /// `drive.copy_path` with no Drive view on screen to know the project's folder, as the sidebar's Drive section calls it:
+    /// the folder comes from the daemon's `drive.projects`, so the copy lands after the reply and a notice says how it went.
+    fn copy_drive_path_from_daemon(&mut self, project: String, path: String, window: &mut Window, cx: &mut Context<Self>) -> Value {
+        let pending = json!({ "pending": true, "project": project, "path": path });
+        self.record_op("drive.projects", &json!({}));
+        // A window test has no daemon to ask.
+        if cfg!(test) {
+            return pending;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let text = cx
+                .background_executor()
+                .spawn(async move {
+                    use crate::drive_view::Backend as _;
+                    crate::drive_view::DaemonBackend.projects().and_then(|listed| crate::drive_view::project_path_text(&listed.projects, &project, &path))
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match text {
+                Ok(text) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    this.drive_view_notice("Copied the path", "", false, window, cx);
+                }
+                Err(e) => this.drive_view_notice("Could not copy the path", &e, true, window, cx),
+            });
+        })
+        .detach();
+        pending
     }
 
     /// `drive.collapse_all`, `drive.expand_all` and `drive.locate`: the folds of a Drive view's Files tree.
@@ -8624,7 +8659,7 @@ impl AppWindow {
                 );
             }
             "drive.reveal" | "drive.copy_path" => {
-                let r = self.drive_path_command(name, a, cx);
+                let r = self.drive_path_command(name, a, window, cx);
                 self.answer(r);
             }
             "drive.table_show" => {
@@ -17165,6 +17200,37 @@ mod tests {
         view.read_with(cx, |this, _| {
             assert!(this.model.tab(&tab(&document)).is_none(), "the tab made for the document closes with it");
             assert!(this.model.tab(&tab(&browsing)).is_some());
+        });
+    }
+
+    #[test]
+    fn copy_path_with_no_drive_view_asks_the_daemon_for_the_projects_folder() {
+        in_own_process("drive_copy_path_without_view");
+    }
+
+    /// #13: the sidebar's Drive section has Copy path, and no Drive view may be on screen to know the project's folder.
+    #[gpui::test]
+    fn drive_copy_path_without_view(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("drive_copy_path_without_view") {
+            return;
+        }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.drive_views_on_screen().is_empty());
+            let reply = this.run_as("drive.copy_path", json!({ "project": "box/drive/hay-kot/ktrlr", "path": "plans/a.md" }), false, window, cx);
+            assert_eq!(reply, json!({ "pending": true, "project": "box/drive/hay-kot/ktrlr", "path": "plans/a.md" }));
+            assert_eq!(this.sent_ops.last().map(|(op, _)| op.as_str()), Some("drive.projects"), "the folder comes from the daemon's project list");
+            let sent = this.sent_ops.len();
+            let reply = this.run_as("drive.copy_path", json!({ "path": "plans/a.md" }), false, window, cx);
+            assert_eq!(reply["error"], "no Drive view on screen", "without a project there is nothing to ask the daemon about");
+            let reply = this.run_as("drive.copy_path", json!({ "project": "local/drive/shared", "path": "a.md", "relative": true }), false, window, cx);
+            assert_eq!(reply["error"], "no Drive view on screen", "a relative path never goes to the daemon");
+            assert_eq!(this.sent_ops.len(), sent);
         });
     }
 

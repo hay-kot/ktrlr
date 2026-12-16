@@ -74,7 +74,7 @@ To copy a document out, drag its row to Finder, the desktop or another app. A do
 
 To add files, drag them from Finder or the desktop onto a folder. Or copy files or an image and press <kbd>Cmd</kbd>+<kbd>V</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> on Linux and Windows). A pasted image becomes `screenshot-<UTC time>.png`. Files over 8 MB and hidden files stay behind.
 
-Tags from **Edit tags...** show in the Drive section of the Code sidebar.
+Tags from **Edit tags...** show in the Drive section of the Code sidebar. Right-click an item there for **Copy path**: it copies the item's absolute path on its machine (with `<machine>:` in front when that is another one), so you can hand the document to an agent as context.
 
 ## Read Markdown
 
