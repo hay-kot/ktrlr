@@ -132,14 +132,6 @@ impl SoftwareSigner {
             .map_err(|e| SignError::Failed { message: format!("not a P-256 PKCS#8 key: {e}") })?;
         Ok(SoftwareSigner { pair, rng })
     }
-
-    /// From a 32-byte private scalar and the 65-byte uncompressed point, as an OpenSSH key file holds them.
-    pub fn from_scalar_and_point(private: &[u8], point: &[u8]) -> Result<SoftwareSigner, SignError> {
-        let rng = ring::rand::SystemRandom::new();
-        let pair = ring::signature::EcdsaKeyPair::from_private_key_and_public_key(&ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING, private, point, &rng)
-            .map_err(|e| SignError::Failed { message: format!("not a P-256 key: {e}") })?;
-        Ok(SoftwareSigner { pair, rng })
-    }
 }
 
 impl KeySigner for SoftwareSigner {
