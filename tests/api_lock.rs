@@ -123,9 +123,9 @@ fn update_api_baseline() {
     println!("Updated api/gpui-kit.d.ts, api/ktrlr.d.ts and api/ktrlr-ui.d.ts");
 }
 
-/// Advances the locked compatibility floor in `api/released/` (requires Can's OK).
+/// Advances the locked compatibility floor in `api/released/` (a break is on purpose and has a CHANGELOG entry).
 #[test]
-#[ignore = "writes api/released/ compatibility floor; run via `mise run api-bless` only with Can's OK"]
+#[ignore = "writes api/released/ compatibility floor; run via `mise run api-bless`"]
 fn bless_api_baseline() {
     let api_dir = repo_root().join("api");
     let released_dir = api_dir.join("released");

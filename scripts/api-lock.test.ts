@@ -63,8 +63,8 @@ describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
         .join("\n");
       throw new Error(
         `BREAKING mod API change(s) detected against api/released/:\n${details}\n\n` +
-          `This breaks users' mods. Keep the old declaration/signature working for backwards\n` +
-          `compatibility, or — only with Can's explicit OK — advance the floor with:\n` +
+          `This breaks users' mods. Keep the old declaration/signature working or, when the\n` +
+          `break is on purpose, say what breaks in CHANGELOG.md and advance the floor with:\n` +
           `  mise run api-bless\n`,
       );
     }
