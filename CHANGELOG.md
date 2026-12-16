@@ -8,6 +8,12 @@
 
 - `ktrlr diagnostics [file]` writes one file to send with a report about slow input or a stalled window. It holds the newest diagnostic lines and the versions, with no terminal text, prompts or paths.
 
+### Sessions
+
+#### Fixes
+
+- Holding Cmd (Ctrl on Linux and Windows) over a path in a terminal no longer freezes the window while a slow or network disk answers.
+
 ## [0.1.318] - 2026-12-16
 
 ### Sessions

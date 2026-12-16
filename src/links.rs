@@ -33,6 +33,8 @@ pub struct Resolved {
     pub native: Option<Target>,
     guest: bool,
     guest_file: Option<PathBuf>,
+    /// The file a `file:` address names here when the link itself opens as an address, for mod handlers.
+    uri_file: Option<PathBuf>,
 }
 
 /// What a link opens. File paths count only when they exist here; relative
@@ -50,7 +52,27 @@ pub fn resolve(link: &str, cwd: Option<&Path>, remote: bool) -> Resolved {
     } else {
         (None, without_suffix(link, true), None)
     };
-    Resolved { raw: link.to_owned(), spelling_end: spelling.len(), remote, native, guest, guest_file }
+    let uri_file = if remote || guest || matches!(native, Some(Target::File(_))) { None } else { uri_file(link) };
+    Resolved { raw: link.to_owned(), spelling_end: spelling.len(), remote, native, guest, guest_file, uri_file }
+}
+
+fn uri_file(link: &str) -> Option<PathBuf> {
+    let (_, spelling) = handler_file_uri(link).filter(|(host, _)| host.is_empty() || host.eq_ignore_ascii_case("localhost"))?;
+    let path = file_url_path(&decode_file_url_path(spelling)?);
+    (can_verify_handler_path(&path) && path.exists()).then_some(path)
+}
+
+/// `resolve` for a link that names no file, which needs no look at the disk.
+pub fn resolve_url(link: &str, remote: bool) -> Option<Resolved> {
+    (has_scheme(link) && handler_file_uri(link).is_none()).then(|| Resolved {
+        raw: link.to_owned(),
+        spelling_end: link.len(),
+        remote,
+        native: Some(Target::Url(link.to_owned())),
+        guest: !remote && crate::wsl::active().is_some(),
+        guest_file: None,
+        uri_file: None,
+    })
 }
 
 fn local_file<'a>(link: &'a str, cwd: Option<&Path>, guest: bool, remote: bool) -> Option<(PathBuf, PathBuf, &'a str)> {
@@ -157,7 +179,7 @@ fn place(raw: &str, bare: &str) -> Option<(u32, Option<u32>)> {
 }
 
 fn resolve_guest_url(link: &str, paths: impl FnOnce(&Path) -> Result<(PathBuf, PathBuf), String>) -> Resolved {
-    let mut resolved = Resolved { raw: link.to_owned(), spelling_end: link.len(), remote: false, native: None, guest: true, guest_file: None };
+    let mut resolved = Resolved { raw: link.to_owned(), spelling_end: link.len(), remote: false, native: None, guest: true, guest_file: None, uri_file: None };
     if let Some((_, spelling)) = handler_file_uri(link).filter(|(host, _)| host.is_empty() || host.eq_ignore_ascii_case("localhost")) {
         // Decode before converting. Keep the guest path for mods and use the
         // translated path for Windows. Never let Windows reinterpret a missing guest file.
@@ -309,7 +331,7 @@ pub struct Click {
 
 impl Resolved {
     pub fn click(self, active: &Handlers) -> Option<Click> {
-        let Self { raw, spelling_end, remote, native, guest, guest_file } = self;
+        let Self { raw, spelling_end, remote, native, guest, guest_file, uri_file } = self;
         let raw = raw.as_str();
         let spelling = &raw[..spelling_end];
         let drive = crate::markdown::doc_links::contextual(spelling);
@@ -345,20 +367,14 @@ impl Resolved {
             let link = match rule.kind {
                 Kind::Url => url_link.get_or_insert_with(|| json!({"kind": "url", "raw": raw, "url": raw})),
                 Kind::File => file_link.get_or_insert_with(|| {
-                    let url_file;
                     let path = if remote {
                         None
                     } else if guest {
-                        // Guest filesystem checks already ran off the UI thread.
                         guest_file.as_deref()
                     } else {
                         match &native {
                             Some(Target::File(path)) => Some(path.as_path()),
-                            _ if uri.is_some_and(|(host, _)| host.is_empty() || host.eq_ignore_ascii_case("localhost")) => {
-                                url_file = decoded.as_deref().map(file_url_path).filter(|path| can_verify_handler_path(path) && path.exists());
-                                url_file.as_deref()
-                            }
-                            _ => None,
+                            _ => uri_file.as_deref(),
                         }
                     };
                     let mut link = json!({"kind": "file", "raw": raw, "path": path.and_then(Path::to_str)});

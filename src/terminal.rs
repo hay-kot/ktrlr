@@ -72,12 +72,13 @@ enum LinkTarget {
 #[derive(Clone, Debug, PartialEq)]
 struct LinkQuery {
     cwd: Option<PathBuf>,
+    remote: bool,
     paths: Vec<String>,
 }
 
 impl LinkQuery {
     fn resolve(&self, current: impl Fn() -> bool) -> HashMap<String, links::Resolved> {
-        self.paths.iter().take_while(|_| current()).map(|path| (path.clone(), links::resolve(path, self.cwd.as_deref(), false))).collect()
+        self.paths.iter().take_while(|_| current()).map(|path| (path.clone(), links::resolve(path, self.cwd.as_deref(), self.remote))).collect()
     }
 }
 
@@ -1465,28 +1466,32 @@ impl TerminalView {
         self.grid.borrow().hover.is_some()
     }
 
+    /// The link at `pos` that needs no look at the disk, else the candidates to check. A web link after an unchecked
+    /// candidate waits with it: the candidate comes first.
     fn link_query(&self, pos: Point<Pixels>) -> (Option<(LinkTarget, vt::Spans)>, LinkQuery) {
-        let mut paths = Vec::new();
-        let terminal = self.link_at_with(pos, |path| {
+        let remote = self.address.contains('/');
+        let mut paths: Vec<String> = Vec::new();
+        let known = self.link_at_with(pos, |path| {
+            if paths.is_empty()
+                && let Some(url) = links::resolve_url(path, remote)
+            {
+                return Some(url);
+            }
             if !paths.iter().any(|p| p == path) {
                 paths.push(path.to_owned());
             }
             None
         });
-        (terminal, LinkQuery { cwd: self.cwd.clone(), paths })
+        (known, LinkQuery { cwd: self.cwd.clone(), remote, paths })
     }
 
-    /// WSL filesystem checks spawn processes; render only collects candidates and
+    /// A file check can wait on a slow disk, and on WSL it spawns processes, so render only collects candidates and
     /// reads a view-local result. Clicks reuse it when the query matches.
     fn link_at(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> Option<(LinkTarget, vt::Spans)> {
-        let remote = self.address.contains('/');
-        if remote || crate::wsl::active().is_none() {
-            return self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote)));
-        }
-        let (terminal, query) = self.link_query(pos);
+        let (known, query) = self.link_query(pos);
         if query.paths.is_empty() {
             self.clear_link_query();
-            return terminal;
+            return known;
         }
         if self.link_cache.request(Some(query.clone())) {
             self.link_generation.fetch_add(1, Ordering::Relaxed);
@@ -1520,18 +1525,10 @@ impl TerminalView {
     }
 
     fn click_link(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        let remote = self.address.contains('/');
-        if remote || crate::wsl::active().is_none() {
-            if let Some((target, _)) = self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote))) {
-                self.open_link(target, cx);
-                return true;
-            }
-            return false;
-        }
-        let (terminal, query) = self.link_query(pos);
+        let (known, query) = self.link_query(pos);
         self.link_click_resolver = None;
         if query.paths.is_empty() {
-            if let Some((target, _)) = terminal {
+            if let Some((target, _)) = known {
                 self.open_link(target, cx);
                 return true;
             }
@@ -1550,10 +1547,10 @@ impl TerminalView {
             let requested = query.clone();
             let resolved = cx.background_executor().spawn(async move { requested.resolve(|| true) }).await;
             let _ = this.update(cx, |this, cx| {
-                let (current_terminal, current) = this.link_query(pos);
+                let (current_known, current) = this.link_query(pos);
                 this.link_click_resolver = None;
                 if current == query
-                    && current_terminal == terminal
+                    && current_known == known
                     && let Some((target, _)) = this.link_at_with(pos, |path| resolved.get(path).cloned())
                 {
                     this.open_link(target, cx);
@@ -3951,6 +3948,58 @@ mod tests {
         std::fs::remove_dir_all(cwd).unwrap();
     }
 
+    /// The file check under the pointer runs only once the test lets background work run: until then a draw answers
+    /// without it, and a click waits for it.
+    #[gpui::test]
+    fn a_link_under_the_pointer_is_checked_off_the_ui_thread(cx: &mut gpui::TestAppContext) {
+        use super::{LinkTarget, TerminalEvent, TerminalView};
+        use crate::links;
+        use gpui::*;
+
+        let cwd = std::env::temp_dir().join(format!("ktrlr-terminal-link-hover-{}", std::process::id()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(cwd.join("here.txt"), "").unwrap();
+        let at = |col: f32, row: f32| point(px(9.0 * col + 1.0), px(18.0 * row + 1.0));
+        for address in ["t1", "box/t1"] {
+            let view = cx.new(|cx| TerminalView::attach(core_client::Core::offline(), address.into(), (30, 5), cx));
+            cx.run_until_parked();
+            let opened = cx.new(|cx| {
+                cx.subscribe(&view, |opened: &mut Vec<Option<links::Target>>, _, event: &TerminalEvent, _| {
+                    if let TerminalEvent::Link(click) = event {
+                        opened.push(click.native.clone());
+                    }
+                })
+                .detach();
+                Vec::new()
+            });
+            let file = links::Target::File(cwd.join("./here.txt"));
+            let native = |found: Option<(LinkTarget, crate::vt::Spans)>| match found {
+                Some((LinkTarget::External(click), _)) => click.native,
+                _ => None,
+            };
+            view.update(cx, |view, cx| {
+                view.cwd = Some(cwd.clone());
+                view.grid.borrow_mut().vt.write(b"./here.txt\r\nhttps://example.com/a\r\n");
+                assert_eq!(native(view.link_at(at(4.0, 1.0), cx)), Some(links::Target::Url("https://example.com/a".into())), "a web link needs no disk");
+                assert_eq!(native(view.link_at(at(4.0, 0.0), cx)), None, "{address}: the draw does not wait for the check");
+            });
+            cx.run_until_parked();
+            view.update(cx, |view, cx| {
+                assert_eq!(native(view.link_at(at(4.0, 0.0), cx)), Some(file.clone()), "{address}");
+                view.clear_link_query();
+                let rules: Vec<links::Rule> = serde_json::from_value(json!([{"kind":"file","pattern":"."}])).unwrap();
+                view.link_handlers.borrow_mut().push(("viewer".into(), rules.into()));
+                assert!(view.click_link(at(4.0, 0.0), cx), "the click is taken while the check runs");
+            });
+            assert!(opened.read_with(cx, |opened, _| opened.is_empty()));
+            cx.run_until_parked();
+            // A mod that takes another machine's file gets no file of this computer.
+            let native = (address == "t1").then_some(file);
+            assert_eq!(opened.read_with(cx, |opened, _| opened.clone()), [native], "{address}");
+        }
+        std::fs::remove_dir_all(cwd).unwrap();
+    }
+
     /// A terminal attached before the window opened shows its replay as soon as its view exists, before any task runs
     /// or the pane has a layout, and keeps showing what the program writes after.
     #[gpui::test]
@@ -4818,8 +4867,8 @@ mod tests {
     #[test]
     fn link_cache_never_applies_another_hover_or_folder_result() {
         use super::*;
-        let first = LinkQuery { cwd: Some("/first".into()), paths: vec!["src/main.rs".into()] };
-        let second = LinkQuery { cwd: Some("/second".into()), paths: first.paths.clone() };
+        let first = LinkQuery { cwd: Some("/first".into()), remote: false, paths: vec!["src/main.rs".into()] };
+        let second = LinkQuery { cwd: Some("/second".into()), remote: false, paths: first.paths.clone() };
         let mut cache = LinkCache::default();
         assert!(first.resolve(|| false).is_empty(), "a stale hover must not start filesystem checks");
         assert!(cache.request(Some(first.clone())));
