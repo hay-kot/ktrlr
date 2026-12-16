@@ -36,11 +36,6 @@ fn driver() -> &'static Driver {
     driver::built_in("claude").expect("the claude driver ships")
 }
 
-/// The line that runs `agent` in its terminal on conversation `id`.
-pub(crate) fn terminal_line(agent: &str, id: &str) -> String {
-    super::built_line(driver(), agent, Conversation::Resume(id), &[])
-}
-
 /// claude's permission modes (`claude --help`; `manual` is its other name for `default`).
 pub(crate) const MODES: &[&str] = &["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"];
 
@@ -1511,10 +1506,6 @@ impl AgentAdapter for Adapter {
         command_mode(command)
     }
 
-    fn terminal_line(&self, line: &str, id: &str) -> String {
-        terminal_line(line, id)
-    }
-
     fn fresh_line(&self, line: &str, id: &str) -> Option<String> {
         Some(super::built_line(driver(), line, Conversation::New(id), &[]))
     }
@@ -2270,7 +2261,7 @@ mod tests {
     fn lines_resume_or_name_the_conversation() {
         assert_eq!(line("claude --x", "id1", true), format!("claude --x --resume id1 {STRUCTURED_FLAGS}"));
         assert!(line("claude", "id1", false).starts_with("claude --session-id id1 -p "));
-        assert_eq!(terminal_line("claude --x", "id1"), "claude --x --resume id1");
+        assert_eq!(Adapter.terminal_line("claude --x", "id1"), "claude --x --resume id1");
     }
 
     #[test]
@@ -2288,7 +2279,7 @@ mod tests {
         assert_eq!(drop("claude --append-system-prompt 'be -c brief' --model '-r'"), "claude --append-system-prompt 'be -c brief' --model '-r'");
         assert_eq!(drop("claude --x -- -c"), "claude --x -- -c");
         assert_eq!(line("claude --continue --x", "id1", false), format!("claude --x --session-id id1 {STRUCTURED_FLAGS}"));
-        assert_eq!(terminal_line("claude -c", "id1"), "claude --resume id1");
+        assert_eq!(Adapter.terminal_line("claude -c", "id1"), "claude --resume id1");
     }
 
     #[test]

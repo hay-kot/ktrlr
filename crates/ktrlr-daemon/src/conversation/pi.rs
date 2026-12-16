@@ -35,11 +35,6 @@ fn driver() -> &'static Driver {
     driver::built_in("pi").expect("the pi driver ships")
 }
 
-/// The line that runs `agent` in its terminal on conversation `id`.
-pub(crate) fn terminal_line(agent: &str, id: &str) -> String {
-    super::built_line(driver(), agent, Conversation::Resume(id), &[])
-}
-
 /// The model and thinking level a pi command line starts with.
 pub(crate) fn command_choice(command: &str) -> (Option<String>, Option<String>) {
     (super::flag_value(command, &["--model"]), super::flag_value(command, &["--thinking"]))
@@ -909,12 +904,8 @@ impl AgentAdapter for Adapter {
         command_choice(command)
     }
 
-    fn terminal_line(&self, line: &str, id: &str) -> String {
-        terminal_line(line, id)
-    }
-
     fn fresh_line(&self, line: &str, id: &str) -> Option<String> {
-        Some(terminal_line(line, id))
+        Some(self.terminal_line(line, id))
     }
 
     /// pi forks the session into a file of its own, so the original stays as it is.
@@ -1299,7 +1290,7 @@ mod tests {
     #[test]
     fn lines_name_the_conversation_the_same_way_in_both_views() {
         assert_eq!(line("pi --approve", "c1"), "pi --approve --session-id c1 --mode rpc");
-        assert_eq!(terminal_line("pi", "c1"), "pi --session-id c1");
+        assert_eq!(Adapter.terminal_line("pi", "c1"), "pi --session-id c1");
     }
 
     #[test]
@@ -1316,7 +1307,7 @@ mod tests {
         assert_eq!(drop("pi --system-prompt \"a -c b\" -r"), "pi --system-prompt \"a -c b\"");
         assert_eq!(drop("pi -- --continue"), "pi -- --continue");
         assert_eq!(line("pi --continue", "c1"), "pi --session-id c1 --mode rpc");
-        assert_eq!(terminal_line("pi -c", "c1"), "pi --session-id c1");
+        assert_eq!(Adapter.terminal_line("pi -c", "c1"), "pi --session-id c1");
     }
 
     #[test]

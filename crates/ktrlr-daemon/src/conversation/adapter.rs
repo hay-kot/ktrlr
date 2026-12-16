@@ -75,7 +75,9 @@ pub(crate) trait AgentAdapter: Sync {
     }
 
     /// `line` set to run in the agent's terminal on the conversation `id`.
-    fn terminal_line(&self, line: &str, id: &str) -> String;
+    fn terminal_line(&self, line: &str, id: &str) -> String {
+        super::built_line(self.driver().unwrap_or_else(driver::plain), line, Conversation::Resume(id), &[])
+    }
 
     /// The line that starts a new conversation under `id` chosen up front, for the agents that take one.
     fn fresh_line(&self, _line: &str, _id: &str) -> Option<String> {

@@ -32,11 +32,6 @@ fn driver() -> &'static Driver {
     driver::built_in("codex").expect("the codex driver ships")
 }
 
-/// The line that runs `agent` in its terminal on thread `id`.
-pub(crate) fn terminal_line(agent: &str, id: &str) -> String {
-    super::built_line(driver(), agent, Conversation::Resume(id), &[])
-}
-
 /// codex's home: `CODEX_HOME`, else `~/.codex`.
 pub(crate) fn home_from_env() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty()).map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".codex")))
@@ -715,10 +710,6 @@ impl AgentAdapter for Adapter {
         command_mode(command)
     }
 
-    fn terminal_line(&self, line: &str, id: &str) -> String {
-        terminal_line(line, id)
-    }
-
     /// `exec resume` prints the answer on stdout. `--ephemeral` keeps the thread's rollout file as it is, and the
     /// read-only sandbox keeps a prompt that wanders from changing files.
     /// codex 0.174 has no one-shot fork, and `exec resume` appends the run to the rollout even with `--ephemeral`
@@ -1045,7 +1036,7 @@ mod tests {
         assert_eq!(drop("codex exec resume"), "codex exec resume", "only the top-level subcommand counts");
         assert_eq!(drop("codex -- resume"), "codex -- resume");
         assert_eq!(line("codex resume --last -c k=v"), "codex -c k=v app-server");
-        assert_eq!(terminal_line("codex resume --last", "t1"), "codex resume t1");
+        assert_eq!(Adapter.terminal_line("codex resume --last", "t1"), "codex resume t1");
     }
 
     #[test]
@@ -1378,7 +1369,7 @@ mod tests {
         assert_eq!(thread_settings("codex --dangerously-bypass-approvals-and-sandbox"), json!({"approvalPolicy": "never", "sandbox": "danger-full-access"}));
         assert_eq!(thread_settings("codex -a untrusted --sandbox=read-only"), json!({"approvalPolicy": "untrusted", "sandbox": "read-only"}));
         assert_eq!(line("codex -c x=1 "), "codex -c x=1 app-server");
-        assert_eq!(terminal_line("codex -a never", "th"), "codex -a never resume th");
+        assert_eq!(Adapter.terminal_line("codex -a never", "th"), "codex -a never resume th");
     }
 
     #[test]
