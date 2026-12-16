@@ -594,7 +594,7 @@ Every op in the catalog, in catalog order, with its layer, toolset, effect and s
 | `conversation.adopt` | agent | sessions | write | Tell ktrlr the conversation an agent terminal moved to (experimental). Described above. |
 | `conversation.answer` | agent | sessions | write | Allow or decline a tool call the agent asks about (experimental). Described above. |
 | `conversation.attach` | agent | sessions | write | Put a file on a session's machine to attach to a message (experimental). Described above. |
-| `conversation.close` | agent | sessions | write | End an extra agent terminal's conversation (experimental). Described above. |
+| `conversation.close` | agent | sessions | write | Close one agent of a session (experimental). Described above. |
 | `conversation.files` | agent | sessions | read | Find files and folders in a session's folder for an @ mention (experimental). Described above. |
 | `conversation.history` | agent | sessions | read | List an agent's past conversations for a session's repo or chat folder (experimental). Described above. |
 | `conversation.image` | agent | sessions | read | Read an image of a session's conversation (experimental). Described above. |
@@ -781,7 +781,7 @@ Every op in the catalog, in catalog order, with its layer, toolset, effect and s
 | `session.show` | agent | sessions | read | Read one coding session with its terminals and agent status. Described above. |
 | `session.start` | agent | sessions | write | Start a stopped coding session again. Described above. |
 | `session.stop` | agent | sessions | write | Stop a coding session's terminals and keep its checkout. Described above. |
-| `session.switch` | agent | sessions | write | Move a coding session's main agent to another agent, with its conversation. Described above. |
+| `session.switch` | agent | sessions | write | Move one agent of a session or chat to another agent, with its conversation. Described above. |
 | `session.update` | agent | sessions | write | Rename a coding session or chat, or change its props or tags. Described above. |
 | `session.wait` | agent | sessions | read | Wait until sessions' agents reach a status, with a timeout. Described above. |
 | `setup.check` | agent | sessions | read | Check that a machine's daemon, core, agents, wiring and repo folders work together. Described above. |
