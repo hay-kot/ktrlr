@@ -175,7 +175,8 @@ mod tests {
         let hooks: serde_json::Value = serde_json::from_str(&fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap()).unwrap();
         assert_eq!(hooks["hooks"]["SessionStart"][0], json!({"hooks": [{"type": "command", "command": "'/opt/k trl' hook claude-session-start"}]}));
         assert!(plugin.join(".claude-plugin/plugin.json").is_file());
-        assert_eq!(with_session_hooks("codex --no-daemon"), "codex --no-daemon", "only claude has the hook");
+        let codex = "codex --no-daemon --config=check_for_update_on_startup=false";
+        assert_eq!(with_session_hooks(codex), codex, "only claude has the hook");
         // t-135x278v: the hook went by the program's exact name, while the terminal flags beside it ignore case.
         assert_eq!(with_session_hooks("/Applications/Claude"), format!("/Applications/Claude --plugin-dir {}", shell_word(&plugin.to_string_lossy())));
     }

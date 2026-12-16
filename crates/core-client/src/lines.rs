@@ -17,7 +17,9 @@ impl LineBuffer {
         let mut consumed = 0;
         let mut lines = Vec::new();
         while let Some(end) = self.pending[consumed..].iter().position(|b| *b == b'\n') {
-            lines.push(serde_json::from_slice(&self.pending[consumed..consumed + end]).unwrap_or_default());
+            let mut line = serde_json::from_slice(&self.pending[consumed..consumed + end]).unwrap_or_default();
+            crate::startup::in_line(&mut line);
+            lines.push(line);
             consumed += end + 1;
         }
         self.pending.drain(..consumed);

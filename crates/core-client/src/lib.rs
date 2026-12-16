@@ -7,6 +7,7 @@ mod frame;
 pub mod labels;
 pub mod lines;
 pub mod pin;
+pub mod startup;
 pub mod types;
 pub mod watch;
 

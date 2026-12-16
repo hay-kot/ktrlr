@@ -315,7 +315,10 @@ impl Core {
         let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         self.send(0, DATA, req.to_string().as_bytes());
         match rx.recv_timeout(timeout) {
-            Ok(Ok(v)) => Ok(v),
+            Ok(Ok(mut reply)) => {
+                crate::startup::in_reply(&mut reply);
+                Ok(reply)
+            }
             Ok(Err(e)) => Err(anyhow::Error::new(RpcError(e)).context(method.to_owned())),
             Err(_) => {
                 self.routes.lock().unwrap().replies.remove(&id);

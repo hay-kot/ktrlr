@@ -2821,10 +2821,13 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
   not from this table: `knownAgents()` asks that machine's daemon
   (`agent.check`) and draws each driver with its entry here (a driver with no
   entry uses `agent`). Add an agent with a driver file under `agents/`
-  (Agents, below). Codex starts as `codex --no-daemon`, from the menu and in
+  (Agents, below). Codex starts as `codex --no-daemon
+  --config=check_for_update_on_startup=false`, from the menu and in
   every session or chat terminal the daemon starts, even when the command
-  leaves the flag out: a shared Codex daemon runs a session's tools with the
-  identity of the terminal that first started it.
+  leaves the flags out: a shared Codex daemon runs a session's tools with the
+  identity of the terminal that first started it, and Codex's update menu
+  waits for a key without reporting a status. To get the menu back, add
+  `-c check_for_update_on_startup=true` to your codex command.
   An explicit key still wins over another entry's `match`, so a personal
   `"python3": { "name": "…" }` keeps its name; only the generic `agent`
   fallback yields to a `match` (Cursor's process is `agent`).

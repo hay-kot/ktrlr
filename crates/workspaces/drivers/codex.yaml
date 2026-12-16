@@ -15,7 +15,11 @@ terminal:
   # A plain `codex` joins the user's shared app-server daemon, which keeps the environment of the terminal that
   # first started it: its tools see that terminal's HC_TERMINAL_ID and no KTRLR_SESSION, so they act for another
   # session (herdr #657, t-t1cq8vq9; seen on codex-cli 0.174.0).
-  args: ["--no-daemon"]
+  #
+  # With an update out, codex opens on a menu with "Update now" preselected and reports no status there, so a session
+  # waits unseen and an Enter upgrades codex (t-7l03dfog). A person's own value comes later on the line and wins.
+  # It is one word because a line's own `-c` would drop ours and leave its value behind.
+  args: ["--no-daemon", "--config=check_for_update_on_startup=false"]
 
 mcp:
   format: codex-toml

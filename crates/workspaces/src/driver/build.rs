@@ -287,9 +287,18 @@ mod tests {
         let start = |agent: &str, line: &'static str, hooks_dir: Option<&'static str>| {
             Launch { line: Some(line), terminal: Some(InTerminal { hooks_dir }), ..Launch::default() }.build(built_in(agent).unwrap()).unwrap().line(quote)
         };
-        assert_eq!(start("codex", "codex", None), "codex --no-daemon");
-        assert_eq!(start("codex", "FOO='a b' /opt/bin/codex -c k=v resume --last", None), "FOO='a b' /opt/bin/codex --no-daemon -c k=v resume --last");
-        assert_eq!(start("codex", "codex --no-daemon --yolo", Some("/h")), "codex --no-daemon --yolo", "a line that has the flag keeps it once, and codex has no hooks");
+        assert_eq!(start("codex", "codex", None), "codex --no-daemon --config=check_for_update_on_startup=false");
+        assert_eq!(start("codex", "FOO='a b' /opt/bin/codex -c k=v resume --last", None), "FOO='a b' /opt/bin/codex --no-daemon --config=check_for_update_on_startup=false -c k=v resume --last");
+        assert_eq!(
+            start("codex", "codex --no-daemon --yolo", Some("/h")),
+            "codex --config=check_for_update_on_startup=false --no-daemon --yolo",
+            "a line that has the flag keeps it once, and codex has no hooks"
+        );
+        assert_eq!(
+            start("codex", "codex -c check_for_update_on_startup=true", None),
+            "codex --no-daemon --config=check_for_update_on_startup=false -c check_for_update_on_startup=true",
+            "codex takes the last value, so the person's own wins"
+        );
         assert_eq!(start("claude", "/opt/claude --resume c-1", Some("/d/claude session")), "/opt/claude --plugin-dir '/d/claude session' --resume c-1");
         assert_eq!(start("claude", "claude --x", None), "claude --x");
         assert_eq!(start("pi", "pi", Some("/h")), "pi");

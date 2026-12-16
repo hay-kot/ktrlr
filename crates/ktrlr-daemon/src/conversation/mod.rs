@@ -2817,9 +2817,13 @@ mod tests {
     #[test]
     fn a_codex_terminal_starts_without_the_shared_app_server_daemon() {
         let with_terminal_flags = |line: &str| driver_for(identity_of(line).as_ref()).map_or(line.to_owned(), |driver| terminal_start(driver, line, None));
-        assert_eq!(with_terminal_flags("codex"), "codex --no-daemon");
-        assert_eq!(with_terminal_flags("FOO='a b' /opt/bin/codex -c k=v resume --last"), "FOO='a b' /opt/bin/codex --no-daemon -c k=v resume --last", "after the program word, before its subcommand");
-        assert_eq!(with_terminal_flags("codex --no-daemon --yolo"), "codex --no-daemon --yolo", "a line that has the flag keeps it once");
+        assert_eq!(with_terminal_flags("codex"), "codex --no-daemon --config=check_for_update_on_startup=false");
+        assert_eq!(
+            with_terminal_flags("FOO='a b' /opt/bin/codex -c k=v resume --last"),
+            "FOO='a b' /opt/bin/codex --no-daemon --config=check_for_update_on_startup=false -c k=v resume --last",
+            "after the program word, before its subcommand"
+        );
+        assert_eq!(with_terminal_flags("codex --no-daemon --yolo"), "codex --config=check_for_update_on_startup=false --no-daemon --yolo", "a line that has the flag keeps it once");
         assert_eq!(with_terminal_flags("claude --dangerously-skip-permissions"), "claude --dangerously-skip-permissions");
         assert_eq!(with_terminal_flags("pi"), "pi");
         assert_eq!(with_terminal_flags("vim notes.md"), "vim notes.md", "not an agent ktrlr knows");

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use core_client::startup::is_startup_prompt;
 use core_client::types::{Labels, Terminal};
 use core_client::watch::{Change, EventKind};
 use sessions::view::{ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
@@ -60,6 +61,8 @@ pub(crate) struct Raised {
 struct Tracked {
     pid: Option<u64>,
     word: Option<String>,
+    /// `word` is a question the agent asked before it started.
+    at_startup: bool,
     msg: Option<String>,
     app: Option<String>,
     name: Option<String>,
@@ -71,11 +74,18 @@ struct Tracked {
 }
 
 impl Tracked {
+    /// The word to compare `new` with. An answered startup question leaves nothing that could finish or stop: the
+    /// agent only starts now.
+    fn word_before(&self, new: Option<&str>) -> Option<&str> {
+        self.word.as_deref().filter(|_| !self.at_startup || new == Some("blocked"))
+    }
+
     fn from_record(t: &Terminal, before: Option<&Tracked>) -> Tracked {
         let text = |key: &str| t.extra.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
         Tracked {
             pid: t.extra.get("pid").and_then(|v| v.as_u64()),
             word: t.status.as_ref().map(|s| s.state.clone()),
+            at_startup: is_startup_prompt(t.status.as_ref(), &t.records),
             msg: t.status.as_ref().and_then(|s| s.msg.clone()),
             app: t.status.as_ref().and_then(|s| s.app.clone()).filter(|a| !a.is_empty()).or_else(|| before.and_then(|b| b.app.clone())),
             name: text("name"),
@@ -121,11 +131,12 @@ impl Tracker {
                         known.agent_name = agent_name(labels);
                     }
                 }
-                EventKind::Status { status, .. } => {
+                EventKind::Status { status, records, .. } => {
                     if let Some(known) = self.terminals.get_mut(&event.terminal) {
                         let new = status.as_ref().map(|s| s.state.clone());
-                        let found = (!known.sub_agent).then(|| alert(known.word.as_deref(), new.as_deref())).flatten();
+                        let found = (!known.sub_agent).then(|| alert(known.word_before(new.as_deref()), new.as_deref())).flatten();
                         known.word = new;
+                        known.at_startup = is_startup_prompt(status.as_ref(), records);
                         known.msg = status.as_ref().and_then(|s| s.msg.clone());
                         if let Some(app) = status.as_ref().and_then(|s| s.app.clone()).filter(|a| !a.is_empty()) {
                             known.app = Some(app);
@@ -160,7 +171,7 @@ impl Tracker {
         let mut now = Tracked::from_record(t, before);
         // A core restart resumes terminals without a status, under a new process: not an agent that stopped.
         let same_process = now.pid.is_some() && before.is_some_and(|b| b.pid == now.pid);
-        let prev = before.filter(|_| same_process).and_then(|b| b.word.as_deref());
+        let prev = before.filter(|_| same_process).and_then(|b| b.word_before(now.word.as_deref()));
         if !quiet && !now.sub_agent {
             if let Some(found) = alert(prev, now.word.as_deref()) {
                 raised.push(raise(&t.address, &now, found));
@@ -297,6 +308,25 @@ mod tests {
 
     fn kinds(raised: &[Raised]) -> Vec<Alert> {
         raised.iter().map(|r| r.alert).collect()
+    }
+
+    #[test]
+    fn a_startup_question_needs_the_person_and_its_answer_is_no_news() {
+        let asks = || {
+            let question = Status { state: "blocked".into(), app: Some("codex".into()), kind: Some("permission".into()), ..Status::default() };
+            let records = BTreeMap::from([("startup/trust".to_owned(), question.clone())]);
+            event("t1", EventKind::Status { status: Some(question), records, reported: true, status_ms: None })
+        };
+        for answered in [vec![report("t1", None), report("t1", Some("idle"))], vec![report("t1", Some("idle"))]] {
+            let mut tracker = primed(vec![terminal("t1", 10, None)]);
+            assert_eq!(kinds(&tracker.apply(&asks())), [Alert::NeedsYou]);
+            assert!(tracker.apply(&asks()).is_empty(), "the same question again");
+            for change in &answered {
+                assert!(tracker.apply(change).is_empty(), "codex only starts now: it did not finish or stop");
+            }
+            tracker.apply(&report("t1", Some("working")));
+            assert_eq!(kinds(&tracker.apply(&report("t1", Some("idle")))), [Alert::Finished]);
+        }
     }
 
     #[test]
