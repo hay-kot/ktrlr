@@ -235,6 +235,15 @@ fn transcript_file(config_dir: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
     std::fs::read_dir(&projects).ok()?.flatten().map(|entry| entry.path().join(&file)).find(|path| path.is_file())
 }
 
+/// Whether claude filed conversation `id` under `cwd` itself, by the folder's name as given or as its real path. claude
+/// resumes a conversation only in the folder it ran in: one of another checkout found by id would start, show its last
+/// message and exit (#16).
+fn own_transcript(config_dir: &Path, cwd: &str, id: &str) -> bool {
+    let file = format!("{id}.jsonl");
+    let real = dunce::canonicalize(cwd).map(|p| p.to_string_lossy().into_owned()).ok();
+    [Some(cwd.to_owned()), real].into_iter().flatten().any(|folder| config_dir.join("projects").join(project_dir_name(&folder)).join(&file).is_file())
+}
+
 /// The newest conversation claude holds for `cwd` that changed at or after `since` and is not in `exclude`: the agent
 /// of a session started without a conversation id. Older ones belong to whoever used the folder before the session,
 /// which a session on a shared folder (`--path`) must not take over.
@@ -259,7 +268,7 @@ pub(crate) struct Store(pub(crate) PathBuf);
 impl TranscriptStore for Store {
     fn has(&self, cwd: Option<&str>, id: &str) -> bool {
         match cwd {
-            Some(cwd) => transcript_file(&self.0, cwd, id).is_some(),
+            Some(cwd) => own_transcript(&self.0, cwd, id),
             // A chat's folder is not passed, and claude files a conversation under its folder's name.
             None => any_project_has(&self.0, id),
         }

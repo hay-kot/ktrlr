@@ -203,7 +203,8 @@ pub(crate) struct Store(pub(crate) PathBuf);
 impl TranscriptStore for Store {
     fn has(&self, cwd: Option<&str>, id: &str) -> bool {
         match cwd {
-            Some(cwd) => session_file(&self.0, cwd, id).is_some(),
+            // pi files a session under its folder's name, and opens one of another folder as a new session (#16).
+            Some(cwd) => cwd_dirs(&self.0, cwd).iter().any(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| file_id(&e.path()) == Some(id))),
             None => true,
         }
     }

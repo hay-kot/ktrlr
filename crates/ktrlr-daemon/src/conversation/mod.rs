@@ -1738,6 +1738,9 @@ pub(crate) fn terminal_start(driver: &Driver, line: &str, hooks_dir: Option<&Pat
 pub(crate) fn resume_line(inner: &Inner, session: &Session, identity: Option<&Identity>, command: &str, id: &str) -> Option<String> {
     let agent = Agent::stored(identity)?;
     if !has_transcript(inner, session, agent, id) {
+        if let Some(elsewhere) = agent.adapter().store(inner).and_then(|store| store.file(&session.path, id)) {
+            tracing::warn!(session = %session.id, conversation = id, file = %elsewhere.display(), "not resuming a conversation filed under another folder: a new one starts");
+        }
         return None;
     }
     let registry = inner.agent_drivers.registry();
@@ -3120,6 +3123,31 @@ mod tests {
             let slot = Slot { key: ConvKey::main(&session.id), session, command: command.to_owned(), identity: identity_of(command) };
             assert_eq!(guess_id(inner, &slot, agent, None), None, "{command}");
         }
+    }
+
+    /// #16: an extra claude tab resumed a conversation of another checkout, which claude cannot open there, and exited.
+    #[test]
+    fn claude_and_pi_resume_only_a_conversation_filed_under_the_sessions_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(root.path()).unwrap();
+        let daemon = crate::Daemon::open_for_test(&root);
+        let inner = &daemon.inner;
+        let (work, earlier) = (root.join("repo-cow-aaaaaa"), root.join("repo-cow-bbbbbb"));
+        for (agent, command, file) in [(Agent::Claude, "claude", "c-1.jsonl"), (Agent::Pi, "pi", "2026-12-01T00-00-00Z_c-1.jsonl")] {
+            let store = agent.adapter().store(inner).unwrap();
+            for folder in [&work, &earlier] {
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::create_dir_all(store.folder(folder).unwrap()).unwrap();
+            }
+            std::fs::write(store.folder(&earlier).unwrap().join(file), "{}\n").unwrap();
+            let session = sessions::new_session("s-1".into(), "n".into(), work.to_string_lossy().into_owned(), String::new(), false, Default::default(), ktrlr_kernel::Timestamp(1));
+            assert!(store.file(&session.path, "c-1").is_some(), "{command}: history still finds it by id");
+            assert_eq!(resume_line(inner, &session, identity_of(command).as_ref(), command, "c-1"), None, "{command}: another checkout's conversation");
+
+            std::fs::write(store.folder(&work).unwrap().join(file), "{}\n").unwrap();
+            assert!(resume_line(inner, &session, identity_of(command).as_ref(), command, "c-1").is_some(), "{command}: its own folder's conversation resumes");
+        }
+        daemon.stop();
     }
 
     #[test]
