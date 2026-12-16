@@ -131,6 +131,15 @@ pub(crate) fn finish(slot: &Cell<Option<Trace>>, at: Instant) {
     }
 }
 
+static PAUSES: Mutex<Reporter> = Mutex::new(Reporter { last: None, suppressed: 0 });
+
+/// Logs a UI thread pause that ended. Called from the watch thread.
+pub(crate) fn pause(blocked: Duration) {
+    let Ok(mut reporter) = PAUSES.lock() else { return };
+    let Some(suppressed) = reporter.admit(Instant::now()) else { return };
+    tracing::warn!(blocked_ms = blocked.as_millis() as u64, load_1m = load_1m(), suppressed, "the UI thread paused");
+}
+
 /// Logs one slow key. Only the UI thread calls this, so the lock is never contended.
 pub(crate) fn report(key: &SlowKey) {
     let Ok(mut reporter) = REPORTER.lock() else { return };

@@ -1,5 +1,5 @@
-//! Notices when the UI thread stops answering and puts it in app.log, so a report of a frozen window has a time and a
-//! length (#14). A timer on the UI thread beats; a thread of its own checks the beat.
+//! Notices when the UI thread stops answering. A timer on the UI thread beats; a thread of its own checks the beat.
+//! A pause of `PAUSE` or more is logged when the UI thread answers again. A stall of `STALLED` is logged once, while it lasts.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,7 +8,11 @@ use std::time::{Duration, Instant};
 
 use gpui::App;
 
-const BEAT: Duration = Duration::from_secs(1);
+use crate::input_latency;
+
+/// The beat is also the look's resolution: a pause is measured to within one beat.
+const BEAT: Duration = Duration::from_millis(100);
+const PAUSE: Duration = Duration::from_millis(250);
 const STALLED: Duration = Duration::from_secs(5);
 
 static UI_THREAD: OnceLock<ThreadId> = OnceLock::new();
@@ -16,6 +20,7 @@ static BEATS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, PartialEq)]
 enum News {
+    Paused(Duration),
     Stalled(Duration),
     Back(Duration),
 }
@@ -40,7 +45,10 @@ impl Detector {
         if beats != self.beats || (napped && !self.told) {
             self.beats = beats;
             self.last_beat = now;
-            return std::mem::take(&mut self.told).then_some(News::Back(blocked));
+            if std::mem::take(&mut self.told) {
+                return Some(News::Back(blocked));
+            }
+            return (!napped && blocked >= PAUSE).then_some(News::Paused(blocked));
         }
         if self.told || blocked < STALLED {
             return None;
@@ -67,6 +75,7 @@ pub fn start(cx: &mut App) {
         loop {
             std::thread::sleep(BEAT);
             match detector.look(Instant::now(), BEATS.load(Ordering::Relaxed)) {
+                Some(News::Paused(blocked)) => input_latency::pause(blocked),
                 Some(News::Stalled(blocked)) => tracing::warn!(blocked_ms = blocked.as_millis() as u64, "the UI thread does not answer"),
                 Some(News::Back(blocked)) => tracing::warn!(blocked_ms = blocked.as_millis() as u64, "the UI thread answers again"),
                 None => {}
@@ -93,27 +102,45 @@ pub fn off_ui_thread(method: &str) {
 mod tests {
     use super::*;
 
-    fn after(start: Instant, seconds: u64) -> Instant {
-        start + Duration::from_secs(seconds)
+    fn at(start: Instant, ms: u64) -> Instant {
+        start + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn a_pause_from_the_threshold_on_is_reported_when_the_beat_returns() {
+        let start = Instant::now();
+        let mut detector = Detector::new(start);
+        assert_eq!(detector.look(at(start, 100), 1), None);
+        assert_eq!(detector.look(at(start, 200), 1), None);
+        assert_eq!(detector.look(at(start, 300), 1), None);
+        assert_eq!(detector.look(at(start, 400), 2), Some(News::Paused(Duration::from_millis(300))));
+    }
+
+    #[test]
+    fn a_shorter_pause_is_not_reported() {
+        let start = Instant::now();
+        let mut detector = Detector::new(start);
+        assert_eq!(detector.look(at(start, 100), 1), None);
+        assert_eq!(detector.look(at(start, 300), 2), None);
     }
 
     #[test]
     fn a_stall_is_told_once_and_again_when_it_ends() {
         let start = Instant::now();
         let mut detector = Detector::new(start);
-        assert_eq!(detector.look(after(start, 1), 1), None);
-        let news: Vec<_> = (2..10).filter_map(|s| detector.look(after(start, s), 1)).collect();
+        assert_eq!(detector.look(at(start, 100), 1), None);
+        let news: Vec<_> = (2..=60).filter_map(|i| detector.look(at(start, i * 100), 1)).collect();
         assert_eq!(news, [News::Stalled(STALLED)]);
-        assert_eq!(detector.look(after(start, 10), 2), Some(News::Back(Duration::from_secs(9))));
-        assert_eq!(detector.look(after(start, 11), 3), None);
+        assert_eq!(detector.look(at(start, 6_100), 2), Some(News::Back(Duration::from_millis(6_000))));
+        assert_eq!(detector.look(at(start, 6_200), 3), None);
     }
 
     #[test]
-    fn a_nap_of_the_whole_app_is_no_stall() {
+    fn a_nap_of_the_whole_app_is_no_pause_and_no_stall() {
         let start = Instant::now();
         let mut detector = Detector::new(start);
-        assert_eq!(detector.look(after(start, 1), 1), None);
-        assert_eq!(detector.look(after(start, 600), 1), None);
-        assert_eq!(detector.look(after(start, 601), 1), None);
+        assert_eq!(detector.look(at(start, 100), 1), None);
+        assert_eq!(detector.look(at(start, 600_000), 1), None);
+        assert_eq!(detector.look(at(start, 600_100), 1), None);
     }
 }
