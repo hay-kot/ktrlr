@@ -45,7 +45,7 @@ Nerd Font icons (the private use areas) draw from `assets/fonts/SymbolsNerdFont-
 
 ## Needs you
 
-The Needs you tab (`ios/Ktrlr/NeedsYou`) lists what waits on the person, by machine, newest first, and its badge counts the items. The list comes from the core (`crates/ktrlr-mobile/src/needs_you.rs`), which the hub fills from five sources: a blocked terminal agent (its report from `session.list`, plus the numbered menu on its screen, read with `terminal.read` once per report and only for blocked terminals), a blocked conversation agent's pending question or permission request (`conversation.show` with the agent's name), a `ktrl ask` question (`ask.list`), and a plugin approval (an unread `mod` notification that asks for action). Every blocked session has at least one item, so the Sessions "Needs you" chip, which counts the sessions that have an item, always agrees with the tab.
+The Needs you tab (`ios/Ktrlr/NeedsYou`) lists what waits on the person, by machine, newest first, and its badge counts the items. The list comes from the core (`crates/ktrlr-mobile/src/needs_you.rs`), which the hub fills from four sources: a blocked terminal agent (its report from `session.list`, plus the numbered menu on its screen, read with `terminal.read` once per report and only for blocked terminals), a blocked conversation agent's pending question or permission request (`conversation.show` with the agent's name), a `ktrl ask` question (`ask.list`), and a plugin approval (an unread `mod` notification that asks for action). Every blocked session has at least one item, so the Sessions "Needs you" chip, which counts the sessions that have an item, always agrees with the tab.
 
 Each agent counts for itself. A blocked agent in the conversation view is read, kept, dropped and answered per session and agent, so two blocked agents of one session give two sets of items, and a blocked terminal agent beside them hides none. `Answer::Permission` and `Answer::Question` carry the agent, and `conversation.answer` names it. An item's id stays stable and is unique across agents (`request:<session>:<agent>:<request>`: request ids belong to one conversation, so two agents can hold the same one), and the item has an `agent` field. When the session has several agents that are not closed, the item's title adds the agent (`api · pi`); with one agent the words are as before. A tap on an item still opens the session or the terminal and never a named agent's chat: there is no route to one yet, and the session opens on its last-active agent.
 
@@ -164,7 +164,7 @@ The terminal follows the theme on screen. `TermPalette(theme:)` (`ios/Ktrlr/Term
 
 `ios/KtrlrCore` is a local Swift package: the xcframework as a binary target plus the generated bindings.
 
-`ios/Ktrlr` holds the app sources and `ios/KtrlrTests` the unit tests. The app has no signing team and builds for the simulator only.
+`ios/Ktrlr` holds the app sources and `ios/KtrlrTests` the unit tests. The checked-in project has no signing team and builds for the simulator; `mise run ios-device` supplies your team for a real iPhone.
 
 The app icon is the largest image of `assets/icons/Ktrlr.icns`, reworked for iOS as a full-bleed tile: the macOS margin and outline are gone and the tile's own gradient fills the square, which iOS masks to its rounded shape. It lives at `ios/Ktrlr/Assets.xcassets/AppIcon.appiconset/Icon-1024.png`.
 
