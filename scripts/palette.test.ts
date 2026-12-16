@@ -75,7 +75,7 @@ const body = source
   .replace("export async function paletteMods", "async function paletteMods");
 const { formatShortcut } = await loadUi();
 Object.assign(values, { formatShortcut });
-const { Palette, modPalettes, paletteMods, keyOf, keyIndex } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, paletteMods, keyOf, keyIndex };`)(...Object.values(values));
+const { Palette, modPalettes, paletteMods, keyOf, keyIndex, entries } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, paletteMods, keyOf, keyIndex, entries };`)(...Object.values(values));
 function find(root: Element, id: string): Element | undefined {
   if (root?.calls?.id?.[0] === id) return root;
   for (const child of root?.nodes ?? []) {
@@ -447,4 +447,20 @@ test("the mode row and the search line are as tall as a bar", () => {
   const [modes, search] = root.nodes;
   expect(modes.calls.h).toEqual([shellStub().bar]);
   expect(search.calls.h).toEqual([shellStub().bar]);
+});
+
+test("the focused agent's actions show under Agent, naming it; faded and checked ones are left out", () => {
+  const act = (id: string, label: string, command: string, extra: Record<string, unknown> = {}) =>
+    ({ id, label, icon: "x", group: "agent", command, args: { session: "s-1", agent: "pi", pane: "p1" }, checked: false, disabled: null, ...extra });
+  testPanes = [{ pane: "p1", tab: "tab1", terminal: "t1", agent: "pi", focused: true, agent_actions: [
+    act("switch", "Switch agent...", "session.switch"),
+    act("interrupt", "Interrupt", "agent.interrupt", { disabled: "The agent isn't working" }),
+    act("notify-default", "Notify by default", "agent.notify", { checked: true }),
+  ] }];
+  try {
+    const rows = entries().filter((e: any) => e.group === "Agent");
+    expect(rows.map((e: any) => [e.title, e.name, e.args])).toEqual([["Switch agent (pi)", "session.switch", { session: "s-1", agent: "pi", pane: "p1" }]]);
+  } finally {
+    testPanes = [];
+  }
 });

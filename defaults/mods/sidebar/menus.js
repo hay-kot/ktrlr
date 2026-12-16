@@ -38,6 +38,16 @@ export function lifecycleItems(state, command, chat, refuses = []) {
   ].filter(item => !refuses.includes(item.command));
 }
 
+// An agent's actions as menu rows, a rule between groups (`group`): what applies right now acts, the rest is faded with its reason.
+export function actionItems(actions) {
+  const tips = Object.fromEntries(NOTIFY_MODES.map(([value, , tip]) => [`notify-${value}`, tip]));
+  return actions.map((a, i) => ({
+    label: a.label, icon: a.icon, checked: a.checked === true, disabled: a.disabled || undefined, tip: tips[a.id],
+    separated: i > 0 && a.group !== actions[i - 1].group,
+    action: () => { closeOverlay(props().overlay); run(a.command, a.args); },
+  }));
+}
+
 export class SidebarMenu {
   constructor(options, cx) {
     this.options = options;
@@ -206,7 +216,7 @@ export class SidebarMenu {
       ...(this.sessionState() ? [(this.options.pinned ?? spaces().find(s => s.id === id)?.pinned === true)
         ? { label: "Unpin", icon: "pin-off", action: () => { closeOverlay(props().overlay); run("pin.remove", { session: id }); } }
         : { label: "Pin", icon: "pin", action: () => { closeOverlay(props().overlay); run("pin.add", { session: id }); } }] : []),
-      ...this.switchItem(),
+      ...this.agentActionItems(),
       ...this.shipItem(),
       ...this.actionItems(),
       ...lifecycleItems(this.sessionState(), command, this.options.chat === true, this.refuses()),
@@ -214,14 +224,17 @@ export class SidebarMenu {
     ];
   }
 
-  // Moves the session's agent that changed last to another one, keeping its conversation (each agent's own pane and row offer it for that agent). The app opens
-  // the list of agents it can switch to (session.switch without `to`), so the words and the choice stay on its side.
-  switchItem() {
-    const { space: id, agent } = this.options;
+  // The actions of the session's agents (the app's agent_actions, the list every agent menu shows). One agent's go inline; with several,
+  // each agent's go under its name. The session's own Notify me stands for the session, so an agent's notify modes stay on its own menus.
+  agentActionItems() {
     const state = this.sessionState();
-    if (!state || ["creating", "failed"].includes(state) || this.refuses().includes("session.switch")) return [];
-    const disabled = state === "active" ? undefined : "Start the session first";
-    return [{ label: "Switch agent...", icon: "arrow-left-right", command: "session.switch", disabled, action: () => { closeOverlay(props().overlay); run("session.switch", agent ? { session: id, agent } : { session: id }); } }];
+    if (!state || ["creating", "failed"].includes(state)) return [];
+    const agents = this.options.agents ?? spaces().find(s => s.id === this.options.space)?.agents ?? [];
+    return agents.flatMap(({ name, actions }) => {
+      const items = actionItems((actions ?? []).filter(a => a.group !== "notify"));
+      if (items.length > 0) items[0] = { ...items[0], separated: true, ...(agents.length > 1 ? { heading: name } : {}) };
+      return items;
+    });
   }
 
   // How ktrlr opens and watches the session's pull request (the ship-settings dialog). Sessions only: a chat has no branch.
@@ -250,8 +263,12 @@ export class SidebarMenu {
     } }));
   }
 
+  // An agent row's menu: the actions the app lists for it (`actions`, else the Agents section's row of its terminal). An agent of a plain
+  // terminal is no session's and only notifies.
   agentItems() {
     const { terminal } = this.options;
+    const listed = this.options.actions ?? agents().find(a => a.address === terminal)?.agent_actions;
+    if (listed) return actionItems(listed);
     const mode = agents().find(a => a.address === terminal)?.notify ?? "default";
     return NOTIFY_MODES.map(([value, _label, tip]) => ({
       label: value === "default" ? "Notify by default" : value === "always" ? "Always notify" : "Mute",

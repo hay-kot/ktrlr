@@ -8,9 +8,11 @@
 
 - Every agent pane and agent row has Switch agent, in code sessions and chats. The switch moves that agent and leaves the session's other agents alone. `session.switch`, `conversation.switch` and `conversation.new` take an `agent`.
 - A click on a session row that shows no tab opens the agent that changed last. A session with one agent opens that agent.
+- Every agent has one list of actions, and every place that shows it lists them: its pane and tab menus, its sidebar row, its session's or chat's row, the Agents section and the palette. The list is Conversation View or Terminal View, New conversation, Resume past conversation, Switch agent, Interrupt, Close agent and its notify modes. A session or chat with several agents lists each agent's actions under its name. An action that can't act now shows faded with the reason.
 
 #### Fixes
 
+- Right-clicking an agent's row in the sidebar offers its agent's actions, Conversation View included, also when the agent is alone in its tab (#8).
 - The x on an agent's row ends only that agent, in a code session and in a chat, in a terminal and in the Conversation View. The session's other agents, shells and panes stay. Before, the x on the first agent stopped its session, and the x on an extra agent in a chat stopped the whole chat.
 
 ### Chats

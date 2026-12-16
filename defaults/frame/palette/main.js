@@ -109,6 +109,8 @@ const HIDDEN = new Set([
   "layout.show", "layout.hide", "layout.resize", "layout.select", "mod.open", "overlay.close",
   "tab.settle", "tab.unsettle",
   "app.palette", "tab.select", "app.hide", "app.hide_others", "app.show_all", "app.theme", "app.settings",
+  // An agent's actions come from the focused pane's agent_actions, with their own names and its agent named.
+  "conversation.switch", "conversation.new", "conversation.close", "session.switch", "agent.interrupt", "agent.history",
 ]);
 
 function titleOf(name) {
@@ -202,6 +204,12 @@ function entries(mods = []) {
     // The shown session's kind decides what applies: a chat has no Recycle, Tasks or agent to open.
     .filter(([n, args]) => !refused.includes(args.terminal ? `${n}:${args.terminal}` : n))
     .map(([name, args, group, title, words]) => ({ name, args, group, title, words }));
+  // The focused pane's agent: what its menus offer that can run now, as the app lists it (agent_actions).
+  const agent = panes().find((p) => p.focused && p.agent);
+  for (const a of agent?.agent_actions ?? []) {
+    if (a.disabled || a.checked) continue;
+    list.push({ name: a.command, args: a.args, group: "Agent", title: `${a.label.replace(/\.\.\.$/, "")} (${agent.agent})`, words: `agent ${a.group}` });
+  }
   for (const p of pages())
     list.push({ name: "page.select", args: { id: p.id }, group: "Page", title: `Go to ${p.title}`, words: `page ${p.layout}` });
   for (const k of pageKinds().filter((k) => !k.pinned))

@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes, viewKinds, setShared, shared, pages, views, shell, features } from "ktrlr";
+import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes, viewKinds, setShared, shared, pages, views, shell } from "ktrlr";
 import { formatShortcut } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -42,6 +42,11 @@ function pinItem(address) {
     : ["Pin", "pin.add", { terminal: address }];
 }
 
+// An agent's actions as menu items: [label, command, args, checked, disabled, icon, group].
+function agentItems(actions) {
+  return (actions ?? []).map((a) => [a.label, a.command, a.args, a.checked === true, a.disabled || false, a.icon, a.group]);
+}
+
 function items(p) {
   p = p ?? {};
   const tg = p.target ?? {};
@@ -56,11 +61,8 @@ function items(p) {
       // A terminal shown outside a tab (a layout terminal block, a window) has
       // no pane to split, zoom or close: its pane is the block's id.
       const inTab = panes().some((pane) => pane.pane === tg.pane);
-      // The conversation view is experimental: its pane switches in place, between the agent's terminal and its messages.
-      const shown = features().find((f) => f.id === "conversation")?.enabled
-        ? panes().find((pane) => pane.pane === tg.pane)
-        : undefined;
-      const shows = shown?.conversation;
+      // The pane's agent: the app lists what applies to it, the same list every agent menu shows (agent_actions).
+      const shown = panes().find((pane) => pane.pane === tg.pane);
       return [
         ...(inTab
           ? [
@@ -74,14 +76,7 @@ function items(p) {
               ["Zoom", "pane.zoom", { pane: tg.pane }],
             ]
           : []),
-        ...(shows === "terminal"
-          ? [["Conversation View", "conversation.switch", { pane: tg.pane, view: "conversation" }]]
-          : shows === "conversation"
-            ? [["Terminal View", "conversation.switch", { pane: tg.pane, view: "terminal" }]]
-            : []),
-        ...(shows ? [["New conversation", "conversation.new", { pane: tg.pane }]] : []),
-        // The app lists the agents the session can switch to when this is picked, and says whether the pane's session can.
-        ...(shown?.switch_agent ? [["Switch agent...", "session.switch", { pane: tg.pane }]] : []),
+        ...agentItems(shown?.agent_actions),
         ...(term
           ? [
               toProgram
@@ -130,10 +125,14 @@ function items(p) {
     case "tab": {
       // A tab holding one terminal pins that terminal; a split tab has no single one to name.
       const held = panes().filter((pane) => pane.tab === tg.id && pane.terminal);
+      // A tab that is one agent's pane offers that agent's actions, as its pane does.
+      const own = panes().filter((pane) => pane.tab === tg.id);
+      const agent = own.length === 1 ? own[0].agent_actions : undefined;
       const siblings = (spaces().find((s) => (s.tabs ?? []).some((c) => c.id === tg.id))?.tabs ?? []).map((c) => c.id);
       return [
         ["Rename", "tab.rename", { id: tg.id }],
         ...(held.length === 1 ? [pinItem(held[0].terminal)] : []),
+        ...agentItems(agent),
         ["New tab", "tab.new", { space: tg.space }],
         ["Duplicate tab", "tab.duplicate", { id: tg.id }],
         ["Close", "tab.close", { id: tg.id }],
@@ -159,14 +158,15 @@ function items(p) {
   }
 }
 
-function menuIcon(command, args) {
+function menuIcon(command, args, icon) {
+  if (icon) return `icons/ui/${icon}.svg`;
   if (command === "saved_view.icon" && typeof args?.icon === "string") return `mods/page-bar/${args.icon}.svg`;
   const name = command === "tab.reopen" ? "rotate-ccw" : command.endsWith("close_others") || command.endsWith("close_right") ? "x" : command === "tab.duplicate" ? "layers" : command === "session.switch" ? "arrow-left-right" : command === "pin.add" ? "pin" : command === "pin.remove" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : command === "saved_view.apply" ? "search" : command === "saved_view.save" ? (args?.new ? "plus" : "square-pen") : command === "saved_view.revert" ? "rotate-ccw" : command === "saved_view.icon" ? (args && "icon" in args ? "rotate-ccw" : "layers") : "terminal";
   return `icons/ui/${name}.svg`;
 }
 
 // Arguments that only say what an item acts on: a key bound to the command acts on what is focused, which is the same.
-const TARGET_ARGS = ["id", "pane", "terminal", "space"];
+const TARGET_ARGS = ["id", "pane", "terminal", "space", "session", "agent"];
 
 // The key bound to exactly what an item does, for the hint on the right: `pane.split:right` binds pane.split with
 // { direction: "right" }, so it is Split right's hint, and not Split right with Diff's, which also names a view.
@@ -223,7 +223,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "tab.reopen" || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme") || (it[1].startsWith("saved_view.") && list[i - 1][1] === "saved_view.apply" && it[1] !== "saved_view.apply")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(i > 0 && ((it[6] !== undefined && it[6] !== list[i - 1][6]) || (it[6] === undefined && list[i - 1][6] !== undefined) || it[1].endsWith(".close") || it[1] === "tab.reopen" || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme") || (it[1].startsWith("saved_view.") && list[i - 1][1] === "saved_view.apply" && it[1] !== "saved_view.apply")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
             .h(MENU_ROW)
@@ -236,7 +236,7 @@ export default class Menu extends View {
             .when(i === this.at, (el) => el.bg(t.selected))
             .when(!it[4], (el) => el.hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.choose(i, cx)))
             .when(Boolean(it[4]), (el) => el.opacity(FADE.disabled).tooltip(it[4]))
-            .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
+            .child(svg(menuIcon(it[1], it[2], it[5])).size(14).flex_none().text_color(t.muted))
             .child(div().flex_1().min_w(0).truncate().child(it[0]))
             .when(it[3] === true, (el) => el.child(svg("icons/ui/check.svg").size(13).flex_none().text_color(t.accent)))
             .child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(shortcut(it[1], it[2])))),

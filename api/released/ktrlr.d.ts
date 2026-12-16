@@ -281,6 +281,10 @@ export interface SpaceInfo {
   color: string | null;
   /** How the session notifies: "default", "always" or "mute" (`session.notify`). */
   notify: "default" | "always" | "mute";
+  /** The session's agent that changed last, by its name: the one a click on its row opens and a call that names no agent of it acts on. Null for a plain space and a session with no agent running. */
+  agent: string | null;
+  /** Each agent of a session or chat that is not closed, oldest first, with what a person can do with it. Empty for a plain space. */
+  agents: { name: string; actions: AgentAction[] }[];
   /** The session or chat is in the Pinned list (`pin.add`, `pin.remove`). */
   pinned: boolean;
   /** A ktrl daemon session's state: "active", or "stopped" (`session.stop`); null for a plain space. */
@@ -371,6 +375,26 @@ export interface Program {
   agent: boolean;
 }
 
+/** One thing a person can do with one agent of a session or chat. The app lists them per agent, in menu order, and every menu that
+ *  shows an agent (its pane, its tab, its sidebar row, its session's row, the Agents section, the palette) shows this list. Run it
+ *  with `run(command, args)`. */
+export interface AgentAction {
+  /** Which action: "view", "new", "history", "switch", "interrupt", "close", "notify-default", "notify-always", "notify-mute". */
+  id: string;
+  label: string;
+  /** An icon name of the app's set (`icons/ui/<icon>.svg`). */
+  icon: string;
+  /** Its group, for a menu that puts a rule or a heading between groups: "conversation", "agent" or "notify". */
+  group: "conversation" | "agent" | "notify";
+  command: string;
+  /** Always names the agent: `session` and `agent`, and `pane` when a pane shows it. */
+  args: Record<string, unknown>;
+  /** A notify mode that is the agent's own now. */
+  checked: boolean;
+  /** Why it can't act right now (show it faded, with this as its tooltip); null when it can. */
+  disabled: string | null;
+}
+
 export interface AgentInfo {
   address: string;
   /** Empty (as is `tab`) for an agent of a daemon session or chat this window has no pane for: `pane.focus {terminal}` shows its session. */
@@ -400,6 +424,10 @@ export interface AgentInfo {
   pinned: boolean;
   /** How this agent notifies by its own flag: "default" (its session's mode), "always" or "mute" (`agent.notify`). */
   notify: "default" | "always" | "mute";
+  /** The agent's name in its session (`claude`, `pi-2`), null for an agent of a plain terminal. */
+  agent: string | null;
+  /** What a person can do with this agent (`AgentAction`); null for an agent of a plain terminal. */
+  agent_actions: AgentAction[] | null;
   focused: boolean;
 }
 
@@ -461,16 +489,15 @@ export interface PaneInfo {
   movable: boolean;
   /** The terminal is in the Pinned list (`pin.add {terminal}`); false for a mod or view pane. */
   pinned: boolean;
-  /** What `conversation.switch` can do here: "terminal" on a session's agent terminal whose agent has a
-   *  conversation view (switch it to the conversation), "conversation" on the conversation view pane
-   *  (switch it back). Null or absent otherwise. Ignores whether the feature is on. */
-  conversation?: "terminal" | "conversation" | null;
   /** On an agent's pane: the conversation it holds, for a tooltip (its first message, quoted, and when it was last
    *  used, or "New conversation"). Null when ktrlr knows no conversation for it. */
   conversation_tip?: string | null;
-  /** On a conversation pane: whether `session.switch` can move its session's own agent to another one (not an agent
-   *  opened beside it, not a chat). */
-  switch_agent?: boolean;
+  /** On an agent's pane: what a person can do with its agent, the list every agent menu shows. Null on a pane that is no agent's. */
+  agent_actions?: AgentAction[] | null;
+  /** The session whose space holds an agent's pane. */
+  space?: string;
+  /** The agent's name in its session (`claude`, `pi-2`) on an agent's pane; null on a terminal that is no agent. */
+  agent?: string | null;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
   /** Solid program background as #rrggbb under an opted-in header, including

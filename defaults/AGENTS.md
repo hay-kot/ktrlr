@@ -2054,6 +2054,19 @@ and `conversation_off` (why not: the agent has no conversation view);
 Settings and in `agent detect` (`view.unavailable`). The switch moves one agent: the agent of the pane or row that offers it ("Switch agent..."
 is on every agent's pane and row, in code sessions and chats), or `session.switch {session, agent?, to}`. The other agents of
 the session keep running and do not hold the switch.
+
+Every agent has one list of actions, and every place that shows the agent
+lists it: its pane and tab menus, its sidebar row, its session's or chat's
+row, the Agents section and the palette. In order: Conversation View or
+Terminal View, New conversation, Resume past conversation...
+(`agent.history {session?, agent?}` opens the history picker of the agent's
+program), Switch agent..., Interrupt (`agent.interrupt {pane?, session?,
+agent?}`: the daemon's `conversation.interrupt` in the conversation view, an
+Esc into the agent's terminal otherwise), Close agent, and its notify modes.
+Mods read it as `agent_actions` on `panes()` and `agents()` rows and as
+`agents[].actions` on `spaces()` rows. Each action names its agent
+(`args.session`, `args.agent`); one that can't act now carries `disabled`
+with the reason, so a menu shows it faded.
 An agent tab can run another agent than its session's (a claude tab in a pi
 session: `ktrl session open <session> agent --agent claude`, which the app
 sends for a new agent tab). The daemon starts it as it starts the session's own

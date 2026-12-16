@@ -1148,6 +1148,25 @@ Cancel a run that has not ended: its process is stopped. A creating session whos
 |---|---|
 | `id` | yes |
 
+## `agent.interrupt`
+
+Stop the turn of one agent of a session or chat (the agent a pane shows, else the named agent of the named or shown session, else its last-active one), as Esc does where it runs: an agent in the conversation view through the daemon's conversation.interrupt, an agent in a terminal by an Esc sent to that terminal, which must show in a pane. Every agent menu lists it.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `session` | no |
+| `agent` | no |
+
+## `agent.history`
+
+Open the past conversations of one agent's program for its session's repo or chat folder (the history picker the + menu's clock opens), to resume one in a new tab. session defaults to the shown one, agent to its last-active one. Every agent menu lists it as Resume past conversation.
+
+| Argument | Required |
+|---|---|
+| `session` | no |
+| `agent` | no |
+
 ## `agent.notify`
 
 Set how one agent notifies you: default (its session's mode), always or mute. It wins over its session's mode. The agent is named by session and agent, or by its terminal's address.
@@ -1443,7 +1462,7 @@ Show only this pane of its tab, or all again.
 
 ## `tab.menu`
 
-Open a tab's right-click menu (default: the selected tab) on its focused pane: Rename, Pin, New tab, Duplicate tab, Close, Close other tabs, Close tabs to the right, Reopen closed tab.
+Open a tab's right-click menu (default: the selected tab) on its focused pane: Rename, Pin, the actions of the agent a one-pane tab shows, New tab, Duplicate tab, Close, Close other tabs, Close tabs to the right, Reopen closed tab.
 
 | Argument | Required |
 |---|---|
@@ -1451,7 +1470,7 @@ Open a tab's right-click menu (default: the selected tab) on its focused pane: R
 
 ## `session.menu`
 
-Open a daemon session's row menu (default: the shown session), as its right-click or its ... button in the sessions sidebar does: Edit, Color, Notify me, Pin, Switch agent..., its actions, Stop or Start, Recycle, Delete.
+Open a daemon session's row menu (default: the shown session), as its right-click or its ... button in the sessions sidebar does: Edit, Color, Notify me, Pin, its agents' actions (agent_actions, under each agent's name when it has several), its actions, Stop or Start, Recycle, Delete.
 
 | Argument | Required |
 |---|---|
@@ -1459,7 +1478,7 @@ Open a daemon session's row menu (default: the shown session), as its right-clic
 
 ## `pane.menu`
 
-Open a pane's right-click menu (default: the focused pane) near its top left corner: Edit, the splits, Zoom, Pin, Close pane.
+Open a pane's right-click menu (default: the focused pane) near its top left corner: Edit, the splits, Zoom, its agent's actions (agent_actions), Pin, Close pane.
 
 | Argument | Required |
 |---|---|

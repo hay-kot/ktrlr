@@ -141,11 +141,29 @@ You get a notification when an agent finishes or needs you. **Notify me** in a s
 
 Scripts read the status with `ktrl session list`. To wait for one, use `ktrl session wait <session> --until done,blocked`.
 
+## Act on an agent
+
+Every agent has the same list of actions, wherever it shows. Right-click the agent's pane or tab, or its row in the sidebar. Its session's or chat's row lists them too, under each agent's name when there are several. The Agents section and the palette also list them.
+
+| Action | What it does |
+| --- | --- |
+| **Conversation View** or **Terminal View** | Moves the agent between its terminal and the Conversation View, in place. |
+| **New conversation** | Starts the agent on a new conversation in the same pane. |
+| **Resume past conversation...** | Opens the agent program's past conversations for this repo or chat folder. |
+| **Switch agent...** | Moves the agent to another agent and keeps its conversation. |
+| **Interrupt** | Stops the agent's turn, as Esc does where it runs. |
+| **Close agent** | Ends this agent only. Open its program again to resume it. |
+| **Notify by default**, **Always notify**, **Mute** | Sets how this agent notifies you. |
+
+An action that cannot act now shows faded. Its tooltip says why, for example **Start the session first**.
+
+From the CLI, `ktrlr do agent.interrupt --session <session> --agent pi` and `ktrlr do agent.history --session <session> --agent pi` do the same as the menu items.
+
 ## Switch a session's agent
 
 Move one agent of a session or chat to another agent and keep its conversation, for example when one agent is stuck or out of quota. The session's other agents keep running.
 
-1. Right-click the agent's row in the sidebar, or click its **...** button. You can also right-click the agent's pane, in a terminal or in the Conversation View. The session's own row menu switches the agent that changed last.
+1. Right-click the agent's row in the sidebar, or click its **...** button. You can also right-click the agent's pane or tab, in a terminal or in the Conversation View.
 2. Click **Switch agent...**.
 
     The menu lists the agents on the session's machine that it can switch to. Each says **keeps the conversation** or **sends a summary**.

@@ -5,6 +5,7 @@ mod action_dialog;
 mod actions;
 mod active_app;
 mod address;
+mod agent_actions;
 mod agent_toast;
 mod app_log;
 mod ask_card;

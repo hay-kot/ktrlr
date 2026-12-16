@@ -1150,16 +1150,12 @@ impl AppWindow {
                 });
                 let setup_failed = item.as_ref().is_some_and(|item| crate::daemon::with_runs(|runs| crate::sessions::unseen_setup_failure(item, runs)).is_some());
                 Some(
-                    json!({ "mod": "sidebar", "kind": "popup", "width": 216, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "notify": notify, "refuses": refuses, "setupFailed": setup_failed, "agent": item.as_ref().and_then(crate::sessions::agents::last_active) } }),
+                    json!({ "mod": "sidebar", "kind": "popup", "width": 216, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "notify": notify, "refuses": refuses, "setupFailed": setup_failed, "agent": item.as_ref().and_then(crate::sessions::agents::last_active), "agents": self.session_agent_actions(id) } }),
                 )
             }
-            // An agent in the conversation view that no pane shows has no tab or pane to menu: it still switches and closes.
+            // An agent in the conversation view that no pane shows has no tab or pane to menu: its own actions still apply.
             NodeId::Terminal { session, pane } if let Some((_, agent)) = crate::sessions::unshown_conversation(pane) => {
-                let switch = Self::kind_refusal(session, "session.switch")
-                    .is_none()
-                    .then(|| ("Switch agent...".to_owned(), "arrow-left-right", "session.switch", json!({ "session": session, "agent": agent }), false));
-                let close = ("Close agent".to_owned(), "x", "conversation.close", json!({ "session": session, "agent": agent }), true);
-                Some(items_menu(&switch.into_iter().chain([close]).collect::<Vec<_>>()))
+                Some(json!({ "mod": "sidebar", "kind": "popup", "width": 216, "props": { "menu": "agent", "session": session, "agent": agent, "actions": self.agent_actions(session, &agent, None) } }))
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
             NodeId::Workspace(id) => {
@@ -1546,14 +1542,15 @@ impl AppWindow {
 
     /// The menu mod's props for a terminal row: its tab's menu when it is
     /// alone in the tab (what the session tabs open), else its pane's.
+    /// The pane menu of a terminal or agent row, also when the pane is alone in its tab: that is where its agent's actions are (#8).
     fn terminal_menu(&self, pane: &str) -> Option<Value> {
         let tab = self.model.tab_of(pane)?;
         let space = self.model.space_of(&tab.id)?.id.clone();
-        Some(if tab.root.panes().len() == 1 {
-            json!({ "tab": "tab", "target": { "id": tab.id, "space": space } })
-        } else {
-            json!({ "tab": "pane", "target": { "pane": pane, "tab": tab.id, "space": space } })
-        })
+        let mut target = json!({ "pane": pane, "tab": tab.id, "space": space });
+        if let Some(terminal) = self.model.address_of(pane) {
+            target["terminal"] = json!(terminal);
+        }
+        Some(json!({ "tab": "pane", "target": target }))
     }
 
     /// A machine or tag heading: a quiet label, with the count, what needs the person and a chevron only while it
