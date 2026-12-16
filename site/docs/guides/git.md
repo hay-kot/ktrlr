@@ -140,7 +140,7 @@ The input of each op is in the [protocol reference](../docs/ktrl-protocol.md#ses
 
 | Setting or file | What it does |
 | --- | --- |
-| **Settings > Look > Session status bar** (`status_bar`) | Shows the status bar. On by default. |
+| **Settings > Look > Code options > Session status bar** (`status_bar`) | Shows the status bar. On by default. |
 | `actions.yml` actions with `targets: [statusbar]` | Buttons at the right. `statusbar: {label: false}` shows only the icon. |
 | `daemon.json` `forges` | Forge of a git host (`github` or `gitea`), for the pull request. |
 | `daemon.json` `ship`, a rule's `ship`, `ktrl session ship` | [Ship settings](#ship-the-branch): opening and watching the pull request. |

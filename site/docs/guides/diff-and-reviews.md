@@ -115,7 +115,7 @@ The **Overview** row (or <kbd>r</kbd>) opens a pull-request-style page. A diff w
 
 - **Description**: what the branch changes and why, with before and after diagrams, as the newest review on the current branch wrote it. A line under it says when it is out of date: "Written for 7a42892, 3 commits behind", or that its commit is not in the branch's history (written on another branch, or before a rebase). **Clear** hides it until a review writes a new one; `ktrl review clear_description <session>` does the same.
 - **Commits**: one row per commit, oldest first. Click a row to read its message, its id to see its diff, or the heading to fold the section.
-- Each review: the agent, when it reviewed, its verdict and summary, and **Dismiss all**. Each comment is a thread, as on GitHub: the file, the lines ("Comment on lines +5 to +7"), the code it is about, the comment and its replies. **Reply** answers it and **Resolve** dismisses it, so it is not sent. A resolved thread folds to one line.
+- Each review: the agent, when it reviewed, its verdict and summary, and an **X** that dismisses the whole review. Each comment is a thread, as on GitHub: the file, the lines ("Comment on lines +5 to +7"), the code it is about, the comment and its replies. **Reply** answers it and **Resolve** dismisses it, so it is not sent. A resolved thread folds to one line.
 
 Click a thread's file or lines to open it in the diff. The facts column beside the page has the counts, the reviewers and **Walk**; in a narrow pane it sits above the description. <kbd>Esc</kbd> closes the Overview.
 

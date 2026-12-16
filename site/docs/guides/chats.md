@@ -75,7 +75,7 @@ The workspace row's menu also has **Edit...** (name and tags), **Move to plugin.
 1. In the **Chats** header, click the folder button and pick **New workspace**.
 2. In **Plugin**, pick one of the machine's own plugins.
 3. Type a **Folder name**, such as `homelab`. The key becomes `<plugin>:<folder name>`.
-4. Type a **Name**, pick an **Agent**, and tick the MCP servers and skill packages.
+4. Type a **Name**, pick **Permissions**, and tick the MCP servers and skill packages.
 5. Click **Create**.
 
 To use a folder that has an `agent-workspace.yaml`, pick **Add existing folder** and give its path. ktrlr adds it as a plugin. Its workspace is `<plugin>:<plugin>`.
@@ -117,14 +117,14 @@ The list shows each schedule's name, when it runs in words (**Weekdays at 9:00**
 
 The schedule's **ID** comes from its name. To change it, open **Advanced** before the first save. It has lowercase letters, digits and hyphens, and cannot change after a save.
 
-An open schedule has these buttons:
+An open schedule has these controls:
 
 - **Pause** and **Resume**. Times that pass during a pause are dropped. The pause belongs to that machine.
-- **Run here** and **Stop here** flip the schedule's switch on the workspace's machine. A schedule fires only where its switch is on.
+- The **Run on this computer** switch turns the schedule on or off on the workspace's machine. For another machine it reads **Run on box**, with that machine's name. A schedule fires only where its switch is on.
 - **Run now** starts the chat at once, even when the schedule is paused or off.
 - **Remove** drops it from the list. **Save** writes the change.
 
-A schedule you save in the editor is on there. A schedule that arrives by a sync or a hand edit of `agent-workspace.yaml` starts off, and reads **New: off on this machine**. A schedule skips a due time while its previous chat is active, and while its manifest has `disabled: true`.
+A schedule you save in the editor is on there. A schedule that arrives by a sync or a hand edit of `agent-workspace.yaml` starts off, and reads **New: off until you turn it on**. A schedule skips a due time while its previous chat is active, and while its manifest has `disabled: true`.
 
 From a terminal. Replace `<workspace>` with the workspace's id:
 
@@ -158,7 +158,7 @@ For the input of each op, see the [protocol reference](../docs/ktrl-protocol.md#
 | `ktrl workspace show <workspace>` | One workspace, with its context. |
 | `ktrl workspace library` | MCP servers, skill packages, permission levels and agents. |
 | `ktrl workspace create <dir> --plugin <plugin>` | Make a workspace. |
-| `ktrl workspace update <workspace>` | Change name, command, MCP servers, skills or context. |
+| `ktrl workspace update <workspace>` | Change name, permission level, MCP servers, skills or context. |
 | `ktrl workspace delete <workspace> --confirmed` | Delete its chats, trash its folder. Without `--confirmed` it only says what it would do. |
 | `ktrl session create <name> --workspace <workspace>` | Start a chat. |
 | `ktrl session end` | End the calling chat from inside it. |
@@ -171,7 +171,7 @@ For the input of each op, see the [protocol reference](../docs/ktrl-protocol.md#
 | Setting or file | What it does |
 | --- | --- |
 | **Settings > Features > Chats** (`features.json` `chats`) | Shows the **Chats** section and the editor. On by default. |
-| `agent-workspace.yaml` | The manifest: `name`, `command`, `mcps`, `skills`, `context`, `schedules`. |
+| `agent-workspace.yaml` | The manifest: `name`, `permission`, `agent`, `mcps`, `skills`, `context`, `schedules`. |
 | `AGENTS.md` in the workspace folder | Your notes for the agent. ktrlr generates `AGENTS.gen.md`, `CLAUDE.md`, `.mcp.json` and the agents' config folders at each start, and links `AGENTS.gen.md` from `AGENTS.md`. |
 | `plugins.json` | Switches for plugins, workflows and schedules, and `built_in.removed`. |
 

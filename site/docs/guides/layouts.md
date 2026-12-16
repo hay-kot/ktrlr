@@ -32,7 +32,7 @@ Open **Settings > Look**:
 | --- | --- |
 | **Appearance** | **System**, **Light** or **Dark**. |
 | **Dark**, **Light** | The theme for each. See [Themes](themes.md). |
-| **Size and fonts** | Zoom, terminal font, interface font and terminal spacing. |
+| **Size and fonts** | Zoom, terminal font, interface font, and the terminal's line height and cell width. |
 | **Markdown text size** | Text size per Markdown view. |
 
 The group at the top holds the shown page's options. On Code: **Session status bar**. The `main` layout offers **Pane gaps**, **Sidebar button**, **Session marks** and **Helpers**.

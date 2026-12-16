@@ -21,7 +21,7 @@ Press <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</
 | **Mods** | `+` | Entries that mods add. |
 | **Keys** | `?` | Every command that has a key. |
 
-<kbd>Cmd</kbd>+<kbd>P</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> on Linux) opens **Go to**. <kbd>Cmd</kbd>+<kbd>/</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>/</kbd> on Linux) opens **Keys**.
+<kbd>Cmd</kbd>+<kbd>P</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> on Linux) opens **Go to**. <kbd>Cmd</kbd>+<kbd>/</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>/</kbd> on Linux) opens the **Keyboard Shortcuts** dialog.
 
 ## The default keys
 
