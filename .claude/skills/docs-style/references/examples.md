@@ -35,7 +35,7 @@ To add a machine:
 Before:
 
 ```sh
-ktrl task create ... --parent ...
+ktrl task create ... --parent-id ...
 ```
 
 After: "Replace `<epic>` with the epic's id from `ktrl task list`:"

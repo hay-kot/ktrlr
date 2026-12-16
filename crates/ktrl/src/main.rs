@@ -591,3 +591,88 @@ mod hello_tests {
         assert_eq!((outside.caller, outside.token, outside.agent), (None, None, None), "an empty variable is no variable");
     }
 }
+
+#[cfg(test)]
+mod guide_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    /// The pages that tell an agent or a person which ktrl command to run.
+    const GUIDES: &[&str] = &["README.md", "AGENTS.md", "defaults/AGENTS.md", "src/SKILL.md", "crates/ktrlr-daemon/src", "docs", "site/docs", ".claude/skills"];
+
+    fn pages(path: &Path, out: &mut Vec<PathBuf>) {
+        if path.is_dir() {
+            std::fs::read_dir(path).unwrap().flatten().for_each(|entry| pages(&entry.path(), out));
+        } else if path.extension().is_some_and(|e| e == "md") {
+            out.push(path.to_owned());
+        }
+    }
+
+    /// The code of a Markdown page, one string per fence and per inline span, each on one line.
+    fn code(page: &str) -> Vec<String> {
+        let (mut spans, mut prose, mut fence) = (Vec::new(), String::new(), None::<String>);
+        for line in page.lines() {
+            let mark = line.trim_start().starts_with("```");
+            match &mut fence {
+                Some(text) if mark => spans.push(std::mem::take(text)),
+                // Each command of a fence is its own: `&&` ends one, and a trailing backslash goes on.
+                Some(text) => text.push_str(&line.strip_suffix('\\').map_or_else(|| format!("{line} && "), |line| format!("{line} "))),
+                None if !mark => prose.push_str(&format!("{line}\n")),
+                None => {}
+            }
+            if mark {
+                fence = if fence.is_some() { None } else { Some(String::new()) };
+            }
+        }
+        for paragraph in prose.split("\n\n") {
+            spans.extend(paragraph.split('`').skip(1).step_by(2).map(|span| span.split_whitespace().collect::<Vec<_>>().join(" ")));
+        }
+        spans
+    }
+
+    /// The commands and flags in `page` that ktrl does not have.
+    fn unknown(root: &Command, page: &str) -> Vec<String> {
+        let mut problems = Vec::new();
+        for span in code(page) {
+            for call in span.split("&&").flat_map(|part| part.split("ktrl ").skip(1)) {
+                // A quoted argument may hold another program's flags: `--to "claude --model opus"`.
+                let unquoted = call.split('"').step_by(2).collect::<Vec<_>>().join(" _ ");
+                let mut words = unquoted.split_whitespace().peekable();
+                let (mut command, mut name) = (root, "ktrl".to_owned());
+                while let Some(sub) = words.peek().and_then(|word| command.find_subcommand(word)) {
+                    (command, name) = (sub, format!("{name} {}", sub.get_name()));
+                    words.next();
+                }
+                // Outside a command that runs, or before another program's own arguments, there is nothing to check.
+                if command.get_subcommands().next().is_some() || name == "ktrl hc" {
+                    continue;
+                }
+                for word in words.take_while(|word| !matches!(*word, "|" | "--" | ";")) {
+                    let Some(flag) = word.trim_start_matches(['[', '(']).strip_prefix("--") else { continue };
+                    let flag: String = flag.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+                    let known = flag == "help" || flag.is_empty() || command.get_arguments().any(|arg| arg.get_long_and_visible_aliases().is_some_and(|all| all.contains(&flag.as_str())));
+                    if !known {
+                        problems.push(format!("`{name}` has no --{flag}"));
+                    }
+                }
+            }
+        }
+        problems
+    }
+
+    /// The setup skill sent agents to `ktrl workspace create --command` long after the flag was gone (5efa89b8).
+    #[test]
+    fn the_guides_name_only_flags_that_ktrl_has() {
+        let root = root();
+        let planted = "Run `ktrl workspace create <dir> --command\n<preset>`.\n\n```sh\nktrl task create \"a\" \\\n  --nope 1\nktrl task list --status all | jq --raw-output .\nktrl session switch s-1 --to \"claude --model opus\" --how handoff\n```\n";
+        assert_eq!(unknown(&root, planted), ["`ktrl task create` has no --nope", "`ktrl workspace create` has no --command"]);
+
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        GUIDES.iter().for_each(|guide| pages(&repo.join(guide), &mut files));
+        files.sort();
+        let problems: Vec<String> =
+            files.iter().flat_map(|file| unknown(&root, &std::fs::read_to_string(file).unwrap()).into_iter().map(|p| format!("{}: {p}", file.strip_prefix(&repo).unwrap().display()))).collect();
+        assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+    }
+}
