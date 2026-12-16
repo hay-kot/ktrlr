@@ -36,6 +36,14 @@
 - Settings > Agents shows the ktrl tools, view and permission level that an agent really starts with, also when `daemon.json` sets them under `agents.settings`. A change there now takes effect. Before, the page showed and changed only the older keys, which a start read last. `ktrl agent detect`, `wire`, `view` and `set` had the same problem.
 - [CLI only] `ktrl agent detect`, `set`, `wire` and `view` work with your own agent drivers: their permission levels, tools and view show and can be changed.
 
+### Docs
+
+#### Fixes
+
+- The guides that agents read give commands that work: the setup skill creates a workspace with `--plugin` and `--permission`, and the window manual lists the arguments `diff.send` takes.
+- The site guides use the names the app shows for the workspace form, the schedule switch, keyboard shortcuts and the status bar setting.
+- The Windows 98 tips no longer name keys that do nothing.
+
 ## [0.1.316] - 2026-12-16
 
 ### Sessions
