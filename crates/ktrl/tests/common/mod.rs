@@ -260,10 +260,10 @@ impl Scratch {
         let mut store = sessions::SessionStore::open(&self.path("data/sessions.db")).unwrap();
         let mut session = sessions::new_session(id.into(), name.into(), path.into(), remote.into(), false, Default::default(), sessions::Timestamp::now());
         session.state = state;
-        session.launch = sessions::Launch { agent, identity: None, terminals: Vec::new(), commands: Default::default(), branch: None };
+        session.launch = sessions::Launch { terminals: Vec::new(), commands: Default::default(), branch: None };
         store.save(&session).unwrap();
         // The agent is a row of its own, as the earlier daemon's migration left it.
-        if let Some(command) = &session.launch.agent {
+        if let Some(command) = &agent {
             let program = command.split_whitespace().next().and_then(|word| std::path::Path::new(word).file_name()).map_or("claude".to_owned(), |name| name.to_string_lossy().into_owned());
             let agent = sessions::AgentRecord {
                 session: id.into(),

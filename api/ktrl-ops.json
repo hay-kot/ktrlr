@@ -1794,7 +1794,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent that asks, by its name in the session. Default: the caller, when it is an agent of the session.",
+            "description": "The agent that asks, by its name in the session. Default: the calling agent, else the only agent.",
             "type": [
               "string",
               "null"
@@ -3870,7 +3870,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.",
             "type": [
               "string",
               "null"
@@ -4678,7 +4678,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
+            "description": "The agent this conversation belongs to; absent for the only agent of a session that is not closed. The phone reads this one as \"the\nsession's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -4801,7 +4801,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent to end, by its name in the session: one of the session's agents that is not closed. Absent: the calling\nagent itself, else the session's only agent, else its oldest agent that is not closed.",
+            "description": "The agent to end, by its name in the session: one of the session's agents that is not closed. Absent: the calling\nagent itself, else the session's only agent. A session with several agents fails and lists them.",
             "type": [
               "string",
               "null"
@@ -5573,7 +5573,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
+            "description": "The agent this conversation belongs to; absent for the only agent of a session that is not closed. The phone reads this one as \"the\nsession's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -5857,7 +5857,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.",
             "type": [
               "string",
               "null"
@@ -5928,7 +5928,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.",
             "type": [
               "string",
               "null"
@@ -6700,7 +6700,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
+            "description": "The agent this conversation belongs to; absent for the only agent of a session that is not closed. The phone reads this one as \"the\nsession's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -6739,7 +6739,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.",
             "type": [
               "string",
               "null"
@@ -7516,7 +7516,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
+            "description": "The agent this conversation belongs to; absent for the only agent of a session that is not closed. The phone reads this one as \"the\nsession's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -7555,7 +7555,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.",
             "type": [
               "string",
               "null"
@@ -8341,7 +8341,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
+            "description": "The agent this conversation belongs to; absent for the only agent of a session that is not closed. The phone reads this one as \"the\nsession's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -8375,12 +8375,12 @@
     },
     {
       "effect": "write",
-      "guidance": "Start a new conversation for the session's main agent or an extra agent terminal, in the same place: the same tab, name and view. The agent's process ends and starts again on the new conversation; the agent's own record of the old one stays on disk. claude and pi get a new id from ktrlr; codex and ACP agents name the new one themselves. An agent that is working fails with kind conflict unless force is set. A stopped session or chat only forgets its conversation: its next start begins the new one. Answers the conversation view.",
+      "guidance": "Start a new conversation for one of the session's agents, in the same place: the same tab, name and view. The agent's process ends and starts again on the new conversation; the agent's own record of the old one stays on disk. claude and pi get a new id from ktrlr; codex and ACP agents name the new one themselves. An agent that is working fails with kind conflict unless force is set. A stopped session or chat only forgets its conversation: its next start begins the new one. Answers the conversation view.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.",
             "type": [
               "string",
               "null"
@@ -9156,7 +9156,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
+            "description": "The agent this conversation belongs to; absent for the only agent of a session that is not closed. The phone reads this one as \"the\nsession's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -9195,7 +9195,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.",
             "type": [
               "string",
               "null"
@@ -9983,7 +9983,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
+            "description": "The agent this conversation belongs to; absent for the only agent of a session that is not closed. The phone reads this one as \"the\nsession's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -10022,7 +10022,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.",
             "type": [
               "string",
               "null"
@@ -10799,7 +10799,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
+            "description": "The agent this conversation belongs to; absent for the only agent of a session that is not closed. The phone reads this one as \"the\nsession's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -10833,12 +10833,12 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer the session's agent view (terminal or conversation), the conversation runtime's status and the conversation's items, oldest first: user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (claude, codex and pi, and gemini, copilot and opencode through ACP, have one so far). agent picks one of the session's agents by name (terminal is its old name): each agent has its own conversation, view and settings. Absent, it is the calling agent when it runs in this session, else the session's only agent, else its main agent. A name that is no agent of the session, or an agent that is closed, fails with kind invalid and lists the names. Events: conversation.item carries one changed item with the session, and terminal for an extra agent; conversation.changed carries the view without items.",
+      "guidance": "Answer the session's agent view (terminal or conversation), the conversation runtime's status and the conversation's items, oldest first: user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (claude, codex and pi, and gemini, copilot and opencode through ACP, have one so far). agent picks one of the session's agents by name (terminal is its old name): each agent has its own conversation, view and settings. Absent, it is the calling agent when it runs in this session, else the session's only agent. A session with several agents fails and lists them. A name that is no agent of the session, or an agent that is closed, fails with kind invalid and lists the names. Events: conversation.item carries one changed item with the session and agent_name (and terminal, unless the agent is its session's only one); conversation.changed carries the view without items.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.",
             "type": [
               "string",
               "null"
@@ -11610,7 +11610,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
+            "description": "The agent this conversation belongs to; absent for the only agent of a session that is not closed. The phone reads this one as \"the\nsession's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -11659,7 +11659,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.",
             "type": [
               "string",
               "null"
@@ -12447,7 +12447,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
+            "description": "The agent this conversation belongs to; absent for the only agent of a session that is not closed. The phone reads this one as \"the\nsession's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -12486,7 +12486,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.",
             "type": [
               "string",
               "null"
@@ -12571,7 +12571,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.",
             "type": [
               "string",
               "null"
@@ -13348,7 +13348,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
+            "description": "The agent this conversation belongs to; absent for the only agent of a session that is not closed. The phone reads this one as \"the\nsession's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -47559,12 +47559,12 @@
     },
     {
       "effect": "write",
-      "guidance": "Formats the person's draft comments and every open agent comment, with the person's replies under it, as a \"# Code Review Feedback\" text and types it into the session's agent (agent names it, else the calling agent, else the session's only agent, else its main agent), or into terminal, or into the session to names (only one on the same machine, such as a chat). On success the comments are marked sent and the draft ends. An agent waiting on a prompt is refused, since the Enter would answer it. If the text cannot be typed nothing changes, and the error's detail.text holds the text so it can be copied.",
+      "guidance": "Formats the person's draft comments and every open agent comment, with the person's replies under it, as a \"# Code Review Feedback\" text and types it into the session's agent (agent names it, else the calling agent, else the session's only agent; with several agents the call fails with kind invalid and lists them), or into terminal, or into the session to names (only one on the same machine, such as a chat). On success the comments are marked sent and the draft ends. An agent waiting on a prompt is refused, since the Enter would answer it. If the text cannot be typed nothing changes, and the error's detail.text holds the text so it can be copied.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent that gets the review, by its name in the receiving session. Absent with no terminal: the calling agent itself when it runs\nthere, else the session's only agent. A session with several agents answers its main agent. Given with terminal, they must be the same name.",
+            "description": "The agent that gets the review, by its name in the receiving session. Absent with no terminal: the calling agent itself when it runs\nthere, else the session's only agent. A session with several agents fails and lists them. Given with terminal, they must be the same name.",
             "type": [
               "string",
               "null"
@@ -53415,40 +53415,6 @@
             ],
             "type": "object"
           },
-          "Identity": {
-            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
-            "properties": {
-              "adapter": {
-                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "driver": {
-                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
-                "type": "string"
-              },
-              "variant": {
-                "description": "The driver's named variant the agent started as.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "wrapper": {
-                "description": "The wrapper the agent's command runs inside.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "driver"
-            ],
-            "type": "object"
-          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -53490,13 +53456,6 @@
           "Launch": {
             "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
             "properties": {
-              "agent": {
-                "description": "The command of the session's oldest agent that is not closed, which the daemon fills in when it answers; None without one.\nThe session's agents are its `agents`: the stored record does not keep this.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "branch": {
                 "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
                 "type": [
@@ -53510,17 +53469,6 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
-              },
-              "identity": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Identity"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "What `agent` runs, as the daemon fills it in when it answers. None when the session has no agent or its command runs none ktrlr knows."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -53819,14 +53767,6 @@
                   "null"
                 ]
               },
-              "agent_session_id": {
-                "default": null,
-                "description": "The conversation id of the session's oldest agent that is not closed, which the daemon fills in when it answers. Each agent\nkeeps its own under `agents`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "agents": {
                 "default": [],
                 "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
@@ -54074,13 +54014,6 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
-              "slot": {
-                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -54107,14 +54040,6 @@
           "SessionView": {
             "description": "A session's stored record. Its terminals are not part of it: they live in core.",
             "properties": {
-              "agent_session_id": {
-                "default": null,
-                "description": "The conversation id of the session's oldest agent that is not closed, which the daemon fills in when it answers. Each agent\nkeeps its own under `agents`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "agents": {
                 "default": [],
                 "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
@@ -54757,40 +54682,6 @@
             ],
             "type": "object"
           },
-          "Identity": {
-            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
-            "properties": {
-              "adapter": {
-                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "driver": {
-                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
-                "type": "string"
-              },
-              "variant": {
-                "description": "The driver's named variant the agent started as.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "wrapper": {
-                "description": "The wrapper the agent's command runs inside.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "driver"
-            ],
-            "type": "object"
-          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -54832,13 +54723,6 @@
           "Launch": {
             "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
             "properties": {
-              "agent": {
-                "description": "The command of the session's oldest agent that is not closed, which the daemon fills in when it answers; None without one.\nThe session's agents are its `agents`: the stored record does not keep this.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "branch": {
                 "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
                 "type": [
@@ -54852,17 +54736,6 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
-              },
-              "identity": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Identity"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "What `agent` runs, as the daemon fills it in when it answers. None when the session has no agent or its command runs none ktrlr knows."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -55242,13 +55115,6 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
-              "slot": {
-                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -55275,14 +55141,6 @@
           "SessionView": {
             "description": "A session's stored record. Its terminals are not part of it: they live in core.",
             "properties": {
-              "agent_session_id": {
-                "default": null,
-                "description": "The conversation id of the session's oldest agent that is not closed, which the daemon fills in when it answers. Each agent\nkeeps its own under `agents`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "agents": {
                 "default": [],
                 "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
@@ -55590,7 +55448,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Start one terminal in the session's checkout, with the session's labels and environment, and mark a stopped session active. terminal agent starts an agent with no prompt, in the view agents.open_in sets for its program: the program agent names, else the session's first agent's (claude for a session with none). In the conversation view it gets no terminal, and the answer names its conversation instead. An agent of that program that does not run comes back under its name and resumes its own conversation when its transcript exists: the newest one, or the one that holds the conversation resume names. Otherwise a new agent starts, named for its program (claude, then claude-2 and so on), on a new conversation, or on the one resume names. An agent of that program that runs is never reused. A chat's agent runs the workspace's command for its program, so a chat can hold several agents. terminal shell starts a new shell, named shell, then shell-2, shell-3 and so on: unique among the session's terminals. Any other terminal is the name of one of the session's launch terminals. With argv the terminal runs that command instead, still in the checkout with the session's labels and environment, and terminal only names it (made unique the same way); role defaults to shell then. tab sets the ktrlr.tab label the app adopts the terminal by, for a terminal that joins an existing tab; size sets its first size in cells. The call answers when the terminal has started, with the session as session.show gives it and the terminal's core address. Works on an active or stopped session; any other state fails with kind conflict, and so does a stopped session whose checkout folder is gone. session.start starts every launch terminal at once instead.",
+      "guidance": "Start one terminal in the session's checkout, with the session's labels and environment, and mark a stopped session active. terminal agent starts an agent with no prompt, in the view agents.open_in sets for its program: the program agent names, else the one the agent active last runs (claude for a session with none). In the conversation view it gets no terminal, and the answer names its conversation instead. An agent of that program that does not run comes back under its name and resumes its own conversation when its transcript exists: the newest one, or the one that holds the conversation resume names. Otherwise a new agent starts, named for its program (claude, then claude-2 and so on), on a new conversation, or on the one resume names. An agent of that program that runs is never reused. A chat's agent runs the workspace's command for its program, so a chat can hold several agents. terminal shell starts a new shell, named shell, then shell-2, shell-3 and so on: unique among the session's terminals. Any other terminal is the name of one of the session's launch terminals. With argv the terminal runs that command instead, still in the checkout with the session's labels and environment, and terminal only names it (made unique the same way); role defaults to shell then. tab sets the ktrlr.tab label the app adopts the terminal by, for a terminal that joins an existing tab; size sets its first size in cells. The call answers when the terminal has started, with the session as session.show gives it and the terminal's core address. Works on an active or stopped session; any other state fails with kind conflict, and so does a stopped session whose checkout folder is gone. session.start starts every launch terminal at once instead.",
       "input_schema": {
         "$defs": {
           "OpenRole": {
@@ -55890,40 +55748,6 @@
             ],
             "type": "object"
           },
-          "Identity": {
-            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
-            "properties": {
-              "adapter": {
-                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "driver": {
-                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
-                "type": "string"
-              },
-              "variant": {
-                "description": "The driver's named variant the agent started as.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "wrapper": {
-                "description": "The wrapper the agent's command runs inside.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "driver"
-            ],
-            "type": "object"
-          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -55965,13 +55789,6 @@
           "Launch": {
             "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
             "properties": {
-              "agent": {
-                "description": "The command of the session's oldest agent that is not closed, which the daemon fills in when it answers; None without one.\nThe session's agents are its `agents`: the stored record does not keep this.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "branch": {
                 "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
                 "type": [
@@ -55985,17 +55802,6 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
-              },
-              "identity": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Identity"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "What `agent` runs, as the daemon fills it in when it answers. None when the session has no agent or its command runs none ktrlr knows."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -56040,13 +55846,13 @@
             "description": "An agent `session.open` started in the conversation view.",
             "properties": {
               "terminal": {
-                "description": "The agent's name, as `conversation.show` and `conversation.switch` take it in `terminal`. None: the session's\nmain agent.",
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "description": "The agent's name, as `conversation.show` and `conversation.switch` take it in `terminal`: the same as `agent` in the answer.",
+                "type": "string"
               }
             },
+            "required": [
+              "terminal"
+            ],
             "type": "object"
           },
           "PrDraft": {
@@ -56304,13 +56110,6 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
-              "slot": {
-                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -56337,14 +56136,6 @@
           "SessionView": {
             "description": "A session's stored record. Its terminals are not part of it: they live in core.",
             "properties": {
-              "agent_session_id": {
-                "default": null,
-                "description": "The conversation id of the session's oldest agent that is not closed, which the daemon fills in when it answers. Each agent\nkeeps its own under `agents`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "agents": {
                 "default": [],
                 "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
@@ -56762,12 +56553,12 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with the screen and recent history of the session's agent, or of the named terminal, as text. For an agent, input is what its input box holds on this screen: certain only when empty, because a dim prompt suggestion or placeholder reads like typed text. An agent in the conversation view has no screen: the text is its conversation's last lines ('> ' the person's messages, '* ' tool calls, the answers as written), ending with its status in brackets, and the address is conversation/<session>.",
+      "guidance": "Answer with the screen and recent history of the session's agent, or of the named terminal, as text. For an agent, input is what its input box holds on this screen: certain only when empty, because a dim prompt suggestion or placeholder reads like typed text. An agent in the conversation view has no screen: the text is its conversation's last lines ('> ' the person's messages, '* ' tool calls, the answers as written), ending with its status in brackets, and the address is conversation/<session>/<agent>.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent to read, by its name in the session (`claude`, `pi-2`): one of its agents that is not closed. Absent with no terminal:\nthe calling agent itself, else the session's only agent. A session with several agents answers its main agent.\nGiven with terminal, they must be the same name.",
+            "description": "The agent to read, by its name in the session (`claude`, `pi-2`): one of its agents that is not closed. Absent with no terminal:\nthe calling agent itself, else the session's only agent. A session with several agents fails and lists them.\nGiven with terminal, they must be the same name.",
             "type": [
               "string",
               "null"
@@ -57090,40 +56881,6 @@
             ],
             "type": "object"
           },
-          "Identity": {
-            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
-            "properties": {
-              "adapter": {
-                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "driver": {
-                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
-                "type": "string"
-              },
-              "variant": {
-                "description": "The driver's named variant the agent started as.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "wrapper": {
-                "description": "The wrapper the agent's command runs inside.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "driver"
-            ],
-            "type": "object"
-          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -57165,13 +56922,6 @@
           "Launch": {
             "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
             "properties": {
-              "agent": {
-                "description": "The command of the session's oldest agent that is not closed, which the daemon fills in when it answers; None without one.\nThe session's agents are its `agents`: the stored record does not keep this.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "branch": {
                 "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
                 "type": [
@@ -57185,17 +56935,6 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
-              },
-              "identity": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Identity"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "What `agent` runs, as the daemon fills it in when it answers. None when the session has no agent or its command runs none ktrlr knows."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -57491,13 +57230,6 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
-              "slot": {
-                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -57629,14 +57361,6 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "A session's stored record. Its terminals are not part of it: they live in core.",
         "properties": {
-          "agent_session_id": {
-            "default": null,
-            "description": "The conversation id of the session's oldest agent that is not closed, which the daemon fills in when it answers. Each agent\nkeeps its own under `agents`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "agents": {
             "default": [],
             "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
@@ -57954,7 +57678,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent to send to, by its name in the session (`claude`, `pi-2`): one of its agents that is not closed. Absent with no terminal:\nthe calling agent itself, else the session's only agent. A session with several agents answers its main agent.\nGiven with terminal, they must be the same name.",
+            "description": "The agent to send to, by its name in the session (`claude`, `pi-2`): one of its agents that is not closed. Absent with no terminal:\nthe calling agent itself, else the session's only agent. A session with several agents fails and lists them.\nGiven with terminal, they must be the same name.",
             "type": [
               "string",
               "null"
@@ -58054,7 +57778,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent of the session that gets the messages of the agent setting, by its name there. It becomes the session's own and outlasts restarts;\nreset drops it. Without one the messages go to the calling agent, else the session's only agent, else its main agent.",
+            "description": "The agent of the session that gets the messages of the agent setting, by its name there. It becomes the session's own and outlasts restarts;\nreset drops it. Without one the messages go to the agent that was active last.",
             "type": [
               "string",
               "null"
@@ -58500,40 +58224,6 @@
             ],
             "type": "object"
           },
-          "Identity": {
-            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
-            "properties": {
-              "adapter": {
-                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "driver": {
-                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
-                "type": "string"
-              },
-              "variant": {
-                "description": "The driver's named variant the agent started as.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "wrapper": {
-                "description": "The wrapper the agent's command runs inside.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "driver"
-            ],
-            "type": "object"
-          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -58575,13 +58265,6 @@
           "Launch": {
             "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
             "properties": {
-              "agent": {
-                "description": "The command of the session's oldest agent that is not closed, which the daemon fills in when it answers; None without one.\nThe session's agents are its `agents`: the stored record does not keep this.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "branch": {
                 "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
                 "type": [
@@ -58595,17 +58278,6 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
-              },
-              "identity": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Identity"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "What `agent` runs, as the daemon fills it in when it answers. None when the session has no agent or its command runs none ktrlr knows."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -58901,13 +58573,6 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
-              "slot": {
-                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -59039,14 +58704,6 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "A session's stored record. Its terminals are not part of it: they live in core.",
         "properties": {
-          "agent_session_id": {
-            "default": null,
-            "description": "The conversation id of the session's oldest agent that is not closed, which the daemon fills in when it answers. Each agent\nkeeps its own under `agents`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "agents": {
             "default": [],
             "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
@@ -59439,40 +59096,6 @@
             ],
             "type": "object"
           },
-          "Identity": {
-            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
-            "properties": {
-              "adapter": {
-                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "driver": {
-                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
-                "type": "string"
-              },
-              "variant": {
-                "description": "The driver's named variant the agent started as.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "wrapper": {
-                "description": "The wrapper the agent's command runs inside.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "driver"
-            ],
-            "type": "object"
-          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -59514,13 +59137,6 @@
           "Launch": {
             "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
             "properties": {
-              "agent": {
-                "description": "The command of the session's oldest agent that is not closed, which the daemon fills in when it answers; None without one.\nThe session's agents are its `agents`: the stored record does not keep this.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "branch": {
                 "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
                 "type": [
@@ -59534,17 +59150,6 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
-              },
-              "identity": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Identity"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "What `agent` runs, as the daemon fills it in when it answers. None when the session has no agent or its command runs none ktrlr knows."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -59840,13 +59445,6 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
-              "slot": {
-                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -59978,14 +59576,6 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "A session's stored record. Its terminals are not part of it: they live in core.",
         "properties": {
-          "agent_session_id": {
-            "default": null,
-            "description": "The conversation id of the session's oldest agent that is not closed, which the daemon fills in when it answers. Each agent\nkeeps its own under `agents`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "agents": {
             "default": [],
             "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
@@ -60378,40 +59968,6 @@
             ],
             "type": "object"
           },
-          "Identity": {
-            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
-            "properties": {
-              "adapter": {
-                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "driver": {
-                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
-                "type": "string"
-              },
-              "variant": {
-                "description": "The driver's named variant the agent started as.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "wrapper": {
-                "description": "The wrapper the agent's command runs inside.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "driver"
-            ],
-            "type": "object"
-          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -60453,13 +60009,6 @@
           "Launch": {
             "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
             "properties": {
-              "agent": {
-                "description": "The command of the session's oldest agent that is not closed, which the daemon fills in when it answers; None without one.\nThe session's agents are its `agents`: the stored record does not keep this.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "branch": {
                 "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
                 "type": [
@@ -60473,17 +60022,6 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
-              },
-              "identity": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Identity"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "What `agent` runs, as the daemon fills it in when it answers. None when the session has no agent or its command runs none ktrlr knows."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -60779,13 +60317,6 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
-              "slot": {
-                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -60917,14 +60448,6 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "A session's stored record. Its terminals are not part of it: they live in core.",
         "properties": {
-          "agent_session_id": {
-            "default": null,
-            "description": "The conversation id of the session's oldest agent that is not closed, which the daemon fills in when it answers. Each agent\nkeeps its own under `agents`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "agents": {
             "default": [],
             "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
@@ -61126,7 +60649,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent to move, by its name in the session.\nAbsent: the calling agent itself, else the session's only agent, else its oldest agent that is not closed.",
+            "description": "The agent to move, by its name in the session.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.",
             "type": [
               "string",
               "null"
@@ -61361,40 +60884,6 @@
             ],
             "type": "object"
           },
-          "Identity": {
-            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
-            "properties": {
-              "adapter": {
-                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "driver": {
-                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
-                "type": "string"
-              },
-              "variant": {
-                "description": "The driver's named variant the agent started as.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "wrapper": {
-                "description": "The wrapper the agent's command runs inside.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "driver"
-            ],
-            "type": "object"
-          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -61436,13 +60925,6 @@
           "Launch": {
             "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
             "properties": {
-              "agent": {
-                "description": "The command of the session's oldest agent that is not closed, which the daemon fills in when it answers; None without one.\nThe session's agents are its `agents`: the stored record does not keep this.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "branch": {
                 "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
                 "type": [
@@ -61456,17 +60938,6 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
-              },
-              "identity": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Identity"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "What `agent` runs, as the daemon fills it in when it answers. None when the session has no agent or its command runs none ktrlr knows."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -61762,13 +61233,6 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
-              "slot": {
-                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -61930,14 +61394,6 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "What `session.switch` did: the session as `session.show` gives it, and how the conversation moved.",
         "properties": {
-          "agent_session_id": {
-            "default": null,
-            "description": "The conversation id of the session's oldest agent that is not closed, which the daemon fills in when it answers. Each agent\nkeeps its own under `agents`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "agents": {
             "default": [],
             "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
@@ -62389,40 +61845,6 @@
             ],
             "type": "object"
           },
-          "Identity": {
-            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
-            "properties": {
-              "adapter": {
-                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "driver": {
-                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
-                "type": "string"
-              },
-              "variant": {
-                "description": "The driver's named variant the agent started as.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "wrapper": {
-                "description": "The wrapper the agent's command runs inside.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "driver"
-            ],
-            "type": "object"
-          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -62464,13 +61886,6 @@
           "Launch": {
             "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
             "properties": {
-              "agent": {
-                "description": "The command of the session's oldest agent that is not closed, which the daemon fills in when it answers; None without one.\nThe session's agents are its `agents`: the stored record does not keep this.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "branch": {
                 "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
                 "type": [
@@ -62484,17 +61899,6 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
-              },
-              "identity": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Identity"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "What `agent` runs, as the daemon fills it in when it answers. None when the session has no agent or its command runs none ktrlr knows."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -62790,13 +62194,6 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
-              "slot": {
-                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -62928,14 +62325,6 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "A session's stored record. Its terminals are not part of it: they live in core.",
         "properties": {
-          "agent_session_id": {
-            "default": null,
-            "description": "The conversation id of the session's oldest agent that is not closed, which the daemon fills in when it answers. Each agent\nkeeps its own under `agents`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "agents": {
             "default": [],
             "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
@@ -63346,40 +62735,6 @@
             ],
             "type": "object"
           },
-          "Identity": {
-            "description": "What an agent command runs, resolved once when the agent starts and kept from then on. Nothing reads a command line\nagain to learn it, so a renamed binary or a command inside a wrapper keeps its agent's behaviour.",
-            "properties": {
-              "adapter": {
-                "description": "The integration of a custom driver, or `none` for terminal-only. Built-in identities infer it from `driver`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "driver": {
-                "description": "The agent driver's name (`claude`, `codex`, `pi`), or the name of an agent ktrlr runs over ACP.",
-                "type": "string"
-              },
-              "variant": {
-                "description": "The driver's named variant the agent started as.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "wrapper": {
-                "description": "The wrapper the agent's command runs inside.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "driver"
-            ],
-            "type": "object"
-          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -63421,13 +62776,6 @@
           "Launch": {
             "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
             "properties": {
-              "agent": {
-                "description": "The command of the session's oldest agent that is not closed, which the daemon fills in when it answers; None without one.\nThe session's agents are its `agents`: the stored record does not keep this.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "branch": {
                 "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
                 "type": [
@@ -63441,17 +62789,6 @@
                 },
                 "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
                 "type": "object"
-              },
-              "identity": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Identity"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "What `agent` runs, as the daemon fills it in when it answers. None when the session has no agent or its command runs none ktrlr knows."
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -63747,13 +63084,6 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
-              "slot": {
-                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -63780,14 +63110,6 @@
           "SessionView": {
             "description": "A session's stored record. Its terminals are not part of it: they live in core.",
             "properties": {
-              "agent_session_id": {
-                "default": null,
-                "description": "The conversation id of the session's oldest agent that is not closed, which the daemon fills in when it answers. Each agent\nkeeps its own under `agents`.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "agents": {
                 "default": [],
                 "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",

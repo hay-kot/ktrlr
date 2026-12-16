@@ -38,7 +38,7 @@ pub struct SessionShipIn {
     #[arg(long)]
     pub reset: bool,
     /// The agent of the session that gets the messages of the agent setting, by its name there. It becomes the session's own and outlasts restarts;
-    /// reset drops it. Without one the messages go to the calling agent, else the session's only agent, else its main agent.
+    /// reset drops it. Without one the messages go to the agent that was active last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,

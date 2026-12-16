@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use core_client::types::RunSpec;
 use ktrlr_proto::RpcError;
 use sessions::Identity;
-use sessions::view::{AGENT_ADAPTER_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
+use sessions::view::{AGENT_ADAPTER_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
 
 use crate::Inner;
 
@@ -63,16 +63,7 @@ pub(crate) fn ending(address: &str) {
 
 fn launched(spec: &RunSpec, address: &str, how: &'static str) {
     let label = |key: &str| spec.labels.get(key).map(String::as_str).unwrap_or("-");
-    tracing::info!(
-        session = label(SESSION_LABEL),
-        terminal = label(TERMINAL_LABEL),
-        slot = label(AGENT_SLOT_LABEL),
-        program = label(AGENT_DRIVER_LABEL),
-        conversation = label(AGENT_SESSION_LABEL),
-        how,
-        address,
-        "agent launched"
-    );
+    tracing::info!(session = label(SESSION_LABEL), terminal = label(TERMINAL_LABEL), program = label(AGENT_DRIVER_LABEL), conversation = label(AGENT_SESSION_LABEL), how, address, "agent launched");
     if let Ok(mut launches) = LAUNCHES.lock() {
         launches.get_or_insert_with(HashMap::new).insert(address.to_owned(), (Instant::now(), how == "resume" || how == "reopen"));
     }

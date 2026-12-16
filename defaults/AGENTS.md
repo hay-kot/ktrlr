@@ -2115,7 +2115,11 @@ Each agent of a session or chat has its own conversation. Every daemon
 two different names fail). A name must be an agent of the session that is not
 closed: `session.list` and `session.show` list them as `agents`. Without a name
 the op means the calling agent when it runs in that session (`KTRLR_AGENT`),
-else the session's only agent, else its oldest agent that is not closed. A claude or pi starts with its own id (`--session-id`,
+else the session's only agent that is not closed. A session with several agents and
+no name fails with kind `invalid` and the hint `session s-1a2b has agents claude, pi: pass --agent <name>`.
+The same rule holds for `session.read`, `session.send`, `session.switch`, `session.revive`, `review.send`,
+`drive.send_comments` and `session.ship`; `ask.create` with no name from outside the session's agents names no agent
+and goes to the bell. A claude or pi starts with its own id (`--session-id`,
 kept on its terminal as `ktrlr.agent_session`), so its view never resumes another
 agent's conversation in the same folder; a codex takes the newest
 thread no other agent of the session holds.
@@ -2125,8 +2129,9 @@ own conversation, or starts a new one (`claude`, then `claude-2`); an agent that
 marks it `closed`, and the other agents keep running. A chat stops when its last agent closes; a coding session keeps its
 shells. A stop marks each agent that ran `stopped`, and `session.start` brings every one back in its own
 view on its own id, in coding sessions and chats alike. `conversation.changed` and `conversation.item`
-carry `agent_name`, the agent's name. They also carry `terminal` for an agent other than the oldest one that is not closed: the
-phone reads a conversation with no `terminal` as the session's agent until it picks an agent by name.
+carry `agent_name`, the agent's name. They also carry `terminal`, except for the only agent of a session that is not closed: the
+phone reads a conversation with no `terminal` as the session's agent until it picks an agent by name. The record of a session
+(`session.show`, `session.list`) has no main agent: `launch` keeps only the shells and their commands, and each agent is an entry of `agents`.
 
 Each entry of `agents` has a `status` (blocked, done, working or idle) from its terminal, or from its
 conversation while it runs in the Conversation View, and the session's own `status` is the one that needs
@@ -2178,9 +2183,10 @@ doesn't show.
   put it (`ask.create {agent?}`: `ktrl` sends `KTRLR_AGENT`, so an agent never
   gives it), and its card shows in that agent's conversation only, never in another
   agent's. An agent in a terminal also names its terminal (`ktrl` names it from
-  `HC_TERMINAL_ID`), and the card shows over that terminal only. An ask that names
-  no agent (from a person's shell or an outside client) shows in the first agent's
-  conversation and the bell. `ask.list {session, agent}` lists one agent's asks. When
+  `HC_TERMINAL_ID`), and the card shows over that terminal only. A call from a person's
+  shell or an outside client that names no agent follows the rule for `agent` above: a session
+  with several agents refuses it and lists them. An ask in no session names no agent and
+  shows in the bell and in the pane of the agent that was active last. `ask.list {session, agent}` lists one agent's asks. When
   an agent closes, its asks are cancelled and the other agents' stay; a stopped session
   cancels them all.
   `conversation.question {pane?, key?, other?}` sends
@@ -2365,8 +2371,7 @@ doesn't show.
   before the person's messages, `* ` before tool calls (a tool's last output
   lines under it), the answers as written, and the status in brackets last
   (`[blocked] Waiting for your answer`). Its address is
-  `conversation/<session>` (`conversation/<session>/<terminal>` for an extra
-  agent, with `terminal`). `session.send` goes to the same conversation.
+  `conversation/<session>/<agent>`. `session.send` goes to the same conversation.
 - From the shell: `ktrl conversation show|switch|send|answer|interrupt|mode|image|close` (see
   "The ktrl daemon"). `conversation.image <session> <image>` answers the bytes
   (base64) of an image an item names in its `images`.

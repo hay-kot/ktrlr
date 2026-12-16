@@ -5481,6 +5481,16 @@ impl Conversations {
     }
 }
 
+/// Agent `name` of a session record.
+fn agent_of<'a>(session: &'a Value, name: &str) -> &'a Value {
+    session["agents"].as_array().and_then(|agents| agents.iter().find(|agent| agent["name"] == name)).unwrap_or_else(|| panic!("the session has no agent {name}: {session}"))
+}
+
+/// The first agent of a session record that is not closed.
+fn open_agent(session: &Value) -> &Value {
+    session["agents"].as_array().and_then(|agents| agents.iter().find(|agent| agent["state"] != "closed")).unwrap_or_else(|| panic!("the session has no open agent: {session}"))
+}
+
 #[cfg(unix)]
 #[test]
 fn two_machines_conversation_show() {
@@ -5504,12 +5514,12 @@ fn two_machines_conversation_switch() {
     let c = Conversations::new();
     let switched = c.switch("conversation");
     assert_eq!((switched["session"].as_str(), switched["view"].as_str()), (Some("box/s-same0001"), Some("conversation")), "{switched}");
-    assert_eq!(c.f.there()["props"]["ktrlr.view"], "conversation");
-    assert_eq!(c.f.here()["props"].get("ktrlr.view"), None, "the local session must not change");
+    assert_eq!(open_agent(&c.f.there())["view"], "conversation");
+    assert_eq!(open_agent(&c.f.here())["view"], "terminal", "the local session must not change");
 
     let back = c.switch("terminal");
     assert_eq!(back["view"], "terminal", "{back}");
-    assert_eq!(c.f.there()["props"].get("ktrlr.view"), None);
+    assert_eq!(open_agent(&c.f.there())["view"], "terminal");
     let runs = std::fs::read_to_string(c.f.machines.remote.path("runs.log")).unwrap();
     assert!(runs.contains("agent/claude"), "the remote core started the agent terminal: {runs}");
     assert!(!c.f.machines.local.path("runs.log").exists(), "nothing started on the local machine");
@@ -5522,9 +5532,9 @@ fn two_machines_conversation_new() {
     let renewed = c.ktrl("new", &[&Fixture::qualified()]);
     assert_eq!((renewed["session"].as_str(), renewed["view"].as_str()), (Some("box/s-same0001"), Some("terminal")), "{renewed}");
     let there = c.f.there();
-    let new_id = there["agent_session_id"].as_str().expect("the remote session holds the new conversation's id");
+    let new_id = open_agent(&there)["conversation"].as_str().expect("the remote session holds the new conversation's id");
     assert_ne!(new_id, "c-1", "{there}");
-    assert!(c.f.here()["agent_session_id"].is_null(), "the local session must not change");
+    assert!(open_agent(&c.f.here())["conversation"].is_null(), "the local session must not change");
     let runs = std::fs::read_to_string(c.f.machines.remote.path("runs.log")).unwrap();
     assert!(runs.contains("agent/claude") && runs.contains(new_id), "the remote core started claude on the new conversation: {runs}");
     assert!(!c.f.machines.local.path("runs.log").exists(), "nothing started on the local machine");
@@ -5548,9 +5558,9 @@ fn two_machines_session_switch() {
 
     let switched = c.f.machines.local.json(&["session", "switch", &Fixture::qualified(), "--to", &pi]);
     assert_eq!(switched["id"], "box/s-same0001", "{switched}");
-    let new_id = switched["agent_session_id"].as_str().expect("the session holds pi's conversation id").to_owned();
+    let new_id = open_agent(&switched)["conversation"].as_str().expect("the session holds pi's conversation id").to_owned();
     let there = c.f.there();
-    assert_eq!((there["agent_session_id"].as_str(), there["launch"]["agent"].as_str()), (Some(new_id.as_str()), Some(pi.as_str())), "{there}");
+    assert_eq!((open_agent(&there)["conversation"].as_str(), open_agent(&there)["driver"].as_str()), (Some(new_id.as_str()), Some("pi")), "{there}");
 
     let sessions = remote.path("pi/sessions");
     let written: Vec<_> = std::fs::read_dir(&sessions).unwrap().flatten().flat_map(|dir| std::fs::read_dir(dir.path()).unwrap().flatten()).map(|e| e.path()).collect();
@@ -5560,8 +5570,8 @@ fn two_machines_session_switch() {
     assert!(std::fs::read_to_string(project.join("c-1.jsonl")).unwrap().contains("PLUM-5"), "the old transcript stays");
 
     let here = c.f.here();
-    assert_eq!(here["launch"]["agent"], c.f.machines.local.path("agent/claude").to_string_lossy().as_ref(), "the local session keeps its agent: {here}");
-    assert!(here["agent_session_id"].is_null(), "{here}");
+    assert_eq!((open_agent(&here)["name"].as_str(), open_agent(&here)["state"].as_str()), (Some("claude"), Some("running")), "the local session keeps its agent: {here}");
+    assert!(open_agent(&here)["conversation"].is_null(), "{here}");
     assert!(!c.f.machines.local.path("pi").exists(), "nothing was written on the local machine");
     let runs = std::fs::read_to_string(remote.path("runs.log")).unwrap_or_default();
     assert!(runs.contains("agent/pi"), "the remote core started pi's terminal: {runs}");
@@ -5709,14 +5719,15 @@ fn two_machines_conversation_task_stop() {
 #[test]
 fn two_machines_conversation_close() {
     let c = Conversations::new();
-    let extra = json!({"address": "t2", "state": "live", "labels": {"ktrlr.session": SAME_ID, "ktrlr.role": "agent", "ktrlr.terminal": "claude-2", "ktrlr.agent_slot": "extra"}});
+    let extra = json!({"address": "t2", "state": "live", "labels": {"ktrlr.session": SAME_ID, "ktrlr.role": "agent", "ktrlr.terminal": "claude-2"}});
     c.f.machines.remote.write_file("terminals.json", &json!([extra]).to_string());
 
     let switched = c.ktrl("switch", &[&Fixture::qualified(), "conversation", "--terminal", "claude-2"]);
     assert_eq!((switched["session"].as_str(), switched["terminal"].as_str(), switched["view"].as_str()), (Some("box/s-same0001"), Some("claude-2"), Some("conversation")), "{switched}");
-    assert_eq!(c.f.there()["props"]["conversations"]["claude-2"]["view"], "conversation", "the box's session keeps the extra's view");
-    assert_eq!(c.f.there()["props"].get("ktrlr.view"), None, "the main agent stays in its terminal");
-    assert_eq!(c.f.here()["props"].get("conversations"), None, "the local session with the same id must not change");
+    let there = c.f.there();
+    assert_eq!(agent_of(&there, "claude-2")["view"], "conversation", "the box's session keeps the extra's view");
+    assert_eq!(agent_of(&there, "claude")["view"], "terminal", "the first agent stays in its terminal");
+    assert!(c.f.here()["agents"].as_array().unwrap().iter().all(|agent| agent["name"] != "claude-2"), "the local session with the same id must not change");
     let shown = c.ktrl("show", &[&Fixture::qualified(), "--terminal", "claude-2"]);
     assert_eq!((shown["machine"].as_str(), shown["view"].as_str()), (Some(REMOTE), Some("conversation")), "{shown}");
 
@@ -5726,7 +5737,7 @@ fn two_machines_conversation_close() {
         (Some("box/s-same0001"), Some(REMOTE), Some("claude-2"), Some("terminal")),
         "{closed}"
     );
-    assert_eq!(c.f.there()["props"].get("conversations"), None, "the box forgot the extra's conversation");
+    assert_eq!(agent_of(&c.f.there(), "claude-2")["state"], "closed", "the box closed the extra");
     let first = c.f.machines.local.run(&["conversation", "close", &Fixture::qualified(), "claude"]);
     assert!(first.status.success(), "the first agent closes like any other: {}", stderr(&first));
 }
@@ -5766,8 +5777,8 @@ fn two_machines_conversation_mode() {
     let set = c.ktrl("mode", &[&Fixture::qualified(), "plan"]);
     assert_eq!((set["session"].as_str(), set["mode"].as_str()), (Some("box/s-same0001"), Some("plan")), "{set}");
     wait_for("the remote claude to read the mode", || c.remote_stdin().contains(r#""subtype":"set_permission_mode""#));
-    assert_eq!(c.f.there()["props"]["ktrlr.mode"], "plan", "the box's session keeps the mode");
-    assert!(c.f.here()["props"].get("ktrlr.mode").is_none(), "the local session with the same id keeps its own");
+    assert_eq!(c.ktrl("show", &[&Fixture::qualified()])["mode"], "plan", "the box's session keeps the mode");
+    assert!(c.ktrl("show", &[&format!("local/{SAME_ID}")])["mode"].is_null(), "the local session with the same id keeps its own");
 }
 
 #[cfg(unix)]
@@ -5778,8 +5789,8 @@ fn two_machines_conversation_model() {
     let set = c.ktrl("model", &[&Fixture::qualified(), "--model", "sonnet"]);
     assert_eq!((set["session"].as_str(), set["model"].as_str()), (Some("box/s-same0001"), Some("sonnet")), "{set}");
     wait_for("the remote claude to read the model", || c.remote_stdin().contains(r#""subtype":"set_model""#));
-    assert_eq!(c.f.there()["props"]["ktrlr.model"], "sonnet", "the box's session keeps the model");
-    assert!(c.f.here()["props"].get("ktrlr.model").is_none(), "the local session with the same id keeps its own");
+    assert_eq!(c.ktrl("show", &[&Fixture::qualified()])["model"], "sonnet", "the box's session keeps the model");
+    assert!(c.ktrl("show", &[&format!("local/{SAME_ID}")])["model"].is_null(), "the local session with the same id keeps its own");
 }
 
 #[cfg(unix)]

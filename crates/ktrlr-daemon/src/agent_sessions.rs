@@ -28,8 +28,7 @@ use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::Value;
 use sessions::git::{GitRunner, SYSTEM};
 use sessions::view::{
-    AGENT_COMMAND_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionAgent, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL,
-    shown_status,
+    AGENT_COMMAND_LABEL, AGENT_SESSION_LABEL, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionAgent, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL, shown_status,
 };
 use sessions::{AgentRecord, AgentState, Identity, Kind, LOCAL_MACHINE, Risk, Session, State as SessionState, TagChanges, discover, git, remote, worktree};
 
@@ -108,7 +107,6 @@ fn session_terminal(t: &Terminal) -> SessionTerminal {
         turn: t.turn,
         context: None,
         input: None,
-        slot: label(AGENT_SLOT_LABEL).cloned(),
         conversation: false,
         conversation_off: None,
         about: None,
@@ -125,8 +123,7 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
                 .flatten();
             let conversation = row.role == Role::Agent && conversation_off.is_none();
             let about = state.live.about.get(&t.address).cloned();
-            let slot = (row.role == Role::Agent).then(|| agent_rows::legacy_slot(&rows, &row.name).to_owned());
-            SessionTerminal { context: state.live.context.get(&t.address).cloned(), input: state.live.input.get(&t.address).cloned(), conversation, conversation_off, about, slot, ..row }
+            SessionTerminal { context: state.live.context.get(&t.address).cloned(), input: state.live.input.get(&t.address).cloned(), conversation, conversation_off, about, ..row }
         };
         state.live.terminals.get(&session.id).map(|ts| ts.iter().filter(|t| t.is_live()).map(with_context).collect()).unwrap_or_default()
     } else {
@@ -135,7 +132,6 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
     // Clients address a workspace by its id; the record keeps the bare key so a moved root keeps its chats.
     let mut record = session.clone();
     record.workspace = record.workspace.map(|key| WorkspaceId::new(LOCAL, key).to_string());
-    agent_rows::legacy_record(&mut record, &rows);
     let live: &[Terminal] = state.live.terminals.get(&session.id).map_or(&[], Vec::as_slice);
     let agents = agents_of(rows.clone(), session, live, state.started, &state.conversations);
     let mut view = SessionView::new(record, git::branch(Path::new(&session.path)), terminals).with_agents(agents);
@@ -309,15 +305,13 @@ fn stop_ended(inner: &Arc<Inner>, ids: Vec<String>) {
     }
 }
 
-/// What follows an agent closing: the live agent terminals take the slot labels their place among the agents says, and a chat whose last
-/// agent closed stops. A code session keeps its shells and never stops on its own because an agent closed.
+/// What follows an agent closing: a chat whose last agent closed stops. A code session keeps its shells and never stops on its own because an agent closed.
 pub(crate) fn after_close(inner: &Arc<Inner>, session_id: &str) {
     let Ok(session) = inner.state().sessions.get(session_id) else { return };
     if session.state != SessionState::Active {
         return;
     }
     let rows = agent_rows::rows(&inner.state(), session_id);
-    agent_rows::relabel_slots(inner, &rows, &live_terminals(inner, &session));
     if session.kind == Kind::Chat && rows.iter().all(|row| row.state != AgentState::Running) {
         tracing::info!(session = %session.id, "the chat's last agent closed: it stops");
         crate::conversation::stop_session(inner, &session.id);
@@ -856,10 +850,6 @@ pub(crate) fn run_spec(inner: &Inner, session: &Session, token: Option<&str>, na
         (SEEN_LABEL, "0".to_owned()),
     ];
     spec.labels = labels.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
-    // For the clients that still think in a main agent and extras: the oldest agent that is not closed is the main one. slice 5 (t-4f09dcii) removes the label.
-    if role == Role::Agent {
-        spec.labels.insert(AGENT_SLOT_LABEL.to_owned(), agent_rows::legacy_slot(&agent_rows::rows(&inner.state(), &session.id), name).to_owned());
-    }
     spec
 }
 
@@ -1348,13 +1338,6 @@ pub(crate) fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, 
     view.map(|_| publish(&mut state, &record, "session.updated"))
 }
 
-/// What clients that still think in a main agent call agent `name`: no name for the oldest agent that is not closed, which they call the
-/// main agent. slice 5 (t-4f09dcii) removes the main agent from the clients.
-fn legacy_name(inner: &Inner, session: &str, name: &str) -> Option<String> {
-    let rows = agent_rows::rows(&inner.state(), session);
-    (agent_rows::oldest_name(&rows).as_deref() != Some(name)).then(|| name.to_owned())
-}
-
 fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, RpcError> {
     let session = resolve(&inner.state(), &input.session)?;
     if !matches!(session.state, SessionState::Active | SessionState::Stopped) {
@@ -1460,8 +1443,7 @@ fn open_agent(inner: &Arc<Inner>, input: &SessionOpenIn, session: Session, live:
     // A conversation that a conversation view runs already is shown there, not started a second time.
     if let Some(name) = input.resume.as_deref().and_then(|id| crate::conversation::history::conversation_view_holding(inner, &session, id)) {
         let view = publish(&mut inner.state(), &session, "session.updated");
-        let terminal = legacy_name(inner, &session.id, &name);
-        return Ok(SessionOpenOut { session: view, terminal: None, conversation: Some(OpenedConversation { terminal }), agent: Some(name) });
+        return Ok(SessionOpenOut { session: view, terminal: None, conversation: Some(OpenedConversation { terminal: name.clone() }), agent: Some(name) });
     }
     if session.state == SessionState::Active {
         settle_exited_agents(inner, &session);
@@ -1538,8 +1520,7 @@ fn open_agent(inner: &Arc<Inner>, input: &SessionOpenIn, session: Session, live:
         state.live.terminals.insert(record.id.clone(), terminals);
         let view = publish(&mut state, &record, "session.updated");
         drop(state);
-        let terminal = legacy_name(inner, &record.id, &row.name);
-        return Ok(SessionOpenOut { session: view, terminal: None, conversation: Some(OpenedConversation { terminal }), agent: Some(row.name) });
+        return Ok(SessionOpenOut { session: view, terminal: None, conversation: Some(OpenedConversation { terminal: row.name.clone() }), agent: Some(row.name) });
     }
     let configure = |spec: &mut RunSpec| {
         if let Some(tab) = &input.tab {
@@ -1961,9 +1942,7 @@ mod tests {
                 ("codex", Some("codex"), "terminal", AgentState::Running, Some("codex-id"), Some("t2")),
             ]
         );
-        let slots: Vec<_> = shown.terminals.iter().map(|t| (t.name.as_str(), t.slot.as_deref())).collect();
-        assert_eq!(slots, [("claude", Some("main")), ("codex", Some("extra")), ("shell", None)], "the oldest agent that is not closed is the main one for clients that read slots");
-        assert_eq!(shown.session.props["conversations"]["pi"]["view"], "conversation", "and the others are extras for them");
+        assert!(shown.session.props.get("conversations").is_none(), "the record carries no extras: each agent is in `agents`");
 
         session.state = SessionState::Stopped;
         state.sessions.save(&session).unwrap();

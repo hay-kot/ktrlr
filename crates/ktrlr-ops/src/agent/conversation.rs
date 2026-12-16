@@ -409,8 +409,8 @@ pub struct ModeInfo {
 pub struct ConversationView {
     pub session: String,
     pub machine: String,
-    /// The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one
-    /// as "the session's agent" until it picks an agent by name; every other client reads `agent_name`.
+    /// The agent this conversation belongs to; absent for the only agent of a session that is not closed. The phone reads this one as "the
+    /// session's agent" until it picks an agent by name; every other client reads `agent_name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
     /// The name of the agent this conversation belongs to, as every op takes it in `agent`. Absent from a daemon older than the field.
@@ -481,8 +481,7 @@ pub struct ConversationRef {
     #[arg(index = 1)]
     pub session: String,
     /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
-    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
-    /// main agent.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -512,8 +511,8 @@ impl Op for ConversationShow {
         guidance: "Answer the session's agent view (terminal or conversation), the conversation runtime's status and the conversation's items, oldest first: \
                    user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. \
                    A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (claude, codex and pi, and gemini, copilot and opencode through ACP, have one so far). \
-                   agent picks one of the session's agents by name (terminal is its old name): each agent has its own conversation, view and settings. Absent, it is the calling agent when it runs in this session, else the session's only agent, else its main agent. A name that is no agent of the session, or an agent that is closed, fails with kind invalid and lists the names. \
-                   Events: conversation.item carries one changed item with the session, and terminal for an extra agent; conversation.changed carries the view without items.",
+                   agent picks one of the session's agents by name (terminal is its old name): each agent has its own conversation, view and settings. Absent, it is the calling agent when it runs in this session, else the session's only agent. A session with several agents fails and lists them. A name that is no agent of the session, or an agent that is closed, fails with kind invalid and lists the names. \
+                   Events: conversation.item carries one changed item with the session and agent_name (and terminal, unless the agent is its session's only one); conversation.changed carries the view without items.",
     };
     type In = ConversationRef;
     type Out = ConversationView;
@@ -525,8 +524,7 @@ pub struct ConversationViewIn {
     #[arg(index = 1)]
     pub session: String,
     /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
-    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
-    /// main agent.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -584,8 +582,7 @@ pub struct ConversationSendIn {
     #[arg(index = 1)]
     pub session: String,
     /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
-    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
-    /// main agent.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -653,8 +650,7 @@ pub struct ConversationShellIn {
     #[arg(index = 1)]
     pub session: String,
     /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
-    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
-    /// main agent.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -701,8 +697,7 @@ pub struct ConversationAnswerIn {
     #[arg(index = 1)]
     pub session: String,
     /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
-    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
-    /// main agent.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -766,8 +761,7 @@ pub struct ConversationModeIn {
     #[arg(index = 1)]
     pub session: String,
     /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
-    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
-    /// main agent.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -812,8 +806,7 @@ pub struct ConversationModelIn {
     #[arg(index = 1)]
     pub session: String,
     /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
-    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
-    /// main agent.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -1119,8 +1112,7 @@ pub struct ConversationImageIn {
     #[arg(index = 1)]
     pub session: String,
     /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
-    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
-    /// main agent.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -1172,8 +1164,7 @@ pub struct ConversationTaskIn {
     #[arg(index = 1)]
     pub session: String,
     /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
-    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
-    /// main agent.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -1258,7 +1249,7 @@ pub struct ConversationCloseIn {
     #[arg(index = 2)]
     pub terminal: Option<String>,
     /// The agent to end, by its name in the session: one of the session's agents that is not closed. Absent: the calling
-    /// agent itself, else the session's only agent, else its oldest agent that is not closed.
+    /// agent itself, else the session's only agent. A session with several agents fails and lists them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -1299,8 +1290,7 @@ pub struct ConversationNewIn {
     #[arg(index = 1)]
     pub session: String,
     /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
-    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
-    /// main agent.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -1334,7 +1324,7 @@ impl Op for ConversationNew {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Start a new conversation in an agent's place (experimental)",
-        guidance: "Start a new conversation for the session's main agent or an extra agent terminal, in the same place: the same tab, name and view. \
+        guidance: "Start a new conversation for one of the session's agents, in the same place: the same tab, name and view. \
                    The agent's process ends and starts again on the new conversation; the agent's own record of the old one stays on disk. \
                    claude and pi get a new id from ktrlr; codex and ACP agents name the new one themselves. \
                    An agent that is working fails with kind conflict unless force is set. A stopped session or chat only forgets its conversation: \
@@ -1418,7 +1408,7 @@ mod tests {
         assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "text": "hi", "agent": "pi-2", "terminal": "pi-2"})), Ok(()));
         assert!(valid::<ConversationSendIn>(json!({"session": "s", "text": "hi", "agent": "pi-2", "terminal": "pi-3"})).unwrap_err().contains("differ"));
         assert_eq!(valid::<ConversationCloseIn>(json!({"session": "s", "agent": "pi-2"})), Ok(()));
-        assert_eq!(valid::<ConversationCloseIn>(json!({"session": "s"})), Ok(()), "no name: the calling agent, the only agent or the main agent");
+        assert_eq!(valid::<ConversationCloseIn>(json!({"session": "s"})), Ok(()), "no name: the calling agent or the only agent");
         assert_eq!(valid::<ConversationRef>(json!({"session": "s", "agent": "claude"})), Ok(()));
         assert_eq!(valid::<ConversationFilesIn>(json!({"session": "s", "agent": " "})), Err("agent is empty".into()));
     }

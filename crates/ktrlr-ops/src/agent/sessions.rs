@@ -776,10 +776,8 @@ pub struct SessionOpenOut {
 /// An agent `session.open` started in the conversation view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OpenedConversation {
-    /// The agent's name, as `conversation.show` and `conversation.switch` take it in `terminal`. None: the session's
-    /// main agent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal: Option<String>,
+    /// The agent's name, as `conversation.show` and `conversation.switch` take it in `terminal`: the same as `agent` in the answer.
+    pub terminal: String,
 }
 
 pub struct SessionOpen;
@@ -792,7 +790,7 @@ impl Op for SessionOpen {
         toolset: TOOLSET,
         summary: "Start one terminal in a coding session",
         guidance: "Start one terminal in the session's checkout, with the session's labels and environment, and mark a stopped session active. \
-                   terminal agent starts an agent with no prompt, in the view agents.open_in sets for its program: the program agent names, else the session's first agent's (claude for a session with none). \
+                   terminal agent starts an agent with no prompt, in the view agents.open_in sets for its program: the program agent names, else the one the agent active last runs (claude for a session with none). \
                    In the conversation view it gets no terminal, and the answer names its conversation instead. \
                    An agent of that program that does not run comes back under its name and resumes its own conversation when its transcript exists: the newest one, or the one that holds the conversation resume names. \
                    Otherwise a new agent starts, named for its program (claude, then claude-2 and so on), on a new conversation, or on the one resume names. \
@@ -879,7 +877,7 @@ pub struct SessionSwitchIn {
     #[arg(long)]
     pub force: bool,
     /// The agent to move, by its name in the session.
-    /// Absent: the calling agent itself, else the session's only agent, else its oldest agent that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -1098,7 +1096,7 @@ pub struct SessionReadIn {
     #[arg(long)]
     pub terminal: Option<String>,
     /// The agent to read, by its name in the session (`claude`, `pi-2`): one of its agents that is not closed. Absent with no terminal:
-    /// the calling agent itself, else the session's only agent. A session with several agents answers its main agent.
+    /// the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
     /// Given with terminal, they must be the same name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -1139,7 +1137,7 @@ impl Op for SessionRead {
         guidance: "Answer with the screen and recent history of the session's agent, or of the named terminal, as text. \
                    For an agent, input is what its input box holds on this screen: certain only when empty, because a dim prompt suggestion or placeholder reads like typed text. \
                    An agent in the conversation view has no screen: the text is its conversation's last lines ('> ' the person's messages, '* ' tool calls, the answers as written), \
-                   ending with its status in brackets, and the address is conversation/<session>.",
+                   ending with its status in brackets, and the address is conversation/<session>/<agent>.",
     };
     type In = SessionReadIn;
     type Out = SessionReadOut;
@@ -1163,7 +1161,7 @@ pub struct SessionSendIn {
     #[arg(long)]
     pub terminal: Option<String>,
     /// The agent to send to, by its name in the session (`claude`, `pi-2`): one of its agents that is not closed. Absent with no terminal:
-    /// the calling agent itself, else the session's only agent. A session with several agents answers its main agent.
+    /// the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
     /// Given with terminal, they must be the same name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]

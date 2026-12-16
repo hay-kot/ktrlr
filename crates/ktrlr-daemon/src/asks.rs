@@ -125,14 +125,18 @@ fn kept_question(index: usize, asked: AskQuestionIn) -> AskQuestion {
     }
 }
 
-/// The agent that puts a question: the one the call names, else the caller itself when it is an agent of the session. A given name
-/// must be an agent of the session (`agent_address::resolve`). None outside the session's agents.
+/// The agent that puts a question: the one the call names, else the one `agent_address` takes when a call names none (the caller itself when it
+/// is an agent of the session, else the session's only agent). A session with no agent that is not closed has no asking agent.
 fn asking_agent(inner: &Arc<Inner>, caller: Option<&Caller>, session: &Session, given: Option<&str>) -> Result<Option<SessionAgent>, RpcError> {
     let rows = crate::agent_sessions::session_agent_rows(inner, session);
     let given = given.map(str::trim).filter(|g| !g.is_empty());
+    // An ask that names no agent and comes from no agent of a session with several (a person's shell, an outside client, an agent
+    // started before KTRLR_AGENT) is the session's, for the bell: the design keeps it out of the "pass --agent" error other ops raise.
+    let own = caller.filter(|c| c.foreign_machine.is_none() && c.id == session.id).and_then(|c| c.agent.clone());
+    let open = || rows.iter().filter(|a| a.state != AgentState::Closed);
     let name = match given {
         Some(given) => crate::agent_address::resolve(inner, caller, &session.id, Some(given))?.name,
-        None => caller.filter(|c| c.foreign_machine.is_none() && c.id == session.id).and_then(|c| c.agent.clone()).filter(|own| rows.iter().any(|a| &a.name == own && a.state != AgentState::Closed)),
+        None => own.filter(|own| open().any(|a| &a.name == own)).or_else(|| (open().count() == 1).then(|| open().next().map(|a| a.name.clone())).flatten()),
     };
     let found = name.and_then(|name| rows.into_iter().find(|a| a.name == name));
     match (given, found) {

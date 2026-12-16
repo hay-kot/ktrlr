@@ -4,7 +4,10 @@
 //! 1. A given name must be an agent of the session that is not closed. Anything else is invalid and lists the names.
 //! 2. No name, and the caller is an agent of that same session: the caller itself.
 //! 3. No name, and the session has one agent that is not closed: that one.
-//! 4. No name and several agents: the oldest one that is not closed (see `ambiguous`).
+//! 4. No name and several agents: invalid, and the error lists the names (`ambiguous`).
+//!
+//! The daemon's own code never meets rule 4: whatever it does for a session names the agent the record is about, the calling agent, or
+//! `agent_rows::last_active` when a person acted without choosing one.
 
 use std::sync::Arc;
 
@@ -15,13 +18,10 @@ use sessions::view::SessionAgent;
 
 use crate::{Caller, Inner};
 
-/// The word the ops accepted for the session's main agent before agents had names: now the oldest agent that is not closed.
-const MAIN_ALIAS: &str = "agent";
-
 /// The agent a call means, by its name.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Addressed {
-    /// The agent's name as the terminal ops take it. None for a session with no agent: the ops keep what they do without a name (the first agent terminal).
+    /// The agent's name as the terminal ops take it. None for a session with no agent: the ops keep what they do without a name (the first terminal).
     pub name: Option<String>,
     /// The agent as the conversation ops take it: the same name.
     pub conversation: Option<String>,
@@ -32,9 +32,9 @@ impl Addressed {
         Addressed { name: Some(name.to_owned()), conversation: Some(name.to_owned()) }
     }
 
-    /// What the ops did before agents had names: a name goes through as given, and `agent` means the first agent.
-    fn legacy(given: Option<&str>) -> Addressed {
-        let name = given.filter(|name| *name != MAIN_ALIAS).map(str::to_owned);
+    /// A session with no agent that is not closed: a name goes through as given, to the ops that take a shell's name too.
+    fn passthrough(given: Option<&str>) -> Addressed {
+        let name = given.map(str::to_owned);
         Addressed { conversation: name.clone(), name }
     }
 }
@@ -43,26 +43,26 @@ impl Addressed {
 /// given name goes to them as it is. `agents` is oldest first.
 pub(crate) fn pick(session: &str, agents: &[SessionAgent], given: Option<&str>, caller_agent: Option<&str>) -> Result<Addressed, RpcError> {
     let open: Vec<&str> = agents.iter().filter(|a| a.state != AgentState::Closed).map(|a| a.name.as_str()).collect();
-    let Some(oldest) = open.first() else { return Ok(Addressed::legacy(given)) };
+    if open.is_empty() {
+        return Ok(Addressed::passthrough(given));
+    }
     if let Some(given) = given {
-        if open.contains(&given) {
-            return Ok(Addressed::named(given));
-        }
-        return if given == MAIN_ALIAS { Ok(Addressed::named(oldest)) } else { Err(unknown(session, given, &open)) };
+        return if open.contains(&given) { Ok(Addressed::named(given)) } else { Err(unknown(session, given, &open)) };
     }
     if let Some(own) = caller_agent.filter(|own| open.contains(own)) {
         return Ok(Addressed::named(own));
     }
-    // slice 5 (t-4f09dcii): with several agents, replace the oldest one with the "pass --agent" error once every client names its agent
-    Ok(Addressed::named(oldest))
+    match open.as_slice() {
+        [only] => Ok(Addressed::named(only)),
+        _ => Err(ambiguous(session, &open)),
+    }
 }
 
 fn unknown(session: &str, given: &str, open: &[&str]) -> RpcError {
     RpcError::new(ErrorKind::Invalid, format!("session {session} has no agent {given:?} that is not closed")).hint(format!("its agents are {}: pass --agent <name>", open.join(", ")))
 }
 
-/// The error for a call that names no agent in a session with several, for the day every client names its agent.
-#[cfg_attr(not(test), allow(dead_code))]
+/// The error for a call that names no agent in a session with several, from a caller that is none of them.
 pub(crate) fn ambiguous(session: &str, open: &[&str]) -> RpcError {
     RpcError::new(ErrorKind::Invalid, format!("session {session} has more than one agent")).hint(format!("session {session} has agents {}: pass --agent <name>", open.join(", ")))
 }
@@ -132,24 +132,24 @@ mod tests {
     }
 
     #[test]
-    fn several_agents_without_a_name_mean_the_oldest_for_now_and_the_error_for_that_day_lists_them() {
-        let agents = running(&["claude", "pi"]);
-        assert_eq!(picked(&agents, None, None).unwrap(), some("claude"));
-        let error = ambiguous("s-1a2b", &["claude", "pi"]);
+    fn several_agents_without_a_name_are_invalid_and_the_error_lists_the_agents_that_are_not_closed() {
+        let error = picked(&running(&["claude", "pi"]), None, None).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Invalid);
         assert_eq!(Some(error.data.hint.as_str()), Some("session s-1a2b has agents claude, pi: pass --agent <name>"));
-        let mut closed_first = vec![agent("claude", AgentState::Closed)];
-        closed_first.extend(running(&["pi", "codex"]));
-        assert_eq!(picked(&closed_first, None, None).unwrap(), some("pi"), "the oldest one that is not closed");
+        let mut one_closed = vec![agent("claude", AgentState::Closed)];
+        one_closed.extend(running(&["pi", "codex"]));
+        let error = picked(&one_closed, None, None).unwrap_err();
+        assert_eq!(Some(error.data.hint.as_str()), Some("session s-1a2b has agents pi, codex: pass --agent <name>"));
+        one_closed.pop();
+        assert_eq!(picked(&one_closed, None, None).unwrap(), some("pi"), "the only agent that is not closed");
     }
 
     #[test]
-    fn a_given_name_picks_its_agent_and_the_old_word_for_the_main_agent_means_the_oldest() {
+    fn a_given_name_picks_its_agent_and_the_old_word_for_the_main_agent_is_an_unknown_name() {
         let agents = running(&["claude", "pi"]);
         assert_eq!(picked(&agents, Some("pi"), None).unwrap(), some("pi"));
         assert_eq!(picked(&agents, Some("claude"), None).unwrap(), some("claude"));
-        assert_eq!(picked(&agents, Some("agent"), None).unwrap(), some("claude"));
-        assert_eq!(picked(&running(&["pi"]), Some("agent"), None).unwrap(), some("pi"));
+        assert_eq!(picked(&agents, Some("agent"), None).unwrap_err().kind(), ErrorKind::Invalid);
     }
 
     #[test]
@@ -167,7 +167,7 @@ mod tests {
     fn a_calling_agent_means_itself_when_it_names_none_and_a_stopped_agent_counts() {
         let agents = running(&["claude", "pi"]);
         assert_eq!(picked(&agents, None, Some("pi")).unwrap(), some("pi"));
-        assert_eq!(picked(&agents, None, Some("gone")).unwrap(), some("claude"), "a caller that is no agent of the session counts for nothing");
+        assert_eq!(picked(&agents, None, Some("gone")).unwrap_err().kind(), ErrorKind::Invalid, "a caller that is no agent of the session counts for nothing");
         assert_eq!(picked(&agents, Some("claude"), Some("pi")).unwrap(), some("claude"), "a given name wins");
         let stopped = vec![agent("claude", AgentState::Stopped)];
         assert_eq!(picked(&stopped, Some("claude"), None).unwrap(), some("claude"));
@@ -177,7 +177,6 @@ mod tests {
     fn a_session_with_no_agent_passes_a_name_to_the_ops_as_it_was() {
         assert_eq!(picked(&[], None, None).unwrap(), (None, None));
         assert_eq!(picked(&[], Some("shell"), None).unwrap(), some("shell"));
-        assert_eq!(picked(&[], Some("agent"), None).unwrap(), (None, None));
         let closed = vec![agent("pi", AgentState::Closed)];
         assert_eq!(picked(&closed, Some("pi"), None).unwrap(), some("pi"));
     }

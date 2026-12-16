@@ -1,19 +1,16 @@
 //! The agents of a session or chat. The `session_agents` rows are the one record of them (no-main-agent design,
 //! `.hive/design-docs/2026-12-16-no-main-agent.md`): each agent has a name, a command, a conversation, a view and a
 //! state, and the daemon opens, closes, stops, starts, revives and switches an agent by its row.
-//!
-//! `oldest_open` stands in for "the main agent" for the clients that still think in a main agent and extras. That is
-//! the compat this module keeps (`legacy_record`, `legacy_slot`), and slice 5 (t-4f09dcii) removes it with those clients.
 
 use std::sync::Arc;
 
-use core_client::types::{Labels, Terminal};
+use core_client::types::Terminal;
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_proto::{ErrorKind, RpcError};
-use serde_json::{Map, Value};
-use sessions::view::{AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, ENDING_VIEW_LABEL, EXTRA_AGENT_SLOT, MAIN_AGENT_SLOT, ROLE_LABEL, Role, TERMINAL_LABEL};
-use sessions::{AgentRecord, AgentState, Identity, Kind, Session, State as SessionState};
+use serde_json::Value;
+use sessions::view::{AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, ENDING_VIEW_LABEL, ROLE_LABEL, Role, TERMINAL_LABEL};
+use sessions::{AgentRecord, AgentState, Identity, Session, State as SessionState};
 
 use crate::errors::store_error;
 use crate::{Inner, State};
@@ -39,14 +36,12 @@ pub(crate) fn view_of(row: &AgentRecord) -> AgentView {
     if in_conversation(row) { AgentView::Conversation } else { AgentView::Terminal }
 }
 
-/// The agent that stands for the session when a call names no program: the oldest that is not closed, else the one that was active last.
-pub(crate) fn default_row(rows: &[AgentRecord]) -> Option<&AgentRecord> {
-    sessions::oldest_open(rows).or_else(|| rows.iter().max_by_key(|row| (row.active_at, row.created_at)))
-}
-
-/// The name of the oldest agent that is not closed.
-pub(crate) fn oldest_name(rows: &[AgentRecord]) -> Option<String> {
-    sessions::oldest_open(rows).map(|row| row.name.clone())
+/// The agent a person acted on last: the one that is not closed with the newest `active_at`, else the newest of the closed ones. It stands in
+/// for a call that names no agent where the daemon acts for a person (a program for an open, the signature of a review) and an error that lists
+/// the agents would help no one.
+pub(crate) fn last_active(rows: &[AgentRecord]) -> Option<&AgentRecord> {
+    let newest = |row: &&AgentRecord| (row.active_at, row.created_at);
+    rows.iter().filter(|row| row.state != AgentState::Closed).max_by_key(newest).or_else(|| rows.iter().max_by_key(newest))
 }
 
 /// What a program is called by: its identity's driver, else the program of its name (`claude-2` is claude's).
@@ -204,25 +199,6 @@ pub(crate) fn running_conversation<'a>(rows: &'a [AgentRecord], id: &str, runs: 
     rows.iter().find(|row| runs(row) && row.conversation.as_deref() == Some(id))
 }
 
-/// The `ktrlr.agent_slot` an agent terminal carries, for the clients that still read it: `main` for the oldest agent that is not closed.
-/// slice 5 (t-4f09dcii) removes the label.
-pub(crate) fn legacy_slot(rows: &[AgentRecord], name: &str) -> &'static str {
-    if sessions::oldest_open(rows).is_some_and(|oldest| oldest.name == name) { MAIN_AGENT_SLOT } else { EXTRA_AGENT_SLOT }
-}
-
-/// Gives each live agent terminal of the session the slot label its place among the agents says.
-pub(crate) fn relabel_slots(inner: &Inner, rows: &[AgentRecord], live: &[Terminal]) {
-    for terminal in live.iter().filter(|t| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str())) {
-        let Some(name) = terminal.labels.get(TERMINAL_LABEL) else { continue };
-        let slot = legacy_slot(rows, name);
-        if terminal.labels.get(AGENT_SLOT_LABEL).map(String::as_str) != Some(slot)
-            && let Err(e) = inner.terminals.label(&terminal.address, &Labels::from([(AGENT_SLOT_LABEL.to_owned(), slot.to_owned())]))
-        {
-            tracing::warn!(terminal = %terminal.address, "cannot move an agent terminal to its slot: {}", e.message);
-        }
-    }
-}
-
 /// The agent a live terminal of the session stands for, as a row that is running: from its labels, so an agent that runs
 /// in a terminal with no row (one a daemon from before the rows started, or an outside tool) is an agent of the session.
 fn adopted(session: &Session, terminal: &Terminal, name: &str) -> AgentRecord {
@@ -288,55 +264,6 @@ pub(crate) fn adopt_live(state: &mut State, session: &Session, live: &[Terminal]
     changed
 }
 
-fn text(map: &mut Map<String, Value>, key: &str, value: Option<&str>) {
-    if let Some(value) = value.filter(|v| !v.is_empty()) {
-        map.insert(key.to_owned(), Value::String(value.to_owned()));
-    }
-}
-
-/// The record as clients that still think in a main agent read it: the oldest agent that is not closed is the session's agent, in
-/// `launch`, `agent_session_id` and the `ktrlr.view`, `ktrlr.mode`, `ktrlr.model`, `ktrlr.effort` and `ktrlr.agent_command` props, and
-/// every other open agent is an entry of `props.conversations`. The store keeps none of it. slice 5 (t-4f09dcii) removes this.
-pub(crate) fn legacy_record(record: &mut Session, rows: &[AgentRecord]) {
-    for prop in ["ktrlr.view", "ktrlr.mode", "ktrlr.model", "ktrlr.effort", "ktrlr.agent_command", "conversations"] {
-        record.props.remove(prop);
-    }
-    let oldest = sessions::oldest_open(rows);
-    // A chat's agent is named only when the person chose one; its workspace's command runs the machine's default otherwise.
-    record.launch.agent = oldest.map(|agent| if record.kind == Kind::Chat { agent.command.clone() } else { runs(agent).0 }).filter(|command| !command.is_empty());
-    record.launch.identity = oldest.and_then(|agent| agent.identity.clone());
-    record.agent_session_id = oldest.and_then(|agent| agent.conversation.clone());
-    if let Some(agent) = oldest {
-        if in_conversation(agent) {
-            record.props.insert("ktrlr.view".to_owned(), Value::String(AgentView::Conversation.as_str().to_owned()));
-        }
-        for (prop, value) in [("ktrlr.mode", &agent.mode), ("ktrlr.model", &agent.model), ("ktrlr.effort", &agent.effort)] {
-            text(&mut record.props, prop, value.as_deref());
-        }
-        text(&mut record.props, "ktrlr.agent_command", Some(&runs(agent).0).filter(|_| in_conversation(agent) || record.kind == Kind::Chat).map(String::as_str));
-    }
-    let mut others = Map::new();
-    for agent in rows.iter().filter(|a| a.state != AgentState::Closed && Some(&a.name) != oldest.map(|o| &o.name)) {
-        let mut entry = Map::new();
-        text(&mut entry, "view", Some(agent.view.as_str()));
-        text(&mut entry, "agent_session_id", agent.conversation.as_deref());
-        text(&mut entry, "mode", agent.mode.as_deref());
-        text(&mut entry, "model", agent.model.as_deref());
-        text(&mut entry, "effort", agent.effort.as_deref());
-        text(&mut entry, "command", Some(agent.command.as_str()));
-        if let Some(identity) = &agent.identity {
-            text(&mut entry, "driver", Some(&identity.driver));
-            text(&mut entry, "adapter", identity.adapter.as_deref());
-            text(&mut entry, "variant", identity.variant.as_deref());
-            text(&mut entry, "wrapper", identity.wrapper.as_deref());
-        }
-        others.insert(agent.name.clone(), Value::Object(entry));
-    }
-    if !others.is_empty() {
-        record.props.insert("conversations".to_owned(), Value::Object(others));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,35 +314,13 @@ mod tests {
     }
 
     #[test]
-    fn the_oldest_open_agent_is_main_and_the_rest_are_extras_for_the_clients_that_read_slots() {
-        let rows = [agent("claude", "claude", AgentState::Closed, 1), agent("pi", "pi", AgentState::Running, 2), agent("codex", "codex", AgentState::Stopped, 3)];
-        assert_eq!((legacy_slot(&rows, "pi"), legacy_slot(&rows, "codex"), legacy_slot(&rows, "claude")), ("main", "extra", "extra"));
-    }
-
-    #[test]
-    fn a_record_shows_the_oldest_open_agent_as_the_sessions_and_the_others_as_conversations() {
-        let mut oldest = agent("claude", "claude", AgentState::Running, 1);
-        oldest.view = "conversation".into();
-        oldest.model = Some("opus".into());
-        let mut other = agent("pi", "pi", AgentState::Running, 2);
-        other.mode = Some("plan".into());
-        let closed = agent("codex", "codex", AgentState::Closed, 3);
-        let mut record = sessions::new_session("s-1".into(), "n".into(), "/w".into(), String::new(), false, Map::new(), Timestamp(1));
-        record.props.insert("ktrlr.view".into(), Value::String("stale".into()));
-        record.props.insert("mine".into(), Value::Bool(true));
-        legacy_record(&mut record, &[oldest.clone(), other, closed]);
-        assert_eq!((record.launch.agent.as_deref(), record.agent_session_id.as_deref()), (Some("claude"), Some("claude-id")));
-        assert_eq!(record.props["ktrlr.view"], "conversation");
-        assert_eq!((record.props["ktrlr.model"].as_str(), record.props.get("ktrlr.mode"), record.props["mine"].as_bool()), (Some("opus"), None, Some(true)));
-        assert_eq!(record.props["conversations"]["pi"]["agent_session_id"], "pi-id");
-        assert_eq!((record.props["conversations"]["pi"]["mode"].as_str(), record.props["conversations"]["pi"]["driver"].as_str()), (Some("plan"), Some("pi")));
-        assert!(record.props["conversations"].get("codex").is_none() && record.props["conversations"].get("claude").is_none());
-
-        let mut terminal = oldest;
-        terminal.view = "terminal".into();
-        legacy_record(&mut record, &[terminal]);
-        assert!(record.props.get("ktrlr.view").is_none() && record.props.get("conversations").is_none(), "an agent in its terminal sets no view, and no one else is an extra");
-        legacy_record(&mut record, &[]);
-        assert_eq!((record.launch.agent, record.agent_session_id), (None, None));
+    fn the_agent_active_last_that_is_not_closed_stands_in_for_a_call_that_names_none() {
+        let mut older = agent("claude", "claude", AgentState::Running, 1);
+        older.active_at = Timestamp(9);
+        let rows = [older, agent("pi", "pi", AgentState::Running, 2), agent("codex", "codex", AgentState::Closed, 3)];
+        assert_eq!(last_active(&rows).map(|row| row.name.as_str()), Some("claude"));
+        assert_eq!(last_active(&rows[1..]).map(|row| row.name.as_str()), Some("pi"), "a closed agent is passed over");
+        assert_eq!(last_active(&rows[2..]).map(|row| row.name.as_str()), Some("codex"), "unless it is all there is");
+        assert_eq!(last_active(&[]), None);
     }
 }

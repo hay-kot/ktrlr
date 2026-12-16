@@ -267,3 +267,8 @@ WHERE json_valid(props) AND json_type(props) = 'object';
 
 -- ktrlr migration 24
 ALTER TABLE notifications ADD COLUMN target_agent TEXT;
+-- ktrlr migration 25
+
+ALTER TABLE sessions DROP COLUMN agent_session_id;
+UPDATE sessions SET launch = json_remove(launch, '$.agent', '$.identity') WHERE json_valid(launch) AND json_type(launch) = 'object';
+

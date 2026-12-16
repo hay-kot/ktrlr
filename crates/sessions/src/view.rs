@@ -18,11 +18,6 @@ pub const TAB_LABEL: &str = "ktrlr.tab";
 pub const ROLE_LABEL: &str = "ktrlr.role";
 /// The last turn a person looked at (docs/labels.md).
 pub const SEEN_LABEL: &str = "ktrlr.seen";
-/// On an agent terminal: `main` for the session's own agent, `extra` for another agent opened beside it. A terminal
-/// started before the label has none.
-pub const AGENT_SLOT_LABEL: &str = "ktrlr.agent_slot";
-pub const MAIN_AGENT_SLOT: &str = "main";
-pub const EXTRA_AGENT_SLOT: &str = "extra";
 /// On an extra claude or pi agent terminal: the conversation id ktrlr started it with, so its conversation view
 /// resumes that conversation and not another agent's in the same folder.
 pub const AGENT_SESSION_LABEL: &str = "ktrlr.agent_session";
@@ -131,10 +126,6 @@ pub struct SessionTerminal {
     /// An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Dim suggestions are not input: see `InputBox`.
     #[serde(default)]
     pub input: Option<crate::input::InputBox>,
-    /// An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.
-    /// None on a shell, and on an agent started before the label.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub slot: Option<String>,
     /// Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive.
     /// False on a shell.
     #[serde(default)]
@@ -237,7 +228,6 @@ mod tests {
             turn: 0,
             context: None,
             input: None,
-            slot: None,
             conversation: false,
             conversation_off: None,
             about: None,
@@ -262,7 +252,6 @@ mod tests {
             updated_at: Timestamp(1),
             kind: Default::default(),
             workspace: None,
-            agent_session_id: None,
             source_item: None,
             token_hash: None,
         }

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- An op on a session with several agents now fails when it names no agent. The error lists the agents: `session s-1a2b has agents claude, pi: pass --agent <name>`. Without a name, an agent's own call still means itself and a session with one agent still means that agent. This holds for the `conversation.*` ops, `session.read`, `session.send`, `session.switch`, `session.revive`, `review.send`, `drive.send_comments` and `session.ship`. Before, such a call went to the oldest agent. An ask with no name from outside the session's agents names no agent and goes to the bell.
+- [CLI only] A session's record no longer shows a main agent. `session.show` and `session.list` have no `launch.agent`, `launch.identity`, `agent_session_id`, `ktrlr.view`, `ktrlr.mode`, `ktrlr.model`, `ktrlr.effort`, `ktrlr.agent_command` or `conversations` prop and no `slot` on a terminal: each agent is an entry of `agents`. `session.read` and `session.send` answer the address `conversation/<session>/<agent>` for every agent, and `session.open` names the agent in `conversation.terminal` as well as in `agent`.
+
 ## [0.1.313] - 2026-12-16
 
 ### Sessions

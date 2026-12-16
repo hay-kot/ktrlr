@@ -678,7 +678,7 @@ pub struct ReviewSendIn {
     #[arg(long)]
     pub terminal: Option<String>,
     /// The agent that gets the review, by its name in the receiving session. Absent with no terminal: the calling agent itself when it runs
-    /// there, else the session's only agent. A session with several agents answers its main agent. Given with terminal, they must be the same name.
+    /// there, else the session's only agent. A session with several agents fails and lists them. Given with terminal, they must be the same name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
@@ -723,7 +723,7 @@ impl Op for ReviewSend {
         toolset: TOOLSET,
         summary: "Type a session's review into its agent",
         guidance: "Formats the person's draft comments and every open agent comment, with the person's replies under it, as a \"# Code Review Feedback\" text \
-                   and types it into the session's agent (agent names it, else the calling agent, else the session's only agent, else its main agent), or into terminal, or into the session to names (only one on the same machine, such as a chat). \
+                   and types it into the session's agent (agent names it, else the calling agent, else the session's only agent; with several agents the call fails with kind invalid and lists them), or into terminal, or into the session to names (only one on the same machine, such as a chat). \
                    On success the comments are marked sent and the draft ends. An agent waiting on a prompt is refused, since the Enter would answer it. \
                    If the text cannot be typed nothing changes, and the error's detail.text holds the text so it can be copied.",
     };

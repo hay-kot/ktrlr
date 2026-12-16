@@ -3,7 +3,7 @@
 //! requests are refused, so a newer codex degrades to fewer items instead of hanging on a request nobody answers.
 //!
 //! codex picks the conversation id itself (`thread/start`), so the first id comes back in a reply: the fold queues
-//! messages sent before it and the runtime stores the id as the session's `agent_session_id` when it arrives.
+//! messages sent before it and the runtime stores the id in the agent's row when it arrives.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader};

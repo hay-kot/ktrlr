@@ -196,7 +196,7 @@ pub struct AskCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub wait: Option<f64>,
-    /// The agent that asks, by its name in the session. Default: the caller, when it is an agent of the session.
+    /// The agent that asks, by its name in the session. Default: the calling agent, else the only agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,

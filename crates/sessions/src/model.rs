@@ -273,12 +273,6 @@ impl Identity {
 /// What a session was started with, so `session.start` can start it again. The prompt is not kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Launch {
-    /// The command of the session's oldest agent that is not closed, which the daemon fills in when it answers; None without one.
-    /// The session's agents are its `agents`: the stored record does not keep this.
-    pub agent: Option<String>,
-    /// What `agent` runs, as the daemon fills it in when it answers. None when the session has no agent or its command runs none ktrlr knows.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity: Option<Identity>,
     /// The shell terminals, by name.
     pub terminals: Vec<String>,
     /// The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.
@@ -292,7 +286,7 @@ pub struct Launch {
 impl Default for Launch {
     /// What sessions started with before the record kept it.
     fn default() -> Self {
-        Launch { agent: Some("claude".into()), identity: None, terminals: vec!["shell".into()], commands: BTreeMap::new(), branch: None }
+        Launch { terminals: vec!["shell".into()], commands: BTreeMap::new(), branch: None }
     }
 }
 
@@ -328,10 +322,6 @@ pub struct Session {
     /// Clients see it as `<machine>/workspace/<key>`, which the daemon and the hub write into the view.
     #[serde(default)]
     pub workspace: Option<String>,
-    /// The conversation id of the session's oldest agent that is not closed, which the daemon fills in when it answers. Each agent
-    /// keeps its own under `agents`.
-    #[serde(default)]
-    pub agent_session_id: Option<String>,
     /// The inbox item the session was started from (`launch-session` actions). A bare id is an item of this machine; one of another machine names it (`box/i-1a2b3c4d`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_item: Option<String>,
@@ -394,12 +384,6 @@ pub struct AgentRecord {
     pub created_at: Timestamp,
     /// When the agent last changed: the "last active" time for history and reopen.
     pub active_at: Timestamp,
-}
-
-/// The oldest agent that is not closed: the one that stands in for "the main agent" for clients that still think in a
-/// main agent and extras. slice 5 (t-4f09dcii) removes those clients.
-pub fn oldest_open(agents: &[AgentRecord]) -> Option<&AgentRecord> {
-    agents.iter().filter(|a| a.state != AgentState::Closed).min_by(|a, b| (a.created_at, &a.name).cmp(&(b.created_at, &b.name)))
 }
 
 #[derive(Debug, thiserror::Error)]

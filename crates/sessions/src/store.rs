@@ -281,7 +281,6 @@ FROM x;
 ",
     // The session_agents rows are the one record of a session's agents. The props the daemon kept the main agent's view, settings and command in, the extra
     // agents' `conversations`, a chat's promoted terminal and the conversation ids it filed per program held what the rows hold now, and nothing reads them.
-    // `launch.agent`, `launch.identity` and `agent_session_id` stay in their columns, unwritten.
     "
 UPDATE sessions SET props = json_remove(props,
   '$.\"ktrlr.view\"', '$.\"ktrlr.mode\"', '$.\"ktrlr.model\"', '$.\"ktrlr.effort\"',
@@ -291,12 +290,18 @@ WHERE json_valid(props) AND json_type(props) = 'object';
 ",
     // The agent of the session a notification is about, so a blocked or finished agent reaches the bell under its own name. Older rows have none and are about the session.
     "ALTER TABLE notifications ADD COLUMN target_agent TEXT;",
+    // The daemon answered the oldest agent's command, identity and conversation id as `launch.agent`, `launch.identity` and `agent_session_id`, and kept the stored ones
+    // unwritten. No client reads them: each agent's row holds them.
+    "
+ALTER TABLE sessions DROP COLUMN agent_session_id;
+UPDATE sessions SET launch = json_remove(launch, '$.agent', '$.identity') WHERE json_valid(launch) AND json_type(launch) = 'object';
+",
 ];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
-const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, agent_session_id, token_hash, source_item";
+const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, token_hash, source_item";
 /// The columns a read takes: `COLUMNS` with the session's tags, in order, as a JSON array.
-const READ_COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, agent_session_id, token_hash, source_item, \
+const READ_COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, token_hash, source_item, \
   (SELECT json_group_array(tag) FROM (SELECT tag FROM item_tags t WHERE t.machine = sessions.machine AND t.kind = 'session' AND t.target = sessions.id ORDER BY position))";
 
 /// The session records of one machine.
@@ -832,7 +837,6 @@ pub fn new_session(id: String, name: String, path: String, remote: String, owned
         updated_at: now,
         kind: Kind::Code,
         workspace: None,
-        agent_session_id: None,
         source_item: None,
         token_hash: None,
     }
@@ -854,7 +858,7 @@ fn encode_props(props: &Map<String, Value>) -> String {
 
 fn insert_session(conn: &Connection, verb: &str, s: &Session) -> Result<(), SessionError> {
     conn.execute(
-        &format!("{verb} INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+        &format!("{verb} INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
         params![
             s.id,
             s.name,
@@ -871,7 +875,6 @@ fn insert_session(conn: &Connection, verb: &str, s: &Session) -> Result<(), Sess
             s.machine,
             s.kind.as_str(),
             s.workspace,
-            s.agent_session_id,
             s.token_hash,
             s.source_item
         ],
@@ -1000,7 +1003,7 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let props: String = row.get(8)?;
     let launch: String = row.get(11)?;
     let kind: String = row.get(13)?;
-    let tags: String = row.get(18)?;
+    let tags: String = row.get(17)?;
     Ok(Session {
         id: row.get(0)?,
         machine: row.get(12)?,
@@ -1013,14 +1016,13 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         state: State::parse(&state).ok_or_else(|| bad(7, format!("unknown state {state:?}")))?,
         launch: serde_json::from_str(&launch).map_err(|e| bad(11, e.to_string()))?,
         props: serde_json::from_str(&props).map_err(|e| bad(8, e.to_string()))?,
-        tags: serde_json::from_str(&tags).map_err(|e| bad(18, e.to_string()))?,
+        tags: serde_json::from_str(&tags).map_err(|e| bad(17, e.to_string()))?,
         created_at: Timestamp(row.get(9)?),
         updated_at: Timestamp(row.get(10)?),
         kind: Kind::parse(&kind).ok_or_else(|| bad(13, format!("unknown kind {kind:?}")))?,
         workspace: row.get(14)?,
-        agent_session_id: row.get(15)?,
-        token_hash: row.get(16)?,
-        source_item: row.get(17)?,
+        token_hash: row.get(15)?,
+        source_item: row.get(16)?,
     })
 }
 
@@ -1203,7 +1205,7 @@ mod tests {
         }
         let mut store = SessionStore::open(&path).unwrap();
         let old = store.get("s-old").unwrap();
-        assert_eq!((old.state, old.launch.clone()), (State::Stopped, Launch { agent: None, identity: None, terminals: vec!["a".into()], commands: Default::default(), branch: None }));
+        assert_eq!((old.state, old.launch.clone()), (State::Stopped, Launch { terminals: vec!["a".into()], commands: Default::default(), branch: None }));
         store.save(&session("s-c", "c", State::Creating, 7)).unwrap();
         store.save(&session("s-f", "f", State::Failed, 8)).unwrap();
         drop(store);
@@ -1245,7 +1247,7 @@ mod tests {
     fn the_launch_is_stored_with_the_record() {
         let mut store = SessionStore::open_in_memory().unwrap();
         let mut a = session("s-a", "a", State::Active, 1);
-        a.launch = Launch { agent: None, identity: None, terminals: vec!["api".into(), "ui".into()], commands: Default::default(), branch: None };
+        a.launch = Launch { terminals: vec!["api".into(), "ui".into()], commands: Default::default(), branch: None };
         store.save(&a).unwrap();
         assert_eq!(store.get("s-a").unwrap().launch, a.launch);
     }
@@ -1268,10 +1270,10 @@ mod tests {
         let old = store.get("s-old").unwrap();
         assert_eq!(
             (old.state, old.launch.clone(), old.created_at, old.props.len()),
-            (State::Recycled, Launch { agent: Some("claude".into()), identity: None, terminals: vec!["shell".into()], commands: Default::default(), branch: None }, Timestamp(5), 1)
+            (State::Recycled, Launch { terminals: vec!["shell".into()], commands: Default::default(), branch: None }, Timestamp(5), 1)
         );
         let mut stopped = session("s-new", "new", State::Stopped, 7);
-        stopped.launch = Launch { agent: None, identity: None, terminals: vec![], commands: Default::default(), branch: None };
+        stopped.launch = Launch { terminals: vec![], commands: Default::default(), branch: None };
         store.save(&stopped).unwrap();
         drop(store);
         let again = SessionStore::open(&path).unwrap();
@@ -1326,11 +1328,10 @@ mod tests {
         let (_dir, path) = database_before(7, "INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at) VALUES ('s-old', 'Old', 'old', '/w', 'active', 1, 1)");
         let mut store = SessionStore::open(&path).unwrap();
         let old = store.get("s-old").unwrap();
-        assert_eq!((old.kind, old.workspace.clone(), old.agent_session_id.clone(), old.token_hash.clone()), (Kind::Code, None, None, None));
+        assert_eq!((old.kind, old.workspace.clone(), old.token_hash.clone()), (Kind::Code, None, None));
         let mut chat = session("s-chat", "Chat", State::Active, 2);
         chat.kind = Kind::Chat;
         chat.workspace = Some("homelab".into());
-        chat.agent_session_id = Some(new_uuid());
         chat.token_hash = Some("abc".into());
         store.save(&chat).unwrap();
         assert_eq!(store.get("s-chat").unwrap(), chat);
@@ -1810,6 +1811,25 @@ mod tests {
         assert_eq!(rows(&store, "s-a"), [("pi".into(), "pi".into(), Some("p".into()), "conversation".into(), AgentState::Running)], "the rows are not touched");
     }
 
+    #[test]
+    fn the_launch_migration_drops_the_oldest_agents_columns_and_keeps_the_rest_of_the_launch() {
+        let (_dir, path) = database_before(migration_index("json_remove(launch"), "");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, machine, kind, launch, agent_session_id, props) VALUES ('s-a', 'a', 'a', '/w', 'active', 1, 5, 'local', 'code', ?1, 'c-1', '{}')",
+                params![r#"{"agent":"claude","identity":{"driver":"claude"},"terminals":["shell","api"],"commands":{"api":"task run"},"branch":"fix"}"#],
+            )
+            .unwrap();
+        }
+        let store = SessionStore::open(&path).unwrap();
+        let launch = store.get("s-a").unwrap().launch;
+        assert_eq!((launch.terminals, launch.commands.get("api").map(String::as_str), launch.branch.as_deref()), (vec!["shell".to_owned(), "api".to_owned()], Some("task run"), Some("fix")));
+        let kept: String = Connection::open(&path).unwrap().query_row("SELECT launch FROM sessions WHERE id = 's-a'", [], |row| row.get(0)).unwrap();
+        assert!(!kept.contains("agent") && !kept.contains("identity"), "{kept}");
+        assert!(Connection::open(&path).unwrap().prepare("SELECT agent_session_id FROM sessions").is_err(), "the column is gone");
+    }
+
     fn agent_row(session: &str, name: &str, state: AgentState, created: i64) -> AgentRecord {
         AgentRecord {
             session: session.into(),
@@ -1869,14 +1889,6 @@ mod tests {
         assert_eq!(store.agents("s-a").unwrap().len(), 2, "the rows stay");
         store.delete_agent("s-a", "pi").unwrap();
         assert_eq!(store.agents("s-a").unwrap().iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["claude"]);
-    }
-
-    #[test]
-    fn the_oldest_agent_that_is_not_closed_stands_in_for_the_main_agent() {
-        let rows = [agent_row("s", "claude", AgentState::Closed, 1), agent_row("s", "pi", AgentState::Running, 3), agent_row("s", "codex", AgentState::Stopped, 2)];
-        assert_eq!(crate::oldest_open(&rows).map(|a| a.name.as_str()), Some("codex"));
-        assert_eq!(crate::oldest_open(&rows[..1]), None);
-        assert_eq!(crate::oldest_open(&[]), None);
     }
 
     #[test]

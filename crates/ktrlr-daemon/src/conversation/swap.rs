@@ -14,7 +14,7 @@ use super::handoff;
 
 use super::*;
 
-/// Switches agent `agent` of the session (the oldest that is not closed when none is named) to the agent `input.to` names.
+/// Switches agent `agent` of the session to the agent `input.to` names. The op names the agent (`agent_address`); with none, the session must have one that is not closed.
 pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Option<&str>) -> Result<SessionSwitched, RpcError> {
     let session = resolve(&inner.state(), &input.session)?;
     let invalid = |message: String| RpcError::new(ErrorKind::Invalid, message);

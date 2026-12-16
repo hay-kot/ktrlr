@@ -51,13 +51,9 @@ blocked to idle without working again keeps its turn.
 How long a done row stays in place while you look at it is up to each
 client.
 
-## `ktrlr.agent_slot`: the session's main agent
+## `ktrlr.agent_session`: an agent's conversation id
 
-The daemon puts `ktrlr.agent_slot=main` on the agent terminal a session starts with, and `ktrlr.agent_slot=extra` on another agent opened beside it (`session.open` with an agent, or the terminal an extra's conversation goes back to). Each agent terminal has its own conversation view: `conversation.*` ops name an extra by its terminal name and the main agent by none. A client reads the label and never writes it. An agent terminal with no label started before the daemon set it, and the first one in the session counts as the main agent.
-
-## `ktrlr.agent_session`: an extra agent's conversation id
-
-On an extra claude or pi agent terminal, the conversation id the daemon started it with, so its conversation view resumes that conversation and never another agent's in the same folder. A client reads it and never writes it.
+On a claude or pi agent terminal, the conversation id the daemon started it with, so its conversation view resumes that conversation and never another agent's in the same folder. A client reads it and never writes it.
 
 ## `ktrlr.ending_view`: an agent terminal ending for the conversation view
 

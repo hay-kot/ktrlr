@@ -215,7 +215,7 @@ Right-click an agent's pane and pick **New conversation**. The agent starts agai
 | `ktrl conversation model <session> --model <model> --effort <level>` | Set the model and effort. |
 | `ktrl session read <session>` | Read the last lines and status as text. |
 
-Each extra agent tab has its own conversation: add `--terminal <name>`, such as `--terminal claude-2`. See the [protocol reference](../docs/ktrl-protocol.md#op-index).
+Each agent of a session has its own conversation. A session with more than one agent needs `--agent <name>`, such as `--agent claude-2`: without it the command fails and lists the agents. Inside an agent's own terminal, the agent means itself. See the [protocol reference](../docs/ktrl-protocol.md#op-index).
 
 ## Settings and files
 

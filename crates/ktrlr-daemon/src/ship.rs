@@ -10,10 +10,10 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::terminals::SendText;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
-use sessions::Session;
 use sessions::pr::PullRequest;
 use sessions::ship::{PrChange, PrDraft, Reaction, ShipLayer, ShipSettings, ShipState, pr_changes, reaction};
-use sessions::view::Role;
+use sessions::view::{Role, SessionAgent};
+use sessions::{AgentState, Session};
 use sessions::{NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
 
 use crate::agent_sessions::{forge_of, publish, resolve as resolve_session};
@@ -208,9 +208,23 @@ fn tell_agent(inner: &Arc<Inner>, d: &Due, text: &str) {
     }
 }
 
+/// The agent a ship message goes to: the one `session.ship` named while it is not closed, else the one that was active last. The poll acts
+/// for nobody, so it never meets the error for a session with several agents.
+fn ship_agent(inner: &Arc<Inner>, session: &str) -> Option<String> {
+    let record = inner.state().sessions.get(session).ok()?;
+    let live = crate::agent_sessions::live_terminals(inner, &record);
+    let agents = crate::agent_sessions::agents_with_live(&inner.state(), &record, &live);
+    receiving_agent(own_agent(&inner.state(), session), &agents)
+}
+
+fn receiving_agent(chosen: Option<String>, agents: &[SessionAgent]) -> Option<String> {
+    let open: Vec<&SessionAgent> = agents.iter().filter(|agent| agent.state != AgentState::Closed).collect();
+    chosen.filter(|name| open.iter().any(|agent| &agent.name == name)).or_else(|| open.iter().max_by_key(|agent| agent.active_at).map(|agent| agent.name.clone()))
+}
+
 fn send_to_agent(inner: &Arc<Inner>, session: &str, text: &str) -> Result<(), RpcError> {
     let options = SendText::default();
-    let chosen = own_agent(&inner.state(), session);
+    let chosen = ship_agent(inner, session);
     let (terminal, conversation) = crate::agent_address::terminal_target(inner, None, session, chosen.as_deref(), None)?;
     if crate::conversation::deliver(inner, session, conversation.as_deref(), text, &options)?.is_some() {
         return Ok(());
@@ -335,4 +349,23 @@ pub fn ship_handlers(router: &mut Router) {
     router.bind_free::<SessionShip>(|inner, caller, input| session_ship(inner, caller, &input));
     router.bind_free::<PrDraftSet>(|inner, _, input| pr_draft(inner, input));
     router.bind_free::<PrOpen>(|inner, _, input| pr_open(inner, &input));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ktrlr_kernel::Timestamp;
+
+    fn agent(name: &str, state: AgentState, active: i64) -> SessionAgent {
+        SessionAgent { name: name.to_owned(), driver: None, view: "terminal".to_owned(), state, conversation: None, terminal: None, status: None, active_at: Some(Timestamp(active)) }
+    }
+
+    #[test]
+    fn a_ship_message_goes_to_the_chosen_agent_while_it_is_open_else_to_the_one_active_last() {
+        let agents = [agent("claude", AgentState::Running, 9), agent("pi", AgentState::Running, 5), agent("codex", AgentState::Closed, 20)];
+        assert_eq!(receiving_agent(Some("pi".into()), &agents).as_deref(), Some("pi"));
+        assert_eq!(receiving_agent(None, &agents).as_deref(), Some("claude"), "a closed agent never gets it, whatever it did last");
+        assert_eq!(receiving_agent(Some("codex".into()), &agents).as_deref(), Some("claude"), "the chosen agent closed");
+        assert_eq!(receiving_agent(None, &agents[2..]), None);
+    }
 }

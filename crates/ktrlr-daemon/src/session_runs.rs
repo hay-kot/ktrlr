@@ -295,7 +295,7 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
         session.tags = sessions::tags::check(&spec.tags).map_err(store_error)?;
         session.source_item = stored_source_item(spec.source_item.as_deref());
         session.state = SessionState::Creating;
-        session.launch = Launch { agent: None, identity: None, terminals: shells, commands, branch: spec.branch.clone() };
+        session.launch = Launch { terminals: shells, commands, branch: spec.branch.clone() };
         match &recyclable {
             Some(old) => state.sessions.replace(&old.id, &session),
             None => state.sessions.save(&session),

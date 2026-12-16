@@ -400,7 +400,22 @@ impl Conn {
 /// The conversation id the session's main agent slot holds: the id a terminal claude or pi started under, so a
 /// transcript a test writes for it is the one the agent would have written.
 fn held_conversation(conn: &mut Conn, session: &str) -> String {
-    conn.call("session.show", json!({"session": session})).unwrap()["agent_session_id"].as_str().expect("the main agent holds a conversation id").to_owned()
+    held_in(&conn.call("session.show", json!({"session": session})).unwrap()).as_str().expect("the first agent holds a conversation id").to_owned()
+}
+
+/// The conversation id of the first agent of a session record that is not closed (what `session.create` started), Null when it holds none.
+fn held_in(session: &Value) -> Value {
+    first_agent(session)["conversation"].clone()
+}
+
+/// The first agent of a session record that is not closed.
+fn first_agent(session: &Value) -> &Value {
+    session["agents"].as_array().and_then(|agents| agents.iter().find(|agent| agent["state"] != "closed")).unwrap_or_else(|| panic!("the session has no agent that is not closed: {session}"))
+}
+
+/// The agent `name` of a session record.
+fn agent_entry<'a>(session: &'a Value, name: &str) -> &'a Value {
+    session["agents"].as_array().and_then(|agents| agents.iter().find(|agent| agent["name"] == name)).unwrap_or_else(|| panic!("the session has no agent {name}: {session}"))
 }
 
 /// `session.create` that answers when the create has ended, as it did before it was async.
@@ -2783,13 +2798,13 @@ fn a_chat_runs_the_agent_its_machine_resolves_at_the_workspaces_level_with_that_
         "the machine's default agent, at the workspace's level, with its own extras: {line}"
     );
     assert!(!line.contains("--settings"), "claude's extras are not codex's: {line}");
-    assert_eq!(default["launch"]["agent"], Value::Null);
+    assert_eq!(first_agent(&default)["driver"], "codex", "the machine's default agent runs");
 
     let chosen = chat("chosen", "open", Some("claude")).unwrap();
     let line = line_of(&h, &chosen);
     assert!(line.starts_with("claude ") && line.contains(" --dangerously-skip-permissions --mcp-config ") && line.contains(" --settings 'my hooks.json' --session-id "), "{line}");
     assert!(!line.contains("strict") && !line.contains("o9"), "{line}");
-    assert_eq!(chosen["launch"]["agent"], "claude", "the chat keeps its choice for the next start");
+    assert_eq!(first_agent(&chosen)["driver"], "claude", "the chat keeps its choice for the next start");
 
     let refused = chat("refused", "picky", None).unwrap_err();
     assert_eq!(kind(&refused), "invalid");
@@ -3014,7 +3029,7 @@ fn a_chat_starts_one_agent_terminal_in_the_workspace_folder() {
     assert_eq!(stored["KTRLR_VIEW"], "terminal");
 
     let shown = conn.call("session.show", json!({"session": &id})).unwrap();
-    assert_eq!(shown["agent_session_id"], uuid.as_str());
+    assert_eq!(held_in(&shown), uuid.as_str());
     let listed = conn.call("session.list", json!({})).unwrap();
     assert_eq!(listed["sessions"][0]["kind"], "chat");
     let workspace = conn.call("workspace.show", json!({"workspace": "local/workspace/personal:home"})).unwrap();
@@ -3085,7 +3100,7 @@ fn a_stopped_chat_resumes_only_when_the_agent_holds_its_conversation() {
     let mut conn = h.conn();
     let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap();
     let id = created["id"].as_str().unwrap().to_owned();
-    let first = created["agent_session_id"].as_str().unwrap().to_owned();
+    let first = held_in(&created).as_str().unwrap().to_owned();
 
     assert_eq!(kind(&conn.call("session.start", json!({"session": &id})).unwrap_err()), "conflict", "an active chat is already running");
     conn.call("session.stop", json!({"session": &id})).unwrap();
@@ -3094,7 +3109,7 @@ fn a_stopped_chat_resumes_only_when_the_agent_holds_its_conversation() {
 
     // The agent wrote nothing, so there is no conversation to resume.
     let fresh = conn.call("session.start", json!({"session": &id})).unwrap();
-    let second = fresh["agent_session_id"].as_str().unwrap().to_owned();
+    let second = held_in(&fresh).as_str().unwrap().to_owned();
     assert_eq!(second, first, "an id the agent never wrote starts a new conversation under that id");
     assert!(fresh["props"]["ktrlr.note"].as_str().unwrap().contains("new conversation"), "{fresh}");
     let agents = chat_terminals(&h);
@@ -3105,7 +3120,7 @@ fn a_stopped_chat_resumes_only_when_the_agent_holds_its_conversation() {
     conn.call("session.stop", json!({"session": &id})).unwrap();
     std::fs::write(projects.join(format!("{second}.jsonl")), "{}").unwrap();
     let resumed = conn.call("session.start", json!({"session": &id})).unwrap();
-    assert_eq!(resumed["agent_session_id"], second.as_str());
+    assert_eq!(held_in(&resumed), second.as_str());
     assert!(resumed["props"].get("ktrlr.note").is_none(), "{resumed}");
     assert_eq!(argv_flag(&chat_terminals(&h)[0], "--resume"), second);
 }
@@ -3145,7 +3160,7 @@ fn reopening_pi_in_a_claude_chat_resumes_pis_own_last_conversation() {
 /// t-tzowuj8q: a chat lives as long as one of its agents does. Its own agent's exit leaves an agent tab beside it
 /// running, and the chat stops when the last one ends.
 #[test]
-fn a_chat_stays_active_until_its_last_agent_exits_and_an_extra_takes_the_main_slot() {
+fn a_chat_stays_active_until_its_last_agent_exits_and_the_other_agent_keeps_its_conversation() {
     let h = Harness::start_seeded(|paths, _| {
         let claude = executable(&paths.config_home.join("bin/claude"), STUB_CLAUDE);
         let dir = paths.config_home.join("workspaces/cv");
@@ -3169,10 +3184,8 @@ fn a_chat_stays_active_until_its_last_agent_exits_and_an_extra_takes_the_main_sl
     });
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["state"], "active", "pi still runs");
     let tab = live_agents(&h, "pi").pop().expect("the pi tab outlives the chat's own agent");
-    // t-0w3pw5yn: pi is the oldest agent that is not closed now, so clients that still read a main agent see it as the main one, with its own conversation.
-    wait_until("the pi tab to take the main slot", || live_agents(&h, "pi").pop().is_some_and(|t| t.labels.get("ktrlr.agent_slot").is_some_and(|s| s == "main")));
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
-    assert_eq!(shown["agent_session_id"], tab.labels["ktrlr.agent_session"].as_str(), "{shown}");
+    assert_eq!(held_in(&shown), tab.labels["ktrlr.agent_session"].as_str(), "{shown}");
     assert_eq!(agent_rows(&mut conn, &id), [row("claude", "closed", "terminal"), row("pi", "running", "terminal")]);
 
     h.fake.exit(&tab.address, 0);
@@ -3199,7 +3212,6 @@ fn a_chat_resumes_a_past_conversation_as_an_extra_agent_tab() {
     let agents = chat_terminals(&h);
     assert_eq!(agents.len(), 2, "the chat's own agent keeps running beside the resumed one");
     let resumed = agents.iter().find(|t| t.labels.get("ktrlr.agent_session").map(String::as_str) == Some("c-past")).expect("a terminal holds c-past");
-    assert_eq!(resumed.labels.get("ktrlr.agent_slot").map(String::as_str), Some("extra"));
     assert_eq!(argv_flag(resumed, "--resume"), "c-past");
     assert!(launched_line(resumed).contains("--mcp-config"), "the workspace's command runs it: {}", launched_line(resumed));
     assert_eq!(h.fake.terminals().len(), 2, "a chat has no shell behind an agent");
@@ -3695,10 +3707,10 @@ fn a_call_that_names_no_agent_means_the_calling_agent_else_the_only_agent_and_a_
     let id = create_id(&mut conn, json!({"name": "two", "path": h.folder("two"), "agent": "codex", "terminal": ["api"]}));
     let id = bare(&id).to_owned();
 
-    // One agent: no name needed, and the old words for it still work.
+    // One agent: no name needed.
     assert_eq!(read_terminal(&mut conn, &id, json!({})).unwrap(), "codex");
     assert_eq!(read_terminal(&mut conn, &id, json!({"agent": "codex"})).unwrap(), "codex");
-    assert_eq!(read_terminal(&mut conn, &id, json!({"agent": "agent"})).unwrap(), "codex", "agent still means the main agent");
+    assert_eq!(kind(&read_terminal(&mut conn, &id, json!({"agent": "agent"})).unwrap_err()), "invalid", "the old word for the main agent is a name that is no agent");
     assert_eq!(read_terminal(&mut conn, &id, json!({"terminal": "codex"})).unwrap(), "codex");
     assert_eq!(read_terminal(&mut conn, &id, json!({"terminal": "api"})).unwrap(), "api", "terminal still names a shell");
     assert_eq!(read_terminal(&mut conn, &id, json!({"agent": "codex", "terminal": "codex"})).unwrap(), "codex");
@@ -3712,28 +3724,52 @@ fn a_call_that_names_no_agent_means_the_calling_agent_else_the_only_agent_and_a_
     let opened = conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": "pi"})).unwrap();
     assert_eq!(opened["agent"], "pi", "the reply names the agent that started: {opened}");
     assert_eq!(read_terminal(&mut conn, &id, json!({"agent": "pi"})).unwrap(), "pi");
-    assert_eq!(read_terminal(&mut conn, &id, json!({"agent": "agent"})).unwrap(), "codex");
-    assert_eq!(read_terminal(&mut conn, &id, json!({})).unwrap(), "codex", "no name and several agents: what the call did before names were required");
+    let ambiguous = read_terminal(&mut conn, &id, json!({})).unwrap_err();
+    assert_eq!(kind(&ambiguous), "invalid", "no name and several agents: {ambiguous}");
+    assert_eq!(ambiguous["data"]["hint"], format!("session {id} has agents codex, pi: pass --agent <name>"));
     let mut pi = conn_as_agent(&h, &id, None, Some("pi"));
     assert_eq!(read_terminal(&mut pi, &id, json!({})).unwrap(), "pi", "a caller that is an agent of the session means itself");
     assert_eq!(read_terminal(&mut pi, &id, json!({"agent": "codex"})).unwrap(), "codex", "a given name wins");
     let other = create_id(&mut conn, json!({"name": "other", "path": h.folder("other"), "agent": "codex"}));
     assert_eq!(read_terminal(&mut pi, &other, json!({})).unwrap(), "codex", "the caller's agent is no agent of another session");
-    let stranger = conn_as_agent(&h, "s-elsewhere", None, Some("pi")).call("session.read", json!({"session": id})).unwrap();
-    assert_eq!(stranger["terminal"], "codex");
+    let stranger = conn_as_agent(&h, "s-elsewhere", None, Some("pi")).call("session.read", json!({"session": id})).unwrap_err();
+    assert_eq!(kind(&stranger), "invalid", "an agent of another session is no agent here: {stranger}");
     let mut gone = conn_as_agent(&h, &id, None, Some("gone"));
-    assert_eq!(read_terminal(&mut gone, &id, json!({})).unwrap(), "codex", "an agent the session does not have counts for nothing");
+    assert_eq!(kind(&read_terminal(&mut gone, &id, json!({})).unwrap_err()), "invalid", "an agent the session does not have counts for nothing");
 
     // The ops that type take the same names.
     conn.call("session.send", json!({"session": id, "text": "to pi", "agent": "pi"})).unwrap();
     pi.call("session.send", json!({"session": id, "text": "to itself"})).unwrap();
-    conn.call("session.send", json!({"session": id, "text": "to the main agent"})).unwrap();
+    conn.call("session.send", json!({"session": id, "text": "to codex", "agent": "codex"})).unwrap();
+    assert_eq!(kind(&conn.call("session.send", json!({"session": id, "text": "to nobody"})).unwrap_err()), "invalid");
+    assert!(h.fake.core.lock().unwrap().sent.iter().all(|(_, sent)| sent != "to nobody"), "a refused send types nothing");
     let core = h.fake.core.lock().unwrap();
     let to = |text: &str| {
         let (address, _) = core.sent.iter().find(|(_, sent)| sent.as_str() == text).unwrap();
         core.terminals[address].labels["ktrlr.terminal"].clone()
     };
-    assert_eq!((to("to pi"), to("to itself"), to("to the main agent")), ("pi".to_owned(), "pi".to_owned(), "codex".to_owned()));
+    assert_eq!((to("to pi"), to("to itself"), to("to codex")), ("pi".to_owned(), "pi".to_owned(), "codex".to_owned()));
+    drop(core);
+
+    // The conversation ops follow the same rule.
+    let ambiguous = conn.call("conversation.show", json!({"session": id})).unwrap_err();
+    assert_eq!((kind(&ambiguous), ambiguous["data"]["hint"].as_str()), ("invalid", Some(format!("session {id} has agents codex, pi: pass --agent <name>").as_str())), "{ambiguous}");
+    for op in ["conversation.interrupt", "conversation.close", "conversation.new"] {
+        assert_eq!(kind(&conn.call(op, json!({"session": id})).unwrap_err()), "invalid", "{op} names no agent");
+    }
+    assert_eq!(conn.call("conversation.show", json!({"session": id, "agent": "pi"})).unwrap()["agent_name"], "pi");
+    assert_eq!(pi.call("conversation.show", json!({"session": id})).unwrap()["agent_name"], "pi", "the calling agent means itself");
+    let ask = json!({"session": id, "question": "Which one?", "options": [{"label": "a"}, {"label": "b"}], "wait": 0});
+    // An ask is the one op a caller outside the session's agents may put without a name: it is the session's, for the bell.
+    assert!(conn.call("ask.create", ask.clone()).unwrap().get("agent").is_none_or(Value::is_null), "a person's ask names no agent");
+    assert_eq!(pi.call("ask.create", ask.clone()).unwrap()["agent"], "pi", "an ask from a calling agent is its own");
+    let mut named = ask.clone();
+    named["agent"] = json!("codex");
+    assert_eq!(conn.call("ask.create", named).unwrap()["agent"], "codex");
+    let alone = create_id(&mut conn, json!({"name": "alone", "path": h.folder("alone"), "agent": "codex"}));
+    let mut lone_ask = ask.clone();
+    lone_ask["session"] = json!(alone);
+    assert_eq!(conn.call("ask.create", lone_ask).unwrap()["agent"], "codex", "a session with one agent needs no name");
 }
 
 #[test]
@@ -3743,7 +3779,6 @@ fn a_session_with_no_agent_answers_a_call_that_names_none_as_it_did() {
     let id = create_id(&mut conn, json!({"name": "plain", "path": h.folder("plain"), "no_agent": true, "terminal": ["api"]}));
     let id = bare(&id).to_owned();
     assert_eq!(read_terminal(&mut conn, &id, json!({})).unwrap(), "api", "the first terminal, as before");
-    assert_eq!(read_terminal(&mut conn, &id, json!({"agent": "agent"})).unwrap(), "api");
     assert_eq!(kind(&read_terminal(&mut conn, &id, json!({"agent": "claude"})).unwrap_err()), "not_found", "a name goes to the op as it is when the session has no agent");
     let shown = conn.call("conversation.show", json!({"session": id})).unwrap();
     assert_eq!(shown["view"], "terminal", "{shown}");
@@ -9856,7 +9891,7 @@ fn resuming_the_conversation_a_conversation_view_runs_answers_with_that_view() {
     let terminals = h.fake.terminals().len();
 
     let out = conn.call("session.open", json!({"session": id, "terminal": "agent", "resume": held})).unwrap();
-    assert_eq!(out["conversation"], json!({}), "the main agent's view holds it (no extra agent named): {out}");
+    assert_eq!((out["conversation"].clone(), out["agent"].as_str()), (json!({"terminal": "claude"}), Some("claude")), "the agent's view that holds it is named: {out}");
     assert!(out["terminal"].is_null(), "{out}");
     assert_eq!(h.fake.terminals().len(), terminals, "nothing new starts");
 }
@@ -9888,14 +9923,14 @@ fn an_extra_agent_tab_starts_through_its_profile_with_wiring_and_an_id_ktrlr_giv
     let opened = conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": "pi"})).unwrap();
     let tab = h.fake.terminals().into_iter().find(|t| opened["terminal"].as_str().unwrap().ends_with(&t.address)).unwrap();
     let label = |key: &str| tab.labels.get(key).map(String::as_str);
-    assert_eq!((label("ktrlr.terminal"), label("ktrlr.agent_slot"), label("ktrlr.agent_driver")), (Some("pi"), Some("extra"), Some("pi")));
+    assert_eq!((label("ktrlr.terminal"), label("ktrlr.agent_driver")), (Some("pi"), Some("pi")));
     let held = label("ktrlr.agent_session").expect("the tab names the conversation ktrlr gave it").to_owned();
     let line = launched_line(&tab);
     assert!(line.contains(&*pi.to_string_lossy()) && line.contains("--fast"), "the profile's command and flags: {line}");
     assert!(line.contains("--skill ") && line.contains("wiring/pi/skills"), "ktrl's wiring: {line}");
     assert!(line.contains(&format!("--session-id {held}")), "the id ktrlr holds is the one pi files under: {line}");
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
-    assert_eq!(shown["props"]["conversations"]["pi"]["agent_session_id"], held.as_str(), "{shown}");
+    assert_eq!(agent_entry(&shown, "pi")["conversation"], held.as_str(), "{shown}");
 }
 
 /// t-rnsmjq9c: an agent tab opened beside a chat's agent (a pi conversation resumed in a claude chat) keeps running
@@ -9953,7 +9988,7 @@ fn an_agent_tab_started_from_a_callers_argv_gives_its_own_conversation_id_back()
     std::fs::write(project.join("c-own.jsonl"), "").unwrap();
     conn.call("conversation.switch", json!({"session": id, "terminal": "helper", "view": "conversation"})).unwrap();
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
-    assert_eq!(shown["props"]["conversations"]["helper"]["agent_session_id"], "c-own", "{shown}");
+    assert_eq!(agent_entry(&shown, "helper")["conversation"], "c-own", "{shown}");
 }
 
 /// A profile named after an agent keeps that agent's behaviour when its command is another binary (a nightly build, a
@@ -9971,7 +10006,7 @@ fn a_renamed_binary_under_an_agents_profile_keeps_the_agents_behaviour() {
 
     let id = create_id(&mut conn, json!({"name": "nightly", "path": h.folder("nightly"), "agent": "claude"}));
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
-    assert_eq!(shown["launch"]["identity"], json!({"driver": "claude"}), "{shown}");
+    assert_eq!(first_agent(&shown)["driver"], "claude", "{shown}");
     let agents = live_agents(&h, "claude");
     let [agent] = agents.as_slice() else { panic!("one agent terminal named for its driver: {:?}", h.fake.terminals()) };
     assert_eq!(agent.labels.get("ktrlr.agent_driver").map(String::as_str), Some("claude"));
@@ -9999,11 +10034,11 @@ fn custom_drivers_launch_with_their_own_identity_and_optional_conversation_adapt
     for (name, driver, adapter, binary) in [("nightly:fast", "nightly", "claude", "cl-nightly"), ("notifier", "notifier", "none", "notify-agent")] {
         let id = create_id(&mut conn, json!({"name": driver, "path": h.folder(driver), "agent": name}));
         let shown = conn.call("session.show", json!({"session": id})).unwrap();
-        assert_eq!(shown["launch"]["identity"]["driver"], driver);
-        assert_eq!(shown["launch"]["identity"]["adapter"], adapter);
-        assert_eq!(shown["launch"]["identity"]["variant"].as_str(), name.split_once(':').map(|(_, v)| v));
+        assert_eq!(first_agent(&shown)["driver"], driver);
         let agents = live_agents(&h, driver);
         let [agent] = agents.as_slice() else { panic!("one {driver} terminal: {agents:?}") };
+        let label = |key: &str| agent.labels.get(key).map(String::as_str);
+        assert_eq!((label("ktrlr.agent_driver"), label("ktrlr.agent_adapter"), label("ktrlr.agent_variant")), (Some(driver), Some(adapter), name.split_once(':').map(|(_, v)| v)));
         let line = launched_line(agent);
         assert!(line.contains(binary), "expected {binary:?} in {line}");
         assert_eq!(line.contains("--model sonnet --session-id"), adapter == "claude", "{line}");
@@ -10036,7 +10071,7 @@ fn a_wrapped_agent_launches_inside_its_wrapper_and_render_reports_the_needs() {
     let folder = h.folder("wrapped");
     let id = create_id(&mut conn, json!({"name": "wrapped", "path": folder, "agent": "pi", "wrap": "jail"}));
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
-    assert_eq!(shown["launch"]["identity"]["wrapper"], "jail", "{shown}");
+    assert_eq!(first_agent(&shown)["driver"], "pi", "{shown}");
     let agents = live_agents(&h, "pi");
     let [agent] = agents.as_slice() else { panic!("one pi terminal: {agents:?}") };
     let line = launched_line(agent);
@@ -10754,7 +10789,7 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
     );
     assert!(h.fake.terminals().iter().all(|t| t.labels["ktrlr.role"] != "agent"), "the agent terminal closed");
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
-    assert_eq!((shown["state"].as_str(), shown["props"]["ktrlr.view"].as_str()), (Some("active"), Some("conversation")));
+    assert_eq!((shown["state"].as_str(), first_agent(&shown)["view"].as_str()), (Some("active"), Some("conversation")));
     let killed = h.fake.core.lock().unwrap().killed.clone();
     let agent = killed.iter().find(|(_, labels)| labels.get("ktrlr.role").is_some_and(|r| r == "agent")).expect("the switch killed the agent terminal");
     assert_eq!(agent.1.get("ktrlr.ending_view").map(String::as_str), Some("conversation"), "the agent terminal says why it ends before it is killed, so every screen keeps its pane: {agent:?}");
@@ -10787,7 +10822,7 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
     assert_eq!((back["view"].as_str(), back["status"].as_str()), (Some("terminal"), Some("stopped")));
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
     assert!(agent.argv.iter().any(|a| a.contains("claude --plugin-dir") && a.contains(&format!("--resume {agent_session_id}"))), "{:?}", agent.argv);
-    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"].get("ktrlr.view"), None);
+    assert_eq!(first_agent(&conn.call("session.show", json!({"session": id})).unwrap())["view"], "terminal");
 }
 
 #[test]
@@ -10821,13 +10856,12 @@ fn switching_the_main_agent_leaves_an_agent_opened_beside_it_running() {
     let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let id = create_id(&mut conn, json!({"name": "two", "path": folder, "agent": claude.to_string_lossy()}));
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
-    let slots = |h: &Harness| {
-        let mut slots: Vec<(String, String)> =
-            h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent").map(|t| (t.labels["ktrlr.terminal"].clone(), t.labels["ktrlr.agent_slot"].clone())).collect();
-        slots.sort();
-        slots
+    let names = |h: &Harness| {
+        let mut names: Vec<String> = h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent").map(|t| t.labels["ktrlr.terminal"].clone()).collect();
+        names.sort();
+        names
     };
-    assert_eq!(slots(&h), [("claude".into(), "main".into()), ("claude-2".into(), "extra".into())]);
+    assert_eq!(names(&h), ["claude", "claude-2"]);
 
     // The extra agent is in a turn; that does not hold the main one's switch.
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
@@ -10842,17 +10876,16 @@ fn switching_the_main_agent_leaves_an_agent_opened_beside_it_running() {
         shown["terminals"].as_array().unwrap().iter().any(|t| t["name"] == "claude-2" && t["status"] == "working")
     });
 
-    let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let switched = conn.call("conversation.switch", json!({"session": id, "agent": "claude", "view": "conversation"})).unwrap();
     assert_eq!(switched["view"], "conversation", "{switched}");
-    assert_eq!(slots(&h), [("claude-2".into(), "extra".into())], "only the main agent's terminal closed");
+    assert_eq!(names(&h), ["claude-2"], "only the first agent's terminal closed");
 
-    // With the main agent in its conversation view, another agent is an extra too, never the main one, and the main
-    // agent's name stays its own.
+    // With the first agent in its conversation view, another agent takes a name of its own, and the first agent's name stays its own.
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
-    assert_eq!(slots(&h), [("claude-2".into(), "extra".into()), ("claude-3".into(), "extra".into())]);
-    conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
-    assert!(slots(&h).contains(&("claude".into(), "main".into())), "the main agent came back: {:?}", slots(&h));
-    assert_eq!(slots(&h).len(), 3, "both extras kept running: {:?}", slots(&h));
+    assert_eq!(names(&h), ["claude-2", "claude-3"]);
+    conn.call("conversation.switch", json!({"session": id, "agent": "claude", "view": "terminal"})).unwrap();
+    assert!(names(&h).contains(&"claude".to_owned()), "the first agent came back: {:?}", names(&h));
+    assert_eq!(names(&h).len(), 3, "both other agents kept running: {:?}", names(&h));
 }
 
 #[test]
@@ -10914,7 +10947,6 @@ fn another_programs_conversation_resumes_as_an_extra_agent_and_shows_held() {
     let address = out["terminal"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
     let opened = h.fake.terminals().into_iter().find(|t| t.address.ends_with(&address)).unwrap();
     assert!(opened.argv.join(" ").contains("resume t-old"), "codex continues its thread: {:?}", opened.argv);
-    assert_eq!(opened.labels.get("ktrlr.agent_slot").map(String::as_str), Some("extra"), "another program never takes the main slot");
     assert_eq!(opened.labels.get("ktrlr.agent_command"), Some(&codex.to_string_lossy().into_owned()), "a revive starts codex again, not the session's claude");
 
     let listed = conn.call("conversation.history", json!({"session": id, "agent": "codex"})).unwrap();
@@ -10940,14 +10972,14 @@ fn a_terminal_agent_keeps_its_conversation_id_and_start_and_start_agent_continue
     let main = |h: &Harness| h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent" && t.labels["ktrlr.terminal"] == "claude" && running(t)).last().unwrap();
 
     let first = main(&h);
-    let held = conn.call("session.show", json!({"session": id})).unwrap()["agent_session_id"].as_str().expect("the main agent's slot holds an id").to_owned();
+    let held = held_in(&conn.call("session.show", json!({"session": id})).unwrap()).as_str().expect("the first agent holds an id").to_owned();
     let line = first.argv.join(" ");
     assert!(line.contains(&format!("--session-id {held}")) && line.contains("go"), "the agent starts on the slot's id with its prompt: {line}");
     assert_eq!(first.labels.get("ktrlr.agent_session"), Some(&held));
 
     conn.call("session.stop", json!({"session": id})).unwrap();
     let started = conn.call("session.start", json!({"session": id})).unwrap();
-    assert_eq!(started["agent_session_id"], held.as_str(), "{started}");
+    assert_eq!(held_in(&started), held.as_str(), "{started}");
     assert!(started["props"].get("ktrlr.note").is_none(), "a new conversation under the same id needs no note: {started}");
     let line = main(&h).argv.join(" ");
     assert!(line.contains(&format!("--session-id {held}")) && !line.contains("--resume"), "the agent wrote nothing yet, so it starts anew on the same id: {line}");
@@ -10970,7 +11002,7 @@ fn a_terminal_agent_keeps_its_conversation_id_and_start_and_start_agent_continue
     conn.call("session.start", json!({"session": id})).unwrap();
     let back = live_agents(&h, "claude-2").pop().expect("Start brings back the extra");
     assert!(back.argv.join(" ").contains(&format!("--resume {extra_id}")), "on its own conversation: {:?}", back.argv);
-    assert_eq!((back.labels["ktrlr.agent_slot"].as_str(), back.labels["ktrlr.agent_session"].as_str()), ("extra", extra_id.as_str()));
+    assert_eq!(back.labels["ktrlr.agent_session"], extra_id.as_str());
     assert!(main(&h).argv.join(" ").contains(&format!("--resume {held}")), "and the main agent on its own: {:?}", main(&h).argv);
 
     h.fake.exit(&back.address, 0);
@@ -10982,11 +11014,10 @@ fn a_terminal_agent_keeps_its_conversation_id_and_start_and_start_agent_continue
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     let reopened = main(&h);
     assert!(reopened.argv.join(" ").contains(&format!("--resume {held}")), "Start agent continues the main slot: {:?}", reopened.argv);
-    assert_eq!(reopened.labels.get("ktrlr.agent_slot").map(String::as_str), Some("main"));
 
     let codex = executable(&bin.join("codex"), STUB_CODEX);
     let cx = create_id(&mut conn, json!({"name": "cx", "path": h.folder("cx"), "agent": codex.to_string_lossy()}));
-    assert_eq!(conn.call("session.show", json!({"session": cx})).unwrap()["agent_session_id"], Value::Null, "codex picks its own thread: nothing is made up");
+    assert_eq!(held_in(&conn.call("session.show", json!({"session": cx})).unwrap()), Value::Null, "codex picks its own thread: nothing is made up");
 }
 
 /// The resume model follows `/clear` in a terminal (t-c1l39iu1, slice f): a claude terminal starts with ktrlr's session
@@ -11019,7 +11050,7 @@ fn a_clear_in_an_agent_terminal_moves_its_place_to_the_new_conversation() {
     assert_eq!(agent(&h, "claude").labels["ktrlr.agent_session"], "c-cleared", "the terminal names its conversation too");
     let mut tokenless = conn_as(&h, Some(&id), None);
     tokenless.call("conversation.adopt", json!({"id": "c-extra-cleared", "terminal": short(&extra.address)})).unwrap();
-    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"]["conversations"]["claude-2"]["agent_session_id"], "c-extra-cleared");
+    assert_eq!(agent_entry(&conn.call("session.show", json!({"session": id})).unwrap(), "claude-2")["conversation"], "c-extra-cleared");
     assert_eq!(held_conversation(&mut conn, &id), "c-cleared", "the main agent keeps its own");
 
     conn.call("session.stop", json!({"session": id})).unwrap();
@@ -11125,26 +11156,26 @@ fn a_new_conversation_starts_in_the_same_place_on_a_new_id() {
     let extra_first = live_agents(&h, "claude-2").remove(0).labels["ktrlr.agent_session"].clone();
     conn.call("conversation.new", json!({"session": id, "terminal": "claude-2"})).unwrap();
     let extra_now = live_agents(&h, "claude-2");
-    let extra_second = conn.call("session.show", json!({"session": id})).unwrap()["props"]["conversations"]["claude-2"]["agent_session_id"].as_str().unwrap().to_owned();
+    let extra_second = agent_entry(&conn.call("session.show", json!({"session": id})).unwrap(), "claude-2")["conversation"].as_str().unwrap().to_owned();
     assert_ne!(extra_second, extra_first);
     assert!(extra_now.len() == 1 && extra_now[0].argv.join(" ").contains(&format!("--session-id {extra_second}")), "{extra_now:?}");
     assert_eq!(held_conversation(&mut conn, &id), second, "the main agent keeps its own");
 
-    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
-    let in_view = conn.call("conversation.new", json!({"session": id})).unwrap();
+    conn.call("conversation.switch", json!({"session": id, "agent": "claude", "view": "conversation"})).unwrap();
+    let in_view = conn.call("conversation.new", json!({"session": id, "agent": "claude"})).unwrap();
     let third = held_conversation(&mut conn, &id);
     assert_eq!(in_view["view"], "conversation", "{in_view}");
     assert!(third != second && live_agents(&h, "claude").is_empty(), "the conversation view starts it with no terminal");
 
     conn.call("session.stop", json!({"session": id})).unwrap();
-    let stopped = conn.call("conversation.new", json!({"session": id})).unwrap();
+    let stopped = conn.call("conversation.new", json!({"session": id, "agent": "claude"})).unwrap();
     assert_ne!(held_conversation(&mut conn, &id), third, "{stopped}");
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["state"], "stopped", "a stopped session stays stopped");
 
     let codex = executable(&bin.join("codex"), STUB_CODEX);
     let cx = create_id(&mut conn, json!({"name": "renew-codex", "path": h.folder("renew-codex"), "agent": codex.to_string_lossy()}));
     conn.call("conversation.new", json!({"session": cx})).unwrap();
-    assert_eq!(conn.call("session.show", json!({"session": cx})).unwrap()["agent_session_id"], Value::Null, "codex names its own thread");
+    assert_eq!(held_in(&conn.call("session.show", json!({"session": cx})).unwrap()), Value::Null, "codex names its own thread");
     assert_eq!(live_agents(&h, "codex").len(), 1);
 }
 
@@ -11170,12 +11201,12 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation", "terminal": "claude-2"})).unwrap();
     assert_eq!((switched["terminal"].as_str(), switched["view"].as_str(), switched["agent_session_id"].as_str()), (Some("claude-2"), Some("conversation"), Some(launched.as_str())), "{switched}");
     assert!(agent(&h, "claude").is_some() && agent(&h, "claude-2").is_none(), "only the extra's terminal closed");
-    let props = conn.call("session.show", json!({"session": id})).unwrap()["props"].clone();
-    assert_eq!(props.get("ktrlr.view"), None, "the main agent stays in its terminal: {props}");
-    assert_eq!((props["conversations"]["claude-2"]["view"].as_str(), props["conversations"]["claude-2"]["agent_session_id"].as_str()), (Some("conversation"), Some(launched.as_str())), "{props}");
-    let main_view = conn.call("conversation.show", json!({"session": id})).unwrap();
-    assert_eq!((main_view["view"].as_str(), main_view.get("terminal")), (Some("terminal"), None), "{main_view}");
-    assert_eq!(kind(&conn.call("conversation.send", json!({"session": id, "text": "hi"})).unwrap_err()), "conflict", "the main agent takes no conversation message");
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(agent_entry(&shown, "claude")["view"], "terminal", "the first agent stays in its terminal: {shown}");
+    assert_eq!((agent_entry(&shown, "claude-2")["view"].as_str(), agent_entry(&shown, "claude-2")["conversation"].as_str()), (Some("conversation"), Some(launched.as_str())), "{shown}");
+    let main_view = conn.call("conversation.show", json!({"session": id, "agent": "claude"})).unwrap();
+    assert_eq!((main_view["view"].as_str(), main_view["terminal"].as_str(), main_view["agent_name"].as_str()), (Some("terminal"), Some("claude"), Some("claude")), "{main_view}");
+    assert_eq!(kind(&conn.call("conversation.send", json!({"session": id, "agent": "claude", "text": "hi"})).unwrap_err()), "conflict", "an agent in its terminal takes no conversation message");
     assert_eq!(kind(&conn.call("conversation.show", json!({"session": id, "terminal": "nope"})).unwrap_err()), "invalid", "a name that is no agent of the session");
     let by_agent = conn.call("conversation.show", json!({"session": id, "agent": "claude-2"})).unwrap();
     assert_eq!((by_agent["terminal"].as_str(), by_agent["view"].as_str()), (Some("claude-2"), Some("conversation")), "agent is the new name of terminal: {by_agent}");
@@ -11183,8 +11214,12 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     assert_eq!(kind(&conn.call("conversation.show", json!({"session": id, "agent": "nope"})).unwrap_err()), "invalid");
     let own = conn_as_agent(&h, &id, None, Some("claude-2")).call("conversation.show", json!({"session": id})).unwrap();
     assert_eq!(own["terminal"], "claude-2", "no name from the calling agent of the session means itself: {own}");
-    let main_default = conn.call("conversation.show", json!({"session": id})).unwrap();
-    assert_eq!((main_default["view"].as_str(), main_default.get("terminal")), (Some("terminal"), None), "no name and several agents keep the main agent for now: {main_default}");
+    let ambiguous = conn.call("conversation.show", json!({"session": id})).unwrap_err();
+    assert_eq!(
+        (kind(&ambiguous), ambiguous["data"]["hint"].as_str()),
+        ("invalid", Some(format!("session {} has agents claude, claude-2: pass --agent <name>", bare(&id)).as_str())),
+        "no name and several agents: {ambiguous}"
+    );
 
     let extra_until = |conn: &mut Conn, pick: &dyn Fn(&Value) -> bool| {
         test_support::wait_for_some("the conversation matches", || {
@@ -11202,11 +11237,15 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     assert!(args.contains(&format!("--session-id {launched}")), "the structured process runs the extra's own conversation: {args}");
     let read = conn.call("session.read", json!({"session": id, "terminal": "claude-2"})).unwrap();
     assert_eq!((read["terminal"].as_str(), read["address"].as_str()), (Some("claude-2"), Some(format!("conversation/{}/claude-2", id.rsplit('/').next().unwrap()).as_str())), "{read}");
+    let ambiguous = conn.call("session.read", json!({"session": id})).unwrap_err();
+    assert_eq!(kind(&ambiguous), "invalid", "session.read follows the same rule: {ambiguous}");
+    let ambiguous = conn.call("session.send", json!({"session": id, "text": "hi"})).unwrap_err();
+    assert_eq!(kind(&ambiguous), "invalid", "and so does session.send: {ambiguous}");
 
-    // The main agent switches too: two conversations, each with its own items.
-    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    // The first agent switches too: two conversations, each with its own items.
+    conn.call("conversation.switch", json!({"session": id, "agent": "claude", "view": "conversation"})).unwrap();
     let main_view = conn.call("conversation.show", json!({"session": id, "terminal": "claude"})).unwrap();
-    assert_eq!((main_view["view"].as_str(), main_view.get("terminal")), (Some("conversation"), None), "the main agent's name names it with no terminal: {main_view}");
+    assert_eq!((main_view["view"].as_str(), main_view["terminal"].as_str()), (Some("conversation"), Some("claude")), "with two agents each one's name is in `terminal`: {main_view}");
     assert!(main_view["items"].as_array().unwrap().is_empty(), "{main_view}");
     assert_ne!(main_view["agent_session_id"].as_str(), Some(launched.as_str()));
 
@@ -11229,23 +11268,23 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     // Back to its terminal: the extra starts again under its own name and id.
     conn.call("conversation.switch", json!({"session": id, "view": "terminal", "terminal": "claude-2"})).unwrap();
     let again = test_support::wait_for_some("the extra's terminal to come back", || agent(&h, "claude-2"));
-    assert_eq!((again.labels["ktrlr.agent_slot"].as_str(), again.labels["ktrlr.agent_session"].as_str()), ("extra", launched.as_str()));
+    assert_eq!(again.labels["ktrlr.agent_session"], launched.as_str());
 
     let closed = conn.call("conversation.close", json!({"session": id, "terminal": "claude-2"})).unwrap();
     assert_eq!((closed["terminal"].as_str(), closed["view"].as_str()), (Some("claude-2"), Some("terminal")), "{closed}");
     assert!(agent(&h, "claude-2").is_none(), "its terminal closed");
-    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"].get("conversations"), None);
+    assert_eq!(agent_entry(&conn.call("session.show", json!({"session": id})).unwrap(), "claude-2")["state"], "closed");
 
     // The main agent started again with the daemon (t-hc9oqqbd), so opening the agent opens an extra beside it.
     // A stop keeps the extras: the next start brings back the main agent and each extra, in the view each was in.
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     let name = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().labels["ktrlr.terminal"].clone();
     conn.call("conversation.switch", json!({"session": id, "view": "conversation", "terminal": name})).unwrap();
-    let held = conn.call("session.show", json!({"session": id})).unwrap()["props"]["conversations"][&name]["agent_session_id"].clone();
+    let held = agent_entry(&conn.call("session.show", json!({"session": id})).unwrap(), &name)["conversation"].clone();
     assert!(held.is_string(), "{held}");
     conn.call("session.stop", json!({"session": id})).unwrap();
-    let props = conn.call("session.show", json!({"session": id})).unwrap()["props"].clone();
-    assert_eq!((props["conversations"][&name]["agent_session_id"].clone(), props["ktrlr.view"].as_str()), (held.clone(), Some("conversation")), "{props}");
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!((agent_entry(&shown, &name)["conversation"].clone(), agent_entry(&shown, &name)["view"].as_str()), (held.clone(), Some("conversation")), "{shown}");
     conn.call("session.start", json!({"session": id})).unwrap();
     let back = conn.call("conversation.show", json!({"session": id, "terminal": name})).unwrap();
     assert_eq!((back["view"].as_str(), back["agent_session_id"].clone()), (Some("conversation"), held), "{back}");
@@ -11411,7 +11450,6 @@ fn the_permission_mode_survives_switches_both_ways_and_the_conversation_changes_
     // claude moves itself (as leaving plan mode does); the session follows.
     conn.call("conversation.send", json!({"session": id, "text": "go auto"})).unwrap();
     conversation_until(&mut conn, &id, |v| v["mode"] == "auto");
-    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"]["ktrlr.mode"], "auto");
 
     conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
     let terminal = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
@@ -11947,10 +11985,10 @@ fn session_switch_moves_a_conversation_view_session_from_claude_to_pi_and_back_a
     args_until(&bin.join("claude.args"), |a| a.contains(&format!("--session-id {claude_id}")));
 
     let switched = conn.call("session.switch", json!({"session": id, "to": pi.to_string_lossy()})).unwrap();
-    let pi_id = switched["agent_session_id"].as_str().unwrap().to_owned();
+    let pi_id = held_in(&switched).as_str().unwrap().to_owned();
     assert_ne!(pi_id, claude_id, "the target gets a conversation id of its own");
-    assert_eq!(switched["launch"]["agent"], pi.to_string_lossy().as_ref(), "the session names the new agent: {switched}");
-    assert_eq!(switched["props"]["ktrlr.view"], "conversation", "it stays in the view it was in");
+    assert_eq!(first_agent(&switched)["driver"], "pi", "the session names the new agent: {switched}");
+    assert_eq!(first_agent(&switched)["view"], "conversation", "it stays in the view it was in");
     let written = pi_session_file(&h, &pi_id).expect("pi's session file exists");
     let text = std::fs::read_to_string(&written).unwrap();
     assert!(text.contains("KIWI-3") && text.contains("\"toolName\":\"write\"") && text.contains("Wrote it."), "{text}");
@@ -11963,9 +12001,9 @@ fn session_switch_moves_a_conversation_view_session_from_claude_to_pi_and_back_a
     assert_eq!(seen, [("user", "write the codeword KIWI-3 to notes.txt"), ("tool", "write"), ("assistant", "Wrote it.")]);
 
     let back = conn.call("session.switch", json!({"session": id, "to": claude.to_string_lossy()})).unwrap();
-    let again = back["agent_session_id"].as_str().unwrap().to_owned();
+    let again = held_in(&back).as_str().unwrap().to_owned();
     assert!(again != pi_id && again != claude_id, "{back}");
-    assert_eq!(back["launch"]["agent"], claude.to_string_lossy().as_ref());
+    assert_eq!(first_agent(&back)["driver"], "claude");
     let args = args_until(&bin.join("claude.args"), |a| a.contains(&format!("--resume {again}")));
     assert!(args.contains(&format!("--session-id {claude_id}")), "the first start made its own conversation: {args}");
     let seen = conversation_until(&mut conn, &id, |v| v["agent"] == "claude" && v["items"].as_array().is_some_and(|items| items.len() == 3));
@@ -11990,14 +12028,14 @@ fn session_switch_moves_a_terminal_view_session_to_pi_and_starts_pi_resumed_on_t
     assert!(h.fake.terminals().iter().any(|t| t.labels["ktrlr.terminal"] == "claude"), "claude runs in a terminal");
 
     let switched = conn.call("session.switch", json!({"session": id, "to": pi.to_string_lossy()})).unwrap();
-    let pi_id = switched["agent_session_id"].as_str().unwrap().to_owned();
+    let pi_id = held_in(&switched).as_str().unwrap().to_owned();
     assert!(pi_session_file(&h, &pi_id).is_some());
     let agents: Vec<Terminal> = h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent").collect();
     assert_eq!(agents.len(), 1, "the old agent's terminal is gone: {agents:?}");
     assert_eq!(agents[0].labels["ktrlr.terminal"], "pi");
     assert!(agents[0].argv.iter().any(|a| a.contains(&format!("pi --session-id {pi_id}"))), "{:?}", agents[0].argv);
-    assert_eq!(switched["props"].get("ktrlr.view"), None, "it stays in its terminal");
-    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["agent_session_id"], pi_id.as_str());
+    assert_eq!(first_agent(&switched)["view"], "terminal", "it stays in its terminal");
+    assert_eq!(held_in(&conn.call("session.show", json!({"session": id})).unwrap()), pi_id.as_str());
 }
 
 #[test]
@@ -12023,7 +12061,7 @@ fn session_switch_refuses_what_it_cannot_carry_and_changes_nothing() {
     assert_eq!(kind(&empty), "conflict", "no conversation yet: {empty}");
 
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
-    assert_eq!(shown["launch"]["agent"], claude.to_string_lossy().as_ref());
+    assert_eq!(first_agent(&shown)["driver"], "claude");
     assert!(h.fake.terminals().iter().any(|t| t.labels["ktrlr.terminal"] == "claude"), "claude still runs");
     assert!(!h.paths.data_home.join("pi/sessions").exists(), "no pi file was written");
 
@@ -12072,9 +12110,9 @@ fn session_switch_moves_a_conversation_view_session_from_claude_to_codex_and_bac
     let before = std::fs::read(&claude_file).unwrap();
 
     let switched = conn.call("session.switch", json!({"session": id, "to": codex.to_string_lossy()})).unwrap();
-    let thread = switched["agent_session_id"].as_str().unwrap().to_owned();
-    assert_eq!(switched["launch"]["agent"], codex.to_string_lossy().as_ref(), "{switched}");
-    assert_eq!(switched["props"]["ktrlr.view"], "conversation", "it stays in the view it was in");
+    let thread = held_in(&switched).as_str().unwrap().to_owned();
+    assert_eq!(first_agent(&switched)["driver"], "codex", "{switched}");
+    assert_eq!(first_agent(&switched)["view"], "conversation", "it stays in the view it was in");
     let rollout = codex_rollout(&h, &thread).expect("codex's rollout file exists");
     let text = std::fs::read_to_string(&rollout).unwrap();
     assert!(text.contains("KIWI-3") && text.contains("*** Add File:") && text.contains("Wrote it.") && text.contains("\"user_message\""), "{text}");
@@ -12085,7 +12123,7 @@ fn session_switch_moves_a_conversation_view_session_from_claude_to_codex_and_bac
     conversation_until(&mut conn, &id, |v| v["agent"] == "codex" && v["agent_session_id"] == thread.as_str());
 
     let back = conn.call("session.switch", json!({"session": id, "to": claude.to_string_lossy()})).unwrap();
-    let again = back["agent_session_id"].as_str().unwrap().to_owned();
+    let again = held_in(&back).as_str().unwrap().to_owned();
     assert!(again != thread && again != claude_id, "{back}");
     let args = args_until(&bin.join("claude.args"), |a| a.contains(&format!("--resume {again}")));
     assert!(args.contains("--resume"), "{args}");
@@ -12109,13 +12147,13 @@ fn session_switch_moves_a_terminal_view_session_to_codex_and_starts_codex_resume
     std::fs::write(claude_project(&h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(claude_id, &folder)).unwrap();
 
     let switched = conn.call("session.switch", json!({"session": id, "to": codex.to_string_lossy()})).unwrap();
-    let thread = switched["agent_session_id"].as_str().unwrap().to_owned();
+    let thread = held_in(&switched).as_str().unwrap().to_owned();
     assert!(codex_rollout(&h, &thread).is_some());
     let agents: Vec<Terminal> = h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent").collect();
     assert_eq!(agents.len(), 1, "the old agent's terminal is gone: {agents:?}");
     assert_eq!(agents[0].labels["ktrlr.terminal"], "codex");
     assert!(agents[0].argv.iter().any(|a| a.contains(&format!("resume {thread}"))), "{:?}", agents[0].argv);
-    assert_eq!(switched["props"].get("ktrlr.view"), None, "it stays in its terminal");
+    assert_eq!(first_agent(&switched)["view"], "terminal", "it stays in its terminal");
 }
 
 #[test]
@@ -12142,7 +12180,7 @@ fn session_switch_reads_a_codex_sessions_rollout_without_starting_its_app_server
     std::fs::write(day.join(format!("rollout-2026-12-09T10-00-00-{thread}.jsonl")), records.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
     // The session holds no id for the thread: the switch finds the newest rollout of the folder.
     let switched = conn.call("session.switch", json!({"session": id, "to": pi.to_string_lossy()})).unwrap();
-    let pi_id = switched["agent_session_id"].as_str().unwrap().to_owned();
+    let pi_id = held_in(&switched).as_str().unwrap().to_owned();
     let text = std::fs::read_to_string(pi_session_file(&h, &pi_id).expect("pi's session file exists")).unwrap();
     assert!(text.contains("FIG-9") && text.contains("\"toolName\":\"write\"") && text.contains("Wrote it.") && !text.contains("environment_context"), "{text}");
     assert!(!text.contains("anthropic"), "carried turns are not labelled as claude's: {text}");
@@ -12208,8 +12246,8 @@ fn session_switch_hands_a_claude_conversation_to_an_acp_agent_as_the_old_agents_
 
     let switched = conn.call("session.switch", json!({"session": id, "to": gemini.to_string_lossy()})).unwrap();
     assert_eq!((switched["how"].as_str(), switched["summary"].as_str(), switched["fallback"].as_str()), (Some("handoff"), Some("agent"), None), "an ACP target gets a handoff by default: {switched}");
-    assert_eq!(switched["launch"]["agent"], gemini.to_string_lossy().as_ref(), "the record names the target: {switched}");
-    assert_eq!(switched["props"]["ktrlr.view"], "conversation", "it stays in the view it was in");
+    assert_eq!(first_agent(&switched)["driver"], "gemini", "the record names the target: {switched}");
+    assert_eq!(first_agent(&switched)["view"], "conversation", "it stays in the view it was in");
 
     let summary = args_until(&claude.with_extension("summary"), |a| a.contains("--fork-session"));
     assert!(
@@ -12269,7 +12307,7 @@ fn a_transcript_switch_that_cannot_write_falls_back_to_a_handoff_and_says_so() {
     assert_eq!((switched["how"].as_str(), switched["summary"].as_str()), (Some("handoff"), Some("agent")), "{switched}");
     let why = switched["fallback"].as_str().unwrap_or_default();
     assert!(why.contains("cannot write pi's transcript, so the conversation went as a handoff"), "{switched}");
-    assert_eq!(switched["launch"]["agent"], pi.to_string_lossy().as_ref());
+    assert_eq!(first_agent(&switched)["driver"], "pi");
     let args = args_until(&pi.with_extension("args"), |a| a.contains("--mode rpc"));
     assert!(args.contains("--session-id ") && !args.contains("--resume"), "pi starts a new conversation: {args}");
 }
@@ -12304,8 +12342,8 @@ fn an_acp_conversation_hands_off_to_claude_as_a_new_conversation_with_a_digest()
     assert!(!args.contains("--resume"), "{args}");
     assert!(!claude.with_extension("summary").exists(), "an ACP agent is never asked for a summary");
     let seen = conn.call("session.show", json!({"session": id})).unwrap();
-    assert_eq!(seen["launch"]["agent"], claude.to_string_lossy().as_ref());
-    assert!(seen["agent_session_id"].is_string(), "claude holds the conversation id it started under: {seen}");
+    assert_eq!(first_agent(&seen)["driver"], "claude");
+    assert!(held_in(&seen).is_string(), "claude holds the conversation id it started under: {seen}");
 }
 
 #[test]
@@ -12323,7 +12361,7 @@ fn session_switch_hands_a_terminal_view_session_off_by_typing_the_summary_once_t
 
     let switched = conn.call("session.switch", json!({"session": id, "to": gemini.to_string_lossy()})).unwrap();
     assert_eq!((switched["how"].as_str(), switched["summary"].as_str()), (Some("handoff"), Some("agent")), "{switched}");
-    assert_eq!(switched["props"].get("ktrlr.view"), None, "it stays in its terminal");
+    assert_eq!(first_agent(&switched)["view"], "terminal", "it stays in its terminal");
     let agents: Vec<Terminal> = h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent").collect();
     assert_eq!(agents.len(), 1, "the old agent's terminal is gone: {agents:?}");
     assert!(agents[0].argv.iter().any(|a| a.contains("gemini")) && agents[0].argv.iter().all(|a| !a.contains("--resume")), "the new agent starts fresh: {:?}", agents[0].argv);
@@ -12486,7 +12524,7 @@ fn session_send_reaches_an_agent_in_the_conversation_view_which_has_no_terminal(
     assert!(h.fake.terminals().iter().all(|t| t.labels["ktrlr.role"] != "agent"), "the agent terminal closed");
 
     let sent = conn.call("session.send", json!({"session": id, "text": "Drive comments: fix the logo"})).unwrap();
-    assert_eq!((sent["address"].as_str(), sent["turn"].as_u64()), (Some(format!("conversation/{}", bare(&id)).as_str()), Some(1)), "{sent}");
+    assert_eq!((sent["address"].as_str(), sent["turn"].as_u64()), (Some(format!("conversation/{}/claude", bare(&id)).as_str()), Some(1)), "{sent}");
     let asking = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
     assert_eq!(asking["items"][0]["text"], "Drive comments: fix the logo");
 
@@ -12515,7 +12553,7 @@ fn session_read_answers_the_conversation_of_an_agent_in_the_conversation_view() 
     conn.call("session.send", json!({"session": id, "text": "make a file"})).unwrap();
     conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
     let read = conn.call("session.read", json!({"session": id})).unwrap();
-    assert_eq!((read["terminal"].as_str(), read["address"].as_str()), (Some("claude"), Some(format!("conversation/{}", bare(&id)).as_str())), "{read}");
+    assert_eq!((read["terminal"].as_str(), read["address"].as_str()), (Some("claude"), Some(format!("conversation/{}/claude", bare(&id)).as_str())), "{read}");
     assert_eq!(read["text"], "> make a file\n\n* Writing a.txt (waiting for approval)\n\n[blocked] Waiting for your answer", "{read}");
     assert_eq!(read["complete"], true);
 
@@ -12523,7 +12561,7 @@ fn session_read_answers_the_conversation_of_an_agent_in_the_conversation_view() 
     conversation_until(&mut conn, &id, |v| v["status"] == "idle");
     let read = conn.call("session.read", json!({"session": id, "lines": 2})).unwrap();
     assert_eq!((read["text"].as_str(), read["complete"].as_bool()), (Some("\n[idle]"), Some(false)), "a short read keeps the last lines: {read}");
-    let read = conn.call("session.read", json!({"session": id, "terminal": "agent"})).unwrap();
+    let read = conn.call("session.read", json!({"session": id, "agent": "claude"})).unwrap();
     assert!(read["text"].as_str().unwrap().ends_with("  written\n\ndone\n\n[idle]"), "{read}");
 
     let error = conn.call("session.read", json!({"session": id, "terminal": "nope"})).unwrap_err();
@@ -12546,8 +12584,7 @@ fn a_workspace_chat_moves_to_the_conversation_view_keeps_its_flags_and_goes_back
     let mut conn = h.conn();
     let created = conn.call("session.create", json!({"name": "Manager", "workspace": "local/workspace/personal:home"})).unwrap();
     let id = bare(created["id"].as_str().unwrap()).to_owned();
-    let conversation = created["agent_session_id"].as_str().unwrap().to_owned();
-    assert_eq!(created["launch"]["agent"], Value::Null, "the record names no agent: the machine's default runs");
+    let conversation = held_in(&created).as_str().unwrap().to_owned();
 
     let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     assert_eq!((switched["view"].as_str(), switched["agent"].as_str()), (Some("conversation"), Some("claude")), "{switched}");
@@ -12635,11 +12672,11 @@ fn a_chat_of_every_agent_kind_starts_in_the_conversation_view_that_agents_open_i
         let created = conn.call("session.create", json!({"name": "Cv chat", "workspace": "local/workspace/personal:cv", "prompt": "make a file"})).unwrap();
         let id = bare(created["id"].as_str().unwrap()).to_owned();
         assert!(chat_terminals(&h).is_empty(), "{program}: no agent terminal: {:?}", chat_terminals(&h));
-        assert_eq!(created["agent_session_id"].is_string(), takes_our_id, "{program}: {created}");
+        assert_eq!(held_in(&created).is_string(), takes_our_id, "{program}: {created}");
         let view = conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|i| i["kind"] == "user" && i["text"] == "make a file"));
         assert_eq!((view["view"].as_str(), view["agent"].as_str()), (Some("conversation"), Some(program)), "{view}");
         if takes_our_id {
-            assert_eq!(view["agent_session_id"], created["agent_session_id"], "{program} runs under the id the chat holds: {view}");
+            assert_eq!(view["agent_session_id"], held_in(&created), "{program} runs under the id the chat holds: {view}");
         }
     }
 }
@@ -12655,14 +12692,14 @@ fn a_conversation_view_chat_of_codex_or_an_acp_agent_keeps_the_agents_own_id_acr
     conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
     conn.call("conversation.answer", json!({"session": id, "request": "0", "allow": true})).unwrap();
     conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["agent_session_id"] == "th-1");
-    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["agent_session_id"], "th-1", "the chat keeps codex's thread");
+    assert_eq!(held_in(&conn.call("session.show", json!({"session": id})).unwrap()), "th-1", "the chat keeps codex's thread");
     let day = h.paths.data_home.join("codex/sessions/2026/12/08");
     std::fs::create_dir_all(&day).unwrap();
     std::fs::write(day.join("rollout-2026-12-08T00-00-00-th-1.jsonl"), format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"th-1\",\"cwd\":\"{}\"}}}}\n", created["path"].as_str().unwrap()))
         .unwrap();
     conn.call("session.stop", json!({"session": id})).unwrap();
     let started = conn.call("session.start", json!({"session": id})).unwrap();
-    assert_eq!(started["agent_session_id"], "th-1", "{started}");
+    assert_eq!(held_in(&started), "th-1", "{started}");
     assert!(started["props"].get("ktrlr.note").is_none(), "the chat resumes, no new conversation: {started}");
     assert!(chat_terminals(&h).iter().all(|t| t.state == "ended"), "it resumes in the view, not a terminal");
     conversation_until(&mut conn, &id, |v| v["agent_session_id"] == "th-1" && v["items"].as_array().unwrap().iter().any(|i| i["text"] == "done"));
@@ -12680,7 +12717,7 @@ fn a_conversation_view_chat_of_codex_or_an_acp_agent_keeps_the_agents_own_id_acr
     assert!(!lines().contains("session/load"), "a new chat asks for no conversation it never had: {}", lines());
     conn.call("session.stop", json!({"session": id})).unwrap();
     let started = conn.call("session.start", json!({"session": id})).unwrap();
-    assert_eq!(started["agent_session_id"], "acp-s1", "{started}");
+    assert_eq!(held_in(&started), "acp-s1", "{started}");
     wait_until("the agent to load the chat's conversation", || lines().lines().any(|l| l.contains(r#""method":"session/load""#) && l.contains(r#""sessionId":"acp-s1""#)));
 }
 
@@ -14228,7 +14265,7 @@ fn real_conversation(program: &str) {
     assert!(said(&first).contains("pong"), "{program} said {:?}", said(&first));
     let held = first["agent_session_id"].as_str().unwrap_or_else(|| panic!("{program} has no conversation id after its first turn: {first}")).to_owned();
     let stored = conn.call("session.show", json!({"session": id})).unwrap();
-    assert_eq!(stored["agent_session_id"].as_str(), Some(held.as_str()), "the session record keeps the id: {stored}");
+    assert_eq!(held_in(&stored).as_str(), Some(held.as_str()), "the session record keeps the id: {stored}");
     eprintln!("{program}: created in the conversation view, id {held}");
 
     conn.call("session.stop", json!({"session": id})).unwrap();
@@ -14309,10 +14346,10 @@ fn real_chat_and_tab(program: &str) {
     conn.call("conversation.send", json!({"session": id, "terminal": tab, "text": prompt})).unwrap();
     let tab_first = until(&mut conn, tab_view.clone(), "the tab's first turn", &replied(1));
     let tab_id = tab_first["agent_session_id"].as_str().unwrap_or_else(|| panic!("{program}: the tab has no conversation id: {tab_first}")).to_owned();
-    let main_id = conn.call("conversation.show", json!({"session": id})).unwrap()["agent_session_id"].as_str().unwrap().to_owned();
+    let main_id = conn.call("conversation.show", json!({"session": id, "agent": program})).unwrap()["agent_session_id"].as_str().unwrap().to_owned();
     assert_ne!(tab_id, main_id, "the tab has a conversation of its own");
     let stored = conn.call("session.show", json!({"session": id})).unwrap();
-    assert_eq!(stored["props"]["conversations"][&tab]["agent_session_id"].as_str(), Some(tab_id.as_str()), "{stored}");
+    assert_eq!(agent_entry(&stored, &tab)["conversation"].as_str(), Some(tab_id.as_str()), "{stored}");
     eprintln!("{program}: agent tab {tab} answered under its own id {tab_id}");
 }
 
@@ -14569,10 +14606,10 @@ fn an_agents_open_in_setting_picks_the_view_its_new_sessions_and_tabs_start_in()
     conn.call("agent.view", json!({"agent": "claude", "view": "terminal"})).unwrap();
     let back = conn.call("session.open", json!({"session": first, "terminal": "agent"})).unwrap();
     assert!(back["terminal"].is_string() && back.get("conversation").is_none(), "off again, a new tab is a terminal: {back}");
-    conn.call("conversation.switch", json!({"session": first, "view": "conversation"})).unwrap();
+    conn.call("conversation.switch", json!({"session": first, "agent": "claude", "view": "conversation"})).unwrap();
     conn.call("session.stop", json!({"session": first})).unwrap();
     conn.call("session.start", json!({"session": first})).unwrap();
-    assert_eq!(conn.call("conversation.show", json!({"session": first})).unwrap()["view"], "conversation", "a restart keeps the view the agent was left in");
+    assert_eq!(conn.call("conversation.show", json!({"session": first, "agent": "claude"})).unwrap()["view"], "conversation", "a restart keeps the view the agent was left in");
 }
 
 /// claude's structured mode skips its folder-trust question, so an agent that starts in the conversation view would meet
@@ -14609,12 +14646,12 @@ fn opening_the_agent_of_a_conversation_view_session_whose_agent_does_not_run_reo
     let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     open_in_live(&h, json!({"claude": "conversation"}));
     let id = create_id(&mut conn, json!({"name": "reopen", "path": h.folder("reopen"), "agent": claude.to_string_lossy()}));
-    let extras = |conn: &mut Conn| conn.call("session.show", json!({"session": id})).unwrap()["props"]["conversations"].as_object().map_or(0, |c| c.len());
+    let open_agents = |conn: &mut Conn| conn.call("session.show", json!({"session": id})).unwrap()["agents"].as_array().unwrap().iter().filter(|a| a["state"] != "closed").count();
 
     conn.call("session.stop", json!({"session": id})).unwrap();
     let opened = conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
-    assert_eq!((opened.get("terminal"), opened["conversation"]["terminal"].as_str()), (None, None), "the main agent's conversation, no claude-2: {opened}");
-    assert_eq!(extras(&mut conn), 0, "no extra agent beside it");
+    assert_eq!((opened.get("terminal"), opened["conversation"]["terminal"].as_str()), (None, Some("claude")), "the first agent's conversation, no claude-2: {opened}");
+    assert_eq!(open_agents(&mut conn), 1, "no second agent beside it");
     assert_eq!(opened["session"]["state"], "active");
     assert_eq!(conn.call("conversation.show", json!({"session": id})).unwrap()["view"], "conversation");
 
@@ -14622,8 +14659,8 @@ fn opening_the_agent_of_a_conversation_view_session_whose_agent_does_not_run_reo
     conn.call("agent.view", json!({"agent": "claude", "view": "terminal"})).unwrap();
     conn.call("session.stop", json!({"session": id})).unwrap();
     let opened = conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
-    assert_eq!((opened.get("terminal"), opened["conversation"]["terminal"].as_str()), (None, None), "{opened}");
-    assert_eq!(extras(&mut conn), 0);
+    assert_eq!((opened.get("terminal"), opened["conversation"]["terminal"].as_str()), (None, Some("claude")), "{opened}");
+    assert_eq!(open_agents(&mut conn), 1);
 }
 
 #[test]
@@ -14845,8 +14882,6 @@ fn starting_a_stopped_chat_brings_back_every_agent_that_ran_at_the_stop() {
 
     conn.call("session.start", json!({"session": &id})).unwrap();
     assert_eq!((held(&h, "claude"), held(&h, "pi")), (claude_id.clone(), pi_id.clone()), "each agent holds its own conversation again");
-    assert_eq!(live_agents(&h, "claude").pop().unwrap().labels["ktrlr.agent_slot"], "main");
-    assert_eq!(live_agents(&h, "pi").pop().unwrap().labels["ktrlr.agent_slot"], "extra");
     let line = launched_line(&live_agents(&h, "pi").pop().unwrap());
     assert!(line.contains(&pi_id) && !line.contains(&claude_id), "{line}");
     assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "terminal"), row("pi", "running", "terminal")]);
@@ -14868,7 +14903,7 @@ fn a_chat_with_claude_and_pi_in_conversation_views_brings_both_back_on_start() {
     let bin = h.paths.config_home.join("bin");
     let created = conn.call("session.create", json!({"name": "Two views", "workspace": "local/workspace/personal:cv"})).unwrap();
     let id = bare(created["id"].as_str().unwrap()).to_owned();
-    let claude_id = created["agent_session_id"].as_str().expect("claude holds an id").to_owned();
+    let claude_id = held_in(&created).as_str().expect("claude holds an id").to_owned();
     let opened = conn.call("session.open", json!({"session": &id, "terminal": "agent", "agent": "pi"})).unwrap();
     assert!(opened["terminal"].is_null() && opened["agent"] == "pi", "{opened}");
     let pi_id = conn.call("session.show", json!({"session": &id})).unwrap()["agents"][1]["conversation"].as_str().expect("pi holds an id").to_owned();
@@ -14959,9 +14994,11 @@ fn an_ask_in_a_chat_of_two_conversation_views_belongs_to_the_agent_that_asked() 
     assert_eq!(named["agent"], "pi", "{named}");
     let unknown = conn.call("ask.create", json!({"question": "who?", "session": &id, "agent": "nobody", "wait": 0})).unwrap_err();
     assert_eq!(kind(&unknown), "invalid", "{unknown}");
-    let outside = ask_of(&mut conn, "from outside", json!({"session": &id}));
-    assert!(outside.get("agent").is_none(), "an ask from outside the session's agents names none: {outside}");
-    conn.call("ask.cancel", json!({"id": outside["id"]})).unwrap();
+    let outside = conn.call("ask.create", json!({"question": "from outside", "session": &id, "wait": 0})).unwrap_err();
+    assert_eq!(kind(&outside), "invalid", "a caller that is none of the session's agents must name one: {outside}");
+    let apart = ask_of(&mut conn, "from outside any session", json!({}));
+    assert!(apart.get("agent").is_none() && apart.get("session").is_none(), "an ask in no session names no agent: {apart}");
+    conn.call("ask.cancel", json!({"id": apart["id"]})).unwrap();
 
     // Closing pi cancels pi's ask and leaves claude's.
     conn.call("conversation.close", json!({"session": &id, "agent": "pi"})).unwrap();
@@ -15113,7 +15150,6 @@ fn switching_an_agent_that_is_not_the_oldest_replaces_only_that_agent() {
     let new = live_agents(&h, "pi").pop().expect("pi runs in the place of the second agent");
     let new_id = new.labels["ktrlr.agent_session"].clone();
     assert!(new_id != second_id && pi_session_file(&h, &new_id).is_some(), "pi resumes the conversation written as its own");
-    assert_eq!(new.labels["ktrlr.agent_slot"], "extra", "it takes the second agent's place, not the first's");
     assert_eq!(held_conversation(&mut conn, &id), main.labels["ktrlr.agent_session"], "the session's own agent is still the first");
 }
 
@@ -15138,10 +15174,10 @@ fn a_second_driver_in_a_chat_gets_the_workspaces_context_rendered_for_it() {
     assert!(pi.starts_with("pi "), "{pi}");
 }
 
-/// Upgrade: a daemon that finds agent terminals labelled main and extra, with agent rows an earlier daemon kept for some of them, adopts
-/// every running agent terminal as a running row and keeps the outward main and extra shape.
+/// Upgrade: a daemon that finds agent terminals an earlier daemon labelled main and extra, with agent rows it kept for some of them, adopts
+/// every running agent terminal as a running row.
 #[test]
-fn a_daemon_that_finds_running_agent_terminals_labelled_main_and_extra_adopts_them_as_rows() {
+fn a_daemon_that_finds_running_agent_terminals_an_earlier_daemon_labelled_adopts_them_as_rows() {
     let agent = |address: &str, name: &str, slot: &str, held: &str, driver: &str| Terminal {
         address: address.into(),
         state: "live".into(),
@@ -15195,12 +15231,8 @@ fn a_daemon_that_finds_running_agent_terminals_labelled_main_and_extra_adopts_th
     let shown = conn.call("session.show", json!({"session": "s-up"})).unwrap();
     let agents: Vec<(&str, Option<&str>)> = shown["agents"].as_array().unwrap().iter().map(|a| (a["name"].as_str().unwrap(), a["conversation"].as_str())).collect();
     assert_eq!(agents, [("claude", Some("claude-kept")), ("codex", Some("codex-kept")), ("pi", Some("p-extra"))], "the rows an earlier daemon kept stay, and pi's is made from its terminal: {shown}");
-    let slots: Vec<(&str, &str)> = shown["terminals"].as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap(), t["slot"].as_str().unwrap())).collect();
-    assert_eq!(slots, [("claude", "main"), ("codex", "extra"), ("pi", "extra")], "clients that read slots see what they saw");
-    assert_eq!(h.fake.terminals().iter().find(|t| t.address == "t1").unwrap().labels["ktrlr.agent_slot"], "main", "the labels core holds are as they were");
     let read = conn.call("session.read", json!({"session": "s-up", "agent": "pi"})).unwrap();
     assert!(read["text"].as_str().unwrap().contains("pi says hi"), "the adopted agent is addressed by its name: {read}");
-    assert_eq!(shown["props"]["conversations"]["pi"]["agent_session_id"], "p-extra", "and the extras keep the shape older clients read: {shown}");
 }
 
 /// A lost agent terminal of a second driver comes back on its own conversation, not the chat's first agent's.

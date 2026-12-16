@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ktrlr_ops::agent::conversation::Item;
+use sessions::AgentState;
 
 use super::{Agent, ConvKey};
 use crate::{Inner, agent_rows};
@@ -24,7 +25,7 @@ use crate::{Inner, agent_rows};
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Meta {
     pub session: String,
-    /// The name of the agent the process runs for. A host an earlier daemon started for a session's main agent has none:
+    /// The name of the agent the process runs for. A host an earlier daemon started before agents had names has none:
     /// `reattach_all` gives it the name of the session's oldest agent that is not closed.
     pub terminal: Option<String>,
     pub agent: String,
@@ -509,13 +510,12 @@ pub(super) struct Found {
     pub replay_to: u64,
 }
 
-/// Gives a host that an earlier daemon started for a session's main agent, which has no agent name, the name of the session's oldest agent
-/// that is not closed. Answers whether it changed.
+/// Gives a host that an earlier daemon started before agents had names the name of the session's oldest agent that is not closed. Answers whether it changed.
 fn name_legacy_host(meta: &mut Meta, rows: &[sessions::AgentRecord]) -> bool {
     if meta.terminal.is_some() {
         return false;
     }
-    meta.terminal = agent_rows::oldest_name(rows);
+    meta.terminal = rows.iter().filter(|row| row.state != AgentState::Closed).min_by_key(|row| (row.created_at, row.name.as_str())).map(|row| row.name.clone());
     meta.terminal.is_some()
 }
 

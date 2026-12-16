@@ -58,9 +58,9 @@ use sessions::{AgentRecord, AgentState, Identity, Kind, Session, State as Sessio
 
 use self::adapter::{AgentAdapter, Fold};
 use self::attachments::Attachments;
-use crate::agent_rows;
 use crate::agent_sessions::{self, agent_name, publish, resolve, run_spec};
 use crate::{Caller, Inner, Router, State, lock};
+use crate::{agent_address, agent_rows};
 // The lines built here run in the login shell, as a profile's line does (`agent_sessions::command_argv`): PowerShell on
 // Windows, so they quote the same way. Model ids carry brackets (`claude-opus-4-8[1m]`), which a shell reads as a glob.
 use crate::rules::shell_word;
@@ -528,20 +528,14 @@ impl ConvKey {
     }
 }
 
-/// The address `session.send` and `session.read` answer for conversation `key`: the session's for the oldest agent that is not closed, which
-/// clients that still think in a main agent call the main agent, else the agent's own. slice 5 (t-4f09dcii) removes it.
-fn legacy_address(state: &State, key: &ConvKey) -> String {
-    match legacy_terminal(state, key) {
-        None => format!("conversation/{}", key.session),
-        Some(name) => format!("conversation/{}/{name}", key.session),
-    }
-}
-
-/// The name clients that still think in a main agent give conversation `key`: none for the oldest agent that is not closed, which they
-/// call the main agent, else the agent's name. slice 5 (t-4f09dcii) removes the main agent from the clients.
-fn legacy_terminal(state: &State, key: &ConvKey) -> Option<String> {
+/// The name the phone reads in `ConversationView.terminal` and in the conversation events: absent for the only agent of the session that is not
+/// closed, which the phone reads as "the session's agent", else the agent's name. The phone names no agent until slice 6 of the no-main-agent
+/// design gives it an agent picker; every other client reads `agent_name`.
+fn phone_terminal(state: &State, key: &ConvKey) -> Option<String> {
     let rows = agent_rows::rows(state, &key.session);
-    (agent_rows::oldest_name(&rows).as_deref() != Some(key.agent.as_str())).then(|| key.agent.clone())
+    let mut open = rows.iter().filter(|row| row.state != AgentState::Closed);
+    let alone = open.next().is_some_and(|only| only.name == key.agent) && open.next().is_none();
+    (!alone).then(|| key.agent.clone())
 }
 
 /// The labels that carry `identity` on an agent terminal.
@@ -633,8 +627,8 @@ pub(crate) fn agent_key(agents: &ktrlr_ops::agent::rules::AgentsConfig, name: &s
 pub(crate) fn author_name(state: &State, session: &Session, caller_agent: Option<&str>) -> Option<String> {
     let rows = agent_rows::rows(state, &session.id);
     let calling = caller_agent.and_then(|name| rows.iter().find(|row| row.name == name && row.state != AgentState::Closed));
-    // slice 5 (t-4f09dcii): a caller that names no agent signs as the oldest one that is not closed until every client sends `KTRLR_AGENT`.
-    let agent = calling.or_else(|| sessions::oldest_open(&rows)).or(rows.first())?;
+    // A person's shell or an outside client names no agent: the review or memory signs as the agent that was active last.
+    let agent = calling.or_else(|| agent_rows::last_active(&rows))?;
     Some(agent_rows::driver_of(agent).to_lowercase())
 }
 
@@ -696,26 +690,27 @@ fn runs_of(inner: &Arc<Inner>, session: &Session, row: &AgentRecord) -> (String,
     }
 }
 
-/// The conversation of agent `name` of `session`. No name, or `agent` (what the ops took for the main agent before agents had names), is the oldest
-/// agent that is not closed; slice 5 (t-4f09dcii) replaces that default with the error that lists the agents. An agent terminal that runs
-/// with no row is adopted first.
-fn slot(inner: &Arc<Inner>, session: &Session, agent: Option<&str>) -> Result<Slot, RpcError> {
-    let named = agent.filter(|name| *name != "agent");
+/// The conversation of agent `named` of `session`. The ops name the agent they act on (`agent_address`); with no name the session must have
+/// one agent that is not closed, or the call fails and lists them. An agent terminal that runs with no row is adopted first.
+fn slot(inner: &Arc<Inner>, session: &Session, named: Option<&str>) -> Result<Slot, RpcError> {
     let mut rows = agent_rows::rows(&inner.state(), &session.id);
-    let unknown = match named {
+    let open = |rows: &[AgentRecord]| -> Vec<AgentRecord> { rows.iter().filter(|row| row.state != AgentState::Closed).cloned().collect() };
+    let missing = |rows: &[AgentRecord]| match named {
         Some(name) => rows.iter().all(|row| row.name != name || row.state == AgentState::Closed),
-        None => sessions::oldest_open(&rows).is_none(),
+        None => open(rows).is_empty(),
     };
-    if unknown {
+    if missing(&rows) {
         let live = agent_sessions::live_terminals(inner, session);
         let wanted: Vec<Terminal> = live.into_iter().filter(|t| named.is_none_or(|name| t.labels.get(TERMINAL_LABEL).is_some_and(|n| n == name))).collect();
         if agent_rows::adopt_live(&mut inner.state(), session, &wanted) {
             rows = agent_rows::rows(&inner.state(), &session.id);
         }
     }
+    let open = open(&rows);
     let row = match named {
-        Some(name) => rows.iter().find(|row| row.name == name && row.state != AgentState::Closed),
-        None => sessions::oldest_open(&rows),
+        Some(name) => open.iter().find(|row| row.name == name),
+        None if open.len() > 1 => return Err(agent_address::ambiguous(&session.id, &open.iter().map(|row| row.name.as_str()).collect::<Vec<_>>())),
+        None => open.first(),
     };
     let Some(row) = row.cloned() else {
         return Err(RpcError::new(
@@ -807,11 +802,11 @@ fn protocol_line(inner: &Arc<Inner>, session: &Session, row: Option<&AgentRecord
     }
 }
 
-/// The agent a call that names no program means: the oldest agent of the session that is not closed, else the newest one, else the
+/// The agent a call that names no program means: the agent of the session that was active last and is not closed, else the newest one, else the
 /// agent a session with none starts (claude, or a chat's workspace default). Answers its row, command and identity.
 pub(crate) fn default_agent(inner: &Arc<Inner>, session: &Session) -> Result<(Option<AgentRecord>, String, Option<Identity>), RpcError> {
     let rows = agent_rows::rows(&inner.state(), &session.id);
-    if let Some(row) = agent_rows::default_row(&rows) {
+    if let Some(row) = agent_rows::last_active(&rows) {
         let (command, identity) = runs_of(inner, session, row);
         return Ok((Some(row.clone()), command, identity));
     }
@@ -915,7 +910,7 @@ fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord,
     ConversationView {
         session: session.id.clone(),
         machine: session.machine.clone(),
-        terminal: legacy_terminal(state, key),
+        terminal: phone_terminal(state, key),
         agent_name: Some(key.agent.clone()),
         view: agent_rows::view_of(row),
         status: conversation.map(|c| c.status).unwrap_or_default(),
@@ -971,7 +966,7 @@ fn publish_restarted(state: &mut State, key: &ConvKey) {
 
 fn publish_item(state: &mut State, key: &ConvKey, item: &Item) {
     let mut data = json!({ "session": key.session, "machine": sessions::LOCAL_MACHINE, "agent_name": key.agent, "item": item });
-    if let Some(name) = legacy_terminal(state, key) {
+    if let Some(name) = phone_terminal(state, key) {
         data["terminal"] = Value::String(name);
     }
     state.hub.publish(Topic::Sessions, "conversation.item", data);
@@ -1713,8 +1708,7 @@ pub(crate) fn delete_attachments(inner: &Inner, session: &str) {
 /// Text for a session's agent, delivered to its conversation process when that agent shows in the conversation view:
 /// it has no terminal to type into. `agent` picks the agent by its name. None when the text should go to a terminal instead (the
 /// agent is in the terminal view, or the name is a terminal that is no agent's). The address it answers is the conversation's
-/// (`conversation/<id>` for the oldest agent that is not closed, `conversation/<id>/<name>` for another), and the turn is the count
-/// of messages sent so far.
+/// (`conversation/<id>/<name>`), and the turn is the count of messages sent so far.
 pub(crate) fn deliver(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>, text: &str, options: &SendText) -> Result<Option<SentOut>, RpcError> {
     let Some(slot) = agent_in_view(inner, reference, terminal)? else { return Ok(None) };
     let status = |state: &State| state.conversations.by_key.get(&slot.key).map_or(ConversationStatus::Stopped, |c| c.status);
@@ -1776,7 +1770,7 @@ fn sent_to(state: &State, key: &ConvKey) -> SentOut {
     let conversation = state.conversations.by_key.get(key);
     let turn = conversation.map_or(0, |c| c.transcript.items.iter().filter(|i| i.kind == ItemKind::User).count() as u64);
     let status = conversation.and_then(|c| c.status.session_status()).map(str::to_owned);
-    SentOut { address: legacy_address(state, key), turn, status }
+    SentOut { address: key.address(), turn, status }
 }
 
 fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<ConversationView, RpcError> {
