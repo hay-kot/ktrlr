@@ -1,6 +1,6 @@
 //! `session.switch`: an agent of a session becomes another agent, with its conversation. The daemon on the session's
-//! machine reads the conversation from the old agent's own transcript file (codex's too, never its process), ends the
-//! old agent and starts the new one in the same place (terminal or conversation view). The old transcript stays where
+//! machine reads the conversation from the old agent's own transcript file (codex's too, never its process), starts the
+//! new agent in the same place (terminal or conversation view) and then ends the old one. The old transcript stays where
 //! it is. The new agent is a new row, named for its driver, that takes the old row's place among the agents, and the old
 //! row closes.
 //!
@@ -72,7 +72,6 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
     }
     let handoff = (how == SwitchHow::Handoff).then(|| build_handoff(inner, &session, &source, from, id.as_deref(), &history, &mut notes));
 
-    // From here the old agent ends. A failure puts its row back, so the session still names the agent it had.
     let before = slot.agent.clone();
     let rows = agent_rows::rows(&inner.state(), &session.id);
     let name = agent_rows::free_name(&rows, &live, &terminal_name(target_identity.as_ref(), &target));
@@ -89,20 +88,17 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
         ..AgentRecord { name: name.clone(), created_at: before.created_at, active_at: ktrlr_kernel::Timestamp::now(), ..before.clone() }
     };
     agent_rows::put(inner, &session.id, &next)?;
-    agent_rows::close(inner, &session.id, &before.name)?;
-    let started = stop_old_and_start_new(inner, &slot, &name, view, terminal.as_ref(), to);
-    let address = match started {
+    // The new agent runs before the old one ends: the watcher stops a session that has no live terminal, and an agent that does not
+    // start leaves the old one as it was (t-rh1vifuu).
+    let address = match start_new_agent(inner, &session.id, &name, view, to) {
         Ok(address) => address,
         Err(e) => {
-            if let Err(gone) = inner.state().sessions.delete_agent(&session.id, &name) {
-                tracing::warn!(session = %session.id, agent = %name, error = %gone, "cannot take back the row of an agent whose switch failed");
-            }
-            if let Err(back) = agent_rows::put(inner, &session.id, &before) {
-                tracing::warn!(session = %session.id, agent = %before.name, error = %back.message, "cannot put back the agent a switch could not replace");
-            }
+            take_back(inner, &session.id, &name);
             return Err(e);
         }
     };
+    agent_rows::close(inner, &session.id, &before.name)?;
+    end_old_agent(inner, &slot, terminal.as_ref());
     agent_sessions::after_close(inner, &session.id);
     let summary = handoff.as_ref().map(|h| h.by);
     if let Some(handoff) = handoff {
@@ -233,10 +229,40 @@ fn refuse_while_working(inner: &Arc<Inner>, session: &Session, slot: &Slot, view
     }
 }
 
-/// Ends the old agent's process or terminal and starts the new agent `name` (agent `to`) in the view the old one was in. The
-/// session's rows name the new agent already, with its new conversation, if it has one. Answers the address of the new agent's
-/// terminal, when it runs in one.
-fn stop_old_and_start_new(inner: &Arc<Inner>, old: &Slot, name: &str, view: AgentView, terminal: Option<&Terminal>, to: Agent) -> Result<Option<String>, RpcError> {
+/// Starts the new agent `name` (agent `to`) in the view the old one is in. Its row is there already, with its new conversation, if it
+/// has one. Answers the address of its terminal, when it runs in one.
+fn start_new_agent(inner: &Arc<Inner>, session: &str, name: &str, view: AgentView, to: Agent) -> Result<Option<String>, RpcError> {
+    let record = resolve(&inner.state(), session)?;
+    match view {
+        AgentView::Conversation => {
+            let fresh = slot(inner, &record, Some(name))?;
+            entry(&mut inner.state(), &fresh.key, to);
+            load(inner, &fresh, to)?;
+            publish_changed(&mut inner.state(), &fresh.key);
+            Ok(None)
+        }
+        AgentView::Terminal => {
+            let row = agent_rows::row(&inner.state(), session, name)?;
+            agent_sessions::start_agent_terminal(inner, &record, &row, None, None, &mut |_| {}, |_| {}).map(Some)
+        }
+    }
+}
+
+/// Removes the new agent `name` of a switch that could not start it.
+fn take_back(inner: &Arc<Inner>, session: &str, name: &str) {
+    let runtime = inner.state().conversations.by_key.remove(&ConvKey::new(session, name));
+    stop_process(runtime.and_then(|conversation| conversation.process));
+    let mut state = inner.state();
+    if let Err(e) = state.sessions.delete_agent(session, name) {
+        tracing::warn!(session, agent = name, error = %e, "cannot take back the row of an agent whose switch failed");
+    }
+    if let Ok(record) = resolve(&state, session) {
+        publish(&mut state, &record, "session.updated");
+    }
+}
+
+/// Ends the process or terminal of the agent a switch replaced.
+fn end_old_agent(inner: &Arc<Inner>, old: &Slot, terminal: Option<&Terminal>) {
     // The old agent's runtime goes whole: its models, commands and items belong to the old agent.
     let runtime = inner.state().conversations.by_key.remove(&old.key);
     stop_process(runtime.and_then(|conversation| conversation.process));
@@ -245,17 +271,6 @@ fn stop_old_and_start_new(inner: &Arc<Inner>, old: &Slot, name: &str, view: Agen
         && e.kind() != ErrorKind::NotFound
     {
         tracing::warn!(terminal = %terminal.address, "cannot close the old agent's terminal: {}", e.message);
-    }
-    let record = resolve(&inner.state(), &old.key.session)?;
-    let fresh = slot(inner, &record, Some(name))?;
-    match view {
-        AgentView::Conversation => {
-            entry(&mut inner.state(), &fresh.key, to);
-            load(inner, &fresh, to)?;
-            publish_changed(&mut inner.state(), &fresh.key);
-            Ok(None)
-        }
-        AgentView::Terminal => to_terminal(inner, fresh, to, true).map(Some),
     }
 }
 

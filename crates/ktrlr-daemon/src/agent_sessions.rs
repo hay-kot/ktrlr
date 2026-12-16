@@ -1178,6 +1178,20 @@ pub(crate) fn kill_terminals(inner: &Arc<Inner>, session: &Session) -> Result<()
     Ok(())
 }
 
+/// Ends the agent terminals a stopped session still has in core, before its agents start again: an agent runs in one terminal, and the
+/// stop dropped the token a leftover one holds (t-rh1vifuu). The session's shells stay.
+pub(crate) fn end_leftover_agents(inner: &Arc<Inner>, session: &Session) -> Result<(), RpcError> {
+    for t in live_terminals(inner, session).iter().filter(|t| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str())) {
+        tracing::warn!(session = %session.id, terminal = %t.address, "an agent terminal outlived its stopped session: it ends before the session starts");
+        if let Err(e) = inner.terminals.kill(&t.address)
+            && e.kind() != ErrorKind::NotFound
+        {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 /// Points a failed create at another remote, so `run.retry` clones that one
 /// (Hive's failed create as a retryable draft, t-mgc4fntk). The failed
 /// attempt's checkout goes, and the path moves to one named for the new repo
@@ -1325,6 +1339,7 @@ pub(crate) fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, 
         return Err(RpcError::new(ErrorKind::Conflict, format!("the checkout of session {} is gone: {}", session.id, session.path))
             .hint(format!("delete the session with `ktrl session delete {}`", session.id)));
     }
+    end_leftover_agents(inner, &session)?;
     mark(inner, &session, SessionState::Active);
     // Every agent that ran at the stop comes back, each in its own view on its own conversation.
     agent_rows::run_stopped(&mut inner.state(), &session.id);
@@ -1360,6 +1375,7 @@ fn activate_for_open(inner: &Arc<Inner>, session: &Session) -> Result<(Option<St
     if session.state != SessionState::Stopped {
         return Ok((None, active));
     }
+    end_leftover_agents(inner, session)?;
     mark(inner, session, SessionState::Active);
     match issue_token(inner, &active.id) {
         Ok(token) => Ok((Some(token), active)),

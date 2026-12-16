@@ -233,6 +233,7 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     for (at, row) in bring_back.iter().enumerate() {
         plans.push(plan_start(inner, session, row, at == 0, "")?);
     }
+    agent_sessions::end_leftover_agents(inner, session)?;
     let folder = plans[0].dir.to_string_lossy().into_owned();
     let note = plans[0].note();
     for (row, plan) in bring_back.iter().zip(&plans) {

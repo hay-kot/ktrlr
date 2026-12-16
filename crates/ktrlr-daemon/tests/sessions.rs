@@ -36,6 +36,10 @@ struct Core {
     label_writes: Vec<(String, Labels)>,
     /// Each killed terminal with its labels at the kill: what core's finished record keeps.
     killed: Vec<(String, Labels)>,
+    /// The sessions a kill left with no live terminal. A watcher that looks at that moment stops an active one.
+    emptied: Vec<String>,
+    /// Starting a terminal of this name fails.
+    refuse_run: Option<String>,
 }
 
 /// What the fake does with a `setup` terminal when it starts one.
@@ -120,6 +124,9 @@ impl Terminals for Fake {
             std::thread::sleep(Duration::from_millis(10));
         }
         let mut core = self.core.lock().unwrap();
+        if core.refuse_run.is_some() && core.refuse_run.as_ref() == spec.labels.get("ktrlr.terminal") {
+            return Err(RpcError::new(ErrorKind::Unavailable, "core cannot start the terminal"));
+        }
         core.next += 1;
         let address = format!("t{}", core.next);
         let mut terminal =
@@ -168,6 +175,11 @@ impl Terminals for Fake {
     fn kill(&self, terminal: &str) -> Result<(), RpcError> {
         let mut core = self.core.lock().unwrap();
         let ended = core.terminals.remove(terminal).ok_or_else(|| missing(terminal))?;
+        if let Some(session) = ended.labels.get("ktrlr.session")
+            && !core.terminals.values().any(|t| t.is_live() && t.labels.get("ktrlr.session") == Some(session))
+        {
+            core.emptied.push(session.clone());
+        }
         core.killed.push((terminal.to_owned(), ended.labels));
         Ok(())
     }
@@ -12061,6 +12073,69 @@ fn session_switch_moves_a_terminal_view_session_to_pi_and_starts_pi_resumed_on_t
     assert!(agents[0].argv.iter().any(|a| a.contains(&format!("pi --session-id {pi_id}"))), "{:?}", agents[0].argv);
     assert_eq!(first_agent(&switched)["view"], "terminal", "it stays in its terminal");
     assert_eq!(held_in(&conn.call("session.show", json!({"session": id})).unwrap()), pi_id.as_str());
+}
+
+/// A claude terminal session in a checkout the daemon made, with a conversation on disk. Answers its id and its folder.
+fn claude_terminal_in_own_checkout(h: &Harness, conn: &mut Conn, name: &str) -> (String, PathBuf) {
+    let remote = origin(h);
+    let made = create(conn, json!({"name": name, "remote": remote, "agent": "claude"})).unwrap();
+    let (id, folder) = (made["id"].as_str().unwrap().to_owned(), made["path"].as_str().unwrap().to_owned());
+    let claude_id = held_conversation(conn, &id);
+    std::fs::write(claude_project(h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(&claude_id, &folder)).unwrap();
+    (id, PathBuf::from(folder))
+}
+
+/// t-rh1vifuu: the switch ended the old terminal before it started the new one, so the watcher saw a session with no
+/// terminal and stopped it, and the new agent waited on a trust question with its handoff lost.
+#[test]
+fn a_terminal_switch_trusts_the_checkout_and_never_leaves_the_session_without_a_terminal() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, folder) = claude_terminal_in_own_checkout(&h, &mut conn, "swap-trust");
+    let resolved = std::fs::canonicalize(&folder).unwrap().to_string_lossy().into_owned();
+    let read = |file: PathBuf| -> Value { serde_json::from_str(&std::fs::read_to_string(file).unwrap_or_else(|_| "{}".into())).unwrap() };
+
+    conn.call("session.switch", json!({"session": id, "to": "pi"})).unwrap();
+    assert_eq!(read(h.paths.data_home.join("pi/trust.json"))[&resolved], true, "pi never ran in the checkout");
+
+    let config = h.paths.data_home.join("claude/.claude.json");
+    std::fs::remove_file(&config).unwrap();
+    let back = conn.call("session.switch", json!({"session": id, "to": "claude"})).unwrap();
+    assert_eq!(read(config)["projects"][&resolved]["hasTrustDialogAccepted"], true, "claude is trusted before it starts");
+    assert!(first_agent(&back)["conversation"].is_string() && back["state"] == "active", "{back}");
+    assert_eq!(h.fake.core.lock().unwrap().emptied, Vec::<String>::new(), "the new terminal runs before the old one ends");
+    assert_eq!(chat_terminals(&h).len(), 1, "and the old one is gone");
+}
+
+#[test]
+fn a_switch_whose_new_agent_does_not_start_leaves_the_old_agent_running() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, _) = claude_terminal_in_own_checkout(&h, &mut conn, "swap-fails");
+    let before = chat_terminals(&h);
+    h.fake.core.lock().unwrap().refuse_run = Some("pi".into());
+
+    let failed = conn.call("session.switch", json!({"session": id, "to": "pi"})).unwrap_err();
+    assert!(message(&failed).contains("core cannot start the terminal"), "{failed}");
+    assert_eq!(chat_terminals(&h), before, "claude's terminal was never ended");
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "terminal")]);
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["state"], "active");
+}
+
+#[test]
+fn starting_a_session_replaces_an_agent_terminal_that_outlived_its_stop() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "leftover", "path": h.folder("leftover"), "agent": "claude"}));
+    let mut left = live_agents(&h, "claude").pop().unwrap();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    left.address = "left".into();
+    h.fake.core.lock().unwrap().terminals.insert("left".into(), left);
+
+    conn.call("session.start", json!({"session": id})).unwrap();
+    let agents = live_agents(&h, "claude");
+    assert_eq!(agents.len(), 1, "one terminal for one agent: {agents:?}");
+    assert_ne!(agents[0].address, "left", "the one with a token that works");
 }
 
 #[test]

@@ -20,6 +20,12 @@
 - Sessions and chats on a linked machine with an older ktrl list their agents, and the app's Conversation View, Close agent and Send to agent work on them again. Before, the app named the agent in a way that machine refused.
 - Send to session in the Inbox works on a session with several agents: the agent that changed last gets the item.
 
+#### Fixes
+
+- Switching an agent that runs in a terminal starts the new agent before it ends the old one. Before, the session could stop in between: the new agent showed as stopped, its handoff message was lost, and the next start opened a second terminal for it. A switch whose new agent can't start leaves the old agent running.
+- An agent that a switch opens in a checkout ktrlr made no longer waits on its folder trust question.
+- Starting a stopped session ends an agent terminal that outlived the stop, so an agent never has two.
+
 ## [0.1.313] - 2026-12-16
 
 ### Sessions
