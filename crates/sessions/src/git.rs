@@ -803,12 +803,7 @@ mod tests {
     #[test]
     fn the_fingerprint_moves_with_an_edit_that_keeps_the_status_line() {
         let dir = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            assert!(
-                Command::new("git").arg("-C").arg(dir.path()).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]).args(args).output().unwrap().status.success(),
-                "{args:?}"
-            )
-        };
+        let git = |args: &[&str]| run(dir.path(), args);
         git(&["init", "-q"]);
         std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
         git(&["add", "a.txt"]);
@@ -1185,6 +1180,8 @@ mod tests {
         let (root, bare, checkout) = origin_and_clone();
         run(&checkout, &["config", "user.name", "t"]);
         run(&checkout, &["config", "user.email", "t@t"]);
+        // `sync` runs git with the person's own config, and a fixture's rebase or merge must not ask their signing agent.
+        run(&checkout, &["config", "commit.gpgsign", "false"]);
         // A Windows runner's git sets core.autocrlf, which would check a file out with other line ends than the test wrote.
         run(&checkout, &["config", "core.autocrlf", "false"]);
         let other = root.path().join("other");

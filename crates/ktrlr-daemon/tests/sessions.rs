@@ -371,8 +371,7 @@ impl Drop for Harness {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).status().unwrap();
-    assert!(status.success(), "git {args:?}");
+    test_support::git(dir, args);
 }
 
 impl Conn {
