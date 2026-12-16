@@ -100,7 +100,7 @@ export default class SheetSide extends View {
   // A section's header folds it on click (the chevron says which way); Spaces has no section to fold.
   heading(t, title, id = "sidebar-heading", section = null, count = 0, ...buttons) {
     const folded = section ? isCollapsed(section) : false;
-    // Same band as the Rust sections' `tree_heading`: keep HEADER_HEIGHT equal to `SECTION_HEADER` in src/window/section_size.rs.
+    // Same band as the Rust sections' `tree_heading`: keep HEADER_HEIGHT equal to `SECTION_HEADER` in src/ui/tokens.rs.
     return h_flex().id(id).h(HEADER_HEIGHT).flex_none().px(16).items_center().justify_between()
       .bg(t.section_header).border_b(1).border_color(t.border).text_size(TEXT.body).text_color(t.foreground)
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openSectionsMenu(section); })
