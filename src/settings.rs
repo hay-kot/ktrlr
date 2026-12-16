@@ -1304,6 +1304,37 @@ fn every_theme_draws_a_switch_knob_apart_from_its_track() {
     }
 }
 
+/// #18: the question card in a conversation is a `raised` panel. Its picked row (a `foreground` fill tint) and its key
+/// chips (a `foreground` wash) must stand apart from that fill in every theme, light and dark.
+#[test]
+fn every_theme_shows_the_question_cards_picked_row_and_key_chips_on_raised() {
+    use crate::ui::tokens::Tint;
+    let luminance = |c: Hsla| {
+        let c = c.to_rgb();
+        let ch = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+    };
+    let over = |base: Hsla, ink: Hsla, alpha: f32| {
+        let (b, i) = (base.to_rgb(), ink.to_rgb());
+        let mix = |x: f32, y: f32| x * (1.0 - alpha) + y * alpha;
+        Hsla::from(Rgba { r: mix(b.r, i.r), g: mix(b.g, i.g), b: mix(b.b, i.b), a: 1.0 })
+    };
+    let contrast = |a: Hsla, b: Hsla| {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    };
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        let (raised, fg) = (parse_hex(&t["raised"]).unwrap(), parse_hex(&t["foreground"]).unwrap());
+        for (what, tint, least) in [("picked row", Tint::Fill, 1.15), ("key chip", Tint::Wash, 1.08)] {
+            let ratio = contrast(raised, over(raised, fg, tint.alpha()));
+            assert!(ratio >= least, "{name}: the question card's {what} is {ratio:.2}:1 on raised");
+        }
+    }
+}
+
 /// t-jkvjh7ls: a menu's or the palette's keyboard row (`selected`) is a neutral step in every preset, never the amber
 /// accent mixed over the background, which read as brown on dark and peach on light. It also stays apart from `hover`.
 #[test]

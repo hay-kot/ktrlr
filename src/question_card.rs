@@ -302,39 +302,55 @@ pub fn is_shift_tab(keystroke: &Keystroke) -> bool {
 
 /// A key the card answers to, as a chip in the footer or beside a link.
 pub fn key_hint(keys: impl Into<SharedString>) -> Div {
-    ui::button::kbd(keys, c("dim"), tokens::tint(c("foreground"), tokens::Tint::Wash))
+    ui::button::kbd(keys, c("dim"), ui::button::key_wash())
 }
 
 /// An option's number, the key that picks it: filled in `foreground` once picked.
 fn number_badge(number: usize, picked: bool) -> Div {
-    let (ink, fill) = if picked { (c("canvas"), c("foreground")) } else { (c("dim"), tokens::tint(c("foreground"), tokens::Tint::Wash)) };
+    let (ink, fill) = if picked { (c("canvas"), c("foreground")) } else { (c("dim"), ui::button::key_wash()) };
     ui::button::kbd(number.to_string(), ink, fill).justify_center().min_w(z(20.0))
 }
 
+/// The card's fills (Hayden, #18, option B of `designs/2026-12-16-question-card-contrast.html`). In the transcript the
+/// card is a raised panel like the composer. A picked row takes a tint of `foreground`, not `selected`: a theme may set
+/// `selected` opaque at about the `raised` step, where the row would vanish into the card.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Look {
+    fill: Hsla,
+    rim: Hsla,
+    lifted: bool,
+    picked: Hsla,
+}
+
+impl Look {
+    fn of(place: Place) -> Look {
+        let picked = tokens::tint(c("foreground"), tokens::Tint::Fill);
+        match place {
+            Place::Transcript => Look { fill: c("raised"), rim: c("panel_border"), lifted: true, picked },
+            Place::OverTerminal => Look { fill: c("popover"), rim: c("border"), lifted: false, picked },
+        }
+    }
+}
+
 impl Render for QuestionCard {
-    /// Direction A (Hayden, t-uld14ueb): a compact, keyboard-first list with no fill and no accent. One numbered 28 px row
+    /// Direction A (Hayden, t-uld14ueb): a compact, keyboard-first list with no accent, on the raised fill of [`Look`]. One numbered 28 px row
     /// per option with its description under the label, Other as the last numbered row, and a footer of key hints, Decline and
     /// Next or Answer. Three ways out stay apart: Skip question leaves one question unanswered, Decline answers none,
     /// and Stop (the conversation's activity row, Esc) ends the agent's turn.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(question) = self.shown().cloned() else { return div().into_any_element() };
+        let look = Look::of(self.place);
         let key = self.key.clone();
         let count = self.questions.len();
         let stepped = count > 1;
         let step = self.step();
         let picked = self.picked.get(&question.id).cloned().unwrap_or_default();
         let card_selector = self.selector("card");
-        let mut card = div()
-            .debug_selector(move || card_selector)
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .gap(z(space::TIGHT))
-            .p(z(space::ASK))
-            .rounded(z(tokens::radius::LG))
-            .border_1()
-            .border_color(c("border"))
-            .when(self.place == Place::OverTerminal, |d| d.bg(c("popover")));
+        let mut card = div().debug_selector(move || card_selector).flex().flex_col().min_w_0().gap(z(space::TIGHT)).p(z(space::ASK)).rounded(z(tokens::radius::LG)).border_1();
+        card = card
+            .bg(look.fill)
+            .border_color(look.rim)
+            .when(look.lifted, |d| d.shadow(vec![BoxShadow { color: c("shadow"), offset: point(px(0.0), px(4.0)), blur_radius: px(14.0), spread_radius: px(0.0), inset: false }]));
 
         let mut top = div().flex().items_center().gap(z(space::TIGHT)).px(z(space::HAIR)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
         if !question.header.is_empty() {
@@ -395,7 +411,7 @@ impl Render for QuestionCard {
                 .rounded(z(tokens::radius::MD))
                 .text_size(z(tokens::text::BODY))
                 .hover(|s| s.bg(c("hover")))
-                .when(on, |d| d.bg(c("selected")))
+                .when(on, |d| d.bg(look.picked))
                 .child(number_badge(o + 1, on))
         };
         for (o, option) in question.options.iter().enumerate() {

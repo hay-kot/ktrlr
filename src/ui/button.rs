@@ -147,8 +147,10 @@ impl RenderOnce for Button {
         let (fg, chip_fg, chip_bg) = match (primary, self.disabled) {
             (true, false) => (ink, Hsla { a: 0.72, ..ink }, Hsla { a: 0.14, ..ink }),
             (_, true) => (c("dim"), c("dim"), c("hover")),
-            (false, false) if self.danger_ink => (super::danger(), c("dim"), c("raised")),
-            (false, false) => (c("foreground"), c("dim"), c("raised")),
+            // A wash of the ink, not `raised`: a secondary sits on raised cards too (the question card), where a raised
+            // chip vanishes.
+            (false, false) if self.danger_ink => (super::danger(), c("dim"), key_wash()),
+            (false, false) => (c("foreground"), c("dim"), key_wash()),
         };
         let shade = |by: f32| Hsla { l: (fill.l + by).clamp(0.0, 1.0), ..fill };
         let selector = self.id.to_string();
@@ -218,6 +220,11 @@ pub fn ink_on(fill: Hsla) -> Hsla {
     let dark = hsla(0.0, 0.0, 0.07, 1.0);
     let contrast = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
     if contrast(l, luminance(dark.to_rgb())) >= contrast(l, 1.0) { dark } else { hsla(0.0, 0.0, 1.0, 1.0) }
+}
+
+/// The fill of a key chip on a neutral surface: a wash of `foreground`, which shows on any fill under it.
+pub fn key_wash() -> Hsla {
+    tokens::tint(c("foreground"), tokens::Tint::Wash)
 }
 
 /// A key chip: the shortcut a control answers to, in the colors of the
