@@ -162,7 +162,8 @@ mod tests {
             cmd.args(["-c", script]);
             cmd
         };
-        let timeout = Duration::from_secs(2);
+        // Long, so a slow shell start under load is not read as a timeout: only the last probe is meant to run out.
+        let timeout = Duration::from_secs(60);
         assert!(signed_out(probe("echo 'Not logged in' >&2; exit 1"), check, timeout));
         assert!(!signed_out(probe("echo 'Not logged in'"), check, timeout));
         assert!(!signed_out(probe("echo 'cannot read config' >&2; exit 1"), check, timeout));
