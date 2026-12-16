@@ -860,7 +860,7 @@ struct Shared {
 #[derive(Clone, Debug, Default)]
 pub struct Conversation {
     /// `conversation.show`'s answer without its items: view, status, agent, error.
-    pub view: Value,
+    pub view: Arc<Value>,
     /// The items, oldest first; an event replaces the one with its id or appends a new one.
     pub items: Vec<Value>,
     /// Each item's change counter, beside `items`: a view remeasures only the items whose counter moved.
@@ -882,7 +882,7 @@ impl Conversation {
         });
         let items = items.unwrap_or_default();
         let revision = next_conversation_revision();
-        Conversation { view: reply, item_revisions: vec![revision; items.len()], items, revision, stale: false }
+        Conversation { view: Arc::new(reply), item_revisions: vec![revision; items.len()], items, revision, stale: false }
     }
 
     fn put(&mut self, item: Value) {
@@ -920,7 +920,7 @@ impl Conversation {
     fn set_view(&mut self, view: Value) -> bool {
         let head = |v: &Value| (v["agent"].clone(), v["status"].clone());
         let moved = head(&self.view) != head(&view);
-        self.view = view;
+        self.view = Arc::new(view);
         self.revision = next_conversation_revision();
         moved
     }

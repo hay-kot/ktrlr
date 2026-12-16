@@ -197,6 +197,8 @@ pub struct ConversationView {
     /// Lays out only the items in view, so a long conversation costs what the pane shows. It follows the end while
     /// the person has not scrolled up.
     list: ListState,
+    /// What the items say as a whole, for `seen_revision`.
+    facts: Facts,
     /// The held conversation's `revision` the list matches, and each item's, so a change remeasures only what moved.
     seen_revision: u64,
     seen_items: Vec<u64>,
@@ -860,6 +862,7 @@ impl ConversationView {
             questions: std::collections::HashMap::new(),
             plan_notes: std::collections::HashMap::new(),
             list,
+            facts: Facts::default(),
             seen_revision: 0,
             seen_items: Vec::new(),
             seen_live: false,
@@ -892,7 +895,7 @@ impl ConversationView {
     fn sync_list(&mut self) -> bool {
         // A run's first row draws the run's line, so a change anywhere in a run, or a new item joining one, remeasures
         // from the run's start. The range is worked out against the held items, so one remeasure covers it.
-        let Some((revision, items, remeasure, live)) = daemon::with_conversation(&self.session, &self.agent, |c| {
+        let Some((revision, items, remeasure, live, facts)) = daemon::with_conversation(&self.session, &self.agent, |c| {
             c.filter(|c| c.revision != self.seen_revision).map(|c| {
                 let revisions = c.item_revisions.clone();
                 let old = self.seen_items.len();
@@ -902,7 +905,7 @@ impl ConversationView {
                     let join = run_bounds(&c.items, old - 1).start..old;
                     range = Some(range.map_or(join.clone(), |r| r.start.min(join.start)..r.end.max(join.end)));
                 }
-                (c.revision, revisions, range, live(&c.view))
+                (c.revision, revisions, range, live(&c.view), Facts::of(c))
             })
         }) else {
             return false;
@@ -924,6 +927,7 @@ impl ConversationView {
         if std::mem::replace(&mut self.seen_live, live) != live {
             self.list.remeasure_items(items.len()..items.len() + 1);
         }
+        self.facts = facts;
         self.seen_revision = revision;
         self.seen_items = items;
         true
@@ -943,8 +947,7 @@ impl ConversationView {
         if ix == self.seen_items.len() {
             return self.tail_row(cx);
         }
-        let cleared = daemon::with_conversation(&self.session, &self.agent, |c| c.and_then(|c| last_clear(&c.items)));
-        match before_clear(ix, cleared, self.open.contains(BEFORE_CLEAR)) {
+        match before_clear(ix, self.facts.cleared, self.open.contains(BEFORE_CLEAR)) {
             BeforeClear::After => self.render_item_at_shown(ix, window, cx),
             BeforeClear::Hidden => div().into_any_element(),
             BeforeClear::Folded(cleared) => div().px(self.lane_padding()).child(self.before_clear_row(cleared, false, cx)).into_any_element(),
@@ -986,17 +989,17 @@ impl ConversationView {
     }
 
     fn render_item_at_shown(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some((item, prev, run, run_items, open)) = daemon::with_conversation(&self.session, &self.agent, |c| {
+        let Some((item, prev, run, line, open)) = daemon::with_conversation(&self.session, &self.agent, |c| {
             let c = c?;
             let item = c.items.get(ix)?.clone();
             let prev = ix.checked_sub(1).and_then(|p| c.items[p]["kind"].as_str().map(str::to_owned));
             if !is_run_item(&item) {
-                return Some((item, prev, ix..ix + 1, Vec::new(), false));
+                return Some((item, prev, ix..ix + 1, None, false));
             }
             let run = run_bounds(&c.items, ix);
             let open = self.open.contains(&run_key(c.items[run.start]["id"].as_str().unwrap_or_default())) || c.items[run.clone()].iter().any(is_asking);
-            let run_items = if ix == run.start { c.items[run.clone()].to_vec() } else { Vec::new() };
-            Some((item, prev, run, run_items, open))
+            let line = (ix == run.start).then(|| summarize_run(&c.items[run.clone()]));
+            Some((item, prev, run, line, open))
         }) else {
             return div().h(z(space::TURN)).into_any_element();
         };
@@ -1006,12 +1009,12 @@ impl ConversationView {
         }
         let kind = item["kind"].as_str().unwrap_or_default();
         let top = gap_before(prev.as_deref(), kind, in_run && ix != run.start);
-        let body = if in_run { self.render_run_row(ix == run.start, &run_items, &item, open, window, cx) } else { self.render_item(&item, window, cx) };
+        let body = if in_run { self.render_run_row(line, &item, open, window, cx) } else { self.render_item(&item, window, cx) };
         div().px(self.lane_padding()).pt(z(top)).child(body).into_any_element()
     }
 
-    /// A row of a run: the first row draws the run's line (and the overview when open), every open row its card.
-    fn render_run_row(&mut self, first: bool, run_items: &[Value], item: &Value, open: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// A row of a run: the first row draws the run's `line`, every open row its card.
+    fn render_run_row(&mut self, line: Option<RunLine>, item: &Value, open: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(parent) = item["parent"].as_str() {
             // A subagent's record shows only under its opened call, indented as that call's.
             if !(open && self.open.contains(parent)) {
@@ -1020,15 +1023,13 @@ impl ConversationView {
             return div().pl(z(RUN_INSET * 2.0)).child(self.render_card(item, window, cx)).into_any_element();
         }
         let card = open.then(|| div().pl(z(RUN_INSET)).child(self.render_card(item, window, cx)));
-        let line = first.then(|| self.run_line(run_items, open, cx));
+        let line = line.map(|line| self.run_line(line, text_owned(item, "id"), open, cx));
         div().flex().flex_col().gap(z(space::TIGHT)).children(line).children(card).into_any_element()
     }
 
     /// The run as one dim line with a chevron, flush with the reply's text. A failed call tones the line, at its own
     /// size, rather than adding a badge.
-    fn run_line(&self, run_items: &[Value], open: bool, cx: &mut Context<Self>) -> AnyElement {
-        let line = summarize_run(run_items);
-        let first_id = text_owned(&run_items[0], "id");
+    fn run_line(&self, line: RunLine, first_id: String, open: bool, cx: &mut Context<Self>) -> AnyElement {
         let toggle_id = first_id.clone();
         div()
             .id(SharedString::from(format!("conversation-run-{first_id}")))
@@ -2692,14 +2693,14 @@ impl ConversationView {
         if menu == ChipMenu::Shells {
             return Some(self.shells_popover(cx));
         }
-        let items = daemon::with_conversation(&self.session, &self.agent, |c| c.map(|c| c.items.clone())).unwrap_or_default();
+        let entries = daemon::with_conversation(&self.session, &self.agent, |c| menu_entries(menu, view, c.map_or(&[], |c| &c.items)));
         let this = cx.entity().downgrade();
         Some(
             ui::menu(
                 menu.menu_id(),
                 self.anchors.below(menu.anchor(), Point::default()),
                 &self.menu_list,
-                menu_entries(menu, view, &items),
+                entries,
                 cx.listener(move |this, id: &SharedString, _, cx| this.pick_from_menu(menu, id, cx)),
                 move |_, cx| {
                     let _ = this.update(cx, |this, cx| {
@@ -2961,6 +2962,26 @@ fn before_clear(ix: usize, cleared: Option<usize>, open: bool) -> BeforeClear {
         Some(_) if !open => BeforeClear::Hidden,
         Some(cleared) if ix == 0 => BeforeClear::OpenFirst(cleared),
         Some(_) => BeforeClear::Open,
+    }
+}
+
+/// What a view reads from all items at once. Found once per change of the conversation, not per draw: a long chat has
+/// thousands of items, and reading them holds the daemon state's lock.
+#[derive(Default)]
+struct Facts {
+    cleared: Option<usize>,
+    /// The subagents the context line counts.
+    subagents: Vec<session_info::Subagent>,
+    /// Background shells, the dismissed ones too.
+    shells: Vec<shells::Shell>,
+}
+
+impl Facts {
+    fn of(c: &daemon::Conversation) -> Self {
+        #[cfg(test)]
+        tests::FACTS_READ.set(tests::FACTS_READ.get() + 1);
+        let stopped = session_info::stopped(&c.view);
+        Facts { cleared: last_clear(&c.items), subagents: session_info::shown(session_info::lineage(&c.items, stopped)), shells: shells::shells(&c.items, stopped) }
     }
 }
 
@@ -3969,6 +3990,44 @@ mod tests {
             use gpui::{ParentElement as _, Styled as _};
             gpui::div().w(gpui::px(720.0)).h(gpui::px(600.0)).child(self.0.clone())
         }
+    }
+
+    thread_local! {
+        pub(super) static FACTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[gpui::test]
+    fn a_draw_of_an_unchanged_chat_reads_no_item_it_does_not_show(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-facts-test";
+        let shell = |id: &str| json!({"id": id, "kind": "tool", "tool": {"name": "Bash", "status": "done", "input": {"command": "serve"}, "background": {"id": id, "status": "running"}}});
+        let reply = |items: serde_json::Value| json!({"view": "conversation", "agent": "claude", "status": "idle", "items": items});
+        daemon::set_conversation(session, "claude", reply(json!([{"id": "u1", "kind": "user", "text": "Serve it"}, shell("a")])));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session, "agent": "claude"}), window, cx));
+            Pane(view)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        redraw(cx);
+        let shells = |cx: &mut gpui::VisualTestContext| view.update(cx, |view, cx| view.shells_act(Some(false), cx))["shells"].as_array().unwrap().len();
+        assert_eq!(shells(cx), 1);
+
+        let before = FACTS_READ.get();
+        for _ in 0..3 {
+            view.update(cx, |_, cx| cx.notify());
+            redraw(cx);
+        }
+        assert_eq!(FACTS_READ.get(), before);
+
+        daemon::set_conversation(session, "claude", reply(json!([{"id": "u1", "kind": "user", "text": "Serve it"}, shell("a"), shell("b")])));
+        view.update(cx, |_, cx| cx.notify());
+        redraw(cx);
+        assert_eq!(FACTS_READ.get(), before + 1, "a change is read once");
+        assert_eq!(shells(cx), 2);
+        view.update(cx, |view, _| view.shells.dismissed.insert("a".into()));
+        assert_eq!(shells(cx), 1, "a dismissed shell leaves the list");
     }
 
     fn redraw(cx: &mut gpui::VisualTestContext) {

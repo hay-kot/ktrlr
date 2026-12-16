@@ -14,7 +14,7 @@
 
 - Holding Cmd (Ctrl on Linux and Windows) over a path in a terminal no longer freezes the window while a slow or network disk answers.
 - A new tab, space, split, reopened tab or launcher no longer freezes the window until its terminal runs, which could take seconds on a slow machine or a busy daemon. What you type in the first second goes to the new terminal. If you go to another tab meanwhile, the new one opens without taking the screen.
-- The window does less work while it draws: it no longer reads `keys.json` for each shortcut it shows, and no longer goes through every release note several times a second, and builds the sidebar's session list once instead of for each section.
+- The window does less work while it draws: it no longer reads `keys.json` for each shortcut it shows, no longer goes through every release note several times a second, builds the sidebar's session list once instead of for each section, and no longer copies and scans a whole conversation to draw it, which made long chats slow.
 
 ## [0.1.318] - 2026-12-16
 

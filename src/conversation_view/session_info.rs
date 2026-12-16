@@ -104,6 +104,8 @@ pub(super) fn tally_face(tally: Tally, one: &str, many: &str, done: &str) -> Opt
 /// spans every turn. `stopped`: the agent's process ended, and a call it left running is stopped, not running.
 pub(super) fn lineage(items: &[Value], stopped: bool) -> Vec<Subagent> {
     let window = window(items);
+    // In order, so a subagent's newest tool is the one that stays.
+    let newest_tools: std::collections::HashMap<&str, &Value> = items.iter().filter(|c| c["kind"] == "tool").filter_map(|c| Some((c["parent"].as_str()?, c))).collect();
     let calls = items.iter().enumerate().filter(|(_, i)| i["kind"] == "tool" && i["parent"].is_null() && tool_kind(&i["tool"]) == ToolKind::Agent);
     calls
         .rev()
@@ -119,7 +121,7 @@ pub(super) fn lineage(items: &[Value], stopped: bool) -> Vec<Subagent> {
                 _ if i["tool"]["status"] == "failed" => Run::Failed,
                 _ => Run::Done,
             };
-            let newest = items.iter().rev().find(|c| c["parent"] == id && c["kind"] == "tool").map(|c| super::tool_header(&c["tool"]).1.split_whitespace().collect::<Vec<_>>().join(" "));
+            let newest = newest_tools.get(id).map(|c| super::tool_header(&c["tool"]).1.split_whitespace().collect::<Vec<_>>().join(" "));
             let ended_at = i["ended_at"].as_u64();
             let recent = window.holds(position, ended_at);
             Subagent { id: id.to_owned(), title: title.to_owned(), kind, newest, run, tokens: i["tool"]["tokens"].as_u64(), started_at: i["started_at"].as_u64(), ended_at, recent }
@@ -195,10 +197,14 @@ pub(super) fn stopped(view: &Value) -> bool {
 impl ConversationView {
     /// Scrolls the feed to a subagent's call and opens its run, so its records show.
     pub(super) fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
-        let found =
-            daemon::with_conversation(&self.session, &self.agent, |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == id).map(|ix| (ix, super::run_bounds(&c.items, ix), c.items.clone()))));
-        let Some((ix, run, items)) = found else { return };
-        let key = super::run_key(items[run.start]["id"].as_str().unwrap_or_default());
+        let found = daemon::with_conversation(&self.session, &self.agent, |c| {
+            let items = &c?.items;
+            let ix = items.iter().position(|i| i["id"] == id)?;
+            let run = super::run_bounds(items, ix);
+            let key = super::run_key(items[run.start]["id"].as_str().unwrap_or_default());
+            Some((ix, run, key))
+        });
+        let Some((ix, run, key)) = found else { return };
         self.open.insert(key);
         self.list.remeasure_items(run);
         self.list.scroll_to_reveal_item(ix);
@@ -213,9 +219,7 @@ impl ConversationView {
         let left: Vec<AnyElement> = if self.shell_mode {
             vec![self.shell_hint().into_any_element()]
         } else {
-            let items = daemon::with_conversation(&self.session, &self.agent, |c| c.map(|c| c.items.clone())).unwrap_or_default();
-            let subagents = shown(lineage(&items, stopped(view)));
-            let chip = chip_face(&subagents).map(|(label, status)| {
+            let chip = chip_face(&self.facts.subagents).map(|(label, status)| {
                 let look = status.map_or(ChipLook::Quiet, ChipLook::Status);
                 let chip = self.chip(ChipMenu::Subagents, label, "The conversation's subagents: pick one to show it".to_owned(), look, true, cx);
                 div().id("conversation-context-subagents").debug_selector(|| "conversation-context-subagents".into()).flex_none().child(chip).into_any_element()

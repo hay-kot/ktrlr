@@ -56,10 +56,10 @@ pub(super) struct Shell {
 }
 
 /// The conversation's background shells the chip and its list show: every running one first, then the ones that
-/// ended in the current turn window (`session_info::Window`), each part newest first, without the ones the person
-/// dismissed. The subagents chip follows the same rule. `stopped`: the agent's
+/// ended in the current turn window (`session_info::Window`), each part newest first, the ones the person
+/// dismissed too (`listed_shells` leaves them out). The subagents chip follows the same rule. `stopped`: the agent's
 /// process ended, and claude's shells end with it.
-pub(super) fn shells(items: &[Value], stopped: bool, dismissed: &HashSet<String>) -> Vec<Shell> {
+pub(super) fn shells(items: &[Value], stopped: bool) -> Vec<Shell> {
     let window = super::session_info::window(items);
     let mut listed: Vec<Shell> = items
         .iter()
@@ -68,9 +68,6 @@ pub(super) fn shells(items: &[Value], stopped: bool, dismissed: &HashSet<String>
         .filter(|(_, i)| i["kind"] == "tool" && i["tool"]["background"].is_object())
         .filter_map(|(position, i)| {
             let id = i["id"].as_str()?;
-            if dismissed.contains(id) {
-                return None;
-            }
             let task = &i["tool"]["background"];
             let input = &i["tool"]["input"];
             let command = input["command"].as_str().unwrap_or_default().trim().to_owned();
@@ -170,7 +167,7 @@ pub(super) struct Shells {
 
 impl ConversationView {
     fn listed_shells(&self) -> Vec<Shell> {
-        daemon::with_conversation(&self.session, &self.agent, |c| c.map(|c| shells(&c.items, super::session_info::stopped(&c.view), &self.shells.dismissed))).unwrap_or_default()
+        self.facts.shells.iter().filter(|s| !self.shells.dismissed.contains(&s.id)).cloned().collect()
     }
 
     /// The context line's shells chip, while the conversation has any.
@@ -403,31 +400,28 @@ mod tests {
     use super::{Shell, ShellRun, Tail, chip_face, ended_words, left_running, shells};
     use crate::status::RunStatus;
     use serde_json::{Value, json};
-    use std::collections::HashSet;
 
     fn call(id: &str, background: Value) -> Value {
         json!({"id": id, "kind": "tool", "started_at": 1000, "tool": {"name": "Bash", "status": "done", "input": {"command": "uv run zensical serve --dev-addr 127.0.0.1:8765", "description": "Start the preview server"}, "background": background}})
     }
 
     #[test]
-    fn shells_list_background_calls_newest_first_without_the_dismissed() {
+    fn shells_list_background_calls_newest_first() {
         let items = [
             call("a", json!({"id": "b1", "status": "completed", "exit_code": 0, "duration_ms": 65_000})),
             json!({"id": "x", "kind": "tool", "tool": {"name": "Bash", "status": "done", "input": {"command": "ls"}}}),
             call("b", json!({"id": "b2", "status": "running", "started_at": 5000})),
         ];
-        let listed = shells(&items, false, &HashSet::new());
+        let listed = shells(&items, false);
         let running_first = [items[2].clone(), items[0].clone()];
-        assert_eq!(shells(&running_first, false, &HashSet::new())[0].id, "b", "a running shell lists first whatever its age");
+        assert_eq!(shells(&running_first, false)[0].id, "b", "a running shell lists first whatever its age");
         assert_eq!(listed.iter().map(|s| (s.id.as_str(), s.run)).collect::<Vec<_>>(), [("b", ShellRun::Running), ("a", ShellRun::Completed)]);
         assert_eq!(listed[0].title, "Start the preview server");
         assert_eq!(listed[0].started_at, Some(5000));
         assert_eq!(chip_face(&listed), Some(("1 shell running".to_owned(), Some(RunStatus::Running))));
         assert_eq!(ended_words(&listed[1]), "Exited 0 after 1m 5s");
 
-        let dismissed = HashSet::from(["a".to_owned()]);
-        assert_eq!(shells(&items, false, &dismissed).len(), 1, "a dismissed shell leaves the list");
-        assert_eq!(shells(&items, true, &HashSet::new())[0].run, ShellRun::Stopped, "a stopped agent took its shells with it");
+        assert_eq!(shells(&items, true)[0].run, ShellRun::Stopped, "a stopped agent took its shells with it");
         assert_eq!(left_running(&items).as_deref(), Some("1 shell in the background"));
     }
 
@@ -451,10 +445,10 @@ mod tests {
             call("late", json!({"id": "b3", "status": "failed", "exit_code": 1, "started_at": 1000, "duration_ms": 9000})),
             said("u2", Some(5000)),
         ];
-        let listed: Vec<_> = shells(&items, false, &HashSet::new()).into_iter().map(|s| s.id).collect();
+        let listed: Vec<_> = shells(&items, false).into_iter().map(|s| s.id).collect();
         assert_eq!(listed, ["server", "late"], "one that ended after the person wrote stays; one read back with no times goes by its place");
         let cleared = [items[0].clone(), json!({"id": "c", "kind": "event", "event": {"kind": "cleared"}})];
-        assert!(shells(&cleared, false, &HashSet::new()).is_empty(), "/clear opens a new window too");
+        assert!(shells(&cleared, false).is_empty(), "/clear opens a new window too");
     }
 
     #[test]
