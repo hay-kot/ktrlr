@@ -18244,6 +18244,67 @@ mod tests {
     }
 
     #[test]
+    fn a_long_task_list_builds_only_the_rows_in_view_and_works_them_out_once() {
+        in_own_process("long_task_list");
+    }
+
+    #[gpui::test]
+    fn long_task_list(cx: &mut gpui::TestAppContext) {
+        use crate::tasks_view::shown::BUILT;
+        use serde_json::json;
+        if !running_alone("long_task_list") {
+            return;
+        }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"list","type":"block","content":{"view":"tasks"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let task = |n: usize, title: &str| json!({"id": format!("t-{n:04}"), "title": title, "status": "open", "type": "task", "tags": [], "repo": "a/b", "created_at": format!("2026-12-01T00:{:02}:{:02}Z", n / 60, n % 60)});
+        let tasks = |title: &str| (0..600).map(|n| task(n, title)).collect::<Vec<_>>();
+        crate::daemon::set_tasks_for_test(tasks("Port it"));
+        let frame = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        let rows = |cx: &mut gpui::VisualTestContext| (0..600).filter_map(|n| cx.debug_bounds(format!("tasks-row-t-{n:04}").leak()).map(|b| (n, b))).collect::<Vec<_>>();
+        frame(cx);
+        frame(cx);
+        let at_top = rows(cx);
+        assert!(!at_top.is_empty() && at_top.len() < 200, "{} rows built", at_top.len());
+        let (first, _) = at_top.iter().copied().min_by_key(|(_, b)| b.top()).unwrap();
+
+        let before = BUILT.get();
+        for _ in 0..3 {
+            frame(cx);
+        }
+        assert_eq!(BUILT.get(), before, "nothing changed");
+
+        let list = view.update(cx, |this, _| this.visible_tasks_view().unwrap());
+        list.update_in(cx, |list, window, cx| list.focus_list(window, cx));
+        // The first key puts the cursor on the first row.
+        cx.simulate_keystrokes("down end");
+        frame(cx);
+        frame(cx);
+        let at_end = rows(cx);
+        let (last, shown) = at_end.iter().copied().max_by_key(|(_, b)| b.top()).unwrap();
+        let window = cx.update(|window, _| window.viewport_size().height);
+        assert!(shown.bottom() <= window && shown.top() > gpui::px(0.0), "End scrolls the far row into view: {shown:?}");
+        assert!(at_end.len() < 200 && !at_end.iter().any(|(n, _)| *n == first), "the top rows are not built any more");
+        cx.simulate_keystrokes("home");
+        frame(cx);
+        assert!(rows(cx).iter().any(|(n, _)| *n == first) && !rows(cx).iter().any(|(n, _)| *n == last));
+
+        let before = BUILT.get();
+        crate::daemon::set_tasks_for_test(tasks("Port it again"));
+        frame(cx);
+        assert!(BUILT.get() > before, "a change shows in the next frame");
+    }
+
+    #[test]
     fn a_mod_registers_a_view_kind_that_opens_as_a_pane() {
         in_own_process("mod_view_kinds");
     }

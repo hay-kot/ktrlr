@@ -10,8 +10,9 @@ use gpui::*;
 use serde_json::{Value, json};
 
 use super::group::{Group, split_tag};
-use super::query::{Query, STATUSES};
-use super::tree::{self, BoardColumn};
+use super::query::STATUSES;
+use super::shown::Shown;
+use super::tree::BoardColumn;
 use super::{MenuFor, TasksView, blocked, machine_tag, mono, offline_reason, spans_machines, status_icon, text, tip};
 use crate::settings::{self, color as c, z};
 use crate::ui::{self, Icon, Tone};
@@ -32,8 +33,8 @@ const TITLE_LINES: usize = 3;
 const CARDS_PER_COLUMN: usize = 200;
 
 impl TasksView {
-    pub(super) fn board(&self, items: &BTreeMap<String, Value>, query: &Query, selected: Option<&Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Div {
-        let columns = tree::board_columns(items, self.segment, query, &self.display, &self.sessions, &self.declared);
+    pub(super) fn board(&self, shown: &Shown, selected: Option<&Value>, cx: &mut Context<Self>) -> Div {
+        let (items, columns, progress) = (&*shown.items, &*shown.columns, &*shown.progress);
         let many = spans_machines(columns.iter().flat_map(|column| column.ids.iter().take(CARDS_PER_COLUMN)).filter_map(|id| items.get(id)));
         let group = self.display.group.clone();
         let board = div()
@@ -46,11 +47,11 @@ impl TasksView {
             .p(z(12.0))
             .overflow_x_scroll()
             .on_click(cx.listener(|this, _, _, cx| this.deselect(cx)))
-            .children(columns.into_iter().map(|column| self.column(column, &group, items, progress, many, cx)));
+            .children(columns.iter().map(|column| self.column(column, &group, items, progress, many, cx)));
         div().flex().flex_1().min_w_0().h_full().child(board).when_some(selected, |d, item| d.child(self.detail_panel(cx).child(self.detail(item, items, progress, cx))))
     }
 
-    fn column(&self, column: BoardColumn, group: &Group, items: &BTreeMap<String, Value>, progress: &HashMap<String, (usize, usize)>, many: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn column(&self, column: &BoardColumn, group: &Group, items: &BTreeMap<String, Value>, progress: &HashMap<String, (usize, usize)>, many: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let total = column.ids.len();
         let cards: Vec<_> = column.ids.iter().take(CARDS_PER_COLUMN).filter_map(|id| Some(self.card(items.get(id)?, &column.key, items, progress, many, cx))).collect();
         let refusal = drop_refusal(group, &column.key);

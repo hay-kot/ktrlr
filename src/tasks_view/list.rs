@@ -2,19 +2,19 @@
 //! them, column headers that sort, and the detail docked on the right.
 
 use crate::ui::tokens;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use serde_json::Value;
 
 use super::group::{Group, Sort, SortBy, split_tag};
-use super::query::Query;
+use super::shown::Shown;
 use super::tree::{self, Header, Line, Row};
 use super::{MenuFor, TasksView, blocked, machine_tag, mono, offline_reason, spans_machines, status_icon, text, tip};
 use crate::settings::{color as c, z};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
-use crate::ui::{self, Icon, Tone, sidebar_icons};
+use crate::ui::{self, Icon, Tone, row_window, sidebar_icons};
 
 const ROW: &str = "tasks-row";
 
@@ -205,22 +205,14 @@ fn cell(width: Option<f32>) -> Div {
 }
 
 impl TasksView {
-    pub(super) fn list(
-        &self,
-        items: &BTreeMap<String, Value>,
-        query: &Query,
-        loaded: bool,
-        selected: Option<&Value>,
-        parent: Option<&Value>,
-        progress: &HashMap<String, (usize, usize)>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let lines = tree::lines(items, self.segment, query, &self.collapsed, &self.display, &self.sessions, &self.declared);
+    pub(super) fn list(&self, shown: &Shown, selected: Option<&Value>, parent: Option<&Value>, cx: &mut Context<Self>) -> Div {
+        let (items, lines, progress) = (&*shown.items, &*shown.lines, &*shown.progress);
         let many = spans_machines(lines.iter().filter_map(|line| match line {
             Line::Task(row) => items.get(&row.id),
             Line::Header(_) => None,
         }));
-        let empty = loaded && lines.is_empty();
+        let empty = shown.loaded && lines.is_empty();
+        let span = self.lines_in_view(lines);
         let columns = shown_columns(self.table_width.get(), |c| self.columns.width(c));
         let list = div()
             .id("tasks-list")
@@ -236,10 +228,12 @@ impl TasksView {
                 })
             })
             .on_click(cx.listener(|this, _, _, cx| this.deselect(cx)))
-            .children(lines.iter().filter_map(|line| match line {
+            .child(div().flex_none().h(px(span.above)))
+            .children(lines[span.rows].iter().filter_map(|line| match line {
                 Line::Header(header) => Some(self.header(header, cx)),
                 Line::Task(row) => Some(self.row(row, items.get(&row.id)?, items, many, &columns, cx)),
-            }));
+            }))
+            .child(div().flex_none().h(px(span.below)));
         let target = match &self.seed.note {
             Some(note) => format!("{} ({note})", super::composer_label(parent)),
             None => super::composer_label(parent),
@@ -266,6 +260,28 @@ impl TasksView {
                 ),
         );
         div().flex().flex_1().min_w_0().h_full().child(left).when_some(selected, |d, item| d.child(self.detail_panel(cx).child(self.detail(item, items, progress, cx))))
+    }
+
+    /// The lines to build (`ui::row_window`): those near the scroll position, or near a line waiting to scroll into view.
+    fn lines_in_view(&self, lines: &[Line]) -> row_window::InView {
+        let heights: Vec<f32> = lines
+            .iter()
+            .map(|line| {
+                f32::from(z(match line {
+                    Line::Header(_) => tokens::size::SECTION_HEADER,
+                    Line::Task(_) => tokens::size::LIST_ROW,
+                }))
+            })
+            .collect();
+        let viewport = f32::from(self.scroll.bounds().size.height);
+        let viewport = if viewport > 0.0 { viewport } else { row_window::FIRST_VIEWPORT * crate::settings::zoom() };
+        let Some(at) = self.reveal.take().filter(|at| *at < lines.len()) else {
+            return row_window::in_view(&heights, -f32::from(self.scroll.offset().y), viewport);
+        };
+        let span = row_window::in_view(&heights, heights[..at].iter().sum::<f32>() - viewport / 2.0, viewport);
+        // The spacer above is the first child.
+        self.scroll.scroll_to_item(1 + at - span.rows.start);
+        span
     }
 
     /// A section's band: its label, the count, a + that starts a task in it, and the fold. Click and Enter fold it.
@@ -484,7 +500,7 @@ impl TasksView {
             };
             cells.extend(shown);
         }
-        let row_box = ui::list_row(SharedString::from(format!("tasks-row-{line}")), ROW, tokens::size::LIST_ROW, selected).gap(z(CELL_GAP));
+        let row_box = ui::list_row(SharedString::from(format!("tasks-row-{line}")), ROW, tokens::size::LIST_ROW, selected).debug_selector(|| format!("tasks-row-{line}")).gap(z(CELL_GAP));
         let at_cursor = self.by_keyboard.shows() && !selected && self.cursor.as_deref() == Some(line.as_str());
         (if at_cursor { ui::keyboard_focus(row_box) } else { row_box })
             .relative()

@@ -43,6 +43,8 @@ pub struct Tasks {
     seqs: HashMap<String, u64>,
     /// By id as the daemon sends it: bare for this machine's own, `box/t-1a2b` for another's.
     pub items: BTreeMap<String, Value>,
+    /// Goes up with every change to `items`, so a reader can tell that what it built from them is out of date.
+    pub changes: u64,
     /// Bumped for a task on each of its comment events, so an open detail
     /// view knows to fetch its comments again. Keyed by id as sent.
     pub comment_revs: HashMap<String, u64>,
@@ -52,6 +54,7 @@ impl Tasks {
     /// Replaces one machine's tasks with its snapshot. The tasks of the other machines stay.
     fn replace(&mut self, machine: &str, seq: u64, items: Vec<Value>) {
         self.loaded = true;
+        self.changes += 1;
         self.seqs.insert(machine.to_owned(), seq);
         self.items.retain(|_, item| machine_of(item) != machine);
         self.items.extend(items.into_iter().filter_map(|item| Some((item["id"].as_str()?.to_owned(), item))));
@@ -74,6 +77,7 @@ impl Tasks {
             return;
         }
         self.seqs.insert(machine.to_owned(), seq);
+        self.changes += 1;
         match kind {
             "task.created" | "task.updated" => {
                 if let Some(id) = data["id"].as_str() {
@@ -97,6 +101,7 @@ impl Tasks {
 
     /// Shows a machine whose link is down from the hub's last copy of its tasks (`task.list` marks them `stale`). The next snapshot of that machine replaces them.
     fn replace_stale(&mut self, machine: &str, as_of: Option<&str>, items: Vec<Value>) {
+        self.changes += 1;
         self.items.retain(|_, item| machine_of(item) != machine);
         self.seqs.remove(machine);
         for mut item in items {
@@ -109,12 +114,14 @@ impl Tasks {
 
     /// Drops every task of another machine, for a stream that starts again: its snapshots follow.
     fn forget_remote(&mut self) {
+        self.changes += 1;
         self.items.retain(|_, item| machine_of(item) == LOCAL_MACHINE);
         self.comment_revs.retain(|id, _| pin_key(id).0 == LOCAL_MACHINE);
         self.seqs.retain(|machine, _| machine == LOCAL_MACHINE);
     }
 
     fn forget(&mut self, machine: &str) {
+        self.changes += 1;
         self.items.retain(|_, item| machine_of(item) != machine);
         self.comment_revs.retain(|id, _| pin_key(id).0 != machine);
         self.seqs.remove(machine);
@@ -1904,7 +1911,7 @@ pub fn set_workspaces_for_test(rows: Vec<Value>) {
 #[cfg(test)]
 pub fn set_sessions_for_test(items: Vec<Value>) {
     change(|s| {
-        s.sessions = Sessions::default();
+        s.sessions = Sessions { changes: s.sessions.changes, ..Sessions::default() };
         s.sessions.replace(LOCAL_MACHINE, 1, Some(items));
     });
 }
@@ -1923,7 +1930,7 @@ pub fn set_machine_sessions_for_test(machine: &str, items: Option<Vec<Value>>, s
 #[cfg(test)]
 pub fn set_tasks_for_test(items: Vec<Value>) {
     change(|s| {
-        s.tasks = Tasks::default();
+        s.tasks = Tasks { changes: s.tasks.changes, ..Tasks::default() };
         s.tasks.replace(LOCAL_MACHINE, 1, items);
     });
 }

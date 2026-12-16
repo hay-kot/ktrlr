@@ -10,6 +10,7 @@ mod filters;
 pub mod group;
 mod list;
 pub mod query;
+pub(crate) mod shown;
 pub mod tree;
 
 use crate::ui::tokens;
@@ -105,6 +106,8 @@ pub struct TasksView {
     /// The Group by select's rows as last set: the namespaces follow the tasks, so they are compared before they are set again.
     group_rows: Vec<SelectItem>,
     query: Entity<QueryField>,
+    /// What the last draw showed (`refresh_shown`).
+    shown: shown::Shown,
     /// The daemon's sessions as of this render, for the session chips.
     sessions: BTreeMap<String, Value>,
     /// The tag namespaces a machine declared, as of this render: the order and labels of a tag group's sections.
@@ -115,6 +118,8 @@ pub struct TasksView {
     cursor: Option<String>,
     by_keyboard: ByKeyboard,
     scroll: ScrollHandle,
+    /// A line the next draw scrolls into view. A far one is not built until then, so the scroll cannot find it before.
+    reveal: std::cell::Cell<Option<usize>>,
     /// The task the detail showed when it closed, for `tasks.detail` to reopen.
     last_shown: Option<String>,
     detail: Option<Detail>,
@@ -473,6 +478,7 @@ impl TasksView {
         .detach();
         let watch = daemon::watch_view(cx, |this, cx| this.changed(cx));
         TasksView {
+            shown: shown::Shown::default(),
             sessions: BTreeMap::new(),
             declared: TaskGroups::new(),
             page: None,
@@ -489,6 +495,7 @@ impl TasksView {
             cursor: None,
             by_keyboard: ByKeyboard::default(),
             scroll: ScrollHandle::new(),
+            reveal: Default::default(),
             last_shown: None,
             detail: None,
             focus: cx.focus_handle(),
@@ -521,6 +528,11 @@ impl TasksView {
             }
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn focus_list(&self, window: &mut Window, cx: &mut App) {
+        self.focus.focus(window, cx);
     }
 
     pub fn selected(&self) -> Option<&str> {
@@ -802,12 +814,6 @@ impl TasksView {
         self.set_status(id, if tree::finished(status) { "open" } else { "done" }, window, cx);
     }
 
-    /// The list lines as the keys see them: the same query, segment, grouping and folds the list draws.
-    fn visible_lines(&self, cx: &App) -> Vec<tree::Line> {
-        let items = daemon::with_tasks(|t| t.items.clone());
-        tree::lines(&items, self.segment, &query::parse(&self.query_text(cx)), &self.collapsed, &self.display, &self.sessions, &self.declared)
-    }
-
     /// An arrow, Home, End, Page or Enter key on the list: moves the cursor, folds, or opens the
     /// detail. Returns whether the key was taken.
     fn list_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
@@ -815,13 +821,13 @@ impl TasksView {
             return false;
         }
         let Some(key) = nav_key(&keystroke.key) else { return false };
-        let lines = self.visible_lines(cx);
+        let lines = self.refresh_shown(cx).lines;
         let from = self.cursor.clone().or_else(|| self.selected.clone());
         self.by_keyboard.key();
         match tree::cursor_step(&lines, &self.collapsed, from.as_deref(), key) {
             Nav::Move(at) => {
                 self.cursor = Some(lines[at].id());
-                self.scroll.scroll_to_item(at);
+                self.reveal.set(Some(at));
             }
             Nav::Fold(at, open) => {
                 self.cursor = Some(lines[at].id());
@@ -1253,10 +1259,8 @@ impl Render for TasksView {
         if !crate::features::enabled("tasks") {
             return base.child(ui::empty_state(crate::features::refusal(Some("tasks".into())).unwrap_or_default(), None)).into_any_element();
         }
-        let query = query::parse(&self.query_text(cx));
-        let (loaded, items) = daemon::with_tasks(|t| (t.loaded, t.items.clone()));
-        self.sessions = daemon::with_sessions(|s| s.items.clone());
-        self.declared = daemon::task_groups();
+        let shown = self.refresh_shown(cx);
+        let (loaded, items) = (shown.loaded, shown.items.clone());
         let selected = self.selected.as_ref().and_then(|id| items.get(id).cloned());
         if self.selected.is_some() && selected.is_none() && loaded {
             self.selected = None;
@@ -1277,19 +1281,13 @@ impl Render for TasksView {
         if self.last_shown.as_ref().is_some_and(|id| !items.contains_key(id)) && loaded {
             self.last_shown = None;
         }
-        let counts = tree::segment_counts(&items, &query);
-        let progress = tree::progress(&items);
         let body = match self.mode {
-            Mode::List => self.list(&items, &query, loaded, selected.as_ref(), parent.as_ref(), &progress, cx).into_any_element(),
-            Mode::Board => self.board(&items, &query, selected.as_ref(), &progress, cx).into_any_element(),
+            Mode::List => self.list(&shown, selected.as_ref(), parent.as_ref(), cx).into_any_element(),
+            Mode::Board => self.board(&shown, selected.as_ref(), cx).into_any_element(),
         };
-        let linked = linked_machines();
-        let linked_names: Vec<String> = linked.iter().filter_map(|m| m["name"].as_str().map(str::to_owned)).collect();
-        let fields = filters::fields(&items, &linked_names, &query);
-        self.query.update(cx, |q, cx| q.set_fields(fields, extra_completes(), cx));
         let menu = self.render_menu(&items, cx);
         let display = self.render_display(cx);
-        base.child(self.toolbar(counts, cx))
+        base.child(self.toolbar(shown.counts, cx))
             .child(div().relative().flex().flex_1().min_h_0().child(body))
             .children(ui::connection_strip::errors("tasks-errors", self.error.clone().into_iter().collect()))
             .children(menu)
