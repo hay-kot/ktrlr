@@ -6,6 +6,7 @@
 
 #### Fixes
 
+- One kind of call to the ktrl daemon that gets stuck no longer locks up Ktrlr. Image reads in a conversation have connections of their own, and any other call can hold at most two of the four that clicks use. A call that gets no connection within about a minute fails with a message that names the calls in the way. (#14)
 - The daemon stops waiting for a file that does not answer, such as one on a disconnected network drive: after 10 seconds for an image in a conversation, 45 for other files. An image an agent names can no longer stop every other call while the daemon looks for it. (#14)
 - Switching, pushing or catching up a session's branch no longer waits until ktrlr has read the git status of every other session. With many sessions, or one slow repository, the answer could take many seconds.
 

@@ -58,6 +58,19 @@ pub fn held_reply(method: &str, params: &Value) -> Option<std::time::Duration> {
     Some(std::time::Duration::from_secs_f64(seconds.clamp(0.0, 86_400.0)))
 }
 
+/// How much longer than any other op this one may take: it runs a commit hook, or git and gh over a slow network. A client
+/// that stops waiting sooner reports a failure for work that then succeeds.
+pub fn slow_reply(method: &str) -> Option<std::time::Duration> {
+    let seconds = match method {
+        "review.publish" | "pr.open" => 90,
+        "branch.push" | "repo.commit" => 120,
+        "branch.sync" => 150,
+        "machine.add" | "machine.remove" | "machine.rename" | "machine.update" => 180,
+        _ => return None,
+    };
+    Some(std::time::Duration::from_secs(seconds))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
     Request { id: Value, method: String, params: Value },
@@ -549,6 +562,19 @@ mod tests {
         let mut buf = Vec::new();
         let error = read_line(&mut &long[..], &mut buf).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+}
+
+#[cfg(test)]
+mod slow_reply_tests {
+    #[test]
+    fn a_slow_op_is_an_op_of_the_catalog() {
+        let catalog = include_str!("../../../api/ktrl-ops.json");
+        for op in ["review.publish", "pr.open", "branch.push", "repo.commit", "branch.sync", "machine.add", "machine.remove", "machine.rename", "machine.update"] {
+            assert!(super::slow_reply(op).is_some(), "{op}");
+            assert!(catalog.contains(&format!("\"{op}\"")), "{op} is no op in api/ktrl-ops.json");
+        }
+        assert_eq!(super::slow_reply("session.list"), None);
     }
 }
 

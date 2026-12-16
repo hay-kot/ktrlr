@@ -209,6 +209,8 @@ pub struct ConversationView {
     error: Option<String>,
     /// Thumbnails by image id, asked for the first time each is drawn.
     images: std::collections::HashMap<String, crate::conversation_image::Loaded>,
+    /// The loads of `images`, by id. They end with the view, which takes the images still queued off the queue.
+    image_loads: std::collections::HashMap<String, Task<()>>,
     /// The pane's width from the last frame, for the column's side padding.
     pane_width: std::rc::Rc<std::cell::Cell<Pixels>>,
     /// The padding the list's rows were measured with: a width setting change remeasures them.
@@ -850,6 +852,7 @@ impl ConversationView {
             load: ui::Load::Loading,
             error: None,
             images: std::collections::HashMap::new(),
+            image_loads: std::collections::HashMap::new(),
             pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))),
             seen_padding: px(0.0),
             files: Chips::default(),
@@ -1681,20 +1684,14 @@ impl ConversationView {
         }
         self.images.insert(id.to_owned(), crate::conversation_image::Loaded::Loading);
         let ((session, agent), image) = (self.key(), id.to_owned());
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn({
-                    let image = image.clone();
-                    async move { crate::conversation_image::load(&session, &agent, &image) }
-                })
-                .await;
+        let load = cx.spawn(async move |this, cx| {
+            let result = crate::conversation_image::load_soon(session, agent, image.clone()).await;
             let _ = this.update(cx, |this, cx| {
                 this.images.insert(image, result.map_or(crate::conversation_image::Loaded::Failed, crate::conversation_image::Loaded::Ready));
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        self.image_loads.insert(id.to_owned(), load);
         crate::conversation_image::Loaded::Loading
     }
 

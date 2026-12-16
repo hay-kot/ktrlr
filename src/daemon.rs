@@ -1256,7 +1256,7 @@ static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared::new
 /// that waits on a call does nothing until that queue drains: 21 s on one machine (t-gok1gqo6). The daemon serves each
 /// connection on its own thread, and the slow ops take no state lock, so calls on different connections run side by
 /// side.
-static CALLS: Pool = Pool::new();
+static CALLS: Pool = Pool::new(Limits { wait: Duration::from_secs(65), tell: Duration::from_secs(3), answer: Duration::from_secs(60) });
 
 /// Which connections a call may use.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1265,44 +1265,159 @@ enum Lane {
     Bulk,
     /// Everything else, which a click or a mod waits on: it has connections of its own and borrows an idle bulk one.
     Interactive,
+    /// The images of a conversation. Their files can hang, and a long chat asks for many at once.
+    Image,
 }
 
 const BULK: usize = 2;
 const INTERACTIVE: usize = 2;
+pub const IMAGE: usize = 2;
+const SLOTS: usize = BULK + INTERACTIVE + IMAGE;
+/// How many connections calls of one op may hold. An interactive call may use four, so an op that hangs leaves two (t-0ca6u78j).
+const PER_OP: usize = 2;
 
 /// Ops whose calls take the bulk lane: the ones that queued the others on a slow Drive or a big checkout (t-gok1gqo6).
 const BULK_OPS: &[&str] = &["repo.info", "memory.list", "glossary.match"];
 
 fn lane(method: &str) -> Lane {
-    if method.starts_with("drive.") || method.starts_with("diff.") || BULK_OPS.contains(&method) { Lane::Bulk } else { Lane::Interactive }
+    if method == "conversation.image" {
+        Lane::Image
+    } else if method.starts_with("drive.") || method.starts_with("diff.") || BULK_OPS.contains(&method) {
+        Lane::Bulk
+    } else {
+        Lane::Interactive
+    }
 }
 
-/// `BULK` connections for the bulk lane, then `INTERACTIVE` for the interactive one; each none until a call needs it.
+/// `wait`: the longest wait for a free connection, after which the call fails unsent. Longer than `answer`, so a call that
+/// waits behind one the daemon never answers still gets its connection. `tell`: a wait this long logs what
+/// holds the connections. `answer`: the longest wait for the daemon's answer.
+#[derive(Clone, Copy)]
+struct Limits {
+    wait: Duration,
+    tell: Duration,
+    answer: Duration,
+}
+
+/// `BULK` connections for the bulk lane, then `INTERACTIVE` for the interactive one, then `IMAGE`; each opened when a call needs it.
 struct Pool {
-    slots: [Mutex<Option<Client>>; BULK + INTERACTIVE],
-    next: std::sync::atomic::AtomicUsize,
+    slots: Mutex<Slots>,
+    freed: std::sync::Condvar,
+    next_ticket: std::sync::atomic::AtomicU64,
+    limits: Limits,
+}
+
+struct Slots {
+    /// The kept connection of each slot that no call holds.
+    idle: [Option<Client>; SLOTS],
+    held: [Option<Held>; SLOTS],
+    /// The calls that wait, oldest first.
+    waiting: std::collections::VecDeque<(u64, String)>,
+}
+
+struct Held {
+    method: String,
+    since: std::time::Instant,
+}
+
+impl Slots {
+    /// A free connection that `method` may take.
+    fn free(&self, method: &str) -> Option<usize> {
+        if self.held.iter().flatten().filter(|held| held.method == method).count() >= PER_OP {
+            return None;
+        }
+        let (own, spare) = match lane(method) {
+            Lane::Bulk => (0..BULK, 0..0),
+            Lane::Interactive => (BULK..BULK + INTERACTIVE, 0..BULK),
+            Lane::Image => (BULK + INTERACTIVE..SLOTS, 0..0),
+        };
+        own.chain(spare).find(|i| self.held[*i].is_none())
+    }
+
+    /// The connection for the call with `ticket`, unless an older call can take one now.
+    fn turn(&self, ticket: u64, method: &str) -> Option<usize> {
+        let older = self.waiting.iter().take_while(|(t, _)| *t != ticket).any(|(_, waiting)| self.free(waiting).is_some());
+        if older { None } else { self.free(method) }
+    }
+
+    /// The calls that hold a connection and for how long, longest first.
+    fn holders(&self) -> String {
+        let mut held: Vec<&Held> = self.held.iter().flatten().collect();
+        held.sort_by_key(|held| held.since);
+        held.iter().map(|held| format!("{} {}s", held.method, held.since.elapsed().as_secs())).collect::<Vec<_>>().join(", ")
+    }
 }
 
 impl Pool {
-    const fn new() -> Pool {
-        Pool { slots: [const { Mutex::new(None) }; BULK + INTERACTIVE], next: std::sync::atomic::AtomicUsize::new(0) }
+    const fn new(limits: Limits) -> Pool {
+        let slots = Slots { idle: [const { None }; SLOTS], held: [const { None }; SLOTS], waiting: std::collections::VecDeque::new() };
+        Pool { slots: Mutex::new(slots), freed: std::sync::Condvar::new(), next_ticket: std::sync::atomic::AtomicU64::new(0), limits }
     }
 
-    /// An idle connection of the lane, else (interactive only) an idle bulk one, else the lane's next in turn to wait for.
-    fn checkout(&self, lane: Lane) -> (usize, MutexGuard<'_, Option<Client>>) {
-        let (own, spare) = match lane {
-            Lane::Bulk => (0..BULK, 0..0),
-            Lane::Interactive => (BULK..BULK + INTERACTIVE, 0..BULK),
-        };
-        for i in own.clone().chain(spare) {
-            match self.slots[i].try_lock() {
-                Ok(idle) => return (i, idle),
-                Err(std::sync::TryLockError::Poisoned(e)) => return (i, e.into_inner()),
-                Err(std::sync::TryLockError::WouldBlock) => {}
+    fn lock(&self) -> MutexGuard<'_, Slots> {
+        self.slots.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The first connection that comes free for `method`, oldest call first. Fails when none does within the limit.
+    fn checkout(&self, method: &str) -> Result<Turn<'_>, RpcError> {
+        let asked = std::time::Instant::now();
+        let limit = self.limits.wait;
+        let ticket = self.next_ticket.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Before the lock below, so it drops after it and can take the lock itself.
+        let _waiting = Waiting { pool: self, ticket };
+        let mut slots = self.lock();
+        slots.waiting.push_back((ticket, method.to_owned()));
+        let mut told = false;
+        let taken = loop {
+            if let Some(slot) = slots.turn(ticket, method) {
+                break Ok(slot);
             }
-        }
-        let i = own.start + self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % own.len();
-        (i, self.slots[i].lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+            let waited = asked.elapsed();
+            if waited >= self.limits.tell && !told {
+                told = true;
+                tracing::warn!(method, waited_ms = waited.as_millis() as u64, held = slots.holders(), "a daemon call waits for a connection");
+            }
+            if waited >= limit {
+                let message = format!("the ktrl daemon is busy, so {method} was not sent; these calls have not ended: {}", slots.holders());
+                break Err(RpcError::new(ErrorKind::Unavailable, message).hint("try again in a moment"));
+            }
+            let next = if told { limit } else { self.limits.tell.min(limit) };
+            slots = self.freed.wait_timeout(slots, next.saturating_sub(waited)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        };
+        let slot = taken?;
+        slots.held[slot] = Some(Held { method: method.to_owned(), since: std::time::Instant::now() });
+        let client = slots.idle[slot].take();
+        Ok(Turn { pool: self, slot, client })
+    }
+}
+
+/// A call's place among those that wait. Left behind, it would hold up every later call, so it goes also on a panic.
+struct Waiting<'a> {
+    pool: &'a Pool,
+    ticket: u64,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.pool.lock().waiting.retain(|(ticket, _)| *ticket != self.ticket);
+        // A call behind this one may have waited only for its turn.
+        self.pool.freed.notify_all();
+    }
+}
+
+/// A connection one call holds. Dropping it frees the slot and keeps the client for the next call.
+struct Turn<'a> {
+    pool: &'a Pool,
+    slot: usize,
+    client: Option<Client>,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut slots = self.pool.lock();
+        slots.held[self.slot] = None;
+        slots.idle[self.slot] = self.client.take();
+        self.pool.freed.notify_all();
     }
 }
 
@@ -2341,11 +2456,15 @@ fn strip_local(field: &mut Value) {
 
 /// Calls one daemon method, blocking. Run it off the UI thread.
 pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
+    call_through(&CALLS, &crate::mods::daemon_paths(), method, params)
+}
+
+fn call_through(pool: &Pool, paths: &Paths, method: &str, params: Value) -> Result<Value, RpcError> {
     let held = ktrlr_proto::held_reply(method, &params).is_some();
     let asked = std::time::Instant::now();
     // A held reply (session.wait, ask.wait) can take minutes: it gets a connection of its own, not one of the pool's.
     if held {
-        let result = call_on(&mut None, method, params);
+        let result = call_on(&mut None, paths, pool.limits.answer, method, params);
         log_call(method, Duration::ZERO, asked.elapsed(), held, &result);
         return result;
     }
@@ -2354,11 +2473,11 @@ pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
     let result = QUEUED.run(
         key,
         || {
-            let (_, slot) = CALLS.checkout(lane(method));
+            let turn = pool.checkout(method);
             waited = asked.elapsed();
-            slot
+            turn
         },
-        |mut slot| call_on(&mut slot, method, params),
+        |turn| call_on(&mut turn?.client, paths, pool.limits.answer, method, params),
     );
     log_call(method, waited, asked.elapsed(), held, &result);
     result
@@ -2480,11 +2599,13 @@ enum CallLevel {
 }
 
 /// As the daemon's own op log (`log_op`): a fault or an op the daemon does not know is news, and so is a slow call,
-/// which `waited` splits into time spent waiting for a free connection and time in the daemon. Any
-/// other error is an answer the caller handles, or a daemon that is not up yet, which the status thread reports.
+/// which `waited` splits into time spent waiting for a free connection and time in the daemon. A call that took long
+/// and then failed because nothing answered is news too: it held a connection all that time. Any other error is an answer
+/// the caller handles, or a daemon that is not up yet, which the status thread reports.
 fn call_level(result: &Result<Value, RpcError>, took: Duration, held: bool) -> CallLevel {
     match result {
         Err(e) if matches!(e.data.kind, ErrorKind::Internal | ErrorKind::UnknownMethod) => CallLevel::Warn,
+        Err(e) if !held && took >= SLOW_CALL && e.data.kind == ErrorKind::Unavailable => CallLevel::Warn,
         Err(_) => CallLevel::Debug,
         Ok(_) if !held && took >= SLOW_CALL => CallLevel::Warn,
         Ok(_) => CallLevel::Trace,
@@ -2501,14 +2622,23 @@ fn log_call(method: &str, waited: Duration, took: Duration, held: bool, result: 
     }
 }
 
-fn call_on(slot: &mut Option<Client>, method: &str, params: Value) -> Result<Value, RpcError> {
-    // A kept connection may have died with its daemon: one fresh try.
+fn call_on(slot: &mut Option<Client>, paths: &Paths, patience: Duration, method: &str, params: Value) -> Result<Value, RpcError> {
+    // A kept connection may have died with its daemon: one fresh try. A call that ran out of time gets none: the daemon
+    // may still do it, and a second one would hold this connection for as long again.
     for attempt in 0..2 {
         if slot.is_none() {
-            *slot = Some(ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name())?);
+            let mut client = ktrlr_client::connect_existing(paths, &client_name())?;
+            client.set_patience(patience)?;
+            *slot = Some(client);
         }
-        match slot.as_mut().expect("connected above").call(method, params.clone()) {
-            Err(e) if e.kind() == ErrorKind::Unavailable && attempt == 0 => *slot = None,
+        let client = slot.as_mut().expect("connected above");
+        let result = client.call(method, params.clone());
+        let timed_out = client.timed_out();
+        if result.as_ref().is_err_and(|e| e.kind() == ErrorKind::Unavailable) {
+            *slot = None;
+        }
+        match result {
+            Err(e) if e.kind() == ErrorKind::Unavailable && attempt == 0 && !timed_out => {}
             result => {
                 return result.map(|mut reply| {
                     own_ids(&mut reply);
@@ -2612,21 +2742,119 @@ mod tests {
         }
     }
 
+    /// Short waits for a call that gets no connection, so a test need not sit through the real ones.
+    const SHORT: Limits = Limits { wait: Duration::from_millis(50), tell: Duration::from_millis(10), answer: Duration::from_secs(60) };
+
     #[test]
     fn bulk_calls_never_take_the_connections_an_interactive_call_needs() {
-        let pool = Pool::new();
-        let bulk: Vec<_> = (0..BULK).map(|_| pool.checkout(Lane::Bulk)).collect();
-        assert!(bulk.iter().all(|(i, _)| *i < BULK), "bulk calls stay in their lane");
-        let (i, _interactive) = pool.checkout(Lane::Interactive);
-        assert!(i >= BULK, "a full bulk lane leaves the interactive connections idle");
+        let pool = Pool::new(SHORT);
+        let _bulk = [pool.checkout("drive.read").unwrap(), pool.checkout("repo.info").unwrap()];
+        assert!(pool.checkout("drive.list").is_err(), "a full bulk lane takes no other connection");
+        assert!(pool.checkout("inbox.list").is_ok_and(|turn| turn.slot >= BULK), "and leaves the interactive ones idle");
     }
 
     #[test]
     fn an_interactive_call_borrows_an_idle_bulk_connection() {
-        let pool = Pool::new();
-        let _busy: Vec<_> = (0..INTERACTIVE).map(|_| pool.checkout(Lane::Interactive)).collect();
-        let (i, _guard) = pool.checkout(Lane::Interactive);
-        assert!(i < BULK, "an idle bulk connection takes the call");
+        let pool = Pool::new(SHORT);
+        let _busy = [pool.checkout("inbox.list").unwrap(), pool.checkout("task.list").unwrap()];
+        assert!(pool.checkout("run.list").is_ok_and(|turn| turn.slot < BULK), "an idle bulk connection takes the call");
+    }
+
+    #[test]
+    fn one_op_never_holds_every_connection_and_a_wait_for_one_ends_with_an_error() {
+        let pool = Pool::new(SHORT);
+        let _stuck = [pool.checkout("session.show").unwrap(), pool.checkout("session.show").unwrap()];
+        let error = pool.checkout("session.show").err().expect("a third call of the op waits");
+        assert!(error.kind() == ErrorKind::Unavailable && error.message.contains("session.show was not sent") && error.message.contains("session.show 0s, session.show 0s"), "{}", error.message);
+        assert!(pool.checkout("inbox.list").is_ok(), "another op still gets one");
+    }
+
+    #[test]
+    fn a_waiting_call_takes_the_first_connection_that_comes_free() {
+        static POOL: Pool = Pool::new(Limits { wait: Duration::from_secs(60), tell: Duration::from_secs(60), answer: Duration::from_secs(60) });
+        let mut held: Vec<Turn> = ["inbox.list", "task.list", "run.list", "pin.list"].map(|op| POOL.checkout(op).unwrap()).into();
+        for freed in [3, 0] {
+            let waiting = std::thread::spawn(|| POOL.checkout("session.list").map(|turn| turn.slot));
+            while POOL.lock().waiting.is_empty() {
+                std::thread::yield_now();
+            }
+            let slot = held[freed].slot;
+            drop(held.remove(freed));
+            assert_eq!(waiting.join().unwrap().unwrap(), slot);
+            held.insert(freed, POOL.checkout("pin.list").unwrap());
+        }
+    }
+
+    /// A daemon on a socket of its own that answers every call with `{}`, but never one of `stuck`. Keeps the calls it got.
+    #[cfg(unix)]
+    fn daemon_that_hangs_on(stuck: &'static [&'static str]) -> (Paths, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead as _, Write as _};
+        static DAEMONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = DAEMONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let paths = Paths::under(&crate::test_tmp().join(format!("ktrlr-hung-{}-{n}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&paths.run_dir);
+        std::fs::create_dir_all(&paths.run_dir).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&paths.socket).unwrap();
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&got);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (stream, seen) = (stream.unwrap(), Arc::clone(&seen));
+                std::thread::spawn(move || {
+                    let mut out = stream.try_clone().unwrap();
+                    for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
+                        let request: Value = serde_json::from_str(&line).unwrap();
+                        let method = request["method"].as_str().unwrap().to_owned();
+                        seen.lock().unwrap().push(method.clone());
+                        if stuck.contains(&method.as_str()) {
+                            continue;
+                        }
+                        let result = if method == "hello" { json!({ "generation": ktrlr_proto::GENERATION, "version": "0.0.0", "methods": [], "features": [] }) } else { json!({}) };
+                        let _ = writeln!(out, "{}", json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }));
+                    }
+                });
+            }
+        });
+        (paths, got)
+    }
+
+    #[cfg(unix)]
+    fn wait_for_calls(got: &Mutex<Vec<String>>, method: &str, count: usize) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while got.lock().unwrap().iter().filter(|m| *m == method).count() < count {
+            assert!(std::time::Instant::now() < deadline, "{method} never reached the daemon {count} times");
+            std::thread::yield_now();
+        }
+    }
+
+    /// t-0ca6u78j: image reads that got no answer held all four connections, and every click waited.
+    #[cfg(unix)]
+    #[test]
+    fn image_reads_that_hang_leave_a_connection_for_a_click() {
+        static POOL: Pool = Pool::new(Limits { wait: Duration::from_secs(60), tell: Duration::from_secs(60), answer: Duration::from_secs(60) });
+        let (paths, got) = daemon_that_hangs_on(&["conversation.image"]);
+        for n in 0..8 {
+            let paths = paths.clone();
+            std::thread::spawn(move || call_through(&POOL, &paths, "conversation.image", json!({ "image": n })));
+        }
+        wait_for_calls(&got, "conversation.image", IMAGE);
+        while POOL.lock().waiting.len() < 8 - IMAGE {
+            std::thread::yield_now();
+        }
+        assert!(call_through(&POOL, &paths, "inbox.list", json!({})).is_ok());
+        assert_eq!(got.lock().unwrap().iter().filter(|m| *m == "conversation.image").count(), IMAGE);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_call_that_gets_no_answer_is_sent_once_and_the_next_one_gets_a_fresh_connection() {
+        let pool = Pool::new(Limits { answer: Duration::from_millis(200), ..SHORT });
+        let (paths, got) = daemon_that_hangs_on(&["session.create"]);
+        let error = call_through(&pool, &paths, "session.create", json!({})).unwrap_err();
+        assert!(error.message.contains("did not answer in time"), "{}", error.message);
+        assert!(pool.lock().idle.iter().all(Option::is_none), "the connection the daemon still works on is dropped");
+        assert_eq!(got.lock().unwrap().iter().filter(|m| *m == "session.create").count(), 1, "a write is not sent twice");
+        assert!(call_through(&pool, &paths, "inbox.list", json!({})).is_ok());
     }
 
     /// What the log writer puts down for the events `log` sends, at debug.

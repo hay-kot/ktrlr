@@ -3,7 +3,7 @@
 //! A thumbnail opens the `conversation-image` view kind full size, in a modal overlay the window opens, as a Drive
 //! diagram does.
 
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use base64::Engine as _;
 use gpui::*;
@@ -25,14 +25,59 @@ pub enum Loaded {
     Failed,
 }
 
+struct Job {
+    session: String,
+    agent: String,
+    image: String,
+    answer: async_channel::Sender<Result<Arc<RenderImage>, String>>,
+}
+
+/// The images still to load, newest last.
+static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+static ADDED: Condvar = Condvar::new();
+
+/// Loads an image on threads of its own, one per connection the images have. A read can hang for a while and a long chat
+/// asks for dozens at once: on the background executor they would take the threads that every click's call runs on. The
+/// newest ask goes first, since that is what the person looks at. Drop the future to take the ask back.
+pub async fn load_soon(session: String, agent: String, image: String) -> Result<Arc<RenderImage>, String> {
+    static LOADERS: std::sync::Once = std::sync::Once::new();
+    if cfg!(test) {
+        return Err("no daemon under test".to_owned());
+    }
+    LOADERS.call_once(|| {
+        for _ in 0..crate::daemon::IMAGE {
+            if let Err(e) = std::thread::Builder::new().name("conversation-images".into()).spawn(load_jobs) {
+                tracing::warn!("cannot start an image thread: {e}");
+            }
+        }
+    });
+    let (answer, answered) = async_channel::bounded(1);
+    JOBS.lock().unwrap_or_else(PoisonError::into_inner).push(Job { session, agent, image, answer });
+    ADDED.notify_one();
+    answered.recv().await.map_err(|_| "the image was not loaded".to_owned())?
+}
+
+fn load_jobs() {
+    loop {
+        let mut jobs = JOBS.lock().unwrap_or_else(PoisonError::into_inner);
+        let job = loop {
+            // Nobody waits any more for one whose view closed.
+            jobs.retain(|job| !job.answer.is_closed());
+            match jobs.pop() {
+                Some(job) => break job,
+                None => jobs = ADDED.wait(jobs).unwrap_or_else(PoisonError::into_inner),
+            }
+        };
+        drop(jobs);
+        let _ = job.answer.try_send(load(&job.session, &job.agent, &job.image));
+    }
+}
+
 /// Reads image `image` of a conversation (`session`, by its agent's name) through the daemon and decodes
 /// it, off the main thread. The view
 /// that asked redraws itself with the result: gpui's asset cache notifies whichever view drew the image first, and a
 /// cached conversation pane drawn inside a list can miss that and keep an empty box.
-pub fn load(session: &str, agent: &str, image: &str) -> Result<Arc<RenderImage>, String> {
-    if cfg!(test) {
-        return Err("no daemon under test".to_owned());
-    }
+fn load(session: &str, agent: &str, image: &str) -> Result<Arc<RenderImage>, String> {
     let params = json!({ "session": session, "agent": agent, "image": image });
     let result = crate::daemon::call("conversation.image", params).map_err(|e| e.message).and_then(|reply| decode(&reply));
     if let Err(e) = &result {
@@ -85,21 +130,30 @@ pub struct ImageView {
     name: String,
     path: Option<String>,
     loaded: Loaded,
+    /// Ends with the view, which takes the image off the queue.
+    load: Option<Task<()>>,
 }
 
 impl ImageView {
     pub fn from_props(props: &Value, cx: &mut Context<Self>) -> Self {
         let text = |key: &str| props[key].as_str().unwrap_or_default().to_owned();
-        let view = ImageView { session: text("session"), agent: text("agent"), image: text("image"), name: text("name"), path: props["path"].as_str().map(str::to_owned), loaded: Loaded::Loading };
+        let mut view = ImageView {
+            session: text("session"),
+            agent: text("agent"),
+            image: text("image"),
+            name: text("name"),
+            path: props["path"].as_str().map(str::to_owned),
+            loaded: Loaded::Loading,
+            load: None,
+        };
         let (session, agent, image) = (view.session.clone(), view.agent.clone(), view.image.clone());
-        cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { load(&session, &agent, &image) }).await;
+        view.load = Some(cx.spawn(async move |this, cx| {
+            let result = load_soon(session, agent, image).await;
             let _ = this.update(cx, |this, cx| {
                 this.loaded = result.map_or(Loaded::Failed, Loaded::Ready);
                 cx.notify();
             });
-        })
-        .detach();
+        }));
         view
     }
 }

@@ -141,7 +141,10 @@ impl Server {
     fn call_daemon(&mut self, method: &str, arguments: Value) -> Result<Value, RpcError> {
         match self.try_call(method, arguments.clone()) {
             Err(e) if e.kind() == ErrorKind::Unavailable => {
-                self.client = None;
+                // The daemon may still do a call that ran out of time: sent again, a write happens twice.
+                if self.client.take().is_some_and(|client| client.timed_out()) {
+                    return Err(e);
+                }
                 self.try_call(method, arguments)
             }
             other => other,

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ktrlr_proto::{ErrorKind, GENERATION, HelloParams, HelloResult, Message, Paths, RpcError, SubscribeParams, SubscribeResult, Topic, held_reply, read_line, request, write_line};
+use ktrlr_proto::{ErrorKind, GENERATION, HelloParams, HelloResult, Message, Paths, RpcError, SubscribeParams, SubscribeResult, Topic, held_reply, read_line, request, slow_reply, write_line};
 use serde_json::{Value, json};
 
 use crate::sys::{self, Stream};
@@ -31,13 +31,27 @@ pub struct Client {
     writer: Stream,
     next_id: u64,
     hello: Option<HelloResult>,
+    patience: Duration,
+    timed_out: bool,
 }
 
 impl Client {
     fn new(stream: Stream) -> Result<Self, RpcError> {
         stream.set_read_timeout(Some(READ_TIMEOUT)).map_err(io_error)?;
         let writer = stream.try_clone().map_err(io_error)?;
-        Ok(Client { reader: BufReader::new(stream), writer, next_id: 1, hello: None })
+        Ok(Client { reader: BufReader::new(stream), writer, next_id: 1, hello: None, patience: READ_TIMEOUT, timed_out: false })
+    }
+
+    /// How long a call waits for its answer from now on, instead of a minute.
+    pub fn set_patience(&mut self, patience: Duration) -> Result<(), RpcError> {
+        self.patience = patience;
+        self.reader.get_ref().set_read_timeout(Some(patience)).map_err(io_error)
+    }
+
+    /// A call got no answer in time. The daemon still works on it and answers nothing else on this connection, so drop
+    /// the client; sending the call again may do its work twice.
+    pub fn timed_out(&self) -> bool {
+        self.timed_out
     }
 
     fn greet(&mut self, params: HelloParams) -> Result<(), RpcError> {
@@ -55,9 +69,9 @@ impl Client {
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
         let id = self.next_id;
         self.next_id += 1;
-        let held = held_reply(method, &params);
+        let held = held_reply(method, &params).or_else(|| slow_reply(method));
         if let Some(held) = held {
-            self.reader.get_ref().set_read_timeout(Some(READ_TIMEOUT + held)).map_err(io_error)?;
+            self.reader.get_ref().set_read_timeout(Some(self.patience + held)).map_err(io_error)?;
         }
         write_line(&mut self.writer, &request(json!(id), method, params)).map_err(io_error)?;
         let answer = loop {
@@ -68,14 +82,19 @@ impl Client {
             }
         };
         if held.is_some() {
-            self.reader.get_ref().set_read_timeout(Some(READ_TIMEOUT)).map_err(io_error)?;
+            self.reader.get_ref().set_read_timeout(Some(self.patience)).map_err(io_error)?;
         }
         answer
     }
 
     fn read(&mut self) -> Result<Message, RpcError> {
         let mut line = Vec::new();
-        if !read_line(&mut self.reader, &mut line).map_err(io_error)? {
+        let read = read_line(&mut self.reader, &mut line);
+        if read.as_ref().is_err_and(|e| matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)) {
+            self.timed_out = true;
+            return Err(unavailable("the daemon did not answer in time; it may still do the work".to_owned()));
+        }
+        if !read.map_err(io_error)? {
             return Err(unavailable("the daemon closed the connection"));
         }
         let text = std::str::from_utf8(&line).map_err(|e| unavailable(format!("daemon sent invalid UTF-8: {e}")))?;
