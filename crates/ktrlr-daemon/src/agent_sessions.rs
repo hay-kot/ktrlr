@@ -997,7 +997,7 @@ pub(crate) fn start_agent_terminal(
         hold_conversation(inner, &session.id, &row.name, id);
     }
     configure(&mut spec);
-    crate::agent_launches::run(inner, &spec)
+    crate::agent_launches::run_checked(inner, &spec, identity.as_ref(), &line)
 }
 
 /// Trusts the session's checkout for its agent when the daemon made it (a clone, a copy or a worktree). A copy on write

@@ -177,7 +177,16 @@ impl Watch {
             Some(Notice::Event { seq, kind, terminal, data }) if seq.is_none_or(|seq| seq > self.seq) => {
                 self.seq = seq.unwrap_or(self.seq);
                 let terminal = terminal.as_str().unwrap_or_default().to_owned();
-                self.pending.push_back(Change::Event(Event { seq: self.seq, terminal, kind: event_kind(kind, data) }));
+                let mut kind = event_kind(kind, data);
+                // Core's label delta has no status or reported bit. Read the terminal before treating
+                // a login label as its startup status, in case the agent just started to report.
+                if let EventKind::Labels { labels, record } = &mut kind
+                    && record.is_none()
+                    && labels.contains_key(crate::startup::LOGIN_LABEL)
+                {
+                    *record = self.core.call("terminal.get", serde_json::json!({"terminal": terminal})).ok().and_then(|value| serde_json::from_value(value).ok());
+                }
+                self.pending.push_back(Change::Event(Event { seq: self.seq, terminal, kind }));
             }
             _ => {}
         }

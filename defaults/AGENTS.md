@@ -2831,6 +2831,8 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
   identity of the terminal that first started it, and Codex's update menu
   waits for a key without reporting a status. To get the menu back, add
   `-c check_for_update_on_startup=true` to your codex command.
+  When Codex confirms it is signed out, its session shows as blocked.
+  Open the terminal and sign in there.
   An explicit key still wins over another entry's `match`, so a personal
   `"python3": { "name": "…" }` keeps its name; only the generic `agent`
   fallback yields to a `match` (Cursor's process is `agent`).

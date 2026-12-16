@@ -136,6 +136,41 @@ fn osc_7501(body: &str) -> String {
     format!("\x1b]7501;{body}\x1b\\")
 }
 
+#[cfg(unix)]
+#[test]
+fn a_login_label_reaches_the_status_board_until_the_agent_reports() {
+    let Some(session) = session() else { return };
+    let mut watch = session.core.watch(&Filter::default()).unwrap();
+    let mut board = StatusBoard::new(SESSION_KEY);
+    let idle = osc_7501("state=idle:app=test");
+    let mut spec = sh(&format!("read answer; printf '%s' '{idle}'; sleep 30"));
+    spec.labels = labelled(SESSION_KEY, "s1");
+    let address = session.core.run(&spec).unwrap();
+    session
+        .core
+        .call(
+            "terminal.label",
+            serde_json::json!({
+                "terminal": address,
+                "labels": { (core_client::startup::LOGIN_LABEL): "Sign in to test" }
+            }),
+        )
+        .unwrap();
+    let wait_for_status = |watch: &mut core_client::watch::Watch, board: &mut StatusBoard, want: &str| {
+        wait_for_some(want, || {
+            for change in watch.try_next() {
+                board.apply(&change);
+            }
+            board.all().find_map(|terminal| terminal.status.clone().filter(|status| status.state == want))
+        })
+    };
+    let blocked = wait_for_status(&mut watch, &mut board, "blocked");
+    assert_eq!(blocked.msg.as_deref(), Some("Sign in to test"));
+    session.core.send_text(&address, "signed in", &SendOptions { force: true, ..Default::default() }).unwrap();
+    assert_eq!(wait_for_status(&mut watch, &mut board, "idle").app.as_deref(), Some("test"));
+    session.core.kill(&address).unwrap();
+}
+
 #[test]
 fn a_status_board_follows_working_blocked_done() {
     let Some(session) = session() else { return };

@@ -1474,7 +1474,7 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     if let Some(id) = &row.conversation {
         spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id.clone());
     }
-    let address = crate::agent_launches::run(inner, &spec)?;
+    let address = crate::agent_launches::run_checked(inner, &spec, identity.as_ref(), &line)?;
     let terminals = agent_sessions::live_terminals(inner, &record);
     let mut state = inner.state();
     state.live.terminals.insert(record.id.clone(), terminals);

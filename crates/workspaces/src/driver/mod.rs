@@ -106,6 +106,17 @@ pub struct TerminalArgs {
     pub args: Vec<String>,
     /// What loads the integration's hooks that report the conversation. Placeholder: `{hooks_dir}`.
     pub hooks_args: Vec<String>,
+    /// Optional read-only sign-in check for an agent waiting before its first report.
+    pub login: Option<LoginCheck>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginCheck {
+    pub args: Vec<String>,
+    pub signed_out_exit: u8,
+    pub signed_out_line: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -196,6 +207,11 @@ impl Driver {
         }
         if self.command.trim().is_empty() {
             return fail("command is empty".to_owned());
+        }
+        if let Some(login) = &self.terminal.login
+            && (login.args.is_empty() || login.signed_out_exit == 0 || login.signed_out_line.trim().is_empty() || login.message.trim().is_empty())
+        {
+            return fail("terminal.login needs arguments, a nonzero exit code, a signed-out output line and a message".to_owned());
         }
         if (self.mcp.format == McpFormat::None) != self.mcp.file.is_empty() {
             return fail("mcp.format and mcp.file go together".to_owned());

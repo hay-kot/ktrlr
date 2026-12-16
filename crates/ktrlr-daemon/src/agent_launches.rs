@@ -3,9 +3,11 @@
 //! t-tzowuj8q left no trace here; herdr-core's finished terminals were the only record.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use core_client::startup::LOGIN_LABEL;
 use core_client::types::RunSpec;
 use ktrlr_proto::RpcError;
 use sessions::Identity;
@@ -49,6 +51,60 @@ pub(crate) fn run(inner: &Inner, spec: &RunSpec) -> Result<String, RpcError> {
     let address = inner.terminals.run(spec)?;
     launched(spec, &address, how);
     Ok(address)
+}
+
+/// An optional login probe runs after core starts the terminal, so a broken probe cannot hold up session creation.
+pub(crate) fn run_checked(inner: &Arc<Inner>, spec: &RunSpec, identity: Option<&Identity>, line: &str) -> Result<String, RpcError> {
+    let address = run(inner, spec)?;
+    // An injected core has not necessarily launched anything on this daemon's machine.
+    if inner.options.terminals.is_some() {
+        return Ok(address);
+    }
+    let Some(identity) = identity.filter(|identity| identity.wrapper.is_none()) else { return Ok(address) };
+    let registry = inner.agent_drivers.registry();
+    let Some(driver) = registry.get(&identity.driver) else { return Ok(address) };
+    let Some(check) = driver.terminal.login.clone() else { return Ok(address) };
+    let Some(command) = login_command(spec, line, &check.args) else { return Ok(address) };
+    let terminal = address.clone();
+    let inner = Arc::clone(inner);
+    let _ = std::thread::Builder::new().name("ktrl-login-check".into()).spawn(move || {
+        if !signed_out(command, &check, Duration::from_secs(2)) {
+            return;
+        }
+        if inner.terminals.get(&terminal).is_ok_and(|t| t.is_live() && !t.reported && t.status.is_none()) {
+            let _ = inner.terminals.label(&terminal, &[(LOGIN_LABEL.to_owned(), check.message)].into());
+        }
+    });
+    Ok(address)
+}
+
+fn login_command(spec: &RunSpec, line: &str, args: &[String]) -> Option<Command> {
+    use workspaces::command::{program_word, split_words};
+
+    let program = program_word(line)?;
+    let start = program.as_ptr() as usize - line.as_ptr() as usize;
+    let mut command = Command::new(split_words(program).first()?);
+    command.args(args).envs(&spec.env);
+    for word in split_words(&line[..start]) {
+        if let Some((key, value)) = word.split_once('=') {
+            // The probe interprets literal assignments only. Shell expansion may select another login.
+            if value.contains(['$', '`', '~']) {
+                return None;
+            }
+            command.env(key, value);
+        }
+    }
+    if let Some(cwd) = &spec.cwd {
+        command.current_dir(cwd);
+    }
+    Some(command)
+}
+
+fn signed_out(command: Command, check: &workspaces::driver::LoginCheck, timeout: Duration) -> bool {
+    crate::machines::capture_command_group(command, None, timeout, 4096).is_ok_and(|output| {
+        output.code == i32::from(check.signed_out_exit)
+            && [&output.stdout, &output.stderr].into_iter().any(|bytes| String::from_utf8_lossy(bytes).lines().any(|line| line.trim() == check.signed_out_line))
+    })
 }
 
 /// ktrlr ends the agent terminal at `address` itself (a switch to the conversation view): its quick end is no failed
@@ -96,6 +152,33 @@ pub(crate) fn ended(inner: &std::sync::Arc<Inner>, ended: Vec<Ended>) {
 mod tests {
     use super::*;
     use crate::conversation::store::TranscriptStore;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_login_check_requires_the_drivers_exit_and_output_and_times_out() {
+        let check = workspaces::driver::built_in("codex").unwrap().terminal.login.as_ref().unwrap();
+        let probe = |script| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", script]);
+            cmd
+        };
+        let timeout = Duration::from_secs(2);
+        assert!(signed_out(probe("echo 'Not logged in' >&2; exit 1"), check, timeout));
+        assert!(!signed_out(probe("echo 'Not logged in'"), check, timeout));
+        assert!(!signed_out(probe("echo 'cannot read config' >&2; exit 1"), check, timeout));
+        assert!(!signed_out(probe("echo 'Not logged in'; exec sleep 30"), check, Duration::ZERO));
+    }
+
+    #[test]
+    fn the_probe_uses_the_launch_executable_and_literal_environment() {
+        let mut spec = RunSpec::new(vec![]);
+        spec.env.insert("EXTRA".into(), "retained".into());
+        let command = login_command(&spec, "CODEX_HOME='/some home' '/other bin/codex' --no-daemon", &["login".into(), "status".into()]).unwrap();
+        assert_eq!(command.get_program(), "/other bin/codex");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["login", "status"]);
+        assert!(command.get_envs().any(|(key, value)| key == "CODEX_HOME" && value.is_some_and(|v| v == "/some home")));
+        assert!(login_command(&spec, "CODEX_HOME=$HOME/codex codex", &[]).is_none());
+    }
 
     fn spec(driver: &str, id: Option<&str>, line: &str) -> RunSpec {
         let mut spec = RunSpec::new(vec!["/bin/sh".into(), "-c".into(), line.into()]);

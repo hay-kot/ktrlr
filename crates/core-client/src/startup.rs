@@ -8,6 +8,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 const PREFIX: &str = "startup/";
+/// Set by the daemon after a driver confirms the terminal's agent needs a login.
+pub const LOGIN_LABEL: &str = "ktrlr.startup-login";
 
 /// Whether `status` is one of the startup questions in `records`, not a word the agent gave for itself.
 pub fn is_startup_prompt(status: Option<&Status>, records: &BTreeMap<String, Status>) -> bool {
@@ -21,6 +23,18 @@ fn show_prompt(record: &mut Value) {
     }
     let prompt = record.get("records").and_then(Value::as_object).and_then(|records| records.iter().find(|(id, r)| id.starts_with(PREFIX) && r["state"] == "blocked"));
     if let Some(prompt) = prompt.map(|(_, prompt)| prompt.clone()) {
+        record["status"] = prompt;
+        return;
+    }
+    if record["reported"] == true || record.get("state").and_then(Value::as_str).is_some_and(|state| state != "live") {
+        return;
+    }
+    if let Some(message) = record["labels"][LOGIN_LABEL].as_str().filter(|message| !message.is_empty()) {
+        let prompt = serde_json::json!({"state": "blocked", "kind": "permission", "msg": message});
+        if !record["records"].is_object() {
+            record["records"] = serde_json::json!({});
+        }
+        record["records"]["startup/login"] = prompt.clone();
         record["status"] = prompt;
     }
 }
@@ -89,5 +103,24 @@ mod tests {
         let mut plain = json!({"turn": 1});
         in_reply(&mut plain);
         assert_eq!(plain, json!({"turn": 1}), "another reply keeps its shape");
+    }
+
+    #[test]
+    fn a_confirmed_login_prompt_is_only_the_fallback_for_a_silent_live_agent() {
+        let mut terminal = json!({"address": "t1", "state": "live", "reported": false, "labels": { (LOGIN_LABEL): "Sign in to Codex" }});
+        let mut reply = terminal.clone();
+        in_reply(&mut reply);
+        assert_eq!(reply["status"], json!({"state": "blocked", "kind": "permission", "msg": "Sign in to Codex"}));
+        assert_eq!(reply["records"]["startup/login"], reply["status"]);
+        let mut event = json!({"params": {"data": {"record": terminal.clone()}}});
+        in_line(&mut event);
+        assert_eq!(event["params"]["data"]["record"]["status"], reply["status"]);
+        terminal["reported"] = true.into();
+        in_reply(&mut terminal);
+        assert!(terminal["status"].is_null());
+        terminal["reported"] = false.into();
+        terminal["state"] = "finished".into();
+        in_reply(&mut terminal);
+        assert!(terminal["status"].is_null());
     }
 }
