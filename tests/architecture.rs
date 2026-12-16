@@ -265,7 +265,7 @@ const PACKAGE_LISTS: [&str; 2] = ["KTRLR_KTRL_PKGS", "KTRLR_LIB_PKGS"];
 
 /// Workspace crates that `mise run test` leaves out of its package lists, and why.
 const NOT_IN_TEST_TASK: &[(&str, &str)] =
-    &[("ktrlr-shell", "its tests fail on macOS and Windows; the test task names it itself on Linux"), ("ghostty-sys", "bindings to vendored ghostty, with no tests of their own")];
+    &[("ktrlr-shell", "some of its tests fail on Windows; the test task names it itself on Linux and macOS"), ("ghostty-sys", "bindings to vendored ghostty, with no tests of their own")];
 
 /// A crate in neither of mise.toml's package lists never runs its tests in `mise run test` or the gate.
 #[test]

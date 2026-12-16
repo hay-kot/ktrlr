@@ -360,7 +360,7 @@ jobs:
           echo "$RUNNER_TEMP\\$name" >> "$GITHUB_PATH"
       # The crates `mise run test` runs on Windows, from mise.toml, so the the_test_task_runs_every_workspace_crate guard
       # (tests/architecture.rs) covers this job too. CRATES leaves out the app, whose tests run by target below; as in
-      # `mise run test` off Linux, ktrlr-shell's tests predate the fork and fail here.
+      # `mise run test` on Windows, ktrlr-shell's tests predate the fork and fail here.
       - name: Pick packages
         run: |
           package_list() { sed -n "s/^$1 = \"\([^\"]*\)\".*/\1/p" mise.toml; }

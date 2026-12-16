@@ -134,9 +134,9 @@ jobs:
       # Disable optimized dev dependencies in CI to reduce test compile time.
       # The crates `mise run test` runs, from mise.toml, so the
       # the_test_task_runs_every_workspace_crate guard (tests/architecture.rs)
-      # covers CI too. ktrlr-shell's own tests run on Linux only until their
-      # macOS and Windows failures (which predate running them anywhere) are
-      # sorted out, as in `mise run test`.
+      # covers CI too. ktrlr-shell's own tests run on Linux only here: they are
+      # unit tests, which the Tests step leaves out on macOS and Windows.
+      # `mise run test` runs them on macOS too; some still fail on Windows.
       - name: Pick packages
         run: |
           package_list() { sed -n "s/^$1 = \"\([^\"]*\)\".*/\1/p" mise.toml; }

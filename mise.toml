@@ -67,7 +67,7 @@ depends = ["git-setup"]
 run = "scripts/cargo build --locked --workspace"
 run_windows = "cargo build --locked --workspace"
 
-# ktrlr-shell and gpui-base tests run on Linux only, as in CI: some fail on macOS and Windows and predate the fork.
+# ktrlr-shell tests do not run on Windows and gpui-base tests run on Linux only: some fail elsewhere and predate the fork.
 [tasks.test]
 description = "Bun script tests plus the Rust tests"
 alias = "check"
@@ -76,7 +76,7 @@ run = [
   "bun install --frozen-lockfile",
   "bun install --frozen-lockfile --cwd web/cloud",
   "bun run test:scripts",
-  'scripts/cargo test --locked -p ktrlr $([ "$(uname)" = Linux ] && echo -p ktrlr-shell) $KTRLR_KTRL_PKGS $KTRLR_LIB_PKGS',
+  'scripts/cargo test --locked -p ktrlr -p ktrlr-shell $KTRLR_KTRL_PKGS $KTRLR_LIB_PKGS',
   # The ktrlr tests above build target/debug/ktrlr, which the check reads. CI is off, so this is where a new op without
   # a row in docs/ktrl-protocol.md, or a stale docs/commands.md, fails.
   "bun scripts/docs.ts check",
