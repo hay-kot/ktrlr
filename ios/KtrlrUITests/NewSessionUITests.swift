@@ -25,7 +25,7 @@ final class NewSessionUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment = ["KTRLR_POKE_DAEMON": hub.daemon, "KTRLR_POKE_CORE": hub.core]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 60), "the link capsule says Connected")
+        app.waitUntilConnected()
         return app
     }
 
@@ -35,6 +35,7 @@ final class NewSessionUITests: XCTestCase {
         let app = launch(hub)
 
         try save(app, hub.shots, "new-session-button.png")
+        app.buttons["new"].tap()
         app.buttons["new-session"].tap()
         let repoRow = app.buttons["new-session-repo"]
         XCTAssertTrue(repoRow.waitForExistence(timeout: 30), "the repositories of the hub are read")
@@ -68,6 +69,7 @@ final class NewSessionUITests: XCTestCase {
         guard let remote = ProcessInfo.processInfo.environment["POKE_BAD_REMOTE"] else { throw XCTSkip("needs POKE_BAD_REMOTE") }
         let app = launch(hub)
 
+        app.buttons["new"].tap()
         app.buttons["new-session"].tap()
         let repoRow = app.buttons["new-session-repo"]
         XCTAssertTrue(repoRow.waitForExistence(timeout: 30))

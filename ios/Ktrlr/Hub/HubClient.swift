@@ -19,6 +19,8 @@ protocol HubClient: AnyObject, Sendable {
     func newSessionDefaultAgent(machine: String, repo: RepoChoice?) async -> String?
     func createSession(form: NewSessionForm) async throws -> CreatedSession
     func createFailure(runId: String) async throws -> String?
+    func newTerminalFolders(machine: String) async throws -> NewTerminalFolders
+    func startTerminal(machine: String, path: String?) async throws -> StartedTerminal
     func recycleRisk(session: String) async throws -> RecycleRisk
     func runSessionAction(session: String, action: SessionAction) async throws
     func recycleSession(session: String) async throws -> RecycleOutcome

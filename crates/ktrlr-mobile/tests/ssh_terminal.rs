@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 const SESSION: &str = "ktrlr-poke-test-ios4";
 /// The fallback test runs beside the others, so it needs a core of its own to stop.
 const FALLBACK_SESSION: &str = "ktrlr-poke-ios4-fb";
+/// The started-terminal test's own core, for the same reason.
+const START_SESSION: &str = "ktrlr-poke-ios4-start";
 /// The dropped-channel test's own core, for the same reason.
 const DROP_SESSION: &str = "ktrlr-poke-ios4-drop";
 const PATIENCE: Duration = Duration::from_secs(90);
@@ -203,6 +205,59 @@ async fn a_terminal_opens_over_ssh_takes_a_key_and_the_channel_closes_with_the_l
     wait_until("the second ktrl core stdio to end", || ended.load(Ordering::SeqCst) == 2);
 
     desk.kill(&address).expect("end the fixture terminal");
+    hub.disconnect().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_started_terminal_is_a_shell_in_its_folder_that_the_desktop_can_place() {
+    let hc = pinned_hc();
+    let ktrl = ktrl();
+    let _stop = StopScratchCore(START_SESSION);
+    let app_home = PathBuf::from("/var/tmp/ktrlr-ios4-ssh-start");
+    let code = app_home.join("code");
+    std::fs::create_dir_all(&code).unwrap();
+    let process = KtrlProcess {
+        ktrl: ktrl.into_os_string(),
+        env: vec![("KTRLR_APP_HOME", app_home.into_os_string()), ("KTRLR_HC_SESSION", START_SESSION.into()), ("KTRLR_HC", hc.clone().into_os_string())],
+        ended: Arc::new(AtomicUsize::new(0)),
+    };
+    let mut hc_command = Command::new(&hc);
+    hc_command.env("HC_SESSION", START_SESSION);
+    let desk = Core::connect(hc_command, ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("connect to the scratch core");
+
+    let (signer, _) = SoftwareSigner::generate();
+    let signer = Arc::new(signer);
+    let device_key = ktrlr_mobile::signer::public_key(signer.as_ref(), "").unwrap();
+    let spec = Spec { host_key: ssh_server::host_key(HOST_SEED), authorized: vec![device_key], authorized_file: None, kex: None, exec: Arc::new(HubBackend { ktrl: process }) };
+    let server = ssh_server::start(spec, "127.0.0.1:0").await;
+    let hub = connected_hub(server.addr.port(), signer).await;
+
+    let at_home = hub.start_terminal("local".into(), None).await.expect("start a terminal at home");
+    let in_code = hub.start_terminal("local".into(), Some("~/ktrlr-ios4-ssh-start/code".into())).await.expect("start a terminal under home");
+    let listed = desk.list(&[("ktrlr.space".to_owned(), "terminals".to_owned())].into(), false).expect("the desktop's client lists the terminals");
+    let record = |address: &str| listed.iter().find(|t| t.address == address).unwrap_or_else(|| panic!("{address} is not labelled for the desktop: {listed:?}"));
+    assert_eq!(record(&at_home.address).cwd, "/var/tmp", "the home the daemon named, not the core's own folder");
+    assert_eq!(record(&in_code.address).cwd, code.to_string_lossy());
+    assert_ne!(record(&at_home.address).labels["ktrlr.tab"], record(&in_code.address).labels["ktrlr.tab"], "each gets a tab of its own");
+    assert!(!at_home.name.is_empty() && at_home.name != at_home.address, "it is named after its shell: {at_home:?}");
+
+    let HubError::Failed { kind, message } = hub.start_terminal("local".into(), Some("/var/tmp/ktrlr-ios4-no-such-folder".into())).await.unwrap_err();
+    assert_eq!(kind, "spawn_failed");
+    assert!(message.contains("/var/tmp/ktrlr-ios4-no-such-folder"), "{message}");
+
+    let (terminal, dirty) = open(&hub, &in_code.address).await;
+    terminal.text("stty size; echo in-$(basename \"$PWD\")\r".into());
+    let mut seen = Default::default();
+    wait_until("the shell to answer at the phone's size", || {
+        let _ = dirty.try_recv();
+        let screen = screen_text(&terminal, &mut seen);
+        screen.contains("12 50") && screen.contains("in-code")
+    });
+    terminal.close();
+    drop(terminal);
+    for started in [&at_home, &in_code] {
+        desk.kill(&started.address).expect("end the started terminal");
+    }
     hub.disconnect().await;
 }
 

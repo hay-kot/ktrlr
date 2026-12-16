@@ -15,6 +15,7 @@ struct SessionsTab: View {
     @Environment(AppNavigation.self) private var nav
     @State private var chip = SessionChip.all
     @State private var creating = false
+    @State private var startingTerminal = false
     @State private var lifecycle = SessionLifecycle()
 
     var body: some View {
@@ -28,14 +29,22 @@ struct SessionsTab: View {
                 .toolbar {
                     if store.hasHub {
                         ToolbarItem(placement: .topBarLeading) {
-                            Button("New session", systemImage: "plus") { creating = true }
-                                .disabled(!store.canWrite)
-                                .accessibilityIdentifier("new-session")
+                            Menu("New", systemImage: "plus") {
+                                Button("New session", systemImage: "square.stack") { creating = true }
+                                    .accessibilityIdentifier("new-session")
+                                Button("New terminal", systemImage: "terminal") { startingTerminal = true }
+                                    .accessibilityIdentifier("new-terminal")
+                            }
+                            .disabled(!store.canWrite)
+                            .accessibilityIdentifier("new")
                         }
                     }
                 }
                 .sheet(isPresented: $creating) {
                     NewSessionSheet { nav.open(session: $0) }
+                }
+                .sheet(isPresented: $startingTerminal) {
+                    NewTerminalSheet { nav.open(terminal: LooseTerminalRef(address: $0.address, name: $0.name)) }
                 }
                 .sessionLifecycle(lifecycle)
                 .navigationDestination(for: SessionRef.self) { SessionScreen(id: $0.id).id($0.id) }
@@ -43,6 +52,8 @@ struct SessionsTab: View {
                     TerminalPage(title: terminal.name, address: terminal.address) { cols, rows, palette, listener in
                         try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, palette: palette, listener: listener)
                     }
+                    // The hub sends no event for a plain terminal, so one whose shell ended here would stay in the list.
+                    .onDisappear { Task { await store.refresh() } }
                 }
         }
     }

@@ -1736,6 +1736,7 @@ fn daemon_paths_lists_every_group_with_sizes_and_missing_files() {
     let paths = conn.call("daemon.paths", json!({})).unwrap();
     assert_eq!(paths["machine"], "local");
     assert_eq!(paths["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(paths["home"].as_str(), std::env::home_dir().unwrap().to_str(), "what `~` means on this machine");
     let groups: Vec<&str> = paths["groups"].as_array().unwrap().iter().map(|g| g["id"].as_str().unwrap()).collect();
     assert_eq!(groups, ["binaries", "config", "data", "runtime", "roots"]);
     let row = |group: &str, label: &str| -> Value {

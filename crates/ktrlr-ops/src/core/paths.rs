@@ -82,6 +82,9 @@ pub struct DaemonPathsOut {
     pub machine: String,
     /// The ktrl version of that machine's daemon.
     pub version: String,
+    /// The home folder of the person the daemon runs as, absolute on the machine that answered: what `~` means there. None when it is not known, and from a daemon older than the field.
+    #[serde(default)]
+    pub home: Option<String>,
     pub groups: Vec<PathGroup>,
 }
 
@@ -96,7 +99,7 @@ impl Op for DaemonPaths {
         summary: "List the files, folders, binaries and databases a machine's daemon uses",
         guidance: "Answers for one machine: the hub forwards a call with another machine to that machine's daemon, so every path is a path there. \
                    Groups: binaries, config (the config home and the files and folders in it), data (the data folder and its databases), runtime (the socket, the run folder, the log) and roots (the Drive and the checkouts). \
-                   A row whose path is missing stays in the list with exists false. size is in bytes, for files and databases that exist.",
+                   home is the machine's home folder. A row whose path is missing stays in the list with exists false. size is in bytes, for files and databases that exist.",
     };
     type In = DaemonPathsIn;
     type Out = DaemonPathsOut;

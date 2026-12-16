@@ -20,7 +20,7 @@ final class LifecycleUITests: XCTestCase {
         let clean = app.buttons["session-lifecycle-clean"]
         let dirty = app.buttons["session-lifecycle-dirty"]
         XCTAssertTrue(folder.waitForExistence(timeout: 60), "the seeded sessions are listed")
-        XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 60), "the link capsule says Connected")
+        app.waitUntilConnected()
 
         folder.swipeLeft()
         XCTAssertTrue(app.buttons["session-swipe-stop"].waitForExistence(timeout: 30), "the trailing swipe of a running session offers Stop")

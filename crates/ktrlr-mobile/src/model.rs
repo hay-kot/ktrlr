@@ -389,7 +389,7 @@ pub fn merge_machines(listed: &Value, statuses: &[MachineStatus]) -> Result<Vec<
 }
 
 /// The daemon lists no names for loose terminals, so a row shows the command: the program and, after an interpreter, its script.
-fn command_name(terminal: &Value) -> String {
+pub(crate) fn command_name(terminal: &Value) -> String {
     let base = |arg: &Value| arg.as_str().map(|a| a.rsplit('/').next().unwrap_or(a).to_owned());
     match (base(&terminal["argv"][0]), base(&terminal["argv"][1])) {
         (Some(program), Some(script)) if !script.starts_with('-') => format!("{program} {script}"),

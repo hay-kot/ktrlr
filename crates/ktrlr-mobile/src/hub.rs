@@ -270,7 +270,7 @@ impl Inner {
         self.listener.on_snapshot(snapshot);
     }
 
-    fn core_link(&self) -> Result<Arc<CoreLease>, HubError> {
+    pub(crate) fn core_link(&self) -> Result<Arc<CoreLease>, HubError> {
         let mut slot = self.core.lock().unwrap();
         if let Some(lease) = slot.upgrade().filter(|lease| !lease.core.is_closed()) {
             return Ok(lease);

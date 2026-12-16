@@ -79,6 +79,15 @@ To send the code without a camera, click **Copy link** and open the link on the 
 
 A session or chat with several agents shows one chip per agent in the conversation view, and the iPhone app opens the agent that changed last. Update the iPhone app together with ktrlr: an older iPhone app no longer follows a chat live.
 
+### Start a terminal from the iPhone
+
+1. In **Sessions**, tap **+**, then **New terminal**.
+2. With several machines, pick the **Machine**.
+3. Tap **Folder** to start somewhere else than the home folder. Pick a repository's checkout, or type a path such as `~/code`.
+4. Tap **Start terminal**.
+
+The shell opens on the phone. On the desktop it is under **Terminals** in the sidebar.
+
 To show the code of another machine, run `phone.pair` with the machine's name. This example uses the machine `box`:
 
 ```sh

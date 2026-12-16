@@ -4,6 +4,10 @@
 
 ### Sessions
 
+#### Features
+
+- The iPhone app starts a plain terminal. Tap + on Sessions and pick New terminal, then the machine and a folder: home, a repository's checkout, or a path you type. The shell opens on the phone, and the desktop shows it under Terminals. Update ktrlr on the machine too: with an older one, Home on the hub can be another folder and a path under `~` does not work.
+
 #### Fixes
 
 - [CLI only] The `srt` wrapper starts Claude and Pi. Before, no agent started in it. The agent's terminal takes keys, `ktrl` works inside, and Pi reaches the Claude and Codex APIs. The agent can no longer write the files it loads commands from, such as `~/.claude/settings.json`, hooks, plugins and Pi's extensions, so it cannot leave a command for an agent outside the sandbox. `allow_read` and `allow_write` in a wrapper file open more paths, and `ktrl agent render --wrap srt` lists them all.

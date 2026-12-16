@@ -76,6 +76,20 @@ final class FakeHub: HubClient, @unchecked Sendable {
 
     func createFailure(runId: String) async throws -> String? { failure }
 
+    var folders: [String: NewTerminalFolders] = [:]
+    var startResult: Result<StartedTerminal, HubError> = .failure(.Failed(kind: "unavailable", message: "a fake starts nothing"))
+    private(set) var startedTerminals: [[String?]] = []
+
+    func newTerminalFolders(machine: String) async throws -> NewTerminalFolders {
+        guard let folders = folders[machine] else { throw HubError.Failed(kind: "unavailable", message: "\(machine) did not answer") }
+        return folders
+    }
+
+    func startTerminal(machine: String, path: String?) async throws -> StartedTerminal {
+        startedTerminals.append([machine, path])
+        return try startResult.get()
+    }
+
     enum LifecycleCall: Equatable {
         case risk(String)
         case run(String, SessionAction)

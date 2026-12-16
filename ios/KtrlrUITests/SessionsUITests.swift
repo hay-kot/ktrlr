@@ -22,7 +22,7 @@ final class SessionsUITests: XCTestCase {
         let otherRow = app.buttons["session-\(other)"]
         XCTAssertTrue(row.waitForExistence(timeout: 60), "the seeded session is listed")
         XCTAssertTrue(otherRow.waitForExistence(timeout: 30), "so is the one outside the lane")
-        XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 60), "the link capsule says Connected")
+        app.waitUntilConnected()
         try save(app, shots, "sessions.png")
 
         let filterMenu = app.buttons["filter-menu"]

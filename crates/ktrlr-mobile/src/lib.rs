@@ -10,6 +10,7 @@ pub mod markdown;
 pub mod model;
 pub mod needs_you;
 pub mod new_session;
+pub mod new_terminal;
 pub mod pairing;
 pub mod poke;
 pub mod route;

@@ -283,6 +283,15 @@ final class HubStore {
         return try? await client.createFailure(runId: runId)
     }
 
+    func newTerminalFolders(machine: String) async throws -> NewTerminalFolders {
+        try await writer().newTerminalFolders(machine: machine)
+    }
+
+    /// Starts a plain terminal. It is in the snapshot the hub pushes before this answers.
+    func startTerminal(machine: String, path: String?) async throws -> StartedTerminal {
+        try await writer().startTerminal(machine: machine, path: path)
+    }
+
     fileprivate func apply(link: LinkState) {
         self.link = link
         if case .connected = link {

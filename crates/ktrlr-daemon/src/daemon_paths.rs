@@ -45,6 +45,7 @@ fn report(inner: &Arc<Inner>) -> DaemonPathsOut {
     DaemonPathsOut {
         machine: LOCAL.to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: std::env::home_dir().filter(|home| home.is_absolute()).map(|home| home.to_string_lossy().into_owned()),
         groups: vec![
             group("binaries", "Binaries", binaries),
             group("config", "Config", config_rows),
