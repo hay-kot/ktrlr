@@ -228,7 +228,7 @@ pub struct ImageRef {
     /// Where the image came from on the session's machine, when the agent said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// The daemon can answer its bytes. False for a file that is gone or unreadable.
+    /// The daemon can answer its bytes, as far as it knows. False for a file that was gone when the history was read or when `conversation.image` asked for it.
     pub available: bool,
 }
 

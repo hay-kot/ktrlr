@@ -6,6 +6,7 @@
 
 #### Fixes
 
+- The daemon stops waiting for a file that does not answer, such as one on a disconnected network drive: after 10 seconds for an image in a conversation, 45 for other files. An image an agent names can no longer stop every other call while the daemon looks for it. (#14)
 - Switching, pushing or catching up a session's branch no longer waits until ktrlr has read the git status of every other session. With many sessions, or one slow repository, the answer could take many seconds.
 
 ## [0.1.317] - 2026-12-16

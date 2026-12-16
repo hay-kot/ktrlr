@@ -15,6 +15,7 @@ mod agent_workspaces;
 mod agent_wrappers;
 mod agents;
 mod asks;
+mod bounded;
 mod built_in;
 mod chats;
 mod cloud;
@@ -625,7 +626,10 @@ pub(crate) fn call(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mu
 /// Runs one op on this daemon's own data: a free handler takes the state lock itself, any other runs under it.
 pub(crate) fn call_here(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError> {
     if inner.router.is_free(method) {
-        return inner.router.call_free(inner, caller, method, params);
+        let Some(limit) = bounded::limit(method) else { return inner.router.call_free(inner, caller, method, params) };
+        let (inner, caller, op) = (Arc::clone(inner), caller.cloned(), method.to_owned());
+        let reads = params.to_string();
+        return bounded::run(method, &reads, limit, move || inner.router.call_free(&inner, caller.as_ref(), &op, params))?;
     }
     let mut state = inner.state();
     let mut ctx = Ctx { caller, state: &mut state };

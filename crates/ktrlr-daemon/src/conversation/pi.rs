@@ -589,8 +589,8 @@ impl FoldApi for Fold {
     /// follow-up, it waits for the run to finish, the way claude queues a message sent mid-turn.
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
         self.requests += 1;
-        let (images, unread) = prompt_images(&attachments.images);
-        let rest = Attachments { images: unread, files: attachments.files.clone() };
+        let (images, unread) = prompt_images(attachments);
+        let rest = Attachments { images: unread, files: attachments.files.clone(), ..Attachments::default() };
         let mut prompt = json!({ "id": format!("prompt-{}", self.requests), "type": "prompt", "message": rest.in_text(text) });
         if !images.is_empty() {
             prompt["images"] = Value::Array(images);
@@ -831,6 +831,10 @@ impl AgentAdapter for Adapter {
         &[("login", "Sign in to a provider"), ("logout", "Sign out from a provider"), ("settings", "Open the settings")]
     }
 
+    fn takes_image_bytes(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         "pi"
     }
@@ -925,18 +929,13 @@ impl AgentAdapter for Adapter {
     }
 }
 
-/// The largest image file sent as an image of the prompt; a larger one goes as a path in the text.
-const MAX_PROMPT_IMAGE: u64 = 8 * 1024 * 1024;
-
 /// The prompt's `images` (`{type: image, data, mimeType}`: pi takes the bytes, not a path) for the files that read, and
 /// the paths of those that did not, which then go in the text.
-fn prompt_images(paths: &[String]) -> (Vec<Value>, Vec<String>) {
-    use base64::Engine as _;
+fn prompt_images(attachments: &Attachments) -> (Vec<Value>, Vec<String>) {
     let (mut images, mut unread) = (Vec::new(), Vec::new());
-    for path in paths {
-        let read = std::fs::metadata(path).ok().filter(|m| m.len() <= MAX_PROMPT_IMAGE).and_then(|_| std::fs::read(path).ok());
-        match (read, super::images::media_type_of(Path::new(path))) {
-            (Some(bytes), Some(media_type)) => images.push(json!({ "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(bytes), "mimeType": media_type })),
+    for path in &attachments.images {
+        match (attachments.image_bytes.get(path), super::images::media_type_of(Path::new(path))) {
+            (Some(data), Some(media_type)) => images.push(json!({ "type": "image", "data": data, "mimeType": media_type })),
             _ => unread.push(path.clone()),
         }
     }
@@ -1016,7 +1015,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let shot = dir.path().join("shot.png");
         std::fs::write(&shot, [1u8, 2, 3]).unwrap();
-        let attachments = Attachments { images: vec![shot.to_string_lossy().into_owned(), "/gone/x.png".into()], files: vec!["/a/n.md".into()] };
+        let mut attachments = Attachments::read(&[shot.to_string_lossy().into_owned()], true).unwrap();
+        attachments.images.push("/gone/x.png".into());
+        attachments.files.push("/a/n.md".into());
         let prompt = Fold::default().send("look", &attachments).remove(0);
         assert_eq!(prompt["images"], json!([{"type": "image", "data": "AQID", "mimeType": "image/png"}]));
         assert_eq!(prompt["message"], "look\n\n/gone/x.png\n/a/n.md", "a file that cannot be read goes in the text");

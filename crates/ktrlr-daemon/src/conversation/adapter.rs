@@ -90,6 +90,11 @@ pub(crate) trait AgentAdapter: Sync {
         false
     }
 
+    /// Whether a message carries an image's bytes, not its path.
+    fn takes_image_bytes(&self) -> bool {
+        false
+    }
+
     /// Whether a running process takes a new permission mode over its protocol. Otherwise the mode needs a new one.
     fn sets_mode_live(&self) -> bool {
         false

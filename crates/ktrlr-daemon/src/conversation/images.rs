@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
-use ktrlr_ops::agent::conversation::ImageRef;
+use ktrlr_ops::agent::conversation::{ImageRef, Item};
 use serde_json::Value;
 
 /// How much inline image data one conversation keeps. A long chat full of screenshots holds hundreds of megabytes in
@@ -51,13 +51,13 @@ impl Images {
         ImageRef { id, name, media_type: media_type.to_owned(), path: None, available: true }
     }
 
-    /// An image file the agent named, read when asked for.
+    /// An image file the agent named, read when asked for. Never looks at the file: records are applied under the
+    /// daemon's lock, and a path that does not answer would stop every op. [`check_files`] and a failed read say it is gone.
     pub(crate) fn file(&mut self, path: &str) -> ImageRef {
         let id = format!("file-{:016x}", hash(path));
         let file = PathBuf::from(path);
-        let available = std::fs::metadata(&file).is_ok_and(|m| m.is_file());
         self.by_id.insert(id.clone(), Source::File(file.clone()));
-        ImageRef { id, name: file_name(path), media_type: media_type_of(&file).unwrap_or_default().to_owned(), path: Some(path.to_owned()), available }
+        ImageRef { id, name: file_name(path), media_type: media_type_of(&file).unwrap_or_default().to_owned(), path: Some(path.to_owned()), available: true }
     }
 
     /// Keeps image file `path` under the id an item already names: a reattached daemon restores the person's messages
@@ -88,6 +88,24 @@ impl Images {
     #[cfg(test)]
     fn read(&self, id: &str) -> Result<(String, String), String> {
         self.source(id).ok_or_else(|| format!("no image {id}"))?.read()
+    }
+}
+
+/// How long a read history's image files may take to check, all together. One not checked in time stays available, and
+/// reading it says the rest.
+const CHECK: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Marks the image files of `items` that are gone. It looks at the disk, so never call it under the daemon's lock.
+pub(crate) fn check_files(items: &mut [Item]) {
+    let paths: std::collections::BTreeSet<String> = items.iter().flat_map(|i| &i.images).filter(|i| i.id.starts_with("file-")).filter_map(|i| i.path.clone()).collect();
+    if paths.is_empty() {
+        return;
+    }
+    let reads = paths.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
+    let look = move || paths.into_iter().filter(|path| !std::fs::metadata(path).is_ok_and(|m| m.is_file())).collect::<std::collections::HashSet<_>>();
+    let Ok(gone) = crate::bounded::run("the check of a conversation's images", &reads, CHECK, look) else { return };
+    for image in items.iter_mut().flat_map(|i| &mut i.images).filter(|i| i.id.starts_with("file-")) {
+        image.available = image.path.as_ref().is_none_or(|path| !gone.contains(path));
     }
 }
 
@@ -174,8 +192,11 @@ mod tests {
         assert_eq!((found.name.as_str(), found.media_type.as_str(), found.available), ("shot one.png", "image/png", true));
         assert_eq!(images.read(&found.id), Ok(("image/png".into(), "AQID".into())));
         let gone = images.file("/nowhere/gone.png");
-        assert!(!gone.available);
+        assert!(gone.available, "naming a file never looks at the disk");
         assert!(images.read(&gone.id).is_err());
+        let mut items = vec![Item { images: vec![found, gone], ..crate::conversation::adapter::item("m", ktrlr_ops::agent::conversation::ItemKind::User) }];
+        check_files(&mut items);
+        assert_eq!(items[0].images.iter().map(|i| i.available).collect::<Vec<_>>(), [true, false]);
         assert!(images.read("img-unknown").is_err());
     }
 

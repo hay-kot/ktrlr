@@ -1665,7 +1665,7 @@ mod tests {
 
     #[test]
     fn a_message_with_attachments_carries_their_paths_in_its_content() {
-        let attachments = Attachments { images: vec!["/a/shot.png".into()], files: vec!["/a/n.md".into()] };
+        let attachments = Attachments { images: vec!["/a/shot.png".into()], files: vec!["/a/n.md".into()], ..Attachments::default() };
         assert_eq!(user_message("look", &attachments)["message"]["content"], "look\n\n/a/shot.png\n/a/n.md");
         assert_eq!(user_message("hi", &Attachments::default())["message"]["content"], "hi");
     }
@@ -2126,7 +2126,7 @@ mod tests {
         assert_eq!(read[0].id, pasted[0].id, "the same bytes are one image");
         assert!(items.images.source(&read[0].id).unwrap().read().is_ok());
         let missing = &items.get("path1").unwrap().images;
-        assert_eq!((missing.len(), missing[0].available, missing[0].name.as_str()), (1, false, "missing.png"), "a pasted path that is gone is still named");
+        assert_eq!((missing.len(), missing[0].available, missing[0].name.as_str()), (1, true, "missing.png"), "a pasted path that is gone is still named");
     }
 
     #[test]

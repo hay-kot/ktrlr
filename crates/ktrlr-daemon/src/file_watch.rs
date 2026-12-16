@@ -74,6 +74,7 @@ fn watch(inner: &Arc<Inner>, path: &Path) -> Result<(), RpcError> {
         return Err(RpcError::new(ErrorKind::Invalid, format!("{} is a folder", path.display())));
     }
     let dir = dunce::canonicalize(parent).map_err(|e| RpcError::new(ErrorKind::NotFound, format!("{}: {e}", parent.display())))?;
+    let seen = stamp(path);
     let mut state = lock(&inner.file_watch.state);
     prune(&mut state, Instant::now());
     let until = Instant::now() + LEASE;
@@ -96,7 +97,7 @@ fn watch(inner: &Arc<Inner>, path: &Path) -> Result<(), RpcError> {
         watch_folder_soon(inner, dir.clone(), look);
     }
     *state.dirs.entry(dir.clone()).or_default() += 1;
-    state.files.insert(path.to_owned(), Watched { until, dir, stamp: stamp(path) });
+    state.files.insert(path.to_owned(), Watched { until, dir, stamp: seen });
     Ok(())
 }
 
@@ -176,13 +177,20 @@ fn start_looking(inner: Weak<Inner>) -> Result<mpsc::Sender<()>, RpcError> {
 
 /// The watched files, as their callers gave them, that changed since the last look.
 fn changed(inner: &Inner) -> Vec<String> {
+    let known: Vec<(PathBuf, Stamp)> = {
+        let mut state = lock(&inner.file_watch.state);
+        prune(&mut state, Instant::now());
+        state.files.iter().map(|(path, watched)| (path.clone(), watched.stamp)).collect()
+    };
+    // Looked at without the lock: a file that does not answer must not hold up `file.watch`.
+    let looks: Vec<(PathBuf, Stamp, Stamp)> = known.into_iter().map(|(path, before)| (path.clone(), before, stamp(&path))).collect();
     let mut state = lock(&inner.file_watch.state);
-    prune(&mut state, Instant::now());
     let mut hits = Vec::new();
-    for (path, watched) in &mut state.files {
-        let now = stamp(path);
-        if now != watched.stamp {
-            watched.stamp = now;
+    for (path, before, now) in &looks {
+        // A watch that started during the look has a newer stamp than the look.
+        let Some(watched) = state.files.get_mut(path).filter(|watched| watched.stamp == *before) else { continue };
+        if now != &watched.stamp {
+            watched.stamp = *now;
             hits.push(path.display().to_string());
         }
     }

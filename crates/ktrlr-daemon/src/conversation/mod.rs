@@ -1011,6 +1011,7 @@ fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
         }
     };
     transcript.items.iter_mut().for_each(|item| adapter::set_tool_kind(agent.adapter(), item));
+    images::check_files(&mut transcript.items);
     let mut state = inner.state();
     let conversation = entry(&mut state, &slot.key, agent);
     if !conversation.history_read {
@@ -1690,7 +1691,7 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         agent_sessions::start(inner, &input.session)?;
     }
     let (slot, agent) = conversation_session(inner, &input.session, input.terminal.as_deref())?;
-    let attachments = Attachments::of(&input.attachments)?;
+    let attachments = Attachments::read(&input.attachments, agent.adapter().takes_image_bytes())?;
     load(inner, &slot, agent)?;
     let stdin = ensure_process(inner, &slot, agent)?;
     let records = {
@@ -2585,7 +2586,14 @@ fn image(inner: &Arc<Inner>, input: ConversationImageIn) -> Result<ConversationI
     let key = slot(inner, &session, input.terminal.as_deref())?.key;
     let source = inner.state().conversations.by_key.get(&key).and_then(|c| c.transcript.images.source(&input.image));
     let source = source.ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("no image {} in this conversation", input.image)))?;
-    let (media_type, data) = source.read().map_err(|e| RpcError::new(ErrorKind::NotFound, e))?;
+    let read = source.read();
+    if read.is_err()
+        && let Some(conversation) = inner.state().conversations.by_key.get_mut(&key)
+    {
+        // Not published: a view that shows the image already says so, and a row that changes its shape would jump.
+        conversation.transcript.items.iter_mut().flat_map(|i| &mut i.images).filter(|i| i.id == input.image).for_each(|i| i.available = false);
+    }
+    let (media_type, data) = read.map_err(|e| RpcError::new(ErrorKind::NotFound, e))?;
     Ok(ConversationImage { session: session.id, machine: session.machine, image: input.image, media_type, data })
 }
 

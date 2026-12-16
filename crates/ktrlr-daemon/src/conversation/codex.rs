@@ -1041,13 +1041,13 @@ mod tests {
 
     #[test]
     fn an_image_is_a_local_image_input_and_another_file_a_path_in_the_text() {
-        let attachments = Attachments { images: vec!["/a/my shot.png".into()], files: vec!["/a/n.md".into()] };
+        let attachments = Attachments { images: vec!["/a/my shot.png".into()], files: vec!["/a/n.md".into()], ..Attachments::default() };
         assert_eq!(
             input_items("look", &attachments),
             vec![json!({"type": "text", "text": "look\n\n/a/n.md"}), json!({"type": "localImage", "path": "/a/my shot.png"})],
             "a path with a space stays whole: it is a field, not text"
         );
-        let alone = Attachments { images: vec!["/a/shot.png".into()], files: Vec::new() };
+        let alone = Attachments { images: vec!["/a/shot.png".into()], files: Vec::new(), ..Attachments::default() };
         assert_eq!(input_items("", &alone), vec![json!({"type": "localImage", "path": "/a/shot.png"})]);
         assert_eq!(input_items("hi", &Attachments::default()), vec![json!({"type": "text", "text": "hi"})]);
     }
@@ -1057,7 +1057,7 @@ mod tests {
         let mut fold = Fold::new(None, "/w", "codex");
         let mut items = Transcript::default();
         fold.start();
-        fold.send("hi", &Attachments { images: vec!["/a/shot.png".into()], files: Vec::new() });
+        fold.send("hi", &Attachments { images: vec!["/a/shot.png".into()], files: Vec::new(), ..Attachments::default() });
         run(&mut fold, &mut items, json!({"id": 1, "result": {}}));
         let (_, _, out) = run(&mut fold, &mut items, json!({"id": 2, "result": {"thread": {"id": "th-1", "turns": []}}}));
         assert_eq!(out[0]["params"]["input"][1], json!({"type": "localImage", "path": "/a/shot.png"}));
@@ -1357,7 +1357,7 @@ mod tests {
             false,
         );
         let images = &items.get("u").unwrap().images;
-        assert_eq!(images.iter().map(|i| (i.media_type.as_str(), i.available)).collect::<Vec<_>>(), [("image/png", true), ("image/jpeg", false)], "a web URL is not fetched");
+        assert_eq!(images.iter().map(|i| (i.media_type.as_str(), i.available)).collect::<Vec<_>>(), [("image/png", true), ("image/jpeg", true)], "a web URL is not fetched");
         put(&mut items, &json!({"type": "imageView", "id": "v", "path": "/nowhere/c.png"}), true);
         let view = items.get("v").unwrap();
         assert_eq!((view.tool.as_ref().unwrap().name.as_str(), view.images[0].name.as_str()), ("ViewImage", "c.png"));

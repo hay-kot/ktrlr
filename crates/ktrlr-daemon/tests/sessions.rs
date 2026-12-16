@@ -11796,6 +11796,40 @@ fn an_attached_image_still_reads_after_a_daemon_restart() {
     assert_eq!(read["data"], data, "the restored message's image reads: {read}");
 }
 
+/// t-0ca6u78j: an image file that never finishes reading (a dead mount, a cloud-only file) holds its call, not the daemon.
+#[cfg(unix)]
+#[test]
+fn an_image_file_that_never_reads_does_not_hold_up_other_calls() {
+    use base64::Engine as _;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("stuck-image");
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE_MODELS);
+    let id = create_id(&mut conn, json!({"name": "stuck-image", "path": folder, "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(b"png");
+    let shot = conn.call("conversation.attach", json!({"session": id, "name": "shot.png", "data": data})).unwrap();
+    let path = shot["path"].as_str().unwrap().to_owned();
+    conn.call("conversation.send", json!({"session": id, "text": "look", "attachments": [path]})).unwrap();
+    let shown = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let image = shown["items"].as_array().unwrap().iter().find(|i| i["kind"] == "user").unwrap()["images"][0]["id"].clone();
+    // Opening a FIFO for reading blocks until something opens it to write.
+    std::fs::remove_file(&path).unwrap();
+    assert!(Command::new("mkfifo").arg(&path).status().unwrap().success());
+
+    let (answered, answers) = std::sync::mpsc::channel();
+    for _ in 0..4 {
+        let (mut conn, answered, params) = (h.conn(), answered.clone(), json!({"session": id, "image": image}));
+        std::thread::spawn(move || answered.send(conn.call("conversation.image", params)));
+    }
+    conn.call("inbox.list", json!({})).expect("another call is answered meanwhile");
+    let image = answers.recv_timeout(Duration::from_secs(20));
+    // Lets a read that still waits end, so the daemon can stop.
+    let _ = std::fs::OpenOptions::new().read(true).write(true).open(&path);
+    assert!(matches!(image, Ok(Err(_))), "the image call ends with an error of its own: {image:?}");
+}
+
 /// A `claude` that lists two models with `initialize` and takes `set_model`. A message "hold" starts a turn that does
 /// not end. It records its arguments and every line it reads.
 const STUB_CLAUDE_MODELS: &str = r#"#!/bin/sh

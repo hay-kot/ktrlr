@@ -2,9 +2,11 @@
 //! machine, and `conversation.send` names it by path. Each agent's own CLI takes the files its own way, built here
 //! and in the adapters: the daemon, not the app, knows the CLI shapes.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use base64::Engine as _;
 use ktrlr_ops::agent::conversation::ConversationAttached;
@@ -28,9 +30,32 @@ static STORED: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct Attachments {
     pub(crate) images: Vec<String>,
     pub(crate) files: Vec<String>,
+    /// The base64 bytes of `images`, by path, for an agent that takes them. One that is too large or cannot be read is left out.
+    pub(crate) image_bytes: BTreeMap<String, String>,
 }
 
+/// The largest image file sent as bytes; a larger one goes as a path in the text.
+const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+const LIMIT: Duration = Duration::from_secs(10);
+
 impl Attachments {
+    /// Sorts `paths` and reads the images' bytes when `image_bytes` asks for them. A message is sent under the daemon's
+    /// lock, where nothing may wait on a disk, so everything the send needs of the files is read here.
+    pub(crate) fn read(paths: &[String], image_bytes: bool) -> Result<Self, RpcError> {
+        if paths.is_empty() {
+            return Ok(Attachments::default());
+        }
+        let (named, reads) = (paths.to_vec(), paths.join("\n"));
+        let mut attachments = crate::bounded::run("the check of the attachments", &reads, LIMIT, move || Self::of(&named))??;
+        if image_bytes && !attachments.images.is_empty() {
+            let images = attachments.images.clone();
+            let read = move || images.into_iter().filter_map(|path| bytes_of(&path).map(|bytes| (path, bytes))).collect();
+            // An image that takes too long goes as a path in the text, as one that cannot be read does.
+            attachments.image_bytes = crate::bounded::run("the read of the attached images", &reads, LIMIT, read).unwrap_or_default();
+        }
+        Ok(attachments)
+    }
+
     /// Sorts `paths`, refusing one that is not a file on this machine.
     pub(crate) fn of(paths: &[String]) -> Result<Self, RpcError> {
         let mut attachments = Attachments::default();
@@ -56,6 +81,11 @@ impl Attachments {
     pub(crate) fn files_in_text(&self, text: &str) -> String {
         words_with(text, self.files.iter())
     }
+}
+
+fn bytes_of(path: &str) -> Option<String> {
+    let small = std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_IMAGE_BYTES);
+    small.then(|| std::fs::read(path).ok()).flatten().map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 fn words_with<'a>(text: &str, paths: impl Iterator<Item = &'a String>) -> String {
@@ -214,12 +244,12 @@ mod tests {
 
     #[test]
     fn claude_gets_the_paths_after_the_text_with_spaces_escaped() {
-        let both = Attachments { images: vec!["/a/my shot.png".into()], files: vec!["/a/n.md".into()] };
+        let both = Attachments { images: vec!["/a/my shot.png".into()], files: vec!["/a/n.md".into()], ..Attachments::default() };
         assert_eq!(both.in_text("look"), "look\n\n/a/my\\ shot.png\n/a/n.md");
         assert_eq!(both.in_text(""), "/a/my\\ shot.png\n/a/n.md");
         assert_eq!(both.files_in_text("look"), "look\n\n/a/n.md");
         assert_eq!(Attachments::default().in_text("hi"), "hi");
-        let alone = Attachments { images: vec!["/a/my shot.png".into()], files: Vec::new() };
+        let alone = Attachments { images: vec!["/a/my shot.png".into()], files: Vec::new(), ..Attachments::default() };
         assert_eq!(alone.in_text(""), "/a/my\\ shot.png", "an image alone is a message of its path, which the transcript shows as a thumbnail");
     }
 
