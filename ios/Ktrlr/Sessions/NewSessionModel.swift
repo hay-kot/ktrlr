@@ -18,16 +18,18 @@ final class NewSessionModel {
 
     private let store: HubStore
     private(set) var machine: String
-    var mode = NewSessionMode.code { didSet { edited() } }
+    var mode = NewSessionMode.code { didSet { placeEdited(mode != oldValue) } }
     var repo: RepoChoice? {
         didSet {
-            edited()
+            placeEdited(repo != oldValue)
             if repo != oldValue { readDefaultAgent() }
         }
     }
-    var workspace: WorkspaceChoice? { didSet { edited() } }
+    var workspace: WorkspaceChoice? { didSet { placeEdited(workspace != oldValue) } }
     /// An agent command, or nil for the machine's default.
-    var agent: String? { didSet { edited() } }
+    var agent: String? { didSet { placeEdited(agent != oldValue) } }
+    /// The past conversation the session continues, or nil for a new one.
+    var resume: PastChoice? { didSet { edited() } }
     var name = "" { didSet { edited() } }
     var prompt = "" { didSet { edited() } }
     private(set) var choices: NewSessionChoices?
@@ -47,12 +49,21 @@ final class NewSessionModel {
     var isLoading: Bool { choices == nil && loadError == nil }
 
     var form: NewSessionForm {
-        NewSessionForm(machine: machine, mode: mode, repo: repo, workspace: workspace, name: name, prompt: prompt, agent: agent)
+        NewSessionForm(machine: machine, mode: mode, repo: repo, workspace: workspace, name: name, prompt: prompt, agent: agent, resume: resume)
     }
 
     /// The name the session gets when the field is left empty, shown as the field's placeholder.
     var defaultName: String {
-        newSessionName(form: NewSessionForm(machine: machine, mode: mode, repo: repo, workspace: workspace, name: "", prompt: prompt, agent: agent))
+        var unnamed = form
+        unnamed.name = ""
+        return newSessionName(form: unnamed)
+    }
+
+    /// Off until a repository or workspace is picked: past conversations belong to one.
+    var canListPast: Bool { store.canWrite && canListPastConversations(form: form) }
+
+    func pastConversations(query: String) async throws -> PastConversations {
+        try await store.pastConversations(form: form, query: query)
     }
 
     var check: NewSessionCheck { checkNewSession(form: form, sessions: store.snapshot.sessions) }
@@ -78,6 +89,7 @@ final class NewSessionModel {
     func pick(machine: String) async {
         guard machine != self.machine else { return }
         self.machine = machine
+        resume = nil
         await load()
     }
 
@@ -134,6 +146,12 @@ final class NewSessionModel {
         guard case .creating(created) = phase else { return }
         let why = reason.map { ":\n\($0)\n" } ?? ". "
         phase = .failed("The session did not start\(why)It stays in Sessions as failed and keeps its name, so the next try needs another name.")
+    }
+
+    /// A conversation belongs to one agent in one place, so another place or agent drops the pick.
+    private func placeEdited(_ changed: Bool) {
+        if changed { resume = nil }
+        edited()
     }
 
     /// A change to the form clears the last failure: it was about what was sent.

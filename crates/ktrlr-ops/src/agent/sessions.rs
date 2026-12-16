@@ -80,7 +80,10 @@ pub struct SessionSpec {
     /// Start no agent, only shells.
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_agent: bool,
-    /// The agent's first message.
+    /// A past conversation the agent continues, by its id from conversation.past. The agent must have it on the machine: a claude or pi conversation of another folder is copied to the session's folder, and the original stays as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
+    /// The agent's first message. With resume, its next one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     /// A shell terminal to start, by name. Default: one named shell.
@@ -103,6 +106,9 @@ impl SessionSpec {
         if let Some(item) = &self.source_item {
             check_item_id(item)?;
         }
+        if self.resume.as_deref().is_some_and(|id| id.trim().is_empty()) {
+            return Err(invalid("resume cannot be empty"));
+        }
         if let Some(workspace) = &self.workspace {
             return self.validate_chat(workspace);
         }
@@ -121,8 +127,8 @@ impl SessionSpec {
             }
             check_branch_name(branch)?;
         }
-        if self.no_agent && (self.agent.is_some() || self.prompt.is_some() || self.wrap.is_some()) {
-            return Err(invalid("no_agent cannot be combined with agent, prompt or wrap"));
+        if self.no_agent && (self.agent.is_some() || self.prompt.is_some() || self.wrap.is_some() || self.resume.is_some()) {
+            return Err(invalid("no_agent cannot be combined with agent, prompt, resume or wrap"));
         }
         if self.agent.as_deref().is_some_and(|a| a.trim().is_empty()) {
             return Err(invalid("agent cannot be empty"));
@@ -215,7 +221,11 @@ pub struct SessionCreateIn {
     #[serde(default, skip_serializing_if = "is_false")]
     #[arg(long)]
     pub no_agent: bool,
-    /// The agent's first message.
+    /// A past conversation the agent continues, by its id from conversation.past. The agent must have it on the machine: a claude or pi conversation of another folder is copied to the session's folder, and the original stays as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub resume: Option<String>,
+    /// The agent's first message. With resume, its next one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub prompt: Option<String>,
@@ -265,6 +275,7 @@ impl SessionCreateIn {
                     agent: self.agent.clone(),
                     wrap: self.wrap.clone(),
                     no_agent: self.no_agent,
+                    resume: self.resume.clone(),
                     prompt: self.prompt.clone(),
                     terminals: self.terminals.clone(),
                     props: self.props.clone(),
@@ -288,6 +299,7 @@ impl SessionCreateIn {
             ("agent", self.agent.is_some()),
             ("wrap", self.wrap.is_some()),
             ("no_agent", self.no_agent),
+            ("resume", self.resume.is_some()),
             ("prompt", self.prompt.is_some()),
             ("terminal", !self.terminals.is_empty()),
             ("props", self.props.is_some()),
@@ -407,7 +419,7 @@ impl Op for SessionCreate {
         toolset: TOOLSET,
         summary: "Start one coding session, or many in one call: each a checkout with an agent and shells",
         guidance: "Agents are the main callers, so there is one op for one session or many: never loop over a single create for a list. \
-                   For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, branch, agent, no_agent, prompt, terminal, props, tags, machine); the top-level session fields must then be absent. \
+                   For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, branch, agent, no_agent, resume, prompt, terminal, props, tags, machine); the top-level session fields must then be absent. \
                    From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\",\"tags\":[\"batch-1\"]},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\",\"tags\":[\"batch-1\",\"flaky\"]}]\nEOF`. \
                    Flags still work for one session. \
                    With workspace (an id from workspace.list) the session is a chat, not a checkout: no repository, no clone and no run. It starts on the workspace's machine, in the workspace's folder, as one agent terminal that runs the workspace's command (or in the conversation view, with prompt its first message, when agents.open_in opens that agent there), and the call answers with the active session (kind chat). \
@@ -416,6 +428,7 @@ impl Op for SessionCreate {
                    Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), \
                    or use the folder at path, then start the agent and the shell terminals in it. \
                    branch starts the checkout on an existing branch of remote instead (a pull request's head), tracking origin/<branch>; it wins over the rules' branch_template, and the retry of a failed create keeps it. \
+                   resume continues a past conversation that conversation.past lists, in a checkout or a chat: the id must be one the session's agent has on that machine (not_found otherwise), and a conversation the agent keeps in one place (codex, an ACP agent) must not be running in another session (conflict). \
                    Every terminal gets KTRLR_SESSION set to <machine_id>/<session id>, so ktrl calls from inside act for the session on its own machine only. \
                    The input is checked and the name taken before anything else: those errors answer at once. \
                    For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent, terminal name or tag) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. \

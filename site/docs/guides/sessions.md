@@ -125,6 +125,15 @@ ktrl conversation history login-limit --agent codex
 ktrl session open login-limit agent --agent codex --resume <id>
 ```
 
+To start a new session on a past conversation, list the conversations of a repo, a folder or a workspace, then pass the id to `session create`:
+
+```sh
+ktrl conversation past --remote git@example.com:acme/api.git
+ktrl session create login-again --remote git@example.com:acme/api.git --resume <id>
+```
+
+ktrlr refuses an id the agent does not have, and a Codex or ACP conversation that another session runs now.
+
 A session whose last tab you close stops, and shows **Start agent**, **New terminal**, **Tasks** and **Recycle**.
 
 ```sh

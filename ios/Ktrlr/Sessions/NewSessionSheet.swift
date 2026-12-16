@@ -74,6 +74,17 @@ private struct NewSessionFields: View {
                 if model.mode == .code {
                     agentPicker
                 }
+                NavigationLink {
+                    PastConversationPicker(model: model)
+                } label: {
+                    LabeledContent("Conversation") {
+                        Text(model.resume?.title ?? "New")
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .disabled(!model.canListPast)
+                .accessibilityIdentifier("new-session-conversation")
             } header: {
                 Text(model.mode == .chat ? "Chat" : "Session")
             } footer: {

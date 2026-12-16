@@ -5821,6 +5821,21 @@ fn two_machines_conversation_history() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_conversation_past() {
+    let c = Conversations::new();
+    let folder = common::canonical(c.f.folder.path()).to_string_lossy().into_owned();
+    let project: String = folder.chars().map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' { ch } else { '-' }).collect();
+    let record = json!({"type": "user", "cwd": folder, "message": {"content": "Only on the box"}});
+    std::fs::create_dir_all(c.f.machines.remote.path(&format!("claude/projects/{project}"))).unwrap();
+    c.f.machines.remote.write_file(&format!("claude/projects/{project}/c-box.jsonl"), &format!("{record}\n"));
+    let listed = c.ktrl("past", &["--machine", REMOTE, "--path", &folder, "--agent", "claude"]);
+    assert_eq!((listed["machine"].as_str(), listed["conversations"][0]["id"].as_str()), (Some(REMOTE), Some("c-box")), "the box answered: {listed}");
+    let here = c.ktrl("past", &["--path", &folder, "--agent", "claude"]);
+    assert_eq!((here["machine"].as_str(), &here["conversations"]), (Some("local"), &json!([])), "the local machine has no record of it: {here}");
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_conversation_attach() {
     let c = Conversations::new();
     c.switch("conversation");

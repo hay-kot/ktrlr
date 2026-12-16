@@ -85,6 +85,7 @@ const READS: &[&str] = &[
     "session.list",
     "conversation.show",
     "conversation.history",
+    "conversation.past",
     "conversation.image",
     "conversation.task_output",
     "task.show",
@@ -179,6 +180,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
     match method {
         "session.list" => list(inner, caller, params),
         "session.create" => create(inner, params),
+        "conversation.past" => past_conversations(inner, params),
         "session.update" => by_reference(inner, method, "id", params),
         "tag.edit" | "tag.set" => by_reference(inner, method, "id", params),
         "tag.list" => list_tags(inner, caller, params),
@@ -447,6 +449,16 @@ fn create(inner: &Arc<Inner>, mut params: Value) -> Routed {
         e.message = e.message.replace(&workspace_prefix, &format!("{machine}/workspace/"));
         e
     }))
+}
+
+/// `conversation.past` runs where a session there would start: on the workspace's machine, else the one `machine` names.
+fn past_conversations(inner: &Arc<Inner>, mut params: Value) -> Routed {
+    if let Some(message) = workspace_machine_clash(&params) {
+        return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, message).hint("a workspace id names its machine, so leave machine out")));
+    }
+    params["machine"] = json!(entry_machine(&params));
+    make_workspace_local(&mut params);
+    by_machine(inner, "conversation.past", params)
 }
 
 /// A session started on `machine` keeps the item it came from. The remote can only name an item of its own: another machine's item has

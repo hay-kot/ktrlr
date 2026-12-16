@@ -11128,6 +11128,115 @@ fn a_conversation_of_another_checkout_resumes_here_on_a_copy() {
     assert_eq!((rows.len(), rows[0]["id"].as_str(), rows[0]["held_terminal"].as_str()), (1, Some("c-far"), Some(address.as_str())), "{listed}");
 }
 
+/// Files a claude conversation of `folder` whose person said `text`, and answers its file.
+fn claude_record(h: &Harness, folder: &str, id: &str, text: &str) -> PathBuf {
+    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+    std::fs::create_dir_all(&project).unwrap();
+    let file = project.join(format!("{id}.jsonl"));
+    std::fs::write(&file, format!("{}\n", json!({"type": "user", "cwd": folder, "message": {"role": "user", "content": text}}))).unwrap();
+    file
+}
+
+/// t-drt8ypw9: the phone picks a conversation before there is a session. One of a checkout that is gone is listed by the repo's remote,
+/// and the new session's agent continues a copy of it.
+#[test]
+fn a_new_session_continues_a_past_conversation_listed_by_its_remote() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let remote = origin(&h);
+    let claude = executable(&h.dir.path().join("bin").join("claude"), STUB_CLAUDE).to_string_lossy().into_owned();
+    let gone = h.paths.data_home.join("repos/origin-ab12cd").to_string_lossy().into_owned();
+    let original = claude_record(&h, &gone, "c-far", "Tidy the config");
+    let said = std::fs::read_to_string(&original).unwrap();
+
+    let listed = conn.call("conversation.past", json!({"remote": remote, "agent": claude})).unwrap();
+    assert_eq!((listed["machine"].as_str(), listed["agent"].as_str()), (Some("local"), Some("claude")), "{listed}");
+    assert_eq!((listed["conversations"][0]["id"].as_str(), listed["conversations"][0]["title"].as_str()), (Some("c-far"), Some("Tidy the config")), "{listed}");
+    assert!(listed["conversations"][0].get("held").is_none(), "{listed}");
+
+    let refused = create(&mut conn, json!({"name": "none", "remote": remote, "agent": claude, "resume": "c-none"})).unwrap_err();
+    assert_eq!(kind(&refused), "not_found", "a conversation the agent does not have is no silent new one: {refused}");
+    assert!(conn.call("session.list", json!({"state": "all"})).unwrap()["sessions"].as_array().unwrap().is_empty(), "and nothing was made");
+
+    let made = create(&mut conn, json!({"name": "far", "remote": remote, "agent": claude, "resume": "c-far", "prompt": "go on"})).unwrap();
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
+    let line = agent.argv.join(" ");
+    assert!(line.contains("--resume c-far") && line.contains("go on"), "the agent continues it with the new message: {line}");
+    assert_eq!(held_conversation(&mut conn, made["id"].as_str().unwrap()), "c-far");
+    assert_eq!(std::fs::read_to_string(&original).unwrap(), said, "the other checkout keeps its own");
+
+    let listed = conn.call("conversation.past", json!({"remote": remote, "agent": claude})).unwrap();
+    let row = &listed["conversations"][0];
+    assert_eq!(listed["conversations"].as_array().unwrap().len(), 1, "the copy is no second row: {listed}");
+    assert_eq!((row["held"].as_str(), &row["held_session"], row["held_terminal"].as_str()), (Some("claude"), &made["id"], Some(agent.address.as_str())), "{listed}");
+
+    // The recycled clone keeps its copy while the conversation goes on elsewhere: a resume there would continue the old one.
+    conn.call("session.recycle", json!({"session": "far", "force": true})).unwrap();
+    let next = create(&mut conn, json!({"name": "next", "remote": remote, "agent": claude, "resume": "c-far"})).unwrap();
+    assert_ne!(next["path"], made["path"], "a clone with an older copy is not reused");
+}
+
+#[test]
+fn a_codex_conversation_that_a_session_runs_is_not_started_twice() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let folder = h.folder("threads");
+    let codex = executable(&h.dir.path().join("bin").join("codex"), STUB_CLAUDE).to_string_lossy().into_owned();
+    let day = h.paths.data_home.join("codex/sessions/2026/12/12");
+    std::fs::create_dir_all(&day).unwrap();
+    let rollout = [json!({"type": "session_meta", "payload": {"id": "t-old", "cwd": folder}}), json!({"type": "event_msg", "payload": {"type": "user_message", "message": "Tidy the config"}})];
+    std::fs::write(day.join("rollout-2026-12-12T10-00-00-t-old.jsonl"), rollout.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+
+    let listed = conn.call("conversation.past", json!({"path": folder, "agent": codex})).unwrap();
+    assert_eq!(listed["conversations"][0]["id"], "t-old", "{listed}");
+    let first = create(&mut conn, json!({"name": "first", "path": folder, "agent": codex, "resume": "t-old"})).unwrap();
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
+    assert!(agent.argv.join(" ").contains("resume t-old"), "{:?}", agent.argv);
+
+    let refused = create(&mut conn, json!({"name": "second", "path": folder, "agent": codex, "resume": "t-old"})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    conn.call("session.stop", json!({"session": first["id"]})).unwrap();
+    create(&mut conn, json!({"name": "second", "path": folder, "agent": codex, "resume": "t-old"})).unwrap();
+}
+
+#[test]
+fn a_chat_starts_on_a_past_conversation_of_its_workspace() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let workspace = "local/workspace/personal:home";
+    claude_record(&h, &chat_folder(&h), "c-past", "Plan the trip");
+    let listed = conn.call("conversation.past", json!({"workspace": workspace})).unwrap();
+    assert_eq!((listed["agent"].as_str(), listed["conversations"][0]["id"].as_str()), (Some("claude"), Some("c-past")), "{listed}");
+
+    let refused = conn.call("session.create", json!({"name": "Trip", "workspace": workspace, "resume": "c-none"})).unwrap_err();
+    assert_eq!(kind(&refused), "not_found", "{refused}");
+    conn.call("session.create", json!({"name": "Trip", "workspace": workspace, "resume": "c-past"})).unwrap();
+    let agents = chat_terminals(&h);
+    assert_eq!((agents.len(), argv_flag(&agents[0], "--resume").as_str()), (1, "c-past"));
+}
+
+#[test]
+fn past_conversations_take_one_place_and_an_acp_agent_needs_no_session() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("acppast");
+    let bin = h.dir.path().join("bin");
+    let gemini = executable(&bin.join("gemini"), STUB_ACP_LIST).to_string_lossy().into_owned();
+    std::fs::write(bin.join("gemini.list"), "").unwrap();
+    for params in [json!({}), json!({"remote": "r", "path": folder}), json!({"path": " "}), json!({"path": folder, "limit": 201}), json!({"path": "/no/such/folder"})] {
+        assert_eq!(kind(&conn.call("conversation.past", params.clone()).unwrap_err()), "invalid", "{params}");
+    }
+    let listed = conn.call("conversation.past", json!({"path": folder, "agent": gemini, "query": "older"})).unwrap();
+    assert_eq!((listed["agent"].as_str(), listed["conversations"][0]["id"].as_str()), (Some("gemini"), Some("s-old")), "{listed}");
+    let refused = create(&mut conn, json!({"name": "acp", "path": folder, "agent": gemini, "resume": "s-old"})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "gemini's terminal starts without the id, so it is no resume: {refused}");
+    conn.call("agent.view", json!({"agent": "gemini", "view": "conversation"})).unwrap();
+    create(&mut conn, json!({"name": "acp", "path": folder, "agent": gemini, "resume": "s-old"})).unwrap();
+    wait_until("gemini to load the conversation", || logged_lines(&bin.join("gemini.lines")).iter().any(|l| l.contains("session/load") && l.contains("s-old")));
+}
+
 /// The history picker (t-ablet9y7): a codex conversation listed by conversation.history resumes in a claude session as
 /// an extra codex agent, and the list then marks it held by that terminal.
 #[test]

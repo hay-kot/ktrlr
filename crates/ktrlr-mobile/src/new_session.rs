@@ -7,6 +7,7 @@
 
 use crate::hub::Hub;
 use crate::model::{HubError, Machine, Session};
+use crate::past_conversations::PastChoice;
 use ktrlr_proto::slug::slugify;
 use serde_json::{Value, json};
 
@@ -87,6 +88,8 @@ pub struct NewSessionForm {
     pub prompt: String,
     /// An agent command, or None for the machine's default agent.
     pub agent: Option<String>,
+    /// The past conversation it continues, or None for a new one.
+    pub resume: Option<PastChoice>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
@@ -160,8 +163,8 @@ pub fn new_session_default_workspace(workspaces: Vec<WorkspaceChoice>) -> Option
     workspaces.into_iter().find(|w| w.problem.is_none())
 }
 
-/// The name the session gets: what the person typed, else the prompt's first line as a slug, else the repository's or
-/// workspace's name.
+/// The name the session gets: what the person typed, else the prompt's first line as a slug, else the title of the conversation
+/// it continues, else the repository's or workspace's name.
 #[uniffi::export]
 pub fn new_session_name(form: &NewSessionForm) -> String {
     let typed = form.name.trim();
@@ -172,7 +175,8 @@ pub fn new_session_name(form: &NewSessionForm) -> String {
         NewSessionMode::Code => form.repo.as_ref().map(repo_base_name).unwrap_or_default(),
         NewSessionMode::Chat => form.workspace.as_ref().map(|w| w.name.clone()).unwrap_or_default(),
     };
-    name_from(&base, &form.prompt)
+    let resumed = form.resume.as_ref().map(|past| name_from(&base, &past.title));
+    name_from(&resumed.unwrap_or(base), &form.prompt)
 }
 
 fn name_from(base: &str, prompt: &str) -> String {
@@ -200,6 +204,9 @@ pub fn check_new_session(form: &NewSessionForm, sessions: Vec<Session>) -> NewSe
             Some(_) => {}
         },
         NewSessionMode::Code => {}
+    }
+    if let Some(session) = form.resume.as_ref().and_then(|past| past.running_in.as_deref()) {
+        return NewSessionCheck::Problem { message: format!("{session} runs that conversation now. Go on there, or pick another one.") };
     }
     let name = new_session_name(form);
     if name.is_empty() {
@@ -247,6 +254,9 @@ pub fn create_params(form: &NewSessionForm, name: &str) -> Value {
             }
         }
     }
+    if let Some(past) = &form.resume {
+        params["resume"] = json!(past.id);
+    }
     let prompt = form.prompt.trim();
     if !prompt.is_empty() {
         params["prompt"] = json!(prompt);
@@ -293,12 +303,12 @@ fn machine_error(reply: &Value, machine: &str, listed: usize) -> Option<String> 
     error.filter(|_| listed == 0).map(str::to_owned)
 }
 
-fn rows<'a>(reply: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+pub(crate) fn rows<'a>(reply: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     reply[key].as_array().into_iter().flatten()
 }
 
 /// The display names in the shipped programs table, by key. The daemon's drivers decide which agents exist.
-fn display_names() -> std::collections::HashMap<String, String> {
+pub(crate) fn display_names() -> std::collections::HashMap<String, String> {
     let table: Value = serde_json::from_str(PROGRAMS).unwrap_or_default();
     table["programs"].as_object().into_iter().flatten().filter_map(|(key, entry)| Some((key.clone(), entry["name"].as_str()?.to_owned()))).collect()
 }
@@ -318,7 +328,7 @@ fn decode_resolved_agent(reply: &Value) -> Option<String> {
     reply["agent"]["name"].as_str().filter(|n| !n.is_empty()).map(str::to_owned)
 }
 
-fn not_connected() -> HubError {
+pub(crate) fn not_connected() -> HubError {
     HubError::unavailable("the hub is not connected")
 }
 
@@ -424,7 +434,11 @@ mod tests {
     }
 
     fn form(mode: NewSessionMode) -> NewSessionForm {
-        NewSessionForm { machine: "local".into(), mode, repo: None, workspace: None, name: String::new(), prompt: String::new(), agent: None }
+        NewSessionForm { machine: "local".into(), mode, repo: None, workspace: None, name: String::new(), prompt: String::new(), agent: None, resume: None }
+    }
+
+    fn past(title: &str, running_in: Option<&str>) -> Option<PastChoice> {
+        Some(PastChoice { id: "c-1".into(), title: title.into(), branch: None, turns: None, updated_ms: 0, running_in: running_in.map(str::to_owned) })
     }
 
     fn code(repo: RepoChoice) -> NewSessionForm {
@@ -485,6 +499,9 @@ mod tests {
             (NewSessionForm { name: "  My name ".into(), ..code(api.clone()) }, "My name"),
             (NewSessionForm { prompt: "\n  Fix the Menu bar!\nmore".into(), ..code(api.clone()) }, "fix-the-menu-bar"),
             (NewSessionForm { prompt: "word ".repeat(30), ..code(api.clone()) }, &long[..59]),
+            (NewSessionForm { resume: past("Tidy the config", None), ..code(api.clone()) }, "tidy-the-config"),
+            (NewSessionForm { resume: past("Tidy the config", None), prompt: "now test it".into(), ..code(api.clone()) }, "now-test-it"),
+            (NewSessionForm { resume: past("???", None), ..code(api.clone()) }, "api"),
             (NewSessionForm { workspace: Some(workspace("Home Lab", None)), ..form(NewSessionMode::Chat) }, "home-lab"),
             (NewSessionForm { workspace: Some(workspace("Home Lab", None)), repo: Some(api), ..form(NewSessionMode::Chat) }, "home-lab"),
             (form(NewSessionMode::Code), ""),
@@ -508,6 +525,7 @@ mod tests {
         assert!(problem(check_new_session(&NewSessionForm { name: "a".repeat(61), ..code(api.clone()) }, vec![]), "61 characters"));
         let broken = NewSessionForm { workspace: Some(workspace("lab", Some("bad manifest"))), ..form(NewSessionMode::Chat) };
         assert!(problem(check_new_session(&broken, vec![]), "bad manifest"));
+        assert!(problem(check_new_session(&NewSessionForm { resume: past("Tidy", Some("fix-menu")), ..code(api.clone()) }, vec![]), "fix-menu runs that conversation"));
         let on_box = NewSessionForm { machine: "box".into(), name: "Api".into(), ..code(api) };
         assert_eq!(check_new_session(&on_box, sessions), NewSessionCheck::Ready { name: "Api".into() }, "a name is taken on its own machine only");
     }
@@ -521,6 +539,7 @@ mod tests {
                 NewSessionForm { agent: Some("codex --no-daemon".into()), prompt: "  do it \n".into(), ..code(api.clone()) },
                 json!({"name": "api", "machine": "local", "remote": "git@github.com:acme/api.git", "agent": "codex --no-daemon", "prompt": "do it"}),
             ),
+            (NewSessionForm { resume: past("Tidy", None), ..code(api.clone()) }, json!({"name": "api", "machine": "local", "remote": "git@github.com:acme/api.git", "resume": "c-1"})),
             (NewSessionForm { agent: Some("  ".into()), ..code(repo("notes", "", Some("/code/notes"))) }, json!({"name": "api", "machine": "local", "path": "/code/notes"})),
             (
                 NewSessionForm { machine: "box".into(), workspace: Some(workspace("lab", None)), agent: Some("claude".into()), prompt: "hi".into(), ..form(NewSessionMode::Chat) },

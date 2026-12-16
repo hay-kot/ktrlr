@@ -1,5 +1,5 @@
-//! Past conversations of an agent for a session's repo or chat folder (`conversation.history`), read from the agent's
-//! own records on the session's machine (`.hive/research/2026-12-12-agent-conversation-history.md`).
+//! Past conversations of an agent for a session's repo or chat folder (`conversation.history`), or for a repository or
+//! workspace with no session yet (`conversation.past`), read from the agent's own records on the machine (`.hive/research/2026-12-12-agent-conversation-history.md`).
 //!
 //! Checkouts are recycled and copied on write, so one repo's conversations sit under many folders: the scope matches
 //! every checkout ktrlr makes of the repo by its folder name, including ones already deleted, whose records stay.
@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
-use ktrlr_ops::agent::conversation::{AgentView, ConversationHistoryIn, ConversationHistoryOut, ConversationStatus, PastConversation};
+use ktrlr_ops::agent::conversation::{AgentView, ConversationHistoryIn, ConversationHistoryOut, ConversationPastIn, ConversationPastOut, ConversationStatus, PastConversation};
 use ktrlr_proto::{ErrorKind, RpcError};
-use sessions::{Kind, Session};
+use sessions::{Kind, Session, State as SessionState, git, remote};
 
 use super::store::TranscriptStore;
 use super::{Agent, ConvKey, program};
@@ -93,16 +93,16 @@ fn scope(inner: &Inner, session: &Session) -> Scope {
     let mut checkouts = Vec::new();
     if session.kind == Kind::Code && !session.remote.is_empty() {
         if let Ok(all) = inner.state().sessions.list() {
-            folders.extend(all.into_iter().filter(|s| s.kind == Kind::Code && s.remote == session.remote).map(|s| s.path));
+            folders.extend(all.into_iter().filter(|s| s.kind == Kind::Code && remote::equivalent(&s.remote, &session.remote)).map(|s| s.path));
         }
-        let name = sessions::remote::repo_name(&session.remote);
+        let name = remote::repo_name(&session.remote);
         for repos in real_and_given(&inner.repos_dir.to_string_lossy()) {
             for infix in ["", "-cow", "-wt"] {
                 checkouts.push(format!("{}/{name}{infix}-{ID_SLOT}", repos.trim_end_matches('/')));
             }
         }
     }
-    let mut folders: Vec<String> = folders.iter().flat_map(|f| real_and_given(f)).collect();
+    let mut folders: Vec<String> = folders.iter().filter(|f| !f.is_empty()).flat_map(|f| real_and_given(f)).collect();
     folders.sort();
     folders.dedup();
     Scope { folders, checkouts }
@@ -133,9 +133,28 @@ fn listable(inner: &Inner) -> Vec<String> {
     programs
 }
 
-/// The conversation ids the session's agents run now, from their rows, with the name of the agent that runs each and its core address (none
-/// for a conversation view that holds it without a terminal).
-fn held(inner: &Arc<Inner>, session: &Session) -> Vec<(String, String, Option<String>)> {
+/// An agent that runs a conversation now.
+#[derive(Clone, Debug)]
+struct Holder {
+    conversation: String,
+    agent: String,
+    /// Its core address. None for a conversation view, which holds it without a terminal.
+    terminal: Option<String>,
+    /// Its session, for a list that is not one session's own.
+    session: Option<String>,
+}
+
+impl Holder {
+    fn mark(holders: &[Holder], row: &mut PastConversation) {
+        let Some(holder) = holders.iter().find(|h| h.conversation == row.id) else { return };
+        row.held = Some(holder.agent.clone());
+        row.held_terminal = holder.terminal.clone();
+        row.held_session = holder.session.clone();
+    }
+}
+
+/// The agents of the session that run a conversation now, from their rows.
+fn held(inner: &Arc<Inner>, session: &Session) -> Vec<Holder> {
     let live = live_terminals(inner, session);
     let state = inner.state();
     agent_sessions::agents_with_live(&state, session, &live)
@@ -145,12 +164,24 @@ fn held(inner: &Arc<Inner>, session: &Session) -> Vec<(String, String, Option<St
             let id = agent.conversation?;
             if agent.view == AgentView::Conversation.as_str() {
                 let runs = state.conversations.by_key.get(&ConvKey::new(&session.id, &agent.name)).is_some_and(|c| c.status != ConversationStatus::Stopped);
-                runs.then_some((id, agent.name, None))
+                runs.then_some(Holder { conversation: id, agent: agent.name, terminal: None, session: None })
             } else {
-                Some((id, agent.name, Some(agent.terminal?)))
+                Some(Holder { conversation: id, agent: agent.name, terminal: Some(agent.terminal?), session: None })
             }
         })
         .collect()
+}
+
+/// `held` for every active session that `wanted` picks, each with its session.
+fn held_in(inner: &Arc<Inner>, wanted: impl Fn(&Session) -> bool) -> Vec<Holder> {
+    let sessions = inner.state().sessions.list().unwrap_or_default();
+    sessions.iter().filter(|s| s.state == SessionState::Active && wanted(s)).flat_map(|s| held(inner, s).into_iter().map(|holder| Holder { session: Some(s.id.clone()), ..holder })).collect()
+}
+
+/// The session that runs conversation `id` now, if any.
+pub(super) fn running_in(inner: &Arc<Inner>, id: &str) -> Option<String> {
+    let holds = |s: &Session| agent_rows::rows(&inner.state(), &s.id).iter().any(|row| row.conversation.as_deref() == Some(id));
+    held_in(inner, holds).into_iter().find(|holder| holder.conversation == id)?.session
 }
 
 /// The conversation ids that agents running in the conversation view hold, with each agent's name.
@@ -253,7 +284,7 @@ fn one_per_conversation(records: Vec<Record>, own: Option<&Path>) -> Vec<Record>
 
 /// The rows of the newest `records` (sorted newest first) that match `words`: at most `limit`, from at most
 /// `READ_LIMIT` records. True when it stopped before the end of the records.
-fn list(store: &dyn TranscriptStore, cache: &SummaryCache, records: &[Record], words: &[String], limit: usize, held: &[(String, String, Option<String>)]) -> (Vec<PastConversation>, bool) {
+fn list(store: &dyn TranscriptStore, cache: &SummaryCache, records: &[Record], words: &[String], limit: usize, held: &[Holder]) -> (Vec<PastConversation>, bool) {
     let mut rows = Vec::new();
     let mut read = 0;
     while read < records.len() {
@@ -267,18 +298,17 @@ fn list(store: &dyn TranscriptStore, cache: &SummaryCache, records: &[Record], w
             }
             read += 1;
             let Some(summary) = summary else { continue };
-            let holder = held.iter().find(|(id, ..)| *id == summary.id);
-            let row = PastConversation {
-                held: holder.map(|(_, name, _)| name.clone()),
-                held_terminal: holder.and_then(|(.., address)| address.clone()),
+            let mut row = PastConversation {
                 id: summary.id,
                 title: summary.title,
                 updated_at: record.0,
                 turns: summary.turns,
                 branch: summary.branch.filter(|b| !b.is_empty()),
                 folder: summary.folder.unwrap_or_default(),
+                ..PastConversation::default()
             };
             if matches_query(&row, words) {
+                Holder::mark(held, &mut row);
                 rows.push(row);
             }
         }
@@ -291,20 +321,91 @@ fn matches_query(row: &PastConversation, words: &[String]) -> bool {
     words.iter().all(|w| text.contains(w.as_str()))
 }
 
+/// What a list of past conversations asks for, whoever asks.
+struct Ask<'a> {
+    agent: Option<&'a str>,
+    query: &'a str,
+    limit: u32,
+    /// The folder whose copy of a conversation wins over a newer one, since a resume continues that copy.
+    own: Option<&'a Path>,
+}
+
+impl Ask<'_> {
+    fn words(&self) -> Vec<String> {
+        self.query.split_whitespace().map(str::to_lowercase).collect()
+    }
+}
+
+#[derive(Default)]
+struct Listing {
+    agent: String,
+    listable: Vec<String>,
+    conversations: Vec<PastConversation>,
+    truncated: bool,
+    unsupported: Option<String>,
+}
+
 pub(super) fn history(inner: &Arc<Inner>, input: ConversationHistoryIn) -> Result<ConversationHistoryOut, RpcError> {
     let session = resolve(&inner.state(), &input.session)?;
-    let (command, identity) = match &input.agent {
+    let ask = Ask { agent: input.agent.as_deref(), query: &input.query, limit: input.limit, own: Some(Path::new(&session.path)) };
+    let Listing { agent, listable, conversations, truncated, unsupported } = listing(inner, &session, &ask, || held(inner, &session))?;
+    Ok(ConversationHistoryOut { session: session.id.clone(), machine: session.machine.clone(), agent, listable, conversations, truncated, unsupported })
+}
+
+pub(super) fn past(inner: &Arc<Inner>, input: ConversationPastIn) -> Result<ConversationPastOut, RpcError> {
+    let place = place(inner, &input)?;
+    let default = (place.kind == Kind::Code).then(|| {
+        let config = crate::lock(&inner.config);
+        crate::rules::resolve(&config.rules, &config.agents, sessions::LOCAL_MACHINE, &place.remote).agent.name
+    });
+    // A new clone holds no copy of its own. A given folder or a workspace does, and a session there continues it.
+    let own = input.remote.is_none().then(|| Path::new(&place.path));
+    let ask = Ask { agent: input.agent.as_deref().or(default.as_deref()), query: &input.query, limit: input.limit, own };
+    let holders = || {
+        held_in(inner, |s| match place.kind {
+            Kind::Code => s.kind == Kind::Code && (s.path == place.path || remote::equivalent(&s.remote, &place.remote)),
+            Kind::Chat => s.workspace == place.workspace,
+        })
+    };
+    let Listing { agent, listable, conversations, truncated, unsupported } = listing(inner, &place, &ask, holders)?;
+    Ok(ConversationPastOut { machine: place.machine.clone(), agent, listable, conversations, truncated, unsupported })
+}
+
+/// The repository or workspace as a session there would stand, with no id: it is never stored, and only its folder, remote and
+/// workspace count. A repository known by its remote stands in its main folder, else in a checkout that a session has of it. With
+/// neither, its path is empty.
+fn place(inner: &Arc<Inner>, input: &ConversationPastIn) -> Result<Session, RpcError> {
+    let at =
+        |path: PathBuf, remote: String| sessions::new_session(String::new(), String::new(), path.to_string_lossy().into_owned(), remote, false, Default::default(), ktrlr_kernel::Timestamp::now());
+    if let Some(workspace) = &input.workspace {
+        let (key, dir) = crate::chats::folder_of(inner, workspace)?;
+        return Ok(Session { kind: Kind::Chat, workspace: Some(key), ..at(dir, String::new()) });
+    }
+    if let Some(path) = &input.path {
+        let folder = dunce::canonicalize(path).ok().filter(|p| p.is_dir()).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("{path} is not a folder on this machine")))?;
+        let origin = git::origin(&git::SYSTEM, &folder).unwrap_or_default();
+        return Ok(at(folder, origin));
+    }
+    let wanted = input.remote.as_deref().unwrap_or_default().trim();
+    let folder = agent_sessions::main_folder(inner, wanted).or_else(|| {
+        let sessions = inner.state().sessions.list().unwrap_or_default();
+        sessions.into_iter().filter(|s| s.kind == Kind::Code && remote::equivalent(&s.remote, wanted)).map(|s| PathBuf::from(s.path)).find(|p| p.is_dir())
+    });
+    Ok(at(folder.unwrap_or_default(), wanted.to_owned()))
+}
+
+fn listing(inner: &Arc<Inner>, session: &Session, ask: &Ask, holders: impl Fn() -> Vec<Holder>) -> Result<Listing, RpcError> {
+    let (command, identity) = match ask.agent {
         Some(agent) => super::resolve_agent(inner, &crate::lock(&inner.config).agents, agent.trim())?,
         None => {
-            let (_, command, identity) = super::default_agent(inner, &session)?;
+            let (_, command, identity) = super::default_agent(inner, session)?;
             (command, identity)
         }
     };
     let program = identity.map_or_else(|| program(&command), |identity| identity.driver);
-    let listable = listable(inner);
-    let mut out = ConversationHistoryOut { session: session.id.clone(), machine: session.machine.clone(), agent: program.clone(), listable, ..Default::default() };
+    let mut out = Listing { agent: program.clone(), listable: listable(inner), ..Listing::default() };
     if let Some(acp) = super::acp::named(&program) {
-        return acp_history(inner, &session, acp, &input, out);
+        return acp_listing(inner, session, acp, ask, holders, out);
     }
     let store = Agent::named(&program).and_then(|agent| agent.adapter().store(inner)).filter(|store| store.lists());
     let Some(store) = store else {
@@ -314,10 +415,10 @@ pub(super) fn history(inner: &Arc<Inner>, input: ConversationHistoryIn) -> Resul
         });
         return Ok(out);
     };
-    if input.limit == 0 {
+    if ask.limit == 0 {
         return Ok(out);
     }
-    let scope = scope(inner, &session);
+    let scope = scope(inner, session);
     let mut files: Vec<(i64, u64, PathBuf)> = store
         .candidates(&scope)
         .into_iter()
@@ -328,20 +429,22 @@ pub(super) fn history(inner: &Arc<Inner>, input: ConversationHistoryIn) -> Resul
         })
         .collect();
     files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
-    let files = one_per_conversation(files, store.folder(Path::new(&session.path)).as_deref());
-    let words: Vec<String> = input.query.split_whitespace().map(str::to_lowercase).collect();
-    let held = held(inner, &session);
-    (out.conversations, out.truncated) = list(store.as_ref(), &SUMMARIES, &files, &words, input.limit as usize, &held);
+    let files = one_per_conversation(files, ask.own.and_then(|own| store.folder(own)).as_deref());
+    (out.conversations, out.truncated) = list(store.as_ref(), &SUMMARIES, &files, &ask.words(), ask.limit as usize, &holders());
     Ok(out)
 }
 
 /// An ACP agent's conversations: from its own `session/list`, asked through a short-lived process of the agent. What it
 /// can do is known once any `initialize` of it was seen; until then the first call here starts the probe, also for limit 0.
-fn acp_history(inner: &Arc<Inner>, session: &Session, acp: &'static super::acp::Program, input: &ConversationHistoryIn, mut out: ConversationHistoryOut) -> Result<ConversationHistoryOut, RpcError> {
+fn acp_listing(inner: &Arc<Inner>, session: &Session, acp: &'static super::acp::Program, ask: &Ask, holders: impl Fn() -> Vec<Holder>, mut out: Listing) -> Result<Listing, RpcError> {
+    // The agent starts in a folder of the repository. With none on this machine it ran in none of them either.
+    if session.path.is_empty() {
+        return Ok(out);
+    }
     let (default_row, session_command, stored) = super::default_agent(inner, session)?;
     let own = super::Agent::stored(stored.as_ref()).is_some_and(|agent| agent.as_str() == acp.name);
     // A full command as `agent` (the one `session.open` takes) is the line to probe, unless the session's own agent is this program.
-    let (command, identity) = match &input.agent {
+    let (command, identity) = match ask.agent {
         Some(given) if !own => super::resolve_agent(inner, &crate::lock(&inner.config).agents, given.trim())?,
         _ => (session_command.clone(), stored),
     };
@@ -356,38 +459,33 @@ fn acp_history(inner: &Arc<Inner>, session: &Session, acp: &'static super::acp::
         out.unsupported = Some(missing);
         return Ok(out);
     }
-    if known.is_some() && input.limit == 0 {
+    if known.is_some() && ask.limit == 0 {
         return Ok(out);
     }
     let folders = scope(inner, session).folders;
     let line = crate::agent_wrappers::launch(inner, identity.as_ref(), Path::new(&session.path), &line, crate::agent_wrappers::Io::Pipes)?;
-    let probed = super::acp_list::probe(inner, session, acp.name, &line, &folders, input.limit > 0)
+    let probed = super::acp_list::probe(inner, session, acp.name, &line, &folders, ask.limit > 0)
         .map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot list {}'s past conversations: {e}", acp.name)))?;
     out.listable = listable(inner);
     if let Some(missing) = probed.capabilities.missing(acp.name) {
         out.unsupported = Some(missing);
         return Ok(out);
     }
-    let held = held(inner, session);
-    let words: Vec<String> = input.query.split_whitespace().map(str::to_lowercase).collect();
+    let held = holders();
+    let words = ask.words();
     let mut rows: Vec<PastConversation> = probed
         .conversations
         .into_iter()
-        .map(|listed| PastConversation {
-            held: held.iter().find(|(id, ..)| *id == listed.id).map(|(_, name, _)| name.clone()),
-            held_terminal: held.iter().find(|(id, ..)| *id == listed.id).and_then(|(.., address)| address.clone()),
-            id: listed.id,
-            title: listed.title,
-            updated_at: listed.updated_at,
-            turns: None,
-            branch: None,
-            folder: listed.folder,
+        .map(|listed| {
+            let mut row = PastConversation { id: listed.id, title: listed.title, updated_at: listed.updated_at, folder: listed.folder, ..PastConversation::default() };
+            Holder::mark(&held, &mut row);
+            row
         })
         .filter(|row| matches_query(row, &words))
         .collect();
     rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
-    out.truncated = probed.cut || rows.len() > input.limit as usize;
-    rows.truncate(input.limit as usize);
+    out.truncated = probed.cut || rows.len() > ask.limit as usize;
+    rows.truncate(ask.limit as usize);
     out.conversations = rows;
     Ok(out)
 }
@@ -529,7 +627,7 @@ mod tests {
     fn a_held_conversation_names_its_terminal() {
         let dir = tempfile::tempdir().unwrap();
         let all = records(dir.path(), 2);
-        let held = [("r1".to_owned(), "claude".to_owned(), Some("t:1".to_owned()))];
+        let held = [Holder { conversation: "r1".into(), agent: "claude".into(), terminal: Some("t:1".into()), session: None }];
         let (rows, _) = list(&Fake::default(), &SummaryCache::default(), &all, &[], 100, &held);
         assert_eq!((rows[0].held.as_deref(), rows[1].held.as_deref(), rows[1].held_terminal.as_deref()), (None, Some("claude"), Some("t:1")));
     }

@@ -22,7 +22,7 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use runs::{Links, Run, StepStatus};
 use sessions::git::{self, GitRunner, SYSTEM};
 use sessions::view::SessionView;
-use sessions::{Launch, Session, SessionError, State as SessionState, cow, remote, worktree};
+use sessions::{AgentRecord, Launch, Session, SessionError, State as SessionState, cow, remote, worktree};
 
 use crate::agent_rows;
 use crate::agent_sessions::{
@@ -215,6 +215,9 @@ fn plan(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<Plan, RpcError> {
     let wrap = spec.wrap.as_deref().or(resolved.wrap.as_deref());
     let (agent, identity) = agent_name.as_deref().map(|name| crate::conversation::resolve_agent_with_wrapper(inner, &config.agents, name, wrap)).transpose()?.unzip();
     let identity = identity.flatten();
+    if let (Some(id), Some(command)) = (&spec.resume, &agent) {
+        crate::conversation::check_resume(inner, identity.as_ref(), command, id)?;
+    }
     let agent_note = agent_name.as_deref().filter(|name| config.agents.profiles.contains_key(*name) || (spec.agent.is_none() && resolved.agent.source != AgentSource::Builtin)).map(|name| {
         let from = if spec.agent.is_some() {
             "session.create"
@@ -279,11 +282,19 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
     let replaced = {
         let mut state = inner.state();
         let name = state.sessions.claim_name(&spec.name, None).map_err(store_error)?;
+        // A recycled clone can hold an older copy of the conversation to resume, which the agent would continue in place of the newest.
+        let holds_resumed = |s: &Session| spec.resume.as_deref().is_some_and(|id| crate::conversation::has_own_copy(inner, identity.as_ref(), &s.path, id));
         // The replace shares this lock with the name claim, so two creates cannot take the same recycled clone.
         let recyclable = match (&checkout, &remote_wanted) {
             (Checkout::Clone { .. }, Some(r)) => state.sessions.list().map_err(store_error)?.into_iter().find(|s| {
                 let candidate = Path::new(&s.path);
-                s.state == SessionState::Recycled && s.owned && remote::equivalent(&s.remote, r) && candidate.is_dir() && !worktree::is_worktree(candidate) && !copied_clone(inner, s)
+                s.state == SessionState::Recycled
+                    && s.owned
+                    && remote::equivalent(&s.remote, r)
+                    && candidate.is_dir()
+                    && !worktree::is_worktree(candidate)
+                    && !copied_clone(inner, s)
+                    && !holds_resumed(s)
             }),
             _ => None,
         };
@@ -304,7 +315,8 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
         // The agent the create names is the session's first agent. It starts, in the view its program opens in, with the session.
         if let Some(command) = &agent {
             let view = if crate::conversation::opens_in_conversation(inner, identity.as_ref()) { AgentView::Conversation } else { AgentView::Terminal };
-            let first = agent_rows::new_row(&id, &crate::conversation::terminal_name(identity.as_ref(), command), command, identity.as_ref(), view);
+            let first =
+                AgentRecord { conversation: spec.resume.clone(), ..agent_rows::new_row(&id, &crate::conversation::terminal_name(identity.as_ref(), command), command, identity.as_ref(), view) };
             if let Err(e) = state.sessions.upsert_agent(&first) {
                 let _ = state.sessions.delete(&id);
                 return Err(store_error(e));
@@ -610,6 +622,7 @@ impl Create {
         self.create_branch(run, &session)?;
         self.copy_files(run, &session)?;
         self.run_setup(run, &session)?;
+        self.bring_conversations(run, &session)?;
         let in_conversation: Vec<String> =
             agent_rows::rows(&self.inner.state(), &session.id).into_iter().filter(|row| row.state == sessions::AgentState::Running && agent_rows::in_conversation(row)).map(|row| row.name).collect();
         let terminals = self.start_terminals(run, &session)?;
@@ -722,6 +735,24 @@ impl Create {
         }
         check_cancel(run)?;
         session_setup::run(&self.inner, run, session, &self.rules.setup, matches!(self.checkout, Checkout::Adopt))
+    }
+
+    /// Copies a conversation that an agent of the session resumes from the folder it ran in. A retry finds it on the agent's row.
+    fn bring_conversations(&self, run: &RunHandle, session: &Session) -> Result<(), RpcError> {
+        let rows = agent_rows::rows(&self.inner.state(), &session.id);
+        for row in rows {
+            let Some(id) = &row.conversation else { continue };
+            let brought = crate::conversation::bring_transcript(&self.inner, session, agent_rows::runs(&row).1.as_ref(), id);
+            if matches!(brought, Ok(None)) {
+                continue;
+            }
+            in_step(run, "Copy conversation", |step| {
+                let file = brought?;
+                file.iter().for_each(|file| step.log(&format!("copied {} for this checkout; the original stays", file.display())));
+                Ok::<_, RpcError>(())
+            })?;
+        }
+        Ok(())
     }
 
     fn check_out_clone(&self, run: &RunHandle, session: &Session, reuse: Option<&Session>) -> Result<(), RpcError> {

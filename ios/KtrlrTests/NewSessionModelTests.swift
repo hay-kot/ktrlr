@@ -97,6 +97,39 @@ final class NewSessionModelTests: XCTestCase {
         XCTAssertEqual(model.phase, .started("local/s-9"))
     }
 
+    func testAPastConversationIsSentAndAnotherPlaceOrAgentDropsIt() async throws {
+        let (hub, store) = await rig()
+        let choice = PastChoice(id: "c-1", title: "Tidy the config", branch: nil, turns: nil, updatedMs: 0, runningIn: nil)
+        hub.past = PastConversations(agent: "Claude", conversations: [choice], note: nil)
+        let model = NewSessionModel(store: store, lastMachine: nil)
+        XCTAssertFalse(model.canListPast, "no repository is picked yet")
+        await model.load()
+        XCTAssertTrue(model.canListPast)
+        let past = try await model.pastConversations(query: "tidy")
+        XCTAssertEqual(hub.pastAsked.map(\.query), ["tidy"])
+        XCTAssertEqual(hub.pastAsked.first?.form.repo, api)
+
+        let changes: [(String, (NewSessionModel) -> Void)] = [
+            ("repository", { $0.repo = self.web }), ("agent", { $0.agent = "claude" }), ("kind", { $0.mode = .chat }),
+        ]
+        for (what, change) in changes {
+            model.resume = past.conversations[0]
+            change(model)
+            XCTAssertNil(model.resume, "another \(what) has other conversations")
+        }
+        model.mode = .code
+        model.resume = past.conversations[0]
+        await model.pick(machine: "box")
+        XCTAssertNil(model.resume, "another machine has other conversations")
+
+        model.resume = past.conversations[0]
+        model.prompt = ""
+        XCTAssertEqual(model.defaultName, "tidy-the-config")
+        hub.createResult = .success(CreatedSession(id: "box/s-9", runId: nil))
+        await model.create()
+        XCTAssertEqual(hub.created.map(\.resume?.id), ["c-1"])
+    }
+
     func testAFailedCreateShowsTheRunsReasonAndAnEditClearsIt() async {
         let (hub, store) = await rig()
         let model = NewSessionModel(store: store, lastMachine: nil)

@@ -1016,20 +1016,72 @@ fn default_history_limit() -> u32 {
 
 impl Validate for ConversationHistoryIn {
     fn validate(&self) -> Result<(), RpcError> {
-        if self.limit > 200 {
-            return Err(RpcError::new(ErrorKind::Invalid, "limit must be 0-200"));
-        }
-        if self.agent.as_deref().is_some_and(|a| a.trim().is_empty()) {
-            return Err(RpcError::new(ErrorKind::Invalid, "agent is empty"));
-        }
-        Ok(())
+        check_history_query(self.agent.as_deref(), self.limit)
     }
 }
 
-/// One past conversation of an agent, as `conversation.history` lists it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationPastIn {
+    /// The machine to list on. Default: local, or the workspace's machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// The repository, by its git remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub remote: Option<String>,
+    /// A folder on that machine. One in a repository with an origin lists that repository's conversations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub path: Option<String>,
+    /// An agent workspace, as workspace.list shows its id (`box/workspace/homelab`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub workspace: Option<String>,
+    /// The agent whose conversations to list, as session.create takes it. Default: the agent a session created there gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// Words that must all appear in a conversation's title, branch or id, any case.
+    #[arg(index = 1, default_value = "")]
+    #[serde(default)]
+    pub query: String,
+    /// The most conversations to answer (0-200). 0 reads no history and answers only `listable`.
+    #[arg(long, default_value_t = default_history_limit())]
+    #[serde(default = "default_history_limit")]
+    pub limit: u32,
+}
+
+impl Validate for ConversationPastIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        let places = [&self.remote, &self.path, &self.workspace];
+        if places.iter().filter(|place| place.is_some()).count() != 1 {
+            return Err(RpcError::new(ErrorKind::Invalid, "give one of remote (a repository), path (a folder) or workspace (an agent workspace)"));
+        }
+        if places.into_iter().flatten().any(|place| place.trim().is_empty()) {
+            return Err(RpcError::new(ErrorKind::Invalid, "remote, path and workspace cannot be empty"));
+        }
+        if let Some(workspace) = &self.workspace {
+            crate::agent::workspaces::WorkspaceId::parse(workspace)?;
+        }
+        check_history_query(self.agent.as_deref(), self.limit)
+    }
+}
+
+fn check_history_query(agent: Option<&str>, limit: u32) -> Result<(), RpcError> {
+    if limit > 200 {
+        return Err(RpcError::new(ErrorKind::Invalid, "limit must be 0-200"));
+    }
+    if agent.is_some_and(|a| a.trim().is_empty()) {
+        return Err(RpcError::new(ErrorKind::Invalid, "agent is empty"));
+    }
+    Ok(())
+}
+
+/// One past conversation of an agent, as `conversation.history` and `conversation.past` list it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PastConversation {
-    /// The id the agent resumes it by: `session.open <session> agent --resume <id>`.
+    /// The id the agent resumes it by: `session.open <session> agent --resume <id>`, or `session.create --resume <id>`.
     pub id: String,
     /// The title the person gave it, else its first message on one line; empty when neither is known.
     pub title: String,
@@ -1050,6 +1102,9 @@ pub struct PastConversation {
     /// without a terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_terminal: Option<String>,
+    /// The session whose agent runs it now. Only `conversation.past` sets it: `conversation.history` looks at its own session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_session: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1087,6 +1142,43 @@ impl Op for ConversationHistory {
     };
     type In = ConversationHistoryIn;
     type Out = ConversationHistoryOut;
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationPastOut {
+    pub machine: String,
+    /// The agent program listed.
+    pub agent: String,
+    /// The agent programs this machine lists conversations for.
+    pub listable: Vec<String>,
+    /// Newest first.
+    pub conversations: Vec<PastConversation>,
+    /// More conversations matched than `limit`.
+    #[serde(default)]
+    pub truncated: bool,
+    /// Why `agent` has no list here (it keeps no history ktrlr can read). Absent when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported: Option<String>,
+}
+
+pub struct ConversationPast;
+
+impl Op for ConversationPast {
+    const SPEC: Spec = Spec {
+        name: "conversation.past",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List an agent's past conversations for a repository or agent workspace, without a session (experimental)",
+        guidance: "List what a new session could resume, before there is one: the rows of conversation.history for a repository (remote, or path for a folder) or an agent workspace (workspace) on one machine, newest first. \
+                   A repository lists the conversations run in its main folder, in the folders of its sessions, and in every clone, copy or worktree ktrlr made of it on that machine (also ones already deleted). A workspace lists its folder's. \
+                   Without agent it lists the agent a session created there gets: the machine's rules, else its default agent. \
+                   held, held_terminal and held_session name the agent, terminal and session that run a conversation now. \
+                   Resume one in a new session with session.create --resume <id> and the same remote, path or workspace, and the same agent. \
+                   unsupported, listable and limit 0 work as in conversation.history.",
+    };
+    type In = ConversationPastIn;
+    type Out = ConversationPastOut;
 }
 
 pub struct ConversationInterrupt;

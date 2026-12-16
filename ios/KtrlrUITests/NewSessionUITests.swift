@@ -64,6 +64,49 @@ final class NewSessionUITests: XCTestCase {
         try save(app, hub.shots, "new-session-opened.png")
     }
 
+    /// Needs TEST_RUNNER_POKE_PAST_ID, a conversation the hub's default agent has in POKE_NEW_REPO and no session runs.
+    func testAPickedConversationNamesTheSessionAndGoesOnInIt() throws {
+        let hub = try hub()
+        let env = ProcessInfo.processInfo.environment
+        guard let repo = env["POKE_NEW_REPO"], let past = env["POKE_PAST_ID"] else { throw XCTSkip("needs POKE_NEW_REPO and POKE_PAST_ID") }
+        let app = launch(hub)
+
+        app.buttons["new"].tap()
+        app.buttons["new-session"].tap()
+        let repoRow = app.buttons["new-session-repo"]
+        XCTAssertTrue(repoRow.waitForExistence(timeout: 30))
+        repoRow.tap()
+        let choice = app.buttons["new-session-repo-\(repo)"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 30))
+        choice.tap()
+
+        let conversation = app.buttons["new-session-conversation"]
+        XCTAssertTrue(conversation.waitForExistence(timeout: 30))
+        conversation.tap()
+        let row = app.buttons["new-session-conversation-\(past)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "the past conversation is listed")
+        try save(app, hub.shots, "new-session-conversations.png")
+        row.tap()
+
+        XCTAssertTrue(app.buttons["new-session-create"].waitForExistence(timeout: 30))
+        try save(app, hub.shots, "new-session-resume.png")
+        let name = app.textFields["new-session-name"].placeholderValue ?? ""
+        app.buttons["new-session-create"].tap()
+        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 120), "the session takes the conversation's name and opens")
+        try save(app, hub.shots, "new-session-resumed.png")
+
+        app.terminate()
+        app.launch()
+        app.waitUntilConnected()
+        app.buttons["new"].tap()
+        app.buttons["new-session"].tap()
+        XCTAssertTrue(conversation.waitForExistence(timeout: 30))
+        conversation.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        XCTAssertFalse(row.isEnabled, "a conversation that runs cannot be picked again")
+        try save(app, hub.shots, "new-session-conversation-running.png")
+    }
+
     func testARemoteThatCannotBeClonedShowsWhyInTheForm() throws {
         let hub = try hub()
         guard let remote = ProcessInfo.processInfo.environment["POKE_BAD_REMOTE"] else { throw XCTSkip("needs POKE_BAD_REMOTE") }

@@ -1028,7 +1028,11 @@ fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
 /// the session it acts for, `KTRLR_VIEW=conversation` and the agent's name in `KTRLR_AGENT`. A process that is no agent of the
 /// session (a probe that lists what an agent program offers) names none.
 fn agent_env(inner: &Inner, session: &Session, agent: Option<&str>) -> Vec<(&'static str, String)> {
-    let mut env = vec![("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id)), (agent_sessions::VIEW_ENV, "conversation".to_owned())];
+    let mut env = vec![(agent_sessions::VIEW_ENV, "conversation".to_owned())];
+    // A list for a repository with no session (`history::place`) acts for none.
+    if !session.id.is_empty() {
+        env.push(("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id)));
+    }
     env.extend(agent.map(|name| (agent_sessions::AGENT_ENV, name.to_owned())));
     env
 }
@@ -1539,11 +1543,15 @@ pub(crate) fn resume_line(inner: &Inner, session: &Session, identity: Option<&Id
         }
         return None;
     }
+    Some(resuming(inner, agent, identity, command, id))
+}
+
+fn resuming(inner: &Inner, agent: Agent, identity: Option<&Identity>, command: &str, id: &str) -> String {
     let registry = inner.agent_drivers.registry();
-    Some(match identity.and_then(|i| registry.get(&i.driver)) {
+    match identity.and_then(|i| registry.get(&i.driver)) {
         Some(driver) => built_line(driver, command, driver::Conversation::Resume(id), &[]),
         None => agent.adapter().terminal_line(command, id),
-    })
+    }
 }
 
 /// The line that starts a new conversation of `command` under `id`, for an agent that takes its id up front (claude,
@@ -1602,17 +1610,49 @@ fn carry_files(held: &[(Agent, String)], store_of: impl Fn(Agent) -> Option<Box<
 /// Copies the transcript of conversation `id` into the folder the agent files `session`'s conversations under, when it has one only
 /// under another checkout's, so the agent can resume it here. The other checkout keeps its own: the two go on apart. Nothing happens
 /// for an agent that finds its conversations by id (codex), for an id with no transcript, and for one this folder has already.
-pub(crate) fn bring_transcript(inner: &Inner, session: &Session, identity: Option<&Identity>, id: &str) -> Result<(), RpcError> {
-    let Some(store) = Agent::stored(identity).and_then(|agent| agent.adapter().store(inner)) else { return Ok(()) };
+/// Answers the file it copied.
+pub(crate) fn bring_transcript(inner: &Inner, session: &Session, identity: Option<&Identity>, id: &str) -> Result<Option<PathBuf>, RpcError> {
+    let Some(store) = Agent::stored(identity).and_then(|agent| agent.adapter().store(inner)) else { return Ok(None) };
     if store.has(Some(&session.path), id) {
-        return Ok(());
+        return Ok(None);
     }
     let cwd = Path::new(&session.path);
-    let (Some(folder), Some(file)) = (store.folder(cwd), store.file(&session.path, id)) else { return Ok(()) };
+    let (Some(folder), Some(file)) = (store.folder(cwd), store.file(&session.path, id)) else { return Ok(None) };
     match store::file_copy(store.as_ref(), &file, &folder.join(file.file_name().expect("a transcript file has a name")), cwd) {
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(RpcError::new(ErrorKind::Unavailable, format!("cannot copy the conversation {} to this session's folder: {e}", file.display()))),
-        _ => Ok(()),
+        _ => Ok(Some(file)),
     }
+}
+
+/// Whether `folder` has a copy of its own of conversation `id`. Never for an agent that keeps one for every folder (codex).
+pub(crate) fn has_own_copy(inner: &Inner, identity: Option<&Identity>, folder: &str, id: &str) -> bool {
+    Agent::stored(identity).and_then(|agent| agent.adapter().store(inner)).is_some_and(|store| store.folder(Path::new(folder)).is_some() && store.has(Some(folder), id))
+}
+
+/// Refuses conversation `id` when a new session's agent could not continue it. An agent starts a new conversation without a word
+/// when it has none to resume, which a create that asked for one must not do.
+pub(crate) fn check_resume(inner: &Arc<Inner>, identity: Option<&Identity>, command: &str, id: &str) -> Result<(), RpcError> {
+    let Some(agent) = Agent::stored(identity) else {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not an agent whose conversations ktrlr can resume", program(command))));
+    };
+    let copies = match agent.adapter().store(inner) {
+        Some(store) => {
+            if store.file("", id).is_none() {
+                return Err(RpcError::new(ErrorKind::NotFound, format!("{} has no conversation {id:?} on this machine", agent.as_str())).hint("ktrl conversation past lists the ones it has"));
+            }
+            store.folder(Path::new("/")).is_some()
+        }
+        None if !opens_in_conversation(inner, identity) && !resuming(inner, agent, identity, command, id).contains(id) => {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{} resumes a past conversation only in the conversation view", agent.as_str()))
+                .hint(format!("ktrl agent view {} conversation opens its new agents there", agent.as_str())));
+        }
+        None => false,
+    };
+    // claude and pi go on from a copy. Two processes on one codex thread would write over each other.
+    if !copies && let Some(session) = history::running_in(inner, id) {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("session {session} runs {} conversation {id:?} now", agent.as_str())).hint("go on there, or close that agent first"));
+    }
+    Ok(())
 }
 
 /// Whether the agent keeps conversation `id` on disk, so a new process can resume it.
@@ -2779,6 +2819,7 @@ pub fn conversation_handlers(router: &mut Router) {
         list_files(inner, input)
     });
     router.bind_free::<ktrlr_ops::agent::conversation::ConversationHistory>(|inner, _, input| history::history(inner, input));
+    router.bind_free::<ktrlr_ops::agent::conversation::ConversationPast>(|inner, _, input| history::past(inner, input));
     router.bind_free::<ConversationImageShow>(|inner, caller, mut input| {
         input.terminal = agent_of(inner, caller, &input.session, &input)?;
         image(inner, input)

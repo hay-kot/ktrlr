@@ -656,7 +656,8 @@ async fn creating_a_session_sends_one_create_and_a_form_that_does_not_check_send
     rig.heard.connected().await;
 
     let repo = RepoChoice { machine: "local".into(), label: "acme/api".into(), remote: "git@github.com:acme/api.git".into(), path: None };
-    let form = NewSessionForm { machine: "local".into(), mode: NewSessionMode::Code, repo: Some(repo), workspace: None, name: String::new(), prompt: "Fix the flaky test".into(), agent: None };
+    let form =
+        NewSessionForm { machine: "local".into(), mode: NewSessionMode::Code, repo: Some(repo), workspace: None, name: String::new(), prompt: "Fix the flaky test".into(), agent: None, resume: None };
 
     let taken = NewSessionForm { prompt: String::new(), ..form.clone() };
     let HubError::Failed { kind, message } = rig.hub.create_session(taken).await.unwrap_err();
@@ -693,6 +694,28 @@ async fn creating_a_session_sends_one_create_and_a_form_that_does_not_check_send
         daemon.calls.send(reply(request["id"].clone(), Ok(result))).await;
     }
     assert_eq!(asking.await.unwrap().unwrap().as_deref(), Some("fatal: repository not found"));
+}
+
+#[tokio::test]
+async fn a_new_session_lists_the_past_conversations_of_its_repository() {
+    use ktrlr_mobile::new_session::{NewSessionForm, NewSessionMode, RepoChoice};
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    daemon.handshake(&replies(vec![session("local/s-1", "fix-menu", "working")])).await;
+    rig.heard.snapshot(|s| !s.sessions.is_empty()).await;
+    rig.heard.connected().await;
+
+    let repo = RepoChoice { machine: "local".into(), label: "acme/api".into(), remote: "git@github.com:acme/api.git".into(), path: None };
+    let form = NewSessionForm { machine: "local".into(), mode: NewSessionMode::Code, repo: Some(repo), workspace: None, name: String::new(), prompt: String::new(), agent: None, resume: None };
+    let hub = rig.hub.clone();
+    let listing = tokio::spawn(async move { hub.past_conversations(form, "menu".into()).await });
+    let request = daemon.calls.request().await;
+    assert_eq!((request["method"].as_str(), request["params"]["remote"].as_str(), request["params"]["query"].as_str()), (Some("conversation.past"), Some("git@github.com:acme/api.git"), Some("menu")));
+    let past = json!({"machine": "local", "agent": "claude", "listable": true, "truncated": false, "conversations": [{"id": "c-1", "title": "Fix the menu", "folder": "/w", "updated_at": 7, "held": "claude", "held_session": "local/s-1"}]});
+    daemon.calls.send(reply(request["id"].clone(), Ok(past))).await;
+    let past = listing.await.unwrap().unwrap();
+    assert_eq!((past.conversations[0].title.as_str(), past.conversations[0].running_in.as_deref()), ("Fix the menu", Some("fix-menu")));
 }
 
 #[tokio::test]

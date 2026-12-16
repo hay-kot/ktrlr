@@ -17,6 +17,7 @@ protocol HubClient: AnyObject, Sendable {
     func openConversation(session: String, agent: String, listener: ConversationListener) async throws -> Conversation
     func newSessionChoices(machine: String) async throws -> NewSessionChoices
     func newSessionDefaultAgent(machine: String, repo: RepoChoice?) async -> String?
+    func pastConversations(form: NewSessionForm, query: String) async throws -> PastConversations
     func createSession(form: NewSessionForm) async throws -> CreatedSession
     func createFailure(runId: String) async throws -> String?
     func newTerminalFolders(machine: String) async throws -> NewTerminalFolders

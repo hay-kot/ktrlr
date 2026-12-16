@@ -50,6 +50,22 @@ fn local_key(inner: &Inner, workspace: &str) -> Result<String, RpcError> {
     Ok(agent_workspaces::canonical_key(inner, &id.key))
 }
 
+/// The key and the folder of a workspace on this machine, as its chats have them.
+pub(crate) fn folder_of(inner: &Arc<Inner>, workspace: &str) -> Result<(String, PathBuf), RpcError> {
+    let key = local_key(inner, workspace)?;
+    let dir = agent_workspaces::chat_workspace(inner, &key, None, None, false)?.dir;
+    Ok((key, dir))
+}
+
+/// Refuses a conversation the chat's agent could not continue.
+fn check_resume(inner: &Arc<Inner>, spec: &SessionSpec, template: &Template, command: &str, identity: Option<&Identity>) -> Result<(), RpcError> {
+    let Some(id) = &spec.resume else { return Ok(()) };
+    if !template.supports_resume() && !crate::conversation::opens_in_conversation(inner, identity) {
+        return Err(RpcError::new(ErrorKind::Invalid, "the workspace's command cannot resume a conversation"));
+    }
+    crate::conversation::check_resume(inner, identity, command, id)
+}
+
 fn parse_command(command: &str, key: &str) -> Result<Template, RpcError> {
     template::parse(command).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("the command of workspace {} is not usable: {e}", WorkspaceId::new(LOCAL, key))))
 }
@@ -138,7 +154,8 @@ pub(crate) fn plan_start(inner: &Arc<Inner>, session: &Session, row: &AgentRecor
 pub(crate) fn check(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<(), RpcError> {
     let key = local_key(inner, spec.workspace.as_deref().unwrap_or_default())?;
     let target = agent_workspaces::chat_workspace(inner, &key, spec.agent.as_deref(), spec.wrap.as_deref(), false)?;
-    parse_command(&target.command, &key)?;
+    let template = parse_command(&target.command, &key)?;
+    check_resume(inner, spec, &template, &target.command, target.identity.as_ref())?;
     inner.state().sessions.claim_name(&spec.name, None).map_err(store_error)?;
     Ok(())
 }
@@ -155,6 +172,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         return Err(RpcError::new(ErrorKind::Invalid, format!("the chat's agent ({}) takes no prompt when it starts in a terminal", ::workspaces::command::program(&command)))
             .hint("start the chat with an agent ktrlr has a driver for, or without a prompt"));
     }
+    check_resume(inner, spec, &template, &command, identity)?;
     let in_view = crate::conversation::opens_in_conversation(inner, identity);
 
     let (session, row) = {
@@ -176,11 +194,17 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
             if in_view { AgentView::Conversation } else { AgentView::Terminal },
         );
         // A terminal agent takes the id its start makes (`plan_start`). One in the conversation view holds it from the create, as the chat shows it.
-        row.conversation = (in_view && !crate::conversation::agent_picks_its_id(inner, identity)).then(sessions::new_uuid);
+        row.conversation = spec.resume.clone().or_else(|| (in_view && !crate::conversation::agent_picks_its_id(inner, identity)).then(sessions::new_uuid));
         state.sessions.upsert_agent(&row).map_err(store_error)?;
         (session, row)
     };
 
+    if let Some(id) = &spec.resume
+        && let Err(e) = crate::conversation::bring_transcript(inner, &session, identity, id)
+    {
+        let _ = inner.state().sessions.delete(&session.id);
+        return Err(e);
+    }
     let token = match agent_sessions::issue_token(inner, &session.id) {
         Ok(token) => token,
         Err(e) => {

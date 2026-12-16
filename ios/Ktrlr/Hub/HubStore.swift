@@ -272,6 +272,10 @@ final class HubStore {
         return await client.newSessionDefaultAgent(machine: machine, repo: repo)
     }
 
+    func pastConversations(form: NewSessionForm, query: String) async throws -> PastConversations {
+        try await writer().pastConversations(form: form, query: query)
+    }
+
     /// Starts the session. The daemon answers while it is still creating; its state arrives with the snapshots.
     func createSession(form: NewSessionForm) async throws -> CreatedSession {
         guard let client, canWrite else { throw HubError.Failed(kind: "unavailable", message: "the hub is not connected") }

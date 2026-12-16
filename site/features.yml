@@ -111,6 +111,8 @@ features:
   - { id: phone-pair, area: Machines, title: Pair a phone with a QR code (experimental iPhone app), page: guides/remote-access.md#pair-the-iphone-app, status: page, media: none, since: 0.1.306 }
   - { id: phone-agent-picker, area: Sessions, title: Pick one of a session's agents on the iPhone app (experimental), page: guides/remote-access.md#pair-the-iphone-app, status: page, media: none, since: 0.1.314 }
   - { id: phone-terminal, area: Sessions, title: Start a plain terminal from the iPhone app (experimental), page: guides/remote-access.md#start-a-terminal-from-the-iphone, status: page, media: none, since: 0.1.316 }
+  - { id: phone-resume, area: Sessions, title: Resume a past conversation in a new session from the iPhone app (experimental), page: guides/remote-access.md#resume-a-conversation-from-the-iphone, status: page, media: none, since: 0.1.316 }
+  - { id: session-create-resume, area: Sessions, title: Start a session on a past conversation (ktrl session create --resume), page: guides/sessions.md#resume-a-past-conversation, status: page, media: none, since: 0.1.316 }
   - { id: debug, area: Machines, title: ktrl debug stats and profile, page: guides/machines.md#troubleshoot-a-machine, status: page, media: none, since: 0.1.200 }
 
   # Plugins and customizing

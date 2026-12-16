@@ -67,6 +67,14 @@ final class FakeHub: HubClient, @unchecked Sendable {
         return choices
     }
 
+    var past = PastConversations(agent: "Claude", conversations: [], note: nil)
+    private(set) var pastAsked: [(form: NewSessionForm, query: String)] = []
+
+    func pastConversations(form: NewSessionForm, query: String) async throws -> PastConversations {
+        pastAsked.append((form, query))
+        return past
+    }
+
     func newSessionDefaultAgent(machine: String, repo: RepoChoice?) async -> String? { defaultAgent }
 
     func createSession(form: NewSessionForm) async throws -> CreatedSession {

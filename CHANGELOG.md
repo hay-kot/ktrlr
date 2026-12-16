@@ -7,6 +7,8 @@
 #### Features
 
 - The iPhone app starts a plain terminal. Tap + on Sessions and pick New terminal, then the machine and a folder: home, a repository's checkout, or a path you type. The shell opens on the phone, and the desktop shows it under Terminals. Update ktrlr on the machine too: with an older one, Home on the hub can be another folder and a path under `~` does not work.
+- The iPhone app continues a past conversation in a new session or chat. In New session, tap Conversation and pick one: the list has the past conversations of the agent and the repository or workspace you picked, also ones from sessions you recycled. A conversation that runs now shows its session and cannot be picked. Update ktrlr on the machine too.
+- [CLI only] `ktrl session create <name> --resume <id>` starts a session or chat on a past conversation. For Claude and pi, ktrlr copies the conversation to the new checkout and the old one keeps its own. An id the agent does not have is an error, not a new conversation. `ktrl conversation past --remote <git url>` (or `--path`, or `--workspace`) lists the conversations with no session needed, and says which session runs one now.
 
 #### Fixes
 

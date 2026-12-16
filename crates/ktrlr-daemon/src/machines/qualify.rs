@@ -605,6 +605,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "conversation.attach",
     "conversation.files",
     "conversation.history",
+    "conversation.past",
     "conversation.image",
     "conversation.close",
     "conversation.new",
@@ -840,11 +841,12 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
             set_machine(slot, machine);
         }
         qualify_field(machine, reply, "session");
-        if method == "conversation.history" {
+        if matches!(method, "conversation.history" | "conversation.past") {
             for row in reply.get_mut("conversations").and_then(Value::as_array_mut).into_iter().flatten() {
                 if let Some(Value::String(address)) = row.get_mut("held_terminal") {
                     qualify_address(machine, address);
                 }
+                qualify_field(machine, row, "held_session");
             }
         }
     } else if method.starts_with("schedule.") {

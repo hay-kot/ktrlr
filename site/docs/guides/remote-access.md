@@ -79,6 +79,12 @@ To send the code without a camera, click **Copy link** and open the link on the 
 
 A session or chat with several agents shows one chip per agent in the conversation view, and the iPhone app opens the agent that changed last. Update the iPhone app together with ktrlr: an older iPhone app no longer follows a chat live.
 
+To show the code of another machine, run `phone.pair` with the machine's name. This example uses the machine `box`:
+
+```sh
+ktrlr do phone.pair '{"machine": "box"}'
+```
+
 ### Start a terminal from the iPhone
 
 1. In **Sessions**, tap **+**, then **New terminal**.
@@ -88,11 +94,16 @@ A session or chat with several agents shows one chip per agent in the conversati
 
 The shell opens on the phone. On the desktop it is under **Terminals** in the sidebar.
 
-To show the code of another machine, run `phone.pair` with the machine's name. This example uses the machine `box`:
+### Resume a conversation from the iPhone
 
-```sh
-ktrlr do phone.pair '{"machine": "box"}'
-```
+1. In **Sessions**, tap **+**, then **New session**.
+2. Pick the repository and the agent, or pick **Chat** and a workspace.
+3. Tap **Conversation** and pick a past conversation. Type to search.
+4. Type a **Prompt** if you want to send a message at once. Tap **Create session**.
+
+The new session continues the conversation. For Claude and pi, ktrlr copies it to the new checkout, and the old checkout keeps its own. A conversation that an agent runs now shows its session and cannot be picked.
+
+Update ktrlr on the machine too. With an older ktrlr, the list asks you to update it.
 
 ## Troubleshoot
 

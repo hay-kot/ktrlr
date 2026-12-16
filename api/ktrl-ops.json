@@ -5747,7 +5747,7 @@
       "output_schema": {
         "$defs": {
           "PastConversation": {
-            "description": "One past conversation of an agent, as `conversation.history` lists it.",
+            "description": "One past conversation of an agent, as `conversation.history` and `conversation.past` list it.",
             "properties": {
               "branch": {
                 "description": "The git branch the agent last recorded for it.",
@@ -5767,6 +5767,13 @@
                   "null"
                 ]
               },
+              "held_session": {
+                "description": "The session whose agent runs it now. Only `conversation.past` sets it: `conversation.history` looks at its own session.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "held_terminal": {
                 "description": "The core address of that terminal, as `pane.focus {terminal}` takes it. Absent when a conversation view holds it\nwithout a terminal.",
                 "type": [
@@ -5775,7 +5782,7 @@
                 ]
               },
               "id": {
-                "description": "The id the agent resumes it by: `session.open <session> agent --resume <id>`.",
+                "description": "The id the agent resumes it by: `session.open <session> agent --resume <id>`, or `session.create --resume <id>`.",
                 "type": "string"
               },
               "title": {
@@ -9194,6 +9201,182 @@
         "type": "object"
       },
       "summary": "Start a new conversation in an agent's place (experimental)",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "List what a new session could resume, before there is one: the rows of conversation.history for a repository (remote, or path for a folder) or an agent workspace (workspace) on one machine, newest first. A repository lists the conversations run in its main folder, in the folders of its sessions, and in every clone, copy or worktree ktrlr made of it on that machine (also ones already deleted). A workspace lists its folder's. Without agent it lists the agent a session created there gets: the machine's rules, else its default agent. held, held_terminal and held_session name the agent, terminal and session that run a conversation now. Resume one in a new session with session.create --resume <id> and the same remote, path or workspace, and the same agent. unsupported, listable and limit 0 work as in conversation.history.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "The agent whose conversations to list, as session.create takes it. Default: the agent a session created there gets.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "default": 50,
+            "description": "The most conversations to answer (0-200). 0 reads no history and answers only `listable`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "machine": {
+            "description": "The machine to list on. Default: local, or the workspace's machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "A folder on that machine. One in a repository with an origin lists that repository's conversations.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "query": {
+            "default": "",
+            "description": "Words that must all appear in a conversation's title, branch or id, any case.",
+            "type": "string"
+          },
+          "remote": {
+            "description": "The repository, by its git remote.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workspace": {
+            "description": "An agent workspace, as workspace.list shows its id (`box/workspace/homelab`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "ConversationPastIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.past",
+      "output_schema": {
+        "$defs": {
+          "PastConversation": {
+            "description": "One past conversation of an agent, as `conversation.history` and `conversation.past` list it.",
+            "properties": {
+              "branch": {
+                "description": "The git branch the agent last recorded for it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "folder": {
+                "description": "The folder it ran in, on the session's machine.",
+                "type": "string"
+              },
+              "held": {
+                "description": "The session's agent terminal that runs it now (`claude`, `claude-2`): opening it again would run it twice.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "held_session": {
+                "description": "The session whose agent runs it now. Only `conversation.past` sets it: `conversation.history` looks at its own session.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "held_terminal": {
+                "description": "The core address of that terminal, as `pane.focus {terminal}` takes it. Absent when a conversation view holds it\nwithout a terminal.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The id the agent resumes it by: `session.open <session> agent --resume <id>`, or `session.create --resume <id>`.",
+                "type": "string"
+              },
+              "title": {
+                "description": "The title the person gave it, else its first message on one line; empty when neither is known.",
+                "type": "string"
+              },
+              "turns": {
+                "description": "How many messages the person sent, when the agent's record was small enough to count them all.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "updated_at": {
+                "description": "When the agent last wrote to it, in milliseconds since the epoch.",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "updated_at",
+              "folder"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "The agent program listed.",
+            "type": "string"
+          },
+          "conversations": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/$defs/PastConversation"
+            },
+            "type": "array"
+          },
+          "listable": {
+            "description": "The agent programs this machine lists conversations for.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "truncated": {
+            "default": false,
+            "description": "More conversations matched than `limit`.",
+            "type": "boolean"
+          },
+          "unsupported": {
+            "description": "Why `agent` has no list here (it keeps no history ktrlr can read). Absent when it does.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "agent",
+          "listable",
+          "conversations"
+        ],
+        "title": "ConversationPastOut",
+        "type": "object"
+      },
+      "summary": "List an agent's past conversations for a repository or agent workspace, without a session (experimental)",
       "toolset": "sessions"
     },
     {
@@ -52955,7 +53138,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Agents are the main callers, so there is one op for one session or many: never loop over a single create for a list. For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, branch, agent, no_agent, prompt, terminal, props, tags, machine); the top-level session fields must then be absent. From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\",\"tags\":[\"batch-1\"]},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\",\"tags\":[\"batch-1\",\"flaky\"]}]\nEOF`. Flags still work for one session. With workspace (an id from workspace.list) the session is a chat, not a checkout: no repository, no clone and no run. It starts on the workspace's machine, in the workspace's folder, as one agent terminal that runs the workspace's command (or in the conversation view, with prompt its first message, when agents.open_in opens that agent there), and the call answers with the active session (kind chat). The chat has no shell behind the agent: when the agent exits the chat is stopped, and session.start resumes the agent's conversation when it can. workspace cannot be combined with remote, path, clone, branch, no_agent or terminal. Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), or use the folder at path, then start the agent and the shell terminals in it. branch starts the checkout on an existing branch of remote instead (a pull request's head), tracking origin/<branch>; it wins over the rules' branch_template, and the retry of a failed create keeps it. Every terminal gets KTRLR_SESSION set to <machine_id>/<session id>, so ktrl calls from inside act for the session on its own machine only. The input is checked and the name taken before anything else: those errors answer at once. For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent, terminal name or tag) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). For a list the answer is {batch_id, results}: one result per entry with index, name, status (creating, active, failed or skipped), session, run_id and error. The batch is one run (kind session.batch, id batch_id) with a step per session; each session also has its own session.create run, and `run.list --batch <batch_id>` lists them. The sessions are created one after another in order. After 3 failures the rest are skipped: they end failed with the error \"skipped: the batch stopped after 3 failures\", and their runs are cancelled. Follow a run with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. A failed session keeps its name and any partial checkout: `ktrl run retry <run_id>` repeats the create on it (the first message is not sent again), and session.delete removes it. Cancel a creating session with run.cancel. With wait the call holds until the run ends and answers the active session, or the error that failed the create; for a list it holds until the batch run ends and answers every result with its final status.",
+      "guidance": "Agents are the main callers, so there is one op for one session or many: never loop over a single create for a list. For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, branch, agent, no_agent, resume, prompt, terminal, props, tags, machine); the top-level session fields must then be absent. From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\",\"tags\":[\"batch-1\"]},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\",\"tags\":[\"batch-1\",\"flaky\"]}]\nEOF`. Flags still work for one session. With workspace (an id from workspace.list) the session is a chat, not a checkout: no repository, no clone and no run. It starts on the workspace's machine, in the workspace's folder, as one agent terminal that runs the workspace's command (or in the conversation view, with prompt its first message, when agents.open_in opens that agent there), and the call answers with the active session (kind chat). The chat has no shell behind the agent: when the agent exits the chat is stopped, and session.start resumes the agent's conversation when it can. workspace cannot be combined with remote, path, clone, branch, no_agent or terminal. Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), or use the folder at path, then start the agent and the shell terminals in it. branch starts the checkout on an existing branch of remote instead (a pull request's head), tracking origin/<branch>; it wins over the rules' branch_template, and the retry of a failed create keeps it. resume continues a past conversation that conversation.past lists, in a checkout or a chat: the id must be one the session's agent has on that machine (not_found otherwise), and a conversation the agent keeps in one place (codex, an ACP agent) must not be running in another session (conflict). Every terminal gets KTRLR_SESSION set to <machine_id>/<session id>, so ktrl calls from inside act for the session on its own machine only. The input is checked and the name taken before anything else: those errors answer at once. For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent, terminal name or tag) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). For a list the answer is {batch_id, results}: one result per entry with index, name, status (creating, active, failed or skipped), session, run_id and error. The batch is one run (kind session.batch, id batch_id) with a step per session; each session also has its own session.create run, and `run.list --batch <batch_id>` lists them. The sessions are created one after another in order. After 3 failures the rest are skipped: they end failed with the error \"skipped: the batch stopped after 3 failures\", and their runs are cancelled. Follow a run with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. A failed session keeps its name and any partial checkout: `ktrl run retry <run_id>` repeats the create on it (the first message is not sent again), and session.delete removes it. Cancel a creating session with run.cancel. With wait the call holds until the run ends and answers the active session, or the error that failed the create; for a list it holds until the batch run ends and answers every result with its final status.",
       "input_schema": {
         "$defs": {
           "CloneStrategy": {
@@ -53025,7 +53208,7 @@
                 ]
               },
               "prompt": {
-                "description": "The agent's first message.",
+                "description": "The agent's first message. With resume, its next one.",
                 "type": [
                   "string",
                   "null"
@@ -53041,6 +53224,13 @@
               },
               "remote": {
                 "description": "A git remote to clone. A recycled clone of the same repository is reused when there is one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "resume": {
+                "description": "A past conversation the agent continues, by its id from conversation.past. The agent must have it on the machine: a claude or pi conversation of another folder is copied to the session's folder, and the original stays as it is.",
                 "type": [
                   "string",
                   "null"
@@ -53141,7 +53331,7 @@
             ]
           },
           "prompt": {
-            "description": "The agent's first message.",
+            "description": "The agent's first message. With resume, its next one.",
             "type": [
               "string",
               "null"
@@ -53157,6 +53347,13 @@
           },
           "remote": {
             "description": "A git remote to clone. A recycled clone of the same repository is reused when there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resume": {
+            "description": "A past conversation the agent continues, by its id from conversation.past. The agent must have it on the machine: a claude or pi conversation of another folder is copied to the session's folder, and the original stays as it is.",
             "type": [
               "string",
               "null"
