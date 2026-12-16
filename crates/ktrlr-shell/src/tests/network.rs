@@ -514,19 +514,9 @@ fn websocket_performs_a_real_handshake_off_thread(cx: &mut TestAppContext) {
 #[gpui::test]
 fn websocket_sends_ordinary_and_custom_protocol_headers(cx: &mut TestAppContext) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("WebSocket listener");
-    listener.set_nonblocking(true).expect("nonblocking listener");
     let address = listener.local_addr().expect("listener address");
     let server = thread::spawn(move || {
-        let mut stream = (0..50)
-            .find_map(|_| match listener.accept() {
-                Ok((stream, _)) => Some(stream),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                    None
-                }
-                Err(error) => panic!("WebSocket accept failed: {error}"),
-            })
-            .expect("WebSocket connection");
+        let (mut stream, _) = listener.accept().expect("WebSocket connection");
         let mut request = [0; 4096];
         let count = stream.read(&mut request).expect("handshake request");
         let request = String::from_utf8_lossy(&request[..count]).to_ascii_lowercase();
