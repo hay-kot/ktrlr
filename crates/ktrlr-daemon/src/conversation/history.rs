@@ -4,7 +4,7 @@
 //! Checkouts are recycled and copied on write, so one repo's conversations sit under many folders: the scope matches
 //! every checkout ktrlr makes of the repo by its folder name, including ones already deleted, whose records stay.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -241,6 +241,16 @@ fn summaries(store: &dyn TranscriptStore, cache: &SummaryCache, records: &[Recor
     out.into_iter().map(Option::flatten).collect()
 }
 
+/// `records` (sorted newest first) with one record for each conversation. A conversation resumed in another checkout has a copy under each
+/// folder, with the same file name: `own`, the session's folder, wins, since a resume continues that copy, then the newest.
+fn one_per_conversation(records: Vec<Record>, own: Option<&Path>) -> Vec<Record> {
+    let name = |path: &Path| path.file_name().map(|name| name.to_owned());
+    let is_own = |path: &Path| own.is_some_and(|own| path.parent() == Some(own));
+    let in_own: HashSet<_> = records.iter().filter(|(.., path)| is_own(path)).filter_map(|(.., path)| name(path)).collect();
+    let mut seen = HashSet::new();
+    records.into_iter().filter(|(.., path)| (is_own(path) || name(path).is_none_or(|name| !in_own.contains(&name))) && seen.insert(name(path))).collect()
+}
+
 /// The rows of the newest `records` (sorted newest first) that match `words`: at most `limit`, from at most
 /// `READ_LIMIT` records. True when it stopped before the end of the records.
 fn list(store: &dyn TranscriptStore, cache: &SummaryCache, records: &[Record], words: &[String], limit: usize, held: &[(String, String, Option<String>)]) -> (Vec<PastConversation>, bool) {
@@ -318,6 +328,7 @@ pub(super) fn history(inner: &Arc<Inner>, input: ConversationHistoryIn) -> Resul
         })
         .collect();
     files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
+    let files = one_per_conversation(files, store.folder(Path::new(&session.path)).as_deref());
     let words: Vec<String> = input.query.split_whitespace().map(str::to_lowercase).collect();
     let held = held(inner, &session);
     (out.conversations, out.truncated) = list(store.as_ref(), &SUMMARIES, &files, &words, input.limit as usize, &held);
@@ -503,6 +514,15 @@ mod tests {
         let (rows, cut) = list(&store, &cache, &all, &["nomatch".into()], 100, &[]);
         assert!(rows.is_empty() && cut);
         assert_eq!(store.reads(), READ_LIMIT);
+    }
+
+    #[test]
+    fn a_conversation_with_copies_is_listed_once_as_the_sessions_own_copy_or_the_newest() {
+        let record = |at: i64, path: &str| (at, 1, PathBuf::from(path));
+        let all = || vec![record(9, "/p/b/c-1.jsonl"), record(8, "/p/c/c-2.jsonl"), record(7, "/p/b/c-2.jsonl"), record(6, "/p/a/c-1.jsonl"), record(5, "/p/a/c-3.jsonl")];
+        let kept = |own: Option<&str>| one_per_conversation(all(), own.map(Path::new)).into_iter().map(|(.., path)| path.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(kept(Some("/p/a")), ["/p/c/c-2.jsonl", "/p/a/c-1.jsonl", "/p/a/c-3.jsonl"]);
+        assert_eq!(kept(None), ["/p/b/c-1.jsonl", "/p/c/c-2.jsonl", "/p/a/c-3.jsonl"]);
     }
 
     #[test]

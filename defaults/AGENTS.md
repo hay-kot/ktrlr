@@ -3901,6 +3901,8 @@ unavailable (exit 5) with the reason and both paths.
   remembers), with no `turns` or `branch`, and a failed start is an error, not
   `unsupported`. An agent without them answers `unsupported` with what it lacks. `ktrl session open <session> agent --resume <id>`
   continues one; the + menu's clock icon on an agent row opens the same list.
+  A claude or pi conversation of another checkout is copied to this session's
+  folder first; the other checkout keeps its own, and the two go on apart.
   The view's `commands` are the agent's slash commands and skills as its CLI
   lists them (`name`, `description`, `hint`, `kind` command or skill, and
   `insert`, the text that runs it: `/compact`, or `$review` for a codex

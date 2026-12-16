@@ -1589,14 +1589,30 @@ fn carry_files(held: &[(Agent, String)], store_of: impl Fn(Agent) -> Option<Box<
         if target == file {
             continue;
         }
-        let unavailable = |what: &str, e: &dyn std::fmt::Display| RpcError::new(ErrorKind::Unavailable, format!("cannot {what}: {e}"));
         if target.exists() {
             return Err(RpcError::new(ErrorKind::Conflict, format!("{} already exists; nothing was moved over it", target.display())));
         }
-        std::fs::create_dir_all(&folder).map_err(|e| unavailable(&format!("make {}", folder.display()), &e))?;
-        std::fs::rename(&file, &target).map_err(|e| unavailable(&format!("move {}", file.display()), &e))?;
+        store::file_copy(store.as_ref(), &file, &target, to)
+            .and_then(|()| std::fs::remove_file(&file))
+            .map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot move {}: {e}", file.display())))?;
     }
     Ok(())
+}
+
+/// Copies the transcript of conversation `id` into the folder the agent files `session`'s conversations under, when it has one only
+/// under another checkout's, so the agent can resume it here. The other checkout keeps its own: the two go on apart. Nothing happens
+/// for an agent that finds its conversations by id (codex), for an id with no transcript, and for one this folder has already.
+pub(crate) fn bring_transcript(inner: &Inner, session: &Session, identity: Option<&Identity>, id: &str) -> Result<(), RpcError> {
+    let Some(store) = Agent::stored(identity).and_then(|agent| agent.adapter().store(inner)) else { return Ok(()) };
+    if store.has(Some(&session.path), id) {
+        return Ok(());
+    }
+    let cwd = Path::new(&session.path);
+    let (Some(folder), Some(file)) = (store.folder(cwd), store.file(&session.path, id)) else { return Ok(()) };
+    match store::file_copy(store.as_ref(), &file, &folder.join(file.file_name().expect("a transcript file has a name")), cwd) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(RpcError::new(ErrorKind::Unavailable, format!("cannot copy the conversation {} to this session's folder: {e}", file.display()))),
+        _ => Ok(()),
+    }
 }
 
 /// Whether the agent keeps conversation `id` on disk, so a new process can resume it.
@@ -2928,6 +2944,50 @@ mod tests {
 
             std::fs::write(store.folder(&work).unwrap().join(file), "{}\n").unwrap();
             assert!(resume_line(inner, &session, identity_of(command).as_ref(), command, "c-1").is_some(), "{command}: its own folder's conversation resumes");
+        }
+        daemon.stop();
+    }
+
+    #[test]
+    fn a_conversation_of_another_checkout_is_copied_once_and_the_newest_copy_is_taken() {
+        let root = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(root.path()).unwrap();
+        let daemon = crate::Daemon::open_for_test(&root);
+        let inner = &daemon.inner;
+        let folders = ["work", "older", "newer"].map(|name| root.join(name));
+        let [work, older, newer] = &folders;
+        folders.iter().for_each(|folder| std::fs::create_dir_all(folder).unwrap());
+        let session = sessions::new_session("s-1".into(), "n".into(), work.to_string_lossy().into_owned(), String::new(), false, Default::default(), ktrlr_kernel::Timestamp(1));
+        for (agent, command, file) in [(Agent::Claude, "claude", "c-1.jsonl"), (Agent::Pi, "pi", "2026-12-01T00-00-00Z_c-1.jsonl")] {
+            let store = agent.adapter().store(inner).unwrap();
+            let at = |folder: &Path| store.folder(folder).unwrap().join(file);
+            let write = |folder: &Path, said: &str, age: u64| {
+                let header = json!({"type": "session", "id": "c-1", "cwd": folder});
+                std::fs::create_dir_all(at(folder).parent().unwrap()).unwrap();
+                std::fs::write(at(folder), format!("{header}\n{said}\n{{\"half")).unwrap();
+                std::fs::File::options().write(true).open(at(folder)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
+            };
+            write(older, "\"old\"", 90);
+            write(newer, "\"new\"", 30);
+            let original = std::fs::read(at(newer)).unwrap();
+            let bring = |id: &str| bring_transcript(inner, &session, identity_of(command).as_ref(), id).unwrap();
+
+            bring("c-1");
+            let copy = std::fs::read_to_string(at(work)).unwrap();
+            let (header, rest) = copy.split_once('\n').unwrap();
+            assert_eq!(rest, "\"new\"\n", "{command}: the newest copy, without the record that is still being written");
+            let runs_in = serde_json::from_str::<Value>(header).unwrap()["cwd"].as_str().map(PathBuf::from);
+            assert_eq!(runs_in.as_ref(), Some(if agent == Agent::Pi { work } else { newer }), "{command}: pi takes its working folder from the header");
+            assert_eq!(std::fs::read(at(newer)).unwrap(), original, "{command}: the other checkout keeps its conversation");
+            let modified = |path: PathBuf| std::fs::metadata(path).unwrap().modified().unwrap();
+            assert_eq!(modified(at(work)), modified(at(newer)), "{command}: the history shows when it was last used");
+            assert!(resume_line(inner, &session, identity_of(command).as_ref(), command, "c-1").is_some(), "{command}");
+
+            std::fs::write(at(work), "\"went on here\"\n").unwrap();
+            bring("c-1");
+            assert_eq!(std::fs::read_to_string(at(work)).unwrap(), "\"went on here\"\n", "{command}: this folder's own conversation is never replaced");
+            bring("c-none");
+            assert_eq!(std::fs::read_dir(at(work).parent().unwrap()).unwrap().count(), 1, "{command}: nothing else is left in the folder");
         }
         daemon.stop();
     }

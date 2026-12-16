@@ -64,12 +64,18 @@ pub(crate) trait TranscriptStore: Sync {
     /// ones the session's other agents hold.
     fn newest(&self, cwd: &str, since: SystemTime, exclude: &[String]) -> Option<String>;
 
-    /// The file of conversation `id`, wherever the agent filed it.
+    /// The file of conversation `id`: under `cwd`'s own folder first, else the copy written last in any folder.
     fn file(&self, cwd: &str, id: &str) -> Option<PathBuf>;
 
     /// The folder the agent files conversations under for working folder `cwd`, for the agents that key them by folder.
     fn folder(&self, _cwd: &Path) -> Option<PathBuf> {
         None
+    }
+
+    /// The bytes of a transcript as the agent must find them to run in working folder `cwd`. They change only for an agent that takes its
+    /// working folder from the file.
+    fn refiled(&self, transcript: Vec<u8>, _cwd: &Path) -> Vec<u8> {
+        transcript
     }
 
     /// What conversation `id`'s file last set, read in one pass.
@@ -96,6 +102,34 @@ pub(crate) trait TranscriptStore: Sync {
 pub(super) fn find_by_suffix(mut files: impl Iterator<Item = PathBuf>, id: &str) -> Option<PathBuf> {
     let suffix = format!("-{id}.jsonl");
     files.find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix)))
+}
+
+/// The file of `files` that was written last.
+pub(super) fn written_last(files: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    files.max_by_key(|path| std::fs::metadata(path).and_then(|meta| meta.modified()).ok())
+}
+
+/// Files a copy of transcript `file` at `target` for an agent that runs in `cwd`, with the original's last write, which the history
+/// shows. A `target` that exists is an error and stays as it is.
+pub(super) fn file_copy(store: &dyn TranscriptStore, file: &Path, target: &Path, cwd: &Path) -> std::io::Result<()> {
+    let meta = std::fs::metadata(file)?;
+    let mut transcript = std::fs::read(file)?;
+    // The agent of the other folder may be writing: the part of a record it has written so far is not one.
+    let complete = transcript.iter().rposition(|b| *b == b'\n').map_or(0, |end| end + 1);
+    if serde_json::from_slice::<serde_json::Value>(&transcript[complete..]).is_err() {
+        transcript.truncate(complete);
+    }
+    if let Some(folder) = target.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let temporary = crate::paths::temporary_beside(target);
+    let filed = std::fs::write(&temporary, store.refiled(transcript, cwd))
+        .and_then(|()| std::fs::File::options().write(true).open(&temporary)?.set_modified(meta.modified()?))
+        .and_then(|()| std::fs::set_permissions(&temporary, meta.permissions()))
+        // A rename would replace a file that came meanwhile; a link refuses.
+        .and_then(|()| std::fs::hard_link(&temporary, target));
+    let _ = std::fs::remove_file(&temporary);
+    filed
 }
 
 #[cfg(test)]

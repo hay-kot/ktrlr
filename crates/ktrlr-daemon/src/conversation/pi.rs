@@ -171,10 +171,10 @@ fn session_folder(sessions: &Path, cwd: &Path) -> PathBuf {
     sessions.join(cwd_dir_name(&real.to_string_lossy()))
 }
 
-/// The session file of conversation `id`: under the working folder's name first, then in any folder.
+/// The session file of conversation `id`: under the working folder's name first, then the one written last in any folder.
 fn session_file(sessions: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
     let find = |dir: &Path| std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| file_id(p) == Some(id));
-    cwd_dirs(sessions, cwd).iter().find_map(|dir| find(dir)).or_else(|| std::fs::read_dir(sessions).ok()?.flatten().find_map(|entry| find(&entry.path())))
+    cwd_dirs(sessions, cwd).iter().find_map(|dir| find(dir)).or_else(|| super::store::written_last(std::fs::read_dir(sessions).ok()?.flatten().filter_map(|entry| find(&entry.path()))))
 }
 
 /// The newest pi session for `cwd` that changed at or after `since` and is not in `exclude`: the agent of a session
@@ -219,6 +219,21 @@ impl TranscriptStore for Store {
 
     fn folder(&self, cwd: &Path) -> Option<PathBuf> {
         Some(session_folder(&self.0, cwd))
+    }
+
+    /// pi runs in the `cwd` of the file's header, not in the folder it was started in: with the old one it would work on the other
+    /// checkout's files.
+    fn refiled(&self, transcript: Vec<u8>, cwd: &Path) -> Vec<u8> {
+        let end = transcript.iter().position(|b| *b == b'\n').unwrap_or(transcript.len());
+        let Ok(mut header) = serde_json::from_slice::<Value>(&transcript[..end]) else { return transcript };
+        if header["type"] != "session" {
+            return transcript;
+        }
+        let real = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        header["cwd"] = Value::String(real.to_string_lossy().into_owned());
+        let mut refiled = header.to_string().into_bytes();
+        refiled.extend_from_slice(&transcript[end..]);
+        refiled
     }
 
     fn history(&self, cwd: &str, id: &str) -> HistoryMeta {

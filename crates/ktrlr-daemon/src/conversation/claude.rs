@@ -223,7 +223,7 @@ fn project_folder(config_dir: &Path, cwd: &Path) -> PathBuf {
     config_dir.join("projects").join(project_dir_name(&real.to_string_lossy()))
 }
 
-/// The transcript file of conversation `id`, wherever claude keeps it.
+/// The transcript file of conversation `id`: under `cwd`'s own folder first, else the one written last in any folder.
 fn transcript_file(config_dir: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
     let file = format!("{id}.jsonl");
     let projects = config_dir.join("projects");
@@ -232,7 +232,11 @@ fn transcript_file(config_dir: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
         return Some(direct);
     }
     // A folder claude saw through a symlink (/tmp on macOS) sits under its real path's name.
-    std::fs::read_dir(&projects).ok()?.flatten().map(|entry| entry.path().join(&file)).find(|path| path.is_file())
+    let real = project_folder(config_dir, Path::new(cwd)).join(&file);
+    if real.is_file() {
+        return Some(real);
+    }
+    super::store::written_last(std::fs::read_dir(&projects).ok()?.flatten().map(|entry| entry.path().join(&file)).filter(|path| path.is_file()))
 }
 
 /// Whether claude filed conversation `id` under `cwd` itself, by the folder's name as given or as its real path. claude

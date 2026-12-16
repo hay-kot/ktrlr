@@ -1488,12 +1488,16 @@ fn open_agent(inner: &Arc<Inner>, input: &SessionOpenIn, session: Session, live:
     let runs = |row: &AgentRecord| row.state == AgentState::Running && (!agent_rows::in_conversation(row) || crate::conversation::runs_in_view(inner, &session.id, &row.name));
     // A conversation that a running agent holds is not started a second time: the call opens an agent on a new one.
     let resume = input.resume.as_deref().filter(|id| agent_rows::running_conversation(&rows, id, &runs).is_none());
+    if let Some(id) = resume {
+        crate::conversation::bring_transcript(inner, &session, identity.as_ref(), id)?;
+    }
     let back = agent_rows::reopened(&rows, &driver, resume, &runs);
     let in_view = match &back {
         Some(row) if row.state != AgentState::Closed => agent_rows::in_conversation(row),
         _ => crate::conversation::opens_in_conversation(inner, identity.as_ref()),
     };
-    // An agent in a terminal resumes only a conversation its store has under the session's folder (#16); the conversation view takes any.
+    // An agent in a terminal resumes only a conversation its store has under the session's folder (#16), where one of another checkout was
+    // copied above; the conversation view takes any.
     let assign = resume
         .filter(|id| back.as_ref().is_none_or(|row| row.conversation.as_deref() != Some(*id)))
         .filter(|_| in_view || input.resume.as_deref().is_some_and(|id| crate::conversation::resume_line(inner, &session, identity.as_ref(), &command, id).is_some()));

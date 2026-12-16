@@ -720,7 +720,8 @@ pub struct SessionOpenIn {
     /// With terminal `agent`: the agent conversation id to continue, as a reopened agent tab does or as
     /// `conversation.history` lists one, in the terminal or the conversation view as `agents.open_in` sets for the
     /// program. The agent resumes it when its transcript exists and no running agent of the session holds it; otherwise
-    /// the agent starts a new one.
+    /// the agent starts a new one. A claude or pi conversation that ran in another checkout is copied to this session's
+    /// folder first and goes on from there; the other checkout keeps its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub resume: Option<String>,

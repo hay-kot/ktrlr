@@ -10958,6 +10958,32 @@ fn an_agent_opened_with_resume_continues_its_conversation_when_no_running_agent_
     }
 }
 
+/// t-xhmk1v9o: a pick of the history that ran in another checkout continues here, and the other checkout keeps its own.
+#[test]
+fn a_conversation_of_another_checkout_resumes_here_on_a_copy() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let (folder, other) = (h.folder("here"), h.folder("elsewhere"));
+    let claude = executable(&h.dir.path().join("bin").join("claude"), STUB_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "here", "path": folder, "agent": claude.to_string_lossy()}));
+    let project = |folder: &str| h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+    let said = json!({"type": "user", "cwd": other, "message": {"role": "user", "content": "Tidy the config"}});
+    let original = project(&other).join("c-far.jsonl");
+    std::fs::create_dir_all(project(&other)).unwrap();
+    std::fs::write(&original, format!("{said}\n")).unwrap();
+
+    let out = conn.call("session.open", json!({"session": id, "terminal": "agent", "resume": "c-far"})).unwrap();
+    let address = out["terminal"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    let opened = h.fake.terminals().into_iter().find(|t| t.address.ends_with(&address)).unwrap();
+    assert!(opened.argv.join(" ").contains("--resume c-far"), "the agent continues it: {:?}", opened.argv);
+    assert_eq!(std::fs::read_to_string(&original).unwrap(), format!("{said}\n"), "the other checkout keeps its own");
+
+    let listed = conn.call("conversation.history", json!({"session": id, "agent": "claude"})).unwrap();
+    let rows = listed["conversations"].as_array().unwrap();
+    assert_eq!((rows.len(), rows[0]["id"].as_str(), rows[0]["held_terminal"].as_str()), (1, Some("c-far"), Some(address.as_str())), "{listed}");
+}
+
 /// The history picker (t-ablet9y7): a codex conversation listed by conversation.history resumes in a claude session as
 /// an extra codex agent, and the list then marks it held by that terminal.
 #[test]

@@ -116,6 +116,8 @@ Claude and pi continue from their first start: ktrlr gives each session's agent 
 
 Click **+** on a session's tab bar or its row. Each agent in the menu has a clock icon: click it, or press → on the agent's row, to list that agent's past conversations in this repo. The list shows Claude, Codex and pi conversations, and those of agents that speak ACP and can list and load their sessions (Gemini, Copilot and OpenCode, when the installed version can), from every checkout of the repo on the session's machine, newest first, also ones from sessions you already recycled. Each row shows the title or first message, the branch, how many messages you sent and when it was last used. ACP agents give a title and a time only, so their rows have no branch or message count. The first time you open one, ktrlr starts the agent for a moment to ask it, so the clock can take a few seconds to turn on. Type to search. Click a row, or press Enter, to open it in a new tab, in the view the agent opens in, and keep going.
 
+You can pick a conversation from another checkout too. For Claude and pi, ktrlr copies it to this session's folder, and the agent continues the copy here. The other checkout keeps its own, so the two go on separately. After that, the list shows this session's copy.
+
 A conversation that an agent of the session runs now says "Open in" and the name of the agent that runs it. Picking it switches to the tab that already runs it, in a terminal or a Conversation View, instead of starting it twice. While the list loads, the picker shows a spinner and placeholder rows, and if it can't read the conversations it says so with a Try again button. An agent that can't list its past conversations shows its clock faded with the reason.
 
 ```sh

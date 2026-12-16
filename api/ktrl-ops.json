@@ -55499,7 +55499,7 @@
             "type": "array"
           },
           "resume": {
-            "description": "With terminal `agent`: the agent conversation id to continue, as a reopened agent tab does or as\n`conversation.history` lists one, in the terminal or the conversation view as `agents.open_in` sets for the\nprogram. The agent resumes it when its transcript exists and no running agent of the session holds it; otherwise\nthe agent starts a new one.",
+            "description": "With terminal `agent`: the agent conversation id to continue, as a reopened agent tab does or as\n`conversation.history` lists one, in the terminal or the conversation view as `agents.open_in` sets for the\nprogram. The agent resumes it when its transcript exists and no running agent of the session holds it; otherwise\nthe agent starts a new one. A claude or pi conversation that ran in another checkout is copied to this session's\nfolder first and goes on from there; the other checkout keeps its own.",
             "type": [
               "string",
               "null"

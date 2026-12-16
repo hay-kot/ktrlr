@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- A past conversation from another checkout of the repo now resumes. Pick one in Resume past conversation, or use `ktrl session open <session> agent --resume <id>`, and ktrlr copies the Claude or pi conversation to the session's folder and continues it there. The other checkout keeps its own. Before, the agent started a new conversation. The list shows a conversation with several copies once.
+- A pi chat whose workspace folder moved continues in the new folder. Before, pi asked about the old folder, which was gone.
+
 ## [0.1.314] - 2026-12-16
 
 ### Sessions
