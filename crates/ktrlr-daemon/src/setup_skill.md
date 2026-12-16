@@ -45,7 +45,7 @@ Do each step only if it is not done. Each one ends with a check that it worked.
 
 8. **A first useful thing.** Ask what they want ktrlr for, and suggest one of:
    - a coding session in one of their repos (the New session dialog, or `ktrl session create --help`);
-   - an agent workspace for a recurring job (release notes, triage): `ktrl workspace create <dir> --name <name> --command <preset command from ktrl workspace library>`;
+   - an agent workspace for a recurring job (release notes, triage): `ktrl workspace create <dir> --plugin <plugin> --name <name> --permission <ask|auto|full>` (`ktrl plugin list` has the machine's own plugins, `ktrl workspace library` the MCP servers and skill packages it takes);
    - a plugin, when the job has workflows, inboxes or several workspaces: read the `ktrlr-plugins` skill and follow "Writing a plugin" with them.
    Check what you made with `ktrl workspace show <id>` or `ktrl plugin list`.
 

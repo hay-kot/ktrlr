@@ -396,8 +396,8 @@ Properties any node can have:
   `drag` line while it is hovered or dragged. A double-click on a boundary
   gives the two nodes beside it the sizes the layout file has again.
   The Tasks view's detail panel resizes the same way from its left edge;
-  its width is kept per place (the Tasks page, a Tasks pane) in shared.json
-  under `tasks.detail-width`.
+  its width, and whether it is folded, are kept per place in shared.json under
+  `tasks.detail.page` (the Tasks page) and `tasks.detail.pane` (a Tasks pane).
 - `movable` (default true): panes can be dragged by the app's top-center grip within a split tab.
   Unlike `resizable`, it inherits: the nearest explicit ancestor wins, through the
   tab tree and then the layout's tab block and its ancestors. Root `"movable": false`
@@ -1025,7 +1025,7 @@ The main ones:
   branch the checkout is on now, Markdown with Mermaid diagrams; a line under it says when it was written for an
   older commit, "Written for 7a42892, 3 commits behind", or for one the branch no longer has; Clear hides it, as
   `ktrl review clear_description <session>` does), a foldable Commits section with one row per commit, oldest first (a click shows its message, a click on its id its diff), then
-  each open review (who, when, its verdict and summary, Dismiss all) with every comment as a thread: its file,
+  each open review (who, when, its verdict and summary, an X that dismisses it) with every comment as a thread: its file,
   "Comment on lines +5 to +7", the diff rows it is about, the comment, the replies, a Reply box and Resolve.
   Resolve dismisses the comment, so it is not sent, and folds the thread. Your own comments follow, then Earlier
   rounds (folded: the comments a later review from the same author replaced, which a send leaves out). The facts
@@ -3754,7 +3754,7 @@ unavailable (exit 5) with the reason and both paths.
   a list entry), `ktrl session update <id> --add-tag x --remove-tag y`, and
   `ktrl session list --tags bug --tags ui` for the sessions with all of them.
   Tags are trimmed, at most 40 characters, with no comma, and compare without
-  case. The tree's tag icon shows them in a tooltip; "Tags..." in a session's
+  case. The tree's tag icon shows them in a tooltip; "Edit..." in a session's
   menu edits them.
 - One set of tag ops covers every kind of item: `ktrl tag edit <kind> <id>
   --add x --remove y` adds then removes (two writers that each add keep both, so
@@ -4013,7 +4013,7 @@ unavailable (exit 5) with the reason and both paths.
   and fails as a conflict whose detail `conflicts` lists the files, relative to the checkout:
   resolve those, then sync again. A detached HEAD, a chat or a checkout without origin is invalid.
 - `ktrl session ship <session> [--checks off|notify|agent] [--reviews off|notify|agent]
-  [--conflicts off|notify|catch_up|agent] [--max-fix-rounds n] [--reset]`
+  [--conflicts off|notify|catch_up|agent] [--max-fix-rounds n] [--agent <name>] [--reset]`
   shows or sets how ktrlr watches the session's pull request. With no flags it answers
   the `ship` that applies (daemon.json's `ship` on the session's machine, then each matching
   rule's, then the session's own) and `own`, the session's own settings. Each flag becomes part
@@ -5928,8 +5928,8 @@ use as a release.
   (on Windows the entries' own folders go on PATH). Its tool state belongs in
   `$KTRLR_PLUGIN_STATE`, never in the plugin's folder.
 - The built-in `ktrlr` plugin gives each machine the **Ktrlr** workspace
-  (`ktrlr:ktrlr`): a chat there is for setting up ktrlr itself. It runs claude in
-  ask mode with the `ktrl` MCP server and the `ktrlr` skill package. The plugin
+  (`ktrlr:ktrlr`): a chat there is for setting up ktrlr itself. It runs the
+  machine's agent in ask mode with the `ktrl` MCP server and the `ktrlr` skill package. The plugin
   also has two packages: `ktrlr` (every `ktrlr-*` skill: setup, layouts, keys,
   mods, plugins, daemon, remote-access, mcp, render; the first seven are this guide's
   sections; and `setup`, the guided first run a person starts by typing
