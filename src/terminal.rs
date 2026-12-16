@@ -246,6 +246,8 @@ pub struct TerminalView {
     typed_at: Cell<Option<Instant>>,
     /// The last input that has not reached the screen yet, for the slow-key diagnostic.
     latency: Cell<Option<Trace>>,
+    /// Typed before the terminal first attached, for when it does. None after that: input for a lost connection is dropped.
+    typed_early: RefCell<Option<Vec<u8>>>,
     /// Scrolled this gesture, in lines, toward the next whole one.
     scrolled: Point<f32>,
     /// Search UI and query belong to this terminal view, not the window. Each
@@ -523,6 +525,7 @@ impl TerminalView {
             shown_in: Cell::new(0),
             typed_at: Cell::new(None),
             latency: Cell::new(None),
+            typed_early: RefCell::new(Some(Vec::new())),
             scrolled: point(0.0, 0.0),
             search_open: false,
             search_keys: false,
@@ -544,6 +547,7 @@ impl TerminalView {
         }
         self.ended = None;
         self.lost = false;
+        self.typed_early.take();
         self.connect(core, cx);
         cx.notify();
     }
@@ -653,6 +657,9 @@ impl TerminalView {
                     g.core.focus(attached.channel, true);
                 }
                 drop(g);
+                if let Some(early) = self.typed_early.take().filter(|early| !early.is_empty()) {
+                    self.send(&early);
+                }
                 if let Some(t) = attached.terminal.get("title").and_then(|t| t.as_str()).filter(|t| !t.is_empty()) {
                     self.set_title(t, cx);
                 }
@@ -930,14 +937,28 @@ impl TerminalView {
         let now = Instant::now();
         self.typed_at.set(Some(now));
         let mut g = self.grid.borrow_mut();
-        if let Some(ch) = g.channel
-            && !bytes.is_empty()
-        {
-            g.vt.scroll_to_bottom();
-            let mut trace = Trace::new(Surface::Terminal, now);
-            g.core.input(ch, bytes);
-            trace.mark(Phase::WriteQueued, Instant::now());
-            self.latency.set(Some(trace));
+        if let Some(ch) = g.channel {
+            if !bytes.is_empty() {
+                g.vt.scroll_to_bottom();
+                let mut trace = Trace::new(Surface::Terminal, now);
+                g.core.input(ch, bytes);
+                trace.mark(Phase::WriteQueued, Instant::now());
+                self.latency.set(Some(trace));
+            }
+        } else if let Some(early) = self.typed_early.borrow_mut().as_mut() {
+            early.extend(bytes);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn typed_before_attach(&self) -> Vec<u8> {
+        self.typed_early.borrow().clone().unwrap_or_default()
+    }
+
+    /// Keys the person typed while this terminal started.
+    pub fn type_keys(&mut self, keys: Vec<Keystroke>, cx: &mut Context<Self>) {
+        for keystroke in keys {
+            self.send_key_event(&KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }, false, cx);
         }
     }
 

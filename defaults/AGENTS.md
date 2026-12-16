@@ -1530,8 +1530,8 @@ The main ones:
 - `link.open {url}` opens a `ktrlr://file/<machine>/<path>` link in a Drive
   reader tab of the active session, or shows the tab that has the file.
 - `url.open {url}` opens an http or https address in the system browser.
-- New spaces and tabs are shown at once. `focus: false` on `space.new` or
-  `tab.new` keeps the shown space and the target space's selected tab (with no
+- New spaces and tabs are shown once their terminal runs, unless the person
+  went elsewhere meanwhile. `focus: false` on `space.new` or `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new

@@ -60,7 +60,7 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
     let reply = match serde_json::from_str::<Value>(&line) {
         Ok(cmd) => {
             let name = request_name(&cmd);
-            let slow = cmd.get("shot").is_some() || cmd.get("do").and_then(Value::as_str).is_some_and(crate::commands::replies_later);
+            let slow = cmd.get("shot").is_some() || cmd.get("do").and_then(Value::as_str).is_some_and(|name| crate::commands::replies_later(name) || crate::commands::starts_terminals(name));
             let timeout = Duration::from_secs(if slow { 30 } else { 5 });
             let (reply_tx, reply_rx) = std::sync::mpsc::channel();
             let _ = tx.send_blocking(Request::Control { cmd, reply: reply_tx });

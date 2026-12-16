@@ -918,6 +918,11 @@ pub fn replies_later(name: &str) -> bool {
     )
 }
 
+/// Commands that can start a terminal, whose reply waits for its machine.
+pub fn starts_terminals(name: &str) -> bool {
+    matches!(name, "space.new" | "tab.new" | "tab.reopen" | "tab.duplicate" | "pane.split" | "terminal.open" | "launcher.open") || name.starts_with(crate::launchers::PREFIX)
+}
+
 /// The list as data, for `ktrlr commands` and mods.
 pub fn listing() -> Value {
     Value::Array(

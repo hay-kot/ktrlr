@@ -24,6 +24,7 @@ mod section_ops;
 mod section_size;
 mod session_spaces;
 mod session_tree;
+mod start;
 mod titlebar;
 
 use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
@@ -848,6 +849,14 @@ pub struct AppWindow {
     person: settings::Person,
     /// What the last command made or why it didn't (for callers that wait for it).
     reply: Option<Value>,
+    /// Terminals being started, by start; `begun` is the one the last command made (`window/start.rs`).
+    starting: BTreeMap<u64, start::Starting>,
+    last_start: u64,
+    begun: Option<u64>,
+    /// Callers that wait for what a start makes.
+    start_replies: HashMap<u64, DriveReply>,
+    /// The last command came from the person, not from `ktrlr do` or the window itself.
+    run_by_person: bool,
     /// The `where` label last written per terminal address.
     written_where: HashMap<String, String>,
     /// `ktrlr.seen` turns written but not yet back from the core.
@@ -1176,6 +1185,11 @@ impl AppWindow {
             layout_noted: (String::new(), Instant::now()),
             person: settings::Person::default(),
             reply: None,
+            starting: BTreeMap::new(),
+            last_start: 0,
+            begun: None,
+            start_replies: HashMap::new(),
+            run_by_person: false,
             written_where: HashMap::new(),
             written_seen: HashMap::new(),
             looked: HashMap::new(),
@@ -3569,11 +3583,14 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             let found = cx.background_executor().spawn(async move { locate_for_editor(calls.as_ref(), &target, editor) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                this.begun = None;
+                this.run_by_person = toast;
                 let r = found.and_then(|found| this.open_in_editor(editor, found, line, pane, window, cx));
                 if toast && let Err(e) = &r {
                     this.notice_error("Cannot open the file", e, window, cx);
                 }
-                done(r);
+                // A person's start says its own failure: only a caller that waits gets the answer.
+                if toast { done(r) } else { this.answer_start(r, done) }
             });
         })
         .detach();
@@ -3601,9 +3618,9 @@ impl AppWindow {
         // Unlike an agent's argv, no shell of ours waits after the editor: it ends as an editor's tab would.
         let program = Program { argv: Some(crate::remote_shell::run_line(&line_of_shell)), env: BTreeMap::new(), name: "editor".into(), role: "shell", agent: None, prompted: false };
         let opened = match &found.owner {
-            EditTarget::Session { .. } => self.split_program(target, Axis::Row, program, Some(found.folder), window)?,
+            EditTarget::Session { .. } => self.split_program(target, Axis::Row, program, Some(found.folder), window, cx)?,
             // A workflow's space belongs to no machine: the editor runs where the file is.
-            EditTarget::Workflow(_) | EditTarget::File { .. } => self.split_program_on(target, Axis::Row, program, Some(found.folder), found.machine, window)?,
+            EditTarget::Workflow(_) | EditTarget::File { .. } => self.split_program_on(target, Axis::Row, program, Some(found.folder), found.machine, window, cx)?,
         };
         self.sync_pane_views(window, cx);
         Ok(opened)
@@ -6250,8 +6267,11 @@ impl AppWindow {
             if self.pruned_sessions.contains(&crate::mirror::qualify(session_of_terminal(record).unwrap_or(space), machine)) {
                 continue;
             }
-            let tab = record.pointer("/labels/ktrlr.tab").and_then(Value::as_str).filter(|s| !s.is_empty());
-            orphans.entry(key.to_owned()).or_default().push((addr.clone(), crate::mirror::qualify(space, machine), tab.map(|t| crate::mirror::qualify(t, machine))));
+            let tab = record.pointer("/labels/ktrlr.tab").and_then(Value::as_str).filter(|s| !s.is_empty()).map(|t| crate::mirror::qualify(t, machine));
+            if self.is_starting_in(tab.as_deref()) {
+                continue;
+            }
+            orphans.entry(key.to_owned()).or_default().push((addr.clone(), crate::mirror::qualify(space, machine), tab));
         }
         for (machine, orphans) in orphans {
             self.start_adoptions(machine, orphans, window, cx);
@@ -6520,7 +6540,7 @@ impl AppWindow {
         }
     }
 
-    /// Starts a terminal for `space`, on `on` (another machine) or here. An
+    /// What to ask for a terminal for `space`, on `on` (another machine) or here. An
     /// empty `cwd`: the machine's home. With no argv, that machine's core
     /// picks its own shell.
     ///
@@ -6528,47 +6548,23 @@ impl AppWindow {
     /// the session's checkout with its labels and env, whatever asked for it
     /// (tab bar, split, chooser, keys, palette): so the sessions tree and the
     /// tab bar list the same terminals.
-    fn spawn(&mut self, program: Program, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<Spawned, String> {
+    fn ask_terminal(&self, program: Program, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<Ask, String> {
         self.require_document(on)?;
         if self.session_item(space).is_some() {
-            return self.spawn_in_session(program, space, ctx, on, size, None);
+            return Ok(self.ask_in_session(program, space, ctx, on, size, None));
         }
         let Program { argv, env, .. } = program;
-        let argv = argv.unwrap_or_default();
-        let labels: core_client::types::Labels = [("ktrlr.space", crate::mirror::local(space, on)), ("ktrlr.tab", crate::mirror::local(ctx, on)), ("ktrlr.seen", "0")]
+        let mut spec = core_client::types::RunSpec::new(argv.unwrap_or_default());
+        spec.cwd = Some(cwd);
+        spec.labels = [("ktrlr.space", crate::mirror::local(space, on)), ("ktrlr.tab", crate::mirror::local(ctx, on)), ("ktrlr.seen", "0")]
             .into_iter()
             .map(|(key, value)| (key.to_owned(), value.to_owned()))
             .collect();
-        let spec = |argv: Vec<String>, cwd: Option<String>| {
-            let mut spec = core_client::types::RunSpec::new(argv);
-            spec.cwd = cwd;
-            spec.labels = labels.clone();
-            spec.env.extend(env.clone());
-            spec.on = on.map(str::to_owned);
-            spec.size = size;
-            spec.display = crate::terminal::initial_display(window);
-            spec
-        };
-        let (addr, cwd) = run_following_folder(cwd, follow, on, |cwd| match self.core.run(&spec(argv.clone(), cwd.clone())) {
-            // An agent on a machine without `sh` (Windows): in its PowerShell instead.
-            Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => self.core.run(&spec(Self::powershell_argv(&argv), cwd)),
-            r => r,
-        })
-        .map_err(|e| format!("cannot start a terminal: {e:#}"))?;
-        self.born.borrow_mut().insert(addr.clone(), Instant::now());
-        // Follow the launch folder until the first live folder report arrives.
-        if !cwd.is_empty() {
-            self.cwds.insert(addr.clone(), cwd.clone());
-        }
-        Ok(Spawned::Terminal(addr, cwd))
-    }
-
-    /// `spawn` for a space that is no daemon session, where the answer is always a terminal.
-    fn spawn_terminal(&mut self, program: Program, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
-        match self.spawn(program, cwd, follow, space, ctx, on, size, window)? {
-            Spawned::Terminal(addr, cwd) => Ok((addr, cwd)),
-            Spawned::Conversation { .. } => Err("a new space opened a conversation, not a terminal".into()),
-        }
+        spec.env.extend(env);
+        spec.on = on.map(str::to_owned);
+        spec.size = size;
+        spec.display = crate::terminal::initial_display(window);
+        Ok(Ask::Core { spec, follow, no_folder: None })
     }
 
     fn can_resume_on(on: Option<&str>) -> bool {
@@ -6576,7 +6572,7 @@ impl AppWindow {
         crate::daemon::supports(machine, "session.open", Some("resume")).inspect_err(|reason| tracing::info!("reopening fresh: {reason}")).is_ok()
     }
 
-    fn spawn_in_session(&mut self, program: Program, session: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, resume: Option<&str>) -> Result<Spawned, String> {
+    fn ask_in_session(&self, program: Program, session: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, resume: Option<&str>) -> Ask {
         let mut params = json!({ "session": session, "terminal": program.name, "tab": crate::mirror::local(ctx, on) });
         // A machine whose ktrl predates `resume` would refuse the whole call: its agent starts fresh instead.
         if let Some(id) = resume.filter(|_| Self::can_resume_on(on)) {
@@ -6601,18 +6597,7 @@ impl AppWindow {
         if let Some((cols, rows)) = size {
             params["size"] = json!({ "cols": cols, "rows": rows });
         }
-        let opened = session_open(params).map_err(|e| format!("cannot start a terminal in the session: {}", e.message))?;
-        let cwd = opened.pointer("/session/path").and_then(Value::as_str).unwrap_or_default().to_owned();
-        if opened.get("conversation").is_some_and(|c| !c.is_null()) {
-            let agent = crate::sessions::agents::opened(&opened).ok_or("session.open answered no agent for the conversation")?;
-            return Ok(Spawned::Conversation { agent, cwd });
-        }
-        let addr = opened["terminal"].as_str().map(|a| crate::mirror::qualify(crate::mirror::local(a, on), on)).ok_or("session.open answered no terminal")?;
-        self.born.borrow_mut().insert(addr.clone(), Instant::now());
-        if !cwd.is_empty() {
-            self.cwds.insert(addr.clone(), cwd.clone());
-        }
-        Ok(Spawned::Terminal(addr, cwd))
+        Ask::Session { params, on: on.map(str::to_owned), otherwise: None }
     }
 
     /// The PowerShell form of a remote agent start (`agent_argv`): the program,
@@ -6653,7 +6638,8 @@ impl AppWindow {
         task: Option<&str>,
         machine: Option<String>,
         focus: bool,
-        window: &Window,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Result<Value, String> {
         let follow = folder.is_none();
         let on = machine.as_deref();
@@ -6663,18 +6649,21 @@ impl AppWindow {
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
         let (program, _) = self.new_terminal_program(argv, None, task, None, on)?;
-        let (addr, folder) = self.spawn_terminal(program, folder, follow, &space, &ctx, on, size, window)?;
-        let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
-        let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
-        if focus {
-            self.model.add_space(&space, name.trim(), &folder, tab)
-        } else {
-            self.model.add_space_unshown(&space, name.trim(), &folder, tab)
-        }
-        if let Some(p) = self.model.space_mut(&space) {
-            p.machine = machine;
-        }
-        Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
+        let ask = self.ask_terminal(program, folder, follow, &space, &ctx, on, size, window)?;
+        let (name, ctx_name) = (name.trim().to_owned(), ctx_name.map(str::trim).unwrap_or_default().to_owned());
+        Ok(self.start_terminals(&ctx.clone(), vec![ask], focus, window, cx, move |this, started, _, _| {
+            let Spawned::Terminal(addr, folder) = one(started)? else { return Err("a new space opened a conversation, not a terminal".into()) };
+            let tab = Tab::new(&ctx, &ctx_name, &pane, &addr);
+            if focus {
+                this.model.add_space(&space, &name, &folder, tab)
+            } else {
+                this.model.add_space_unshown(&space, &name, &folder, tab)
+            }
+            if let Some(p) = this.model.space_mut(&space) {
+                p.machine = machine;
+            }
+            Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
+        }))
     }
 
     /// A tab in a space (default: the shown one), shown at once unless focus is false.
@@ -6688,7 +6677,8 @@ impl AppWindow {
         launcher: Option<&str>,
         task: Option<&str>,
         focus: bool,
-        window: &Window,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Result<Value, String> {
         let space = self.tab_target(space)?;
         let on = self.machine_of(&space);
@@ -6697,19 +6687,22 @@ impl AppWindow {
         let folder = folder.unwrap_or_else(|| self.folder_for(&space));
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, folder) = match self.spawn(program, folder, follow, &space, &ctx, on.as_deref(), size, window)? {
-            Spawned::Terminal(addr, folder) => (addr, folder),
-            Spawned::Conversation { agent, cwd } => return self.open_conversation_tab(&space, &agent, Some(cwd), focus),
-        };
-        let tab = Tab::new(&ctx, name.trim(), &pane, &addr);
-        // A session with no terminals has no space (closing its last tab dropped it): its first new terminal makes it again.
-        match self.session_item(&space).filter(|_| self.model.space(&space).is_none()) {
-            Some(session_name) => self.model.add_space(&space, &session_name, &folder, tab),
-            None => {
-                self.model.place_tab(&space, tab, &folder, focus);
+        let ask = self.ask_terminal(program, folder, follow, &space, &ctx, on.as_deref(), size, window)?;
+        let name = name.trim().to_owned();
+        Ok(self.start_terminals(&ctx.clone(), vec![ask], focus, window, cx, move |this, started, _, _| {
+            let (addr, folder) = match one(started)? {
+                Spawned::Terminal(addr, folder) => (addr, folder),
+                Spawned::Conversation { agent, cwd } => return this.open_conversation_tab(&space, &agent, Some(cwd), focus),
+            };
+            let tab = Tab::new(&ctx, &name, &pane, &addr);
+            // A session with no terminals has no space (closing its last tab dropped it): its first new terminal makes it again.
+            match this.session_item(&space).filter(|_| this.model.space(&space).is_none()) {
+                Some(session_name) => this.model.add_space(&space, &session_name, &folder, tab),
+                None if !this.model.place_tab(&space, tab, &folder, focus) => return Err("its session closed while the terminal started".into()),
+                None => {}
             }
-        }
-        Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
+            Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
+        }))
     }
 
     /// The pane content that shows one agent's conversation.
@@ -6923,11 +6916,20 @@ impl AppWindow {
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
     }
 
-    fn split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, launcher: Option<&str>, folder: Option<String>, window: &Window) -> Result<Value, String> {
+    fn split(
+        &mut self,
+        pane: Option<String>,
+        axis: Axis,
+        argv: Option<Vec<String>>,
+        launcher: Option<&str>,
+        folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
         let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
         let on = self.split_machine(&target)?;
         let (program, folder) = self.new_terminal_program(argv, launcher, None, folder, on.as_deref())?;
-        self.split_program(target, axis, program, folder, window)
+        self.split_program(target, axis, program, folder, window, cx)
     }
 
     /// The machine a split of `target` starts its terminal on: the pane's own (else its space's).
@@ -6937,13 +6939,14 @@ impl AppWindow {
         Ok(target_addr.as_deref().and_then(crate::address::machine).map(str::to_owned).or_else(|| self.machine_of(&space)))
     }
 
-    fn split_program(&mut self, target: String, axis: Axis, program: Program, folder: Option<String>, window: &Window) -> Result<Value, String> {
+    fn split_program(&mut self, target: String, axis: Axis, program: Program, folder: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let on = self.split_machine(&target)?;
-        self.split_program_on(target, axis, program, folder, on, window)
+        self.split_program_on(target, axis, program, folder, on, window, cx)
     }
 
     /// `split_program` on the machine `on` (None: this one), whatever machine the target's space has.
-    fn split_program_on(&mut self, target: String, axis: Axis, program: Program, folder: Option<String>, on: Option<String>, window: &Window) -> Result<Value, String> {
+    #[allow(clippy::too_many_arguments)]
+    fn split_program_on(&mut self, target: String, axis: Axis, program: Program, folder: Option<String>, on: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
         let (space, ctx, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
         let target_addr = self.model.address_of(&target);
@@ -6953,18 +6956,25 @@ impl AppWindow {
         let mut root = self.model.tab(&ctx).expect("target tab").root.clone();
         root.split(&target, axis, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
         let size = self.model.active_tab().filter(|tab| tab.id == ctx).and_then(|_| self.initial_size(&root, &new, window));
-        match self.spawn(program, cwd, follow, &space, &ctx, on.as_deref(), size, window)? {
-            Spawned::Terminal(addr, _) => {
-                self.model.split(&target, axis, &new, &addr);
-                Ok(json!({ "pane": new, "terminal": addr }))
+        let ask = self.ask_terminal(program, cwd, follow, &space, &ctx, on.as_deref(), size, window)?;
+        Ok(self.start_terminals(&ctx, vec![ask], true, window, cx, move |this, started, _, _| {
+            let started = one(started)?;
+            if this.model.tab_of(&target).is_none() {
+                return Err("the pane to split closed while the terminal started".into());
             }
-            Spawned::Conversation { agent, .. } => {
-                let content = self.conversation_content(&space, &agent);
-                self.model.split_with(&target, axis, Node::block(new.clone(), content));
-                self.model.focus_pane(&new);
-                Ok(json!({ "pane": new, "conversation": { "agent": agent } }))
+            match started {
+                Spawned::Terminal(addr, _) => {
+                    this.model.split(&target, axis, &new, &addr);
+                    Ok(json!({ "pane": new, "terminal": addr }))
+                }
+                Spawned::Conversation { agent, .. } => {
+                    let content = this.conversation_content(&space, &agent);
+                    this.model.split_with(&target, axis, Node::block(new.clone(), content));
+                    this.model.focus_pane(&new);
+                    Ok(json!({ "pane": new, "conversation": { "agent": agent } }))
+                }
             }
-        }
+        }))
     }
 
     /// What a new terminal runs, its env and its folder: a launcher from
@@ -7738,6 +7748,8 @@ impl AppWindow {
             return json!({"error":error});
         }
         self.reply = None;
+        self.begun = None;
+        self.run_by_person = person;
         self.dispatch(name, &args, person, window, cx);
         self.flush_documents(false, window, cx);
         let reply = self.reply.take().unwrap_or_else(|| json!({ "ok": true }));
@@ -8502,7 +8514,7 @@ impl AppWindow {
                 let name = Self::arg(a, "name").unwrap_or_default();
                 // run_as already resolved the machine (new_space_machine).
                 let machine = Self::owned(a, "machine");
-                let r = self.new_space(name, Self::owned(a, "folder"), Self::arg(a, "tab"), Self::argv(a), Self::arg(a, "task"), machine, focus, window);
+                let r = self.new_space(name, Self::owned(a, "folder"), Self::arg(a, "tab"), Self::argv(a), Self::arg(a, "task"), machine, focus, window, cx);
                 self.answer(r);
             }
             "session.new" => {
@@ -9236,7 +9248,7 @@ impl AppWindow {
                     (Some(_), Some(_)) => Err("tab.new takes mod or view, not both".into()),
                     (Some(m), None) => self.new_mod_tab(space, name, m, props, focus),
                     (None, Some(v)) => self.new_view_tab(space, name, &v, props, focus),
-                    (None, None) => self.new_tab(space, name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "launcher"), Self::arg(a, "task"), focus, window),
+                    (None, None) => self.new_tab(space, name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "launcher"), Self::arg(a, "task"), focus, window, cx),
                 };
                 self.answer(r);
                 self.sync_pane_views(window, cx);
@@ -9287,7 +9299,7 @@ impl AppWindow {
             }
             "tab.duplicate" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to duplicate") };
-                let r = self.duplicate_tab(&id, window);
+                let r = self.duplicate_tab(&id, window, cx);
                 self.answer(r);
                 self.sync_pane_views(window, cx);
             }
@@ -9395,7 +9407,7 @@ impl AppWindow {
                     (Some(_), Some(_)) => Err("pane.split takes mod or view, not both".into()),
                     (Some(name), None) => self.split_mod(Self::owned(a, "pane"), axis, name, props),
                     (None, Some(view)) => self.split_view(Self::owned(a, "pane"), axis, &view, props),
-                    (None, None) => self.split(Self::owned(a, "pane"), axis, Self::argv(a), Self::arg(a, "launcher"), None, window),
+                    (None, None) => self.split(Self::owned(a, "pane"), axis, Self::argv(a), Self::arg(a, "launcher"), None, window, cx),
                 };
                 self.answer(r);
                 self.sync_pane_views(window, cx);
@@ -9530,11 +9542,11 @@ impl AppWindow {
             "terminal.open" => {
                 let argv = Self::argv(a);
                 let r = match Self::arg(a, "place").unwrap_or("tab") {
-                    "right" => self.split(None, Axis::Row, argv, None, Self::owned(a, "folder"), window),
-                    "down" => self.split(None, Axis::Column, argv, None, Self::owned(a, "folder"), window),
+                    "right" => self.split(None, Axis::Row, argv, None, Self::owned(a, "folder"), window, cx),
+                    "down" => self.split(None, Axis::Column, argv, None, Self::owned(a, "folder"), window, cx),
                     _ => {
                         let name = Self::owned(a, "name").or_else(|| argv.as_ref().and_then(|v| v.first()).map(|p| p.rsplit('/').next().unwrap_or(p).to_owned())).unwrap_or_else(|| "shell".into());
-                        self.new_tab(None, &name, Self::owned(a, "folder"), argv, None, None, true, window)
+                        self.new_tab(None, &name, Self::owned(a, "folder"), argv, None, None, true, window, cx)
                     }
                 };
                 self.answer(r);
@@ -10915,9 +10927,7 @@ impl AppWindow {
         let own = launcher.cwd.as_deref();
         let cwd = crate::launchers::cwd(own, live.as_deref(), folder.as_deref(), &home(), remote);
         // The core's error names the shell, not the folder it could not enter. Inside WSL the path is the distro's.
-        if let Some(own) = own.filter(|_| !remote && crate::wsl::active().is_none() && !std::path::Path::new(&cwd).is_dir()) {
-            return Err(format!("cannot start {}: its cwd {own} is not a folder", launcher.label(id)));
-        }
+        let no_folder = own.filter(|_| !remote && crate::wsl::active().is_none()).map(|own| format!("cannot start {}: its cwd {own} is not a folder", launcher.label(id)));
         // There, a launcher's own folder is changed to by its shell, where `~` is that machine's home.
         let (cwd, cd) = if remote && own.is_some() { (String::new(), Some(cwd)) } else { (cwd, remote.then(String::new)) };
         let login = cfg!(target_os = "macos") || crate::wsl::active().is_some();
@@ -10930,7 +10940,7 @@ impl AppWindow {
         spec.display = crate::terminal::initial_display(window);
         let machine = on.unwrap_or_else(|| "local".to_owned());
         let Some(program) = launcher.program().map(str::to_owned).filter(|p| !self.launcher_found.contains(&(machine.clone(), p.clone()))) else {
-            return self.start_launcher(id, spec, opener, window, cx);
+            return Ok(self.start_launcher(id, spec, no_folder, opener, window, cx));
         };
         // A missing program would open a popup that ends at once: look for it on that machine first.
         let (id, label) = (id.to_owned(), launcher.label(id).to_owned());
@@ -10953,9 +10963,9 @@ impl AppWindow {
                     }
                     this.launcher_found.insert((machine.clone(), program.clone()));
                 }
-                if let Err(e) = this.start_launcher(&id, spec, opener, window, cx) {
-                    this.error_notice(&format!("{label} did not start"), &e, window, cx);
-                }
+                // The key that asked was some time ago: typing since then was for something else.
+                this.run_by_person = false;
+                this.start_launcher(&id, spec, no_folder, opener, window, cx);
             });
         })
         .detach();
@@ -10978,14 +10988,23 @@ impl AppWindow {
     }
 
     /// Starts a launcher's program in its popup and shows it.
-    fn start_launcher(&mut self, id: &str, spec: core_client::types::RunSpec, opener: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+    fn start_launcher(&mut self, id: &str, spec: core_client::types::RunSpec, no_folder: Option<String>, opener: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Value {
+        // Its popup is on its way: a second press starts no second one. No tab has this name, so nothing else waits on it.
+        let popup = format!("{LAUNCHER_OVERLAY}{id}");
+        if self.is_starting_in(Some(&popup)) {
+            return json!({ "starting": true });
+        }
         let label = self.person.launchers.get(id).map_or(id, |l| l.label(id)).to_owned();
-        let cwd = spec.cwd.clone().unwrap_or_default();
-        let address = self.core.run(&spec).map_err(|e| format!("cannot start {label}: {e:#}"))?;
-        self.put_away_launchers(id, window, cx);
-        self.launcher_popups.insert(id.to_owned(), crate::launchers::Popup { address: address.clone(), hidden: false, opener, machine: spec.on.clone() });
-        let overlay = self.show_launcher_overlay(&address, window, cx);
-        Ok(json!({ "terminal": address, "cwd": cwd, "overlay": overlay, "shown": true }))
+        let (id, machine) = (id.to_owned(), spec.on.clone());
+        self.start_terminals(&popup, vec![Ask::Core { spec, follow: false, no_folder }], true, window, cx, move |this, started, window, cx| {
+            let Spawned::Terminal(address, cwd) = one(started).map_err(|e| e.replacen("cannot start a terminal", &format!("cannot start {label}"), 1))? else {
+                return Err(format!("{label} opened a conversation, not a terminal"));
+            };
+            this.put_away_launchers(&id, window, cx);
+            this.launcher_popups.insert(id, crate::launchers::Popup { address: address.clone(), hidden: false, opener, machine });
+            let overlay = this.show_launcher_overlay(&address, window, cx);
+            Ok(json!({ "terminal": address, "cwd": cwd, "overlay": overlay, "shown": true }))
+        })
     }
 
     fn show_launcher_overlay(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) -> String {
@@ -11209,7 +11228,15 @@ impl AppWindow {
             Request::SectionHeight { copy, height } => self.set_section_height(copy, height, cx),
             Request::Refresh => self.refresh_mods(cx),
             Request::Control { cmd, reply } => {
-                let _ = reply.send(self.control(cmd, window, cx));
+                // A start of the person's is not what this call waits for.
+                self.begun = None;
+                let result = self.control(cmd, window, cx);
+                self.answer_start(
+                    Ok(result),
+                    Box::new(move |result| {
+                        let _ = reply.send(result.unwrap_or_else(|e| json!({ "error": e })));
+                    }),
+                );
             }
         }
     }
@@ -13851,12 +13878,19 @@ fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
 }
 
 use crate::session_spaces::Adoption;
+use start::Ask;
 
 /// What starting an agent or terminal in a space gave: a terminal (address and folder), or, in a session whose agent
 /// opens in the conversation view, no terminal and the agent's conversation.
+#[derive(Debug)]
 enum Spawned {
     Terminal(String, String),
     Conversation { agent: String, cwd: String },
+}
+
+/// What the only terminal of a start became.
+fn one(started: Vec<Result<Spawned, String>>) -> Result<Spawned, String> {
+    started.into_iter().next().unwrap_or_else(|| Err("nothing started".into()))
 }
 
 /// What a Drive command answers once its work is done (a snapshot's PNG, a write's reply), or why it was not.
@@ -15100,6 +15134,17 @@ mod tests {
         });
     }
 
+    /// Runs a command as `ktrlr do` does and returns its answer, which for a terminal comes once it runs.
+    fn do_and_wait(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, name: &str, args: serde_json::Value) -> serde_json::Value {
+        let (send, answer) = std::sync::mpsc::channel();
+        view.update_in(cx, |this, window, cx| {
+            let made = this.run_as(name, args, false, window, cx);
+            this.answer_start(Ok(made), Box::new(move |made| send.send(made.unwrap_or_else(|e| serde_json::json!({ "error": e }))).unwrap()));
+        });
+        cx.run_until_parked();
+        answer.try_recv().expect("the command answered")
+    }
+
     /// In the process `in_own_process` started for `name`: whether to go on.
     fn running_alone(name: &str) -> bool {
         std::env::var("KTRLR_TEST_WINDOW").as_deref() == Ok(name)
@@ -15855,16 +15900,18 @@ mod tests {
             this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
             this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
-            let entries = [
-                ("tab.new", json!({ "space": "s-1" })),
-                ("tab.new", json!({ "space": "s-1", "argv": ["/usr/local/bin/claude"] })),
-                ("pane.split", json!({ "direction": "right", "pane": "pa" })),
-                ("pane.split", json!({ "direction": "down", "pane": "pa", "argv": ["codex"] })),
-            ];
-            for (name, args) in entries {
-                let r = this.run_as(name, args.clone(), false, window, cx);
-                assert!(r.get("error").is_none(), "{name} {args}: {r}");
-            }
+        });
+        let entries = [
+            ("tab.new", json!({ "space": "s-1" })),
+            ("tab.new", json!({ "space": "s-1", "argv": ["/usr/local/bin/claude"] })),
+            ("pane.split", json!({ "direction": "right", "pane": "pa" })),
+            ("pane.split", json!({ "direction": "down", "pane": "pa", "argv": ["codex"] })),
+        ];
+        for (name, args) in entries {
+            let r = do_and_wait(&view, cx, name, args.clone());
+            assert!(r.get("error").is_none(), "{name} {args}: {r}");
+        }
+        view.update(cx, |this, _| {
             let asked = super::SESSION_OPENS.with_borrow(Clone::clone);
             let shown: Vec<String> = this.model.space("s-1").unwrap().tabs.iter().flat_map(|t| crate::model::addresses(&t.root)).collect();
             let answered: Vec<String> = (1..=asked.len()).map(|n| format!("st{n}")).collect();
@@ -15879,6 +15926,135 @@ mod tests {
             assert_eq!(asked[2]["tab"], "a");
             assert_eq!(this.cwds.get("st1").map(String::as_str), Some("/r/app"), "it starts in the checkout");
         });
+    }
+
+    #[test]
+    fn a_terminal_that_is_slow_to_start_does_not_hold_the_window() {
+        in_own_process("slow_start");
+    }
+
+    /// The daemon's answer comes only when the test lets background work run, as a slow machine's would. Until then the
+    /// window draws and takes keys, and what the person typed goes to the new terminal.
+    #[gpui::test]
+    fn slow_start(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("slow_start") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        let tabs = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.model.space("s-1").unwrap().tabs.len());
+        let shown = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.model.focused_pane().and_then(|p| this.model.address_of(&p)));
+        let typed = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, address: &str| {
+            view.update(cx, |this, cx| this.terms.values().find(|t| t.address == address).expect("its view").view.read(cx).typed_before_attach())
+        };
+        let press = |cx: &mut gpui::VisualTestContext, keys: &'static str| {
+            for key in keys.split(' ') {
+                let key = gpui::Keystroke::parse(key).unwrap().with_simulated_ime();
+                cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+            }
+        };
+
+        view.update_in(cx, |this, window, cx| this.run("tab.new", json!({ "space": "s-1" }), window, cx));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        press(cx, "l s");
+        assert!(super::SESSION_OPENS.with_borrow(Vec::is_empty), "the daemon has not been asked on this thread");
+        assert_eq!(tabs(&view, cx), 1, "drawn without the new tab");
+        // The core can list it before the daemon answers.
+        view.update(cx, |this, _| {
+            let tab = this.starting.values().next().unwrap();
+            assert!(this.is_starting_in(Some(tab.tab.as_str())), "a listing that names it adopts nothing meanwhile");
+        });
+        cx.run_until_parked();
+        assert_eq!(tabs(&view, cx), 2);
+        assert_eq!(shown(&view, cx).as_deref(), Some("st1"), "the new tab is shown");
+        assert_eq!(typed(&view, cx, "st1"), b"ls");
+        assert_eq!(typed(&view, cx, "t1"), b"", "nothing reached the terminal it started from");
+
+        // Two in a row: the second is the one shown.
+        view.update_in(cx, |this, window, cx| {
+            this.run("tab.new", json!({ "space": "s-1" }), window, cx);
+            this.run("tab.new", json!({ "space": "s-1" }), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!((tabs(&view, cx), shown(&view, cx).as_deref()), (4, Some("st3")));
+
+        // The person went elsewhere meanwhile: the tab opens and leaves the screen as it is.
+        view.update_in(cx, |this, window, cx| {
+            this.run("tab.new", json!({ "space": "s-1" }), window, cx);
+            this.run("tab.select", json!({ "id": "a" }), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!((tabs(&view, cx), shown(&view, cx).as_deref()), (5, Some("t1")));
+
+        // The pane to split is gone when the terminal runs: the terminal ends and the person is told.
+        view.update_in(cx, |this, window, cx| {
+            this.run("pane.split", json!({ "direction": "right", "pane": "pa" }), window, cx);
+            this.model.remove_tab("a");
+        });
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(this.model.pane_of("st5").is_none());
+            assert!(this.overlays.iter().filter_map(|o| this.copies.get(&o.slot)).any(|c| c.inst.props.to_string().contains("the pane to split closed")), "a toast says so");
+            assert!(this.starting.is_empty() && this.start_replies.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_launcher_that_is_slow_to_start_does_not_hold_the_window() {
+        in_own_process("slow_launcher");
+    }
+
+    #[gpui::test]
+    fn slow_launcher(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        if !running_alone("slow_launcher") {
+            return;
+        }
+        let runs: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+        let seen = runs.clone();
+        let core = core_client::Core::scripted(move |method, params| {
+            if method != "terminal.run" {
+                return Err(json!({"message": format!("{method}: not in this test")}));
+            }
+            seen.lock().unwrap().push(params.clone());
+            Ok(json!({ "address": "t9" }))
+        });
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
+        let (view, cx) = open_window_on(cx, core, "unused", "export default class X {}", layout);
+        let launcher = |cwd: Option<&str>| crate::launchers::Launcher { command: "lazygit".into(), cwd: cwd.map(str::to_owned), ..Default::default() };
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.launcher_found.insert(("local".into(), "lazygit".into()));
+            this.person.launchers.insert("git".into(), launcher(None));
+            this.person.launchers.insert("lost".into(), launcher(Some("/no/such/folder")));
+            this.run("launcher.open", json!({ "id": "git" }), window, cx);
+            this.run("launcher.open", json!({ "id": "git" }), window, cx);
+            assert!(runs.lock().unwrap().is_empty(), "the core has not been asked on this thread");
+            assert!(this.launcher_popups.is_empty());
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(runs.lock().unwrap().len(), 1, "a second press while it starts is the same popup");
+        view.update(cx, |this, _| assert_eq!(this.launcher_popups["git"].address, "t9"));
+
+        let lost = do_and_wait(&view, cx, "launcher.open", json!({ "id": "lost" }));
+        assert!(lost["error"].as_str().is_some_and(|e| e.contains("its cwd /no/such/folder is not a folder")), "{lost}");
+        assert_eq!(runs.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -15921,15 +16097,11 @@ mod tests {
 
         // A new tab, then a split: one agent, then a second one beside it.
         super::SESSION_OPEN_CONVERSATION.with_borrow_mut(|c| *c = Some(json!("claude")));
-        view.update_in(cx, |this, window, cx| {
-            let r = this.run_as("tab.new", json!({ "space": "s-1", "argv": ["claude"] }), false, window, cx);
-            assert!(r.get("error").is_none() && r["terminal"].is_null() && r["pane"].is_string(), "{r}");
-        });
+        let r = do_and_wait(&view, cx, "tab.new", json!({ "space": "s-1", "argv": ["claude"] }));
+        assert!(r.get("error").is_none() && r["terminal"].is_null() && r["pane"].is_string(), "{r}");
         super::SESSION_OPEN_CONVERSATION.with_borrow_mut(|c| *c = Some(json!("claude-2")));
-        view.update_in(cx, |this, window, cx| {
-            let r = this.run_as("pane.split", json!({ "direction": "right", "pane": "pa", "argv": ["claude"] }), false, window, cx);
-            assert!(r.get("error").is_none() && r["conversation"]["agent"] == "claude-2", "{r}");
-        });
+        let r = do_and_wait(&view, cx, "pane.split", json!({ "direction": "right", "pane": "pa", "argv": ["claude"] }));
+        assert!(r.get("error").is_none() && r["conversation"]["agent"] == "claude-2", "{r}");
         let mut shown = conversations(&view, cx);
         shown.sort();
         assert_eq!(shown, [("s-1".to_owned(), Some("claude".to_owned())), ("s-1".to_owned(), Some("claude-2".to_owned()))]);
@@ -16076,16 +16248,18 @@ mod tests {
             this.run_as("tab.close", json!({ "id": "c" }), false, window, cx);
             assert_eq!(this.model.closed.len(), 2);
             assert_eq!(crate::mods::shared("tabs.closed"), Some(json!(2)), "the menus read the count");
-
-            let reply = this.run_as("tab.reopen", json!({}), false, window, cx);
+        });
+        let reply = do_and_wait(&view, cx, "tab.reopen", json!({}));
+        view.update(cx, |this, _| {
             let tab = reply["tab"].as_str().expect("the plain tab is back").to_owned();
             let space = this.model.space("p1").unwrap();
             assert_eq!(space.tabs.iter().position(|t| t.id == tab), Some(1), "in its old place");
             let back = space.tab(&tab).unwrap();
             assert_eq!(back.name, "notes");
             assert_eq!(back.root.panes().iter().filter_map(|n| n.content()).collect::<Vec<_>>(), [&diff], "the terminal could not start, so its view comes back alone");
-
-            let reply = this.run_as("tab.reopen", json!({}), false, window, cx);
+        });
+        let reply = do_and_wait(&view, cx, "tab.reopen", json!({}));
+        view.update_in(cx, |this, window, cx| {
             let tab = reply["tab"].as_str().expect("the session tab is back").to_owned();
             let space = this.model.space("s-1").unwrap();
             assert_eq!(space.tabs.iter().position(|t| t.id == tab), Some(1));
@@ -16106,11 +16280,11 @@ mod tests {
             this.run_as("page.rename", json!({ "id": copy, "name": "mine" }), false, window, cx);
             this.run_as("page.close", json!({ "id": copy }), false, window, cx);
             assert!(crate::pages::load(&crate::pages::kinds()).get(&copy).is_none());
-            let reply = this.run_as("tab.reopen", json!({}), false, window, cx);
-            let tabs = crate::pages::load(&crate::pages::kinds());
-            let page = reply["page"].as_str().expect("the page tab is back");
-            assert_eq!((tabs.open.iter().position(|t| t.id == page), tabs.get(page).and_then(|t| t.name.as_deref())), (Some(1), Some("mine")));
         });
+        let reply = do_and_wait(&view, cx, "tab.reopen", json!({}));
+        let tabs = crate::pages::load(&crate::pages::kinds());
+        let page = reply["page"].as_str().expect("the page tab is back");
+        assert_eq!((tabs.open.iter().position(|t| t.id == page), tabs.get(page).and_then(|t| t.name.as_deref())), (Some(1), Some("mine")));
     }
 
     #[test]
@@ -16147,7 +16321,9 @@ mod tests {
             this.model.remove_tab("b");
             crate::daemon::set_sessions_for_test(vec![session("closed")]);
             super::SESSION_OPEN_CONVERSATION.with_borrow_mut(|c| *c = Some(json!("pi")));
-            let reply = this.run_as("tab.reopen", json!({}), false, window, cx);
+        });
+        let reply = do_and_wait(&view, cx, "tab.reopen", json!({}));
+        view.update(cx, |this, _| {
             assert!(reply.get("error").is_none(), "{reply}");
             let opened = super::SESSION_OPENS.with_borrow(Clone::clone);
             assert_eq!(
@@ -16164,7 +16340,9 @@ mod tests {
             crate::daemon::set_sessions_for_test(vec![session("running")]);
             this.record_closed_tab(reply["tab"].as_str().unwrap());
             this.model.remove_tab(reply["tab"].as_str().unwrap());
-            let again = this.run_as("tab.reopen", json!({}), false, window, cx);
+        });
+        let again = do_and_wait(&view, cx, "tab.reopen", json!({}));
+        view.update(cx, |this, _| {
             assert!(again.get("error").is_none(), "{again}");
             assert!(super::SESSION_OPENS.with_borrow(Clone::clone).is_empty(), "pi runs, so nothing starts");
 
@@ -16177,11 +16355,11 @@ mod tests {
                     tab.agents.clear();
                 }
             }
-            let old = this.run_as("tab.reopen", json!({}), false, window, cx);
-            assert!(old.get("error").is_none(), "{old}");
-            let opened = super::SESSION_OPENS.with_borrow(Clone::clone);
-            assert_eq!(opened.iter().map(|o| (o["terminal"].as_str(), o["agent"].as_str())).collect::<Vec<_>>(), [(Some("agent"), Some("pi"))], "{opened:?}");
         });
+        let old = do_and_wait(&view, cx, "tab.reopen", json!({}));
+        assert!(old.get("error").is_none(), "{old}");
+        let opened = super::SESSION_OPENS.with_borrow(Clone::clone);
+        assert_eq!(opened.iter().map(|o| (o["terminal"].as_str(), o["agent"].as_str())).collect::<Vec<_>>(), [(Some("agent"), Some("pi"))], "{opened:?}");
     }
 
     #[test]
@@ -16202,6 +16380,7 @@ mod tests {
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app",
             "terminals": [{"name": "shell", "role": "shell", "address": "t1"}, {"name": "shell-2", "role": "shell", "address": "t2"}, {"name": "shell-3", "role": "shell", "address": "t3"}, {"name": "claude", "role": "agent", "address": "t4"}],
             "agents": [{"name": "claude", "driver": "claude", "state": "running", "view": "terminal", "terminal": "t4", "conversation": "c-main"}]})]);
+        let ids = |this: &super::AppWindow| this.model.space("s-1").unwrap().tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
         view.update_in(cx, |this, window, cx| {
             this.documents.entry(String::new()).or_default().available = true;
             this.model.add_space("s-1", "app", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
@@ -16209,10 +16388,10 @@ mod tests {
                 this.model.space_mut("s-1").unwrap().tabs.push(crate::model::Tab::new(id, id, pane, t));
             }
             this.sync(window, cx);
-            let ids = |this: &super::AppWindow| this.model.space("s-1").unwrap().tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
-
             super::SESSION_OPENS.with_borrow_mut(Vec::clear);
-            let copy = this.run_as("tab.duplicate", json!({ "id": "d" }), false, window, cx)["tab"].as_str().expect("a copy").to_owned();
+        });
+        let copy = do_and_wait(&view, cx, "tab.duplicate", json!({ "id": "d" }))["tab"].as_str().expect("a copy").to_owned();
+        view.update_in(cx, |this, window, cx| {
             let twin = super::SESSION_OPENS.with_borrow(|o| o.iter().find(|o| o["terminal"] == "agent").cloned()).expect("a second agent");
             assert!(twin.get("resume").is_none(), "a copy's agent starts its own conversation, its source's still runs: {twin}");
             this.run_as("tab.close", json!({ "id": copy, "confirmed": true }), false, window, cx);
@@ -16225,9 +16404,11 @@ mod tests {
             this.run_as("tab.close_others", json!({ "id": "b" }), false, window, cx);
             assert_eq!(ids(this), ["b"]);
             assert_eq!(this.model.closed.len(), 3);
-            for _ in 0..3 {
-                assert!(this.run_as("tab.reopen", json!({}), false, window, cx).get("error").is_none());
-            }
+        });
+        for _ in 0..3 {
+            assert!(do_and_wait(&view, cx, "tab.reopen", json!({})).get("error").is_none());
+        }
+        view.update(cx, |this, _| {
             let names: Vec<String> = this.model.space("s-1").unwrap().tabs.iter().map(|t| t.name.clone()).collect();
             assert_eq!(names, ["", "b", "c", "d"], "each tab is back in its place");
             let agent = super::SESSION_OPENS.with_borrow(|o| o.iter().find(|o| o["terminal"] == "agent").cloned()).expect("the agent started again");
@@ -16235,7 +16416,9 @@ mod tests {
             assert_eq!(agent["agent"], "claude", "and starts as its own program: {agent}");
 
             super::SESSION_OPENS.with_borrow_mut(Vec::clear);
-            let reply = this.run_as("tab.duplicate", json!({ "id": "b" }), false, window, cx);
+        });
+        let reply = do_and_wait(&view, cx, "tab.duplicate", json!({ "id": "b" }));
+        view.update(cx, |this, _| {
             let copy = reply["tab"].as_str().expect("a copy").to_owned();
             let tabs = &this.model.space("s-1").unwrap().tabs;
             assert_eq!(tabs.iter().position(|t| t.id == copy), Some(2), "right after its source");
@@ -16920,24 +17103,25 @@ mod tests {
             }
             this.run_as("machine.scope", json!({ "machine": "box" }), false, window, cx);
             assert_eq!(this.scoped_machine().as_deref(), Some("box"));
-
-            let made = this.run_as("tab.new", json!({}), false, window, cx);
+        });
+        let made = do_and_wait(&view, cx, "tab.new", json!({}));
+        view.update(cx, |this, _| {
             assert_eq!(made["space"], "box/terminals", "nothing shown: the picked machine's plain terminals: {made}");
             assert_eq!(ran_on(&runs), Some(json!("box")));
             assert_eq!(this.model.space("box/terminals").and_then(|s| s.machine.as_deref()), Some("box"), "the space names its machine");
-
-            let made = this.run_as("tab.new", json!({ "machine": "box" }), false, window, cx);
-            assert_eq!((made["space"].clone(), made["terminal"].clone()), (json!("box/terminals"), json!("box/t2")), "the Terminals +: {made}");
-            assert_eq!(ran_on(&runs), Some(json!("box")));
-
-            let made = this.run_as("space.new", json!({}), false, window, cx);
+        });
+        let made = do_and_wait(&view, cx, "tab.new", json!({ "machine": "box" }));
+        assert_eq!((made["space"].clone(), made["terminal"].clone()), (json!("box/terminals"), json!("box/t2")), "the Terminals +: {made}");
+        assert_eq!(ran_on(&runs), Some(json!("box")));
+        let made = do_and_wait(&view, cx, "space.new", json!({}));
+        view.update_in(cx, |this, window, cx| {
             assert_eq!(ran_on(&runs), Some(json!("box")), "a new space too: {made}");
 
             this.run_as("machine.scope", json!({}), false, window, cx);
-            let made = this.run_as("tab.new", json!({ "machine": "" }), false, window, cx);
-            assert_eq!(made["space"], "terminals", "All machines: this computer: {made}");
-            assert_eq!(ran_on(&runs), Some(serde_json::Value::Null));
         });
+        let made = do_and_wait(&view, cx, "tab.new", json!({ "machine": "" }));
+        assert_eq!(made["space"], "terminals", "All machines: this computer: {made}");
+        assert_eq!(ran_on(&runs), Some(serde_json::Value::Null));
     }
 
     #[test]
