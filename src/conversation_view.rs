@@ -5,8 +5,10 @@
 //! The pane's right-click menu switches it with the agent's terminal in place (`conversation.switch`).
 
 use crate::run_view::text_owned;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::Range;
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -23,6 +25,7 @@ mod todos;
 use crate::daemon;
 use crate::diff_view::data::RowKind;
 use crate::diff_view::inline::{self as inline_diff, Line};
+use crate::input_latency::{self, Phase, Surface, Trace};
 use crate::question_card::{Place, Question, QuestionCard, QuestionCardEvent, from_agent_tool, is_shift_tab};
 use crate::settings::{color as c, z};
 use crate::status::AgentStatus;
@@ -167,6 +170,8 @@ pub struct ConversationView {
     pending_send: bool,
     /// Whether the composer was empty when the pane last drew its send button.
     composer_empty: bool,
+    /// The last composer edit, until a render of this pane shows it, for the slow-key diagnostic.
+    latency: Cell<Option<Trace>>,
     /// The placeholder the composer shows now, set again only when the view's agent or commands change it.
     placeholder: String,
     /// Whether the composer's text is a `!` shell command, as the pane last drew it.
@@ -733,7 +738,13 @@ impl ConversationView {
                 this.pending_send = true;
                 cx.notify();
             }
-            InputEvent::Change => this.composer_changed(cx),
+            InputEvent::Change => {
+                let now = Instant::now();
+                let mut trace = Trace::new(Surface::Composer, now);
+                trace.mark(Phase::Applied, now);
+                this.latency.set(Some(trace));
+                this.composer_changed(cx)
+            }
             _ => {}
         });
         // The pane is drawn cached: it draws again only when its own conversation or its session's name moved.
@@ -831,6 +842,7 @@ impl ConversationView {
             history: history::History::default(),
             pending_send: false,
             composer_empty: true,
+            latency: Cell::new(None),
             placeholder: String::new(),
             shell_mode: false,
             completion: None,
@@ -3294,6 +3306,7 @@ fn drop_zone() -> impl IntoElement {
 
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        input_latency::finish(&self.latency, Instant::now());
         if std::mem::take(&mut self.pending_send) {
             self.send(window, cx);
         }

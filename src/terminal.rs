@@ -3,6 +3,7 @@
 
 pub(crate) mod drag_paths;
 
+use crate::input_latency::{self, Phase, Surface, Trace};
 use crate::links;
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
 use core_client::{Core, Stream};
@@ -242,6 +243,8 @@ pub struct TerminalView {
     shown_in: Cell<u64>,
     /// When the person last typed here: output right after is shown at once.
     typed_at: Cell<Option<Instant>>,
+    /// The last input that has not reached the screen yet, for the slow-key diagnostic.
+    latency: Cell<Option<Trace>>,
     /// Scrolled this gesture, in lines, toward the next whole one.
     scrolled: Point<f32>,
     /// Search UI and query belong to this terminal view, not the window. Each
@@ -518,6 +521,7 @@ impl TerminalView {
             pending_focus: false,
             shown_in: Cell::new(0),
             typed_at: Cell::new(None),
+            latency: Cell::new(None),
             scrolled: point(0.0, 0.0),
             search_open: false,
             search_keys: false,
@@ -747,6 +751,7 @@ impl TerminalView {
                         }
                         g.vt.allow_clipboard_write(crate::settings::get().clipboard_write);
                         g.vt.write(&bytes);
+                        input_latency::mark(&self.latency, Phase::Applied);
                         let [clipboard, primary] = g.vt.take_clipboard();
                         if let Some(text) = clipboard {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -920,13 +925,17 @@ impl TerminalView {
     }
 
     fn send(&self, bytes: &[u8]) {
-        self.typed_at.set(Some(Instant::now()));
+        let now = Instant::now();
+        self.typed_at.set(Some(now));
         let mut g = self.grid.borrow_mut();
         if let Some(ch) = g.channel
             && !bytes.is_empty()
         {
             g.vt.scroll_to_bottom();
+            let mut trace = Trace::new(Surface::Terminal, now);
             g.core.input(ch, bytes);
+            trace.mark(Phase::WriteQueued, Instant::now());
+            self.latency.set(Some(trace));
         }
     }
 
@@ -3388,6 +3397,7 @@ impl EntityInputHandler for TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.publish_scroll_if_changed(cx);
+        input_latency::finish(&self.latency, Instant::now());
         crate::bench::count(&crate::bench::TERMINAL);
         let terminal_focused = self.focus.is_focused(window);
         if terminal_focused {

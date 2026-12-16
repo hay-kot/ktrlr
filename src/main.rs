@@ -37,6 +37,7 @@ mod flow_view;
 mod folder_git;
 mod history;
 mod inbox_view;
+mod input_latency;
 mod item_edit;
 mod keys;
 mod launch_log;
