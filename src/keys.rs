@@ -19,6 +19,7 @@
 
 use gpui::{App, KeyBinding, KeyBindingContextPredicate, NoAction};
 use ktrlr_shell::action::ShellAction;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -126,10 +127,20 @@ fn defaults() -> Sections {
     serde_json::from_str(DEFAULTS).expect("defaults/keys.json is valid")
 }
 
-/// Every binding as `(section, keys, action)`, for the keybind help.
-pub fn listing() -> Vec<(String, String, String)> {
-    let text = std::fs::read_to_string(path()).unwrap_or_default();
-    let sections: Sections = serde_json::from_str(&text).unwrap_or_else(|_| defaults());
+type Listing = Rc<[(String, String, String)]>;
+
+thread_local! {
+    /// The bindings of the keys.json that `load` last read. Mods ask for them on every draw.
+    static LISTING: RefCell<Option<Listing>> = const { RefCell::new(None) };
+}
+
+/// Every binding as `(section, keys, action)`, for the keybind help and the shortcuts in menus.
+pub fn listing() -> Listing {
+    LISTING.with_borrow_mut(|held| held.get_or_insert_with(|| list(&std::fs::read_to_string(path()).unwrap_or_default())).clone())
+}
+
+fn list(text: &str) -> Listing {
+    let sections: Sections = serde_json::from_str(text).unwrap_or_else(|_| defaults());
     let mut out = Vec::new();
     for (s, keys) in sections {
         for (k, a) in keys {
@@ -145,7 +156,7 @@ pub fn listing() -> Vec<(String, String, String)> {
         }
     }
     out.push(("global".into(), ESCAPE_HATCH.into(), "app.reset".into()));
-    out
+    out.into()
 }
 
 /// Display a binding using the native platform's modifier labels.
@@ -276,7 +287,9 @@ pub fn load(cx: &App) -> Result<Vec<KeyBinding>, String> {
     let originals = SHIPPED_KEYS;
     #[cfg(target_os = "macos")]
     let originals = SHIPPED_MACOS_KEYS;
-    parse(&load_text(&path(), DEFAULTS, originals)?, cx)
+    let text = load_text(&path(), DEFAULTS, originals)?;
+    LISTING.set(Some(list(&text)));
+    parse(&text, cx)
 }
 
 fn load_text(path: &std::path::Path, defaults: &str, originals: &[&str]) -> Result<String, String> {

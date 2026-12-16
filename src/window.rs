@@ -12405,9 +12405,9 @@ impl AppWindow {
                     (None, Some(id)) => self.render_empty_session(id, radius, cx),
                     (None, None) if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     (None, None) => {
-                        let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new").map_or_else(
+                        let hint = crate::keys::listing().iter().find(|(section, _, action)| section == "global" && action == "space.new").map_or_else(
                             || "A session keeps a folder, its terminals, and its agents together.".into(),
-                            |(_, key, _)| format!("Press {} to open a terminal.", crate::keys::shortcut_label(&key)),
+                            |(_, key, _)| format!("Press {} to open a terminal.", crate::keys::shortcut_label(key)),
                         );
                         self.render_no_space(hint, radius, cx)
                     }
@@ -22056,7 +22056,7 @@ export default class Probe extends View {
   render() { return null; }
 }
 "#;
-        let (_, cx) = open_window(cx, "init-probe", probe, layout);
+        let (view, cx) = open_window(cx, "init-probe", probe, layout);
         cx.run_until_parked();
         assert_eq!(
             crate::mods::shared("init.inputs"),
@@ -22064,6 +22064,12 @@ export default class Probe extends View {
                 "compact": true, "shortcut": "app.settings", "local": true
             }))
         );
+
+        let help_key = || crate::keys::listing().iter().find(|(_, _, action)| action == "app.help").map(|(_, keys, _)| keys.clone());
+        std::fs::write(crate::keys::path(), r#"{"global":{"ctrl-shift-f9":"app.help"}}"#).unwrap();
+        assert_eq!(help_key(), None, "a draw reads the keys in memory, not the file");
+        view.update_in(cx, |this, window, cx| this.reload_config(window, cx));
+        assert_eq!(help_key().as_deref(), Some("ctrl-shift-f9"), "the edit shows once the window applies it");
     }
 
     #[test]

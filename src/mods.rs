@@ -2463,7 +2463,7 @@ fn module(inst: Instance, copy: u64, dir: &Path) -> HostModule {
         })
         .function("settings", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::get()).unwrap_or(Value::Null))))
         .function("keys", |_| {
-            let list: Vec<Value> = crate::keys::listing().into_iter().map(|(s, k, a)| json!({ "section": s, "keys": k, "action": a })).collect();
+            let list: Vec<Value> = crate::keys::listing().iter().map(|(s, k, a)| json!({ "section": s, "keys": k, "action": a })).collect();
             Ok(to_host(&Value::Array(list)))
         })
         .function("openOverlay", |a| {

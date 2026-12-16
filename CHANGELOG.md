@@ -13,6 +13,7 @@
 #### Fixes
 
 - Holding Cmd (Ctrl on Linux and Windows) over a path in a terminal no longer freezes the window while a slow or network disk answers.
+- The window does less work while it draws: it no longer reads `keys.json` for each shortcut it shows, and no longer goes through every release note several times a second.
 
 ## [0.1.318] - 2026-12-16
 
