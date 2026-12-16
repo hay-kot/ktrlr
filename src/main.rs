@@ -26,6 +26,7 @@ mod daemon;
 mod daily_count;
 mod desktop_notify;
 mod dev_icon;
+mod diagnostics;
 mod diff_view;
 mod drive_view;
 mod editor;
@@ -118,6 +119,7 @@ Usage:
   ktrlr do <command> [args]    run a command: --name api --argv '[\"pi\"]', or one JSON object
   ktrlr commands               every command, its arguments, what it does
   ktrlr status                 what the window shows, and any errors
+  ktrlr diagnostics [file]     a file of slow-input and UI pause lines to send with a report
   ktrlr shot [file.png]        save the current window frame (default: ktrlr-shot.png)
   ktrlr record <secs> [file.mp4] [--fps n]
                                record the window with ffmpeg, plus a poster .png
@@ -260,6 +262,15 @@ fn main() {
         }
         Some("-h" | "--help" | "help") => return print!("{HELP}"),
         Some("--skill") => return print!("{}", include_str!("SKILL.md")),
+        Some("diagnostics") => {
+            return match diagnostics::run(&args[2..], &mods::daemon_paths().data_home) {
+                Ok(path) => println!("wrote {}", path.display()),
+                Err(error) => {
+                    eprintln!("ktrlr diagnostics: {error}");
+                    std::process::exit(1);
+                }
+            };
+        }
         Some("-V" | "--version" | "version") => {
             return match build_info::dev() {
                 Some(dev) => println!("ktrlr {} ({})", env!("CARGO_PKG_VERSION"), dev.label()),
