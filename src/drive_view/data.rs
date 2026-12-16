@@ -971,12 +971,7 @@ impl Backend for NoDaemon {
     }
 }
 
-/// The project's files that changed last, newest first: what the tree's Recent section lists.
-pub fn recent(entries: &[Entry], n: usize) -> Vec<&Entry> {
-    recent_places(entries, n).into_iter().map(|i| &entries[i]).collect()
-}
-
-/// `recent`, by place in `entries`.
+/// The project's files that changed last, newest first, by place in `entries`: what the tree's Recent section lists.
 pub fn recent_places(entries: &[Entry], n: usize) -> Vec<usize> {
     let mut files: Vec<usize> = (0..entries.len()).filter(|&i| entries[i].kind != Kind::Dir).collect();
     // RFC 3339 in UTC sorts as text; the path breaks ties so the order holds still.
@@ -1109,7 +1104,7 @@ mod tests {
             at("b.rs", Kind::Other, "2026-12-04T00:00:00Z"),
             at("c.md", Kind::Markdown, "2026-12-04T00:00:00Z"),
         ];
-        let paths: Vec<&str> = recent(&entries, 2).into_iter().map(|e| e.path.as_str()).collect();
+        let paths: Vec<&str> = recent_places(&entries, 2).into_iter().map(|i| entries[i].path.as_str()).collect();
         assert_eq!(paths, ["b.rs", "c.md"]);
     }
 

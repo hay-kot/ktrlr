@@ -80,6 +80,7 @@ impl History {
         self.browsing = None;
     }
 
+    #[cfg(test)]
     pub fn browsing(&self) -> bool {
         self.browsing.is_some()
     }

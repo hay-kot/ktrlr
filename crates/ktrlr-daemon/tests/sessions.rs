@@ -3299,8 +3299,6 @@ fn a_batch_may_hold_chats() {
     assert_eq!(conn.call("session.list", json!({})).unwrap()["sessions"].as_array().unwrap().len(), 2, "a bad entry creates none");
 }
 
-const PROMPT_COMMAND: &str = "claude {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
-
 fn root_of(h: &Harness) -> PathBuf {
     personal(&h.paths.config_home).join("workspaces")
 }
