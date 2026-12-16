@@ -269,19 +269,6 @@ mod component_callback_value_tests {
     }
 }
 
-/// An application entry loaded by one [`ShellRuntime`].
-///
-/// The JavaScript class stays opaque so hosts cannot bypass initialization,
-/// policy, task ownership, or application-generation cleanup. It is a
-/// single-mount handle: the owning runtime consumes it on its first mount
-/// attempt, including an attempt whose construction or initialization fails.
-/// A foreign runtime is rejected before that consumption.
-pub struct LoadedApplication {
-    runtime: Weak<ShellRuntime>,
-    view_type: ViewType,
-    mounted: Cell<bool>,
-}
-
 impl ViewType {
     /// A view class handed straight to the host rather than read off a
     /// module's default export.
@@ -955,26 +942,6 @@ impl ShellRuntime {
             drop((lease, runtime));
             result.map_err(anyhow::Error::msg)
         })
-    }
-
-    /// Loads an application's JavaScript entry without exposing engine values.
-    ///
-    /// Reuses evaluated code for an unchanged revision, but returns a fresh
-    /// copy lifetime. Constructor/init run when mounted. Module-scope state is
-    /// shared by copies and remains alive after the last copy closes.
-    pub fn load_application(self: &Rc<Self>, directory: &Path, entry: &str) -> Result<LoadedApplication> {
-        Ok(LoadedApplication { runtime: Rc::downgrade(self), view_type: self.load_app(directory, entry)?, mounted: Cell::new(false) })
-    }
-
-    /// Creates, initializes and mounts a loaded application as a [`ScriptView`].
-    ///
-    /// The owner consumes the handle before construction. This makes a failed
-    /// attempt terminal too, matching the application-generation cleanup that
-    /// construction and initialization failures perform.
-    pub fn mount_application(self: &Rc<Self>, application: &LoadedApplication, window: &mut Window, cx: &mut App) -> Result<Entity<ScriptView>> {
-        anyhow::ensure!(application.runtime.upgrade().is_some_and(|runtime| Rc::ptr_eq(&runtime, self)), "loaded application belongs to a different ShellRuntime");
-        anyhow::ensure!(!application.mounted.replace(true), "loaded application has already been mounted");
-        self.instantiate_view_with_policy(&application.view_type, crate::policy::default(), window, cx)
     }
 
     /// Creates the application's default runtime and makes it available to

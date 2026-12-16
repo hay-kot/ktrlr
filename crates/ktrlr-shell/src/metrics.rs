@@ -35,7 +35,7 @@
 //!   them: a frame with a list in it materializes one snapshot and renders two
 //!   or more windows of rows.
 //!
-//! So on a view containing a virtual list, `mean_materialize` is no longer pure
+//! So on a view containing a virtual list, `materialize_time` is no longer pure
 //! Rust, and `script_render_time` is no longer all of the script's cost. Both
 //! remain the right number for the question each asks.
 
@@ -107,16 +107,6 @@ impl RuntimeMetrics {
         self.frame_script_calls
     }
 
-    /// What one script render costs without the host calls inside it.
-    pub fn mean_script_only(&self) -> Duration {
-        mean(self.script_render_time.saturating_sub(self.native_time), self.script_renders)
-    }
-
-    /// What one script render spends in host functions.
-    pub fn mean_native(&self) -> Duration {
-        mean(self.native_time, self.script_renders)
-    }
-
     /// How many times a snapshot has been turned into GPUI elements. A cached,
     /// clean window frame does not move this counter.
     pub fn materializations(&self) -> u64 {
@@ -127,14 +117,6 @@ impl RuntimeMetrics {
     /// belongs to the frame budget.
     pub fn materialize_time(&self) -> Duration {
         self.materialize_time
-    }
-
-    pub fn mean_script_render(&self) -> Duration {
-        mean(self.script_render_time, self.script_renders)
-    }
-
-    pub fn mean_materialize(&self) -> Duration {
-        mean(self.materialize_time, self.materializations)
     }
 
     /// Rebuilds that produced the same *shape* as the description they
@@ -194,13 +176,6 @@ impl RuntimeMetrics {
             structure_repeats: self.structure_repeats.saturating_sub(earlier.structure_repeats),
             structure_changes: self.structure_changes.saturating_sub(earlier.structure_changes),
         }
-    }
-}
-
-fn mean(total: Duration, count: u64) -> Duration {
-    match u32::try_from(count) {
-        Ok(0) | Err(_) => Duration::ZERO,
-        Ok(count) => total / count,
     }
 }
 
