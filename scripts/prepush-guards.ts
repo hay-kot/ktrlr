@@ -8,6 +8,7 @@
 //   guards that the files changed in those ranges touch.
 
 import { resolve } from "node:path";
+import { checkProtocol, configKeys, type Op, withOpIndex } from "./docs";
 import { checkNotices, noticesInputs } from "./notices";
 
 const root = resolve(import.meta.dir, "..");
@@ -94,6 +95,69 @@ export function unstubbed(dts: string, kitchenSink: string): string[] {
   return exportedFunctions(dts).filter(name => !body.includes(`"${name}"`));
 }
 
+type CatalogOp = Op & { input_schema: { properties?: Record<string, unknown> } };
+
+/** The first strings of the tuples in the Rust list `name`, with the number that follows each, if one does. */
+export function listed(rust: string, name: string): Map<string, number> {
+  const start = rust.indexOf(`const ${name}:`);
+  if (start < 0) throw new Error(`no const ${name}: the Rust test moved, update scripts/prepush-guards.ts`);
+  const body = rust.slice(start, rust.indexOf("\n];", start));
+  return new Map([...body.matchAll(/^\s*\(?\s*"([^"]+)",(?: (\d+),)?/gm)].map(m => [m[1], Number(m[2] ?? 0)]));
+}
+
+/** Whether the guide names `op`, as the_guide_names_every_ktrl_op in crates/ktrl/tests/guide.rs reads it. */
+export function guideNames(guide: string, op: string): boolean {
+  const words = guide.split(/\s+/);
+  const lists = words.flatMap((word, i) => word.endsWith("ktrl") && words[i + 2]?.includes("|")
+    ? words[i + 2].split("|").map(verb => `ktrl ${words[i + 1]} ${verb.replace(/^[^\w-]+|[^\w-]+$/g, "")}`)
+    : []);
+  const text = [...words, ...lists].join(" ");
+  const [group, verb] = op.split(".");
+  return [op, ...["-", " "].flatMap(sep => [verb.replaceAll("_", "-"), verb].map(v => `ktrl ${group.replaceAll("_", sep)} ${v}`))].some(name => text.includes(name));
+}
+
+/** The places a catalog op must appear in that cargo tests of other crates check. */
+export function opProblems(ops: CatalogOp[], guide: string, twoMachines: string, multiMachine: string): string[] {
+  const pending = listed(twoMachines, "PENDING");
+  const addressed = new Map([...listed(multiMachine, "ADDRESSED"), ...listed(multiMachine, "OPS_WITHOUT_MACHINE")]);
+  return ops.flatMap(op => {
+    const problems: string[] = [];
+    if (!guideNames(guide, op.name)) problems.push(`${op.name}: name it in defaults/AGENTS.md, under "The ktrl daemon"`);
+    const test = `fn two_machines_${op.name.replace(".", "_")}(`;
+    if (!twoMachines.includes(test) && !pending.has(op.name)) problems.push(`${op.name}: add \`${test}\` to crates/ktrl/tests/two_machines.rs, or list it in PENDING`);
+    if (!op.input_schema.properties?.machine && !addressed.has(op.name)) problems.push(`${op.name}: takes no machine; add a \`machine\` input or classify it in tests/multi_machine.rs`);
+    return problems;
+  });
+}
+
+const OP_PATHS = ["api/ktrl-ops.json", "defaults/AGENTS.md", "docs/ktrl-protocol.md", "crates/ktrl/tests/two_machines.rs", "tests/multi_machine.rs", "crates/ktrlr-daemon/src/config.rs"];
+
+async function checkOps(): Promise<string[]> {
+  const [catalog, guide, protocol, twoMachines, multiMachine, config] = await Promise.all(OP_PATHS.map(read));
+  const ops: CatalogOp[] = JSON.parse(catalog).ops;
+  const problems = [...opProblems(ops, guide, twoMachines, multiMachine), ...checkProtocol(protocol, ops, configKeys(config))];
+  if (withOpIndex(protocol, ops) !== protocol) problems.push("docs/ktrl-protocol.md: the op index is stale; run `mise run docs-generate`");
+  return problems;
+}
+
+const DAEMON_SRC = "crates/ktrlr-daemon/src/";
+
+/** The files whose count of `fs::rename(` outside unit tests is not the one RAW_DAEMON_RENAMES lists. */
+export function renameProblems(sources: Map<string, string>, architecture: string): string[] {
+  const caps = listed(architecture, "RAW_DAEMON_RENAMES");
+  return [...sources].flatMap(([file, text]) => {
+    const module = text.indexOf("\nmod tests {");
+    const count = (module < 0 ? text : text.slice(0, module)).split("fs::rename(").length - 1;
+    const cap = caps.get(file) ?? 0;
+    return count === cap ? [] : [`${file}: calls fs::rename ${count} times, listed ${cap} in RAW_DAEMON_RENAMES (tests/architecture.rs). Write files with paths::write_atomic, or list a move with its reason`];
+  });
+}
+
+async function checkRenames(): Promise<string[]> {
+  const files = [...new Bun.Glob(`${DAEMON_SRC}**/*.rs`).scanSync({ cwd: root })].map(file => file.replaceAll("\\", "/")).sort();
+  return renameProblems(new Map(await Promise.all(files.map(async file => [file, await read(file)] as const))), await read("tests/architecture.rs"));
+}
+
 const read = (path: string) => Bun.file(resolve(root, path)).text().then(text => text.replaceAll("\r\n", "\n"));
 
 async function checkApi(): Promise<string[]> {
@@ -119,6 +183,8 @@ export async function guards(): Promise<Guard[]> {
   return [
     { name: "notices", touches: path => notices.has(path), check: checkNotices },
     { name: "mod API lock", touches: path => API_PATHS.some(p => p.endsWith("/") ? path.startsWith(p) : path === p), check: checkApi },
+    { name: "op lists", touches: path => OP_PATHS.includes(path), check: checkOps },
+    { name: "daemon renames", touches: path => path.startsWith(DAEMON_SRC) || path === "tests/architecture.rs", check: checkRenames },
   ];
 }
 
