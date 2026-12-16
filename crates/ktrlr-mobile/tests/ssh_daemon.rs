@@ -2,19 +2,18 @@
 //! daemon. Each test waits on what the listener hears or the server counts, never on a sleep.
 
 mod support;
+use support::heard::{Listened, listener};
 use support::scripted_daemon::ScriptedDaemon;
 use support::ssh_server::{self, Exec, ExecResult, Running, Spec};
 
-use ktrlr_mobile::hub::{Hub, HubListener, HubOptions, LinkState};
-use ktrlr_mobile::model::Snapshot;
+use ktrlr_mobile::hub::{Hub, HubOptions, LinkState};
 use ktrlr_mobile::signer::{KeySigner, SoftwareSigner, authorized_keys_line};
 use ktrlr_mobile::ssh::{ConnectOutcome, ConnectStep, REMOTE_DAEMON_COMMAND, SshLinks, SshTarget};
 use ktrlr_mobile::transport::LinkFactory;
 use russh::kex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::mpsc;
 
 /// Answers every exec with an exit status, as a shell does when the program is missing.
 struct NoKtrl;
@@ -65,50 +64,15 @@ impl Rig {
     }
 }
 
-#[derive(Debug, Clone)]
-enum Heard {
-    Link(LinkState),
-    Snapshot(Snapshot),
-}
-
-struct Listener(Mutex<mpsc::UnboundedSender<Heard>>);
-
-impl HubListener for Listener {
-    fn on_link(&self, link: LinkState) {
-        let _ = self.0.lock().unwrap().send(Heard::Link(link));
-    }
-
-    fn on_snapshot(&self, snapshot: Snapshot) {
-        let _ = self.0.lock().unwrap().send(Heard::Snapshot(snapshot));
-    }
-}
-
-struct Heard_(mpsc::UnboundedReceiver<Heard>);
-
-impl Heard_ {
-    async fn link(&mut self, wanted: impl Fn(&LinkState) -> bool) -> LinkState {
-        loop {
-            if let Heard::Link(link) = self.0.recv().await.expect("the hub is gone") {
-                if wanted(&link) {
-                    return link;
-                }
-            }
-        }
-    }
-
-    async fn snapshot(&mut self) -> Snapshot {
-        loop {
-            if let Heard::Snapshot(snapshot) = self.0.recv().await.expect("the hub is gone") {
-                return snapshot;
-            }
-        }
-    }
-}
-
-fn hub(links: Arc<SshLinks>) -> (Arc<Hub>, Heard_) {
-    let (tx, rx) = mpsc::unbounded_channel();
+fn hub(links: Arc<SshLinks>) -> (Arc<Hub>, Listened) {
+    let (listener, heard) = listener();
     let options = HubOptions { backoff_initial: Duration::ZERO, backoff_max: Duration::ZERO, ..HubOptions::default() };
-    (Hub::over_ssh_with(links, Arc::new(Listener(Mutex::new(tx))), None, options), Heard_(rx))
+    (Hub::over_ssh_with(links, listener, None, options), heard)
+}
+
+/// A port nothing listens on.
+fn closed_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 #[tokio::test]
@@ -137,7 +101,7 @@ async fn pinning_the_offered_key_connects_and_the_hub_loads_its_snapshot() {
     let ConnectOutcome::Connected { kex, post_quantum, host_key: connected_key } = outcome else { panic!("{outcome:?}") };
     assert_eq!((kex.as_str(), post_quantum, &connected_key), ("mlkem768x25519-sha256", true, &host_key));
 
-    let snapshot = heard.snapshot().await;
+    let snapshot = heard.snapshot(|_| true).await;
     assert_eq!(snapshot.sessions[0].name, "api work");
     let link = heard.link(|l| matches!(l, LinkState::Connected { .. })).await;
     assert_eq!(link, LinkState::Connected { kex: "mlkem768x25519-sha256".into(), post_quantum: true });
@@ -190,7 +154,7 @@ async fn a_dropped_channel_reconnects_on_the_same_ssh_session() {
     let rig = rig().await;
     let (hub, mut heard) = hub(rig.links(rig.pinned()));
     assert!(matches!(hub.connect().await, ConnectOutcome::Connected { .. }));
-    heard.snapshot().await;
+    heard.snapshot(|_| true).await;
     heard.link(|l| matches!(l, LinkState::Connected { .. })).await;
 
     rig.server.drop_exec_channels().await;
@@ -267,10 +231,7 @@ async fn a_hub_without_ktrl_is_incompatible_and_says_so() {
 #[tokio::test]
 async fn a_closed_port_is_unreachable_at_the_tcp_step() {
     let rig = rig().await;
-    let port = {
-        let spare = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        spare.local_addr().unwrap().port()
-    };
+    let port = closed_port();
     let mut target = rig.target(rig.pinned());
     target.port = port;
     let links = Arc::new(SshLinks::new(target, rig.signer.clone() as Arc<dyn KeySigner>));
@@ -282,10 +243,7 @@ async fn a_closed_port_is_unreachable_at_the_tcp_step() {
 #[tokio::test]
 async fn a_trusted_hub_that_cannot_be_reached_is_tried_again_until_it_answers() {
     let (spec, signer) = spec(None, Arc::new(ScriptedDaemon), true);
-    let port = {
-        let spare = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        spare.local_addr().unwrap().port()
-    };
+    let port = closed_port();
     let pinned = Some(ssh_server::openssh(&ssh_server::host_key(HOST_SEED)));
     let target = SshTarget { host: "127.0.0.1".into(), port, user: "can".into(), pinned, key_comment: "ktrlr-ios test".into() };
     let (hub, mut heard) = hub(Arc::new(SshLinks::new(target, signer as Arc<dyn KeySigner>)));
@@ -303,10 +261,7 @@ async fn a_trusted_hub_that_cannot_be_reached_is_tried_again_until_it_answers() 
 
 #[tokio::test]
 async fn a_hub_that_is_not_trusted_yet_or_was_asked_once_is_not_tried_again() {
-    let port = {
-        let spare = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        spare.local_addr().unwrap().port()
-    };
+    let port = closed_port();
     let (_, signer) = spec(None, Arc::new(ScriptedDaemon), true);
     let target = |pinned| SshTarget { host: "127.0.0.1".into(), port, user: "can".into(), pinned, key_comment: "ktrlr-ios test".into() };
     let pin = Some(ssh_server::openssh(&ssh_server::host_key(HOST_SEED)));
@@ -325,10 +280,30 @@ async fn a_hub_that_is_not_trusted_yet_or_was_asked_once_is_not_tried_again() {
     }
 }
 
-#[tokio::test]
-async fn the_remote_command_looks_for_ktrl_where_the_desktop_puts_it() {
-    for place in [".local/share/ktrlr/bin/ktrl", ".local/bin/ktrl", "command -v ktrl", "daemon stdio", "exit 127"] {
-        assert!(REMOTE_DAEMON_COMMAND.contains(place), "{place}");
+/// Runs the command as sshd does on a hub, with a stub ktrl in one place at a time.
+#[test]
+fn the_remote_command_runs_ktrl_from_each_place_the_desktop_puts_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = std::env::temp_dir().join(format!("ktrlr-mobile-remote-command-{}", std::process::id()));
+    let run = || {
+        let out = std::process::Command::new("sh")
+            .args(["-c", REMOTE_DAEMON_COMMAND])
+            .env("HOME", &home)
+            .env("PATH", format!("{}:/usr/bin:/bin", home.join("on-path").display()))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_owned(), String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    };
+    // Last choice first: each place wins over the ones before it.
+    for place in ["on-path/ktrl", ".local/bin/ktrl", ".local/share/ktrlr/bin/ktrl-0.1.2", ".local/share/ktrlr/bin/ktrl"] {
+        let ktrl = home.join(place);
+        std::fs::create_dir_all(ktrl.parent().unwrap()).unwrap();
+        std::fs::write(&ktrl, format!("#!/bin/sh\necho \"{place} $*\"\n")).unwrap();
+        std::fs::set_permissions(&ktrl, PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(run(), (Some(0), format!("{place} daemon stdio"), String::new()));
     }
+    std::fs::remove_dir_all(&home).unwrap();
+    assert_eq!(run(), (Some(127), String::new(), "ktrl is not installed on this machine".into()));
     assert!(REMOTE_DAEMON_COMMAND.starts_with("sh -c '"), "a login shell that is not POSIX still runs it");
 }

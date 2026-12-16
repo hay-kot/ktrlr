@@ -7,6 +7,7 @@
 
 mod support;
 use support::ktrl_process::KtrlProcess;
+use support::scratch_core::{StopScratchCore, hc_command, pinned_hc};
 use support::scripted_daemon::ScriptedDaemon;
 use support::ssh_server::{self, Exec, ExecResult, Spec};
 
@@ -40,24 +41,10 @@ printf '\npicked: %s\n' "$choice"
 sleep 120
 "#;
 
-fn pinned_hc() -> PathBuf {
-    let hc = std::env::var_os("KTRLR_POKE_HC").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").expect("HOME is not set")).join(".local/share/ktrlr/bin/hc"));
-    assert!(hc.exists(), "the pinned hc is missing at {}: run the ktrlr app once to unpack it, or set KTRLR_POKE_HC", hc.display());
-    hc
-}
-
 fn ktrl() -> PathBuf {
     let ktrl = std::env::var_os("KTRLR_TEST_KTRL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/ktrl"));
     assert!(ktrl.exists(), "no ktrl at {}: run `mise run cargo build -p ktrl`, or set KTRLR_TEST_KTRL", ktrl.display());
     ktrl
-}
-
-struct StopScratchCore(&'static str);
-
-impl Drop for StopScratchCore {
-    fn drop(&mut self) {
-        let _ = Command::new(pinned_hc()).args(["server", "stop"]).env("HC_SESSION", self.0).output();
-    }
 }
 
 /// The daemon channel from a scripted daemon, the terminal channel from `ktrl core stdio`.
@@ -161,9 +148,7 @@ async fn a_terminal_opens_over_ssh_takes_a_key_and_the_channel_closes_with_the_l
         ended: ended.clone(),
     };
 
-    let mut hc_command = Command::new(&hc);
-    hc_command.env("HC_SESSION", SESSION);
-    let desk = Core::connect(hc_command, ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("connect to the scratch core");
+    let desk = Core::connect(hc_command(SESSION), ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("connect to the scratch core");
     let address = desk.run(&RunSpec::new(vec!["bash".into(), "-c".into(), FIXTURE.into()])).expect("start the fixture terminal");
 
     let (signer, _) = SoftwareSigner::generate();
@@ -221,9 +206,7 @@ async fn a_started_terminal_is_a_shell_in_its_folder_that_the_desktop_can_place(
         env: vec![("KTRLR_APP_HOME", app_home.into_os_string()), ("KTRLR_HC_SESSION", START_SESSION.into()), ("KTRLR_HC", hc.clone().into_os_string())],
         ended: Arc::new(AtomicUsize::new(0)),
     };
-    let mut hc_command = Command::new(&hc);
-    hc_command.env("HC_SESSION", START_SESSION);
-    let desk = Core::connect(hc_command, ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("connect to the scratch core");
+    let desk = Core::connect(hc_command(START_SESSION), ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("connect to the scratch core");
 
     let (signer, _) = SoftwareSigner::generate();
     let signer = Arc::new(signer);
@@ -273,9 +256,7 @@ async fn a_terminal_whose_channel_drops_hears_lost_and_opens_again_once_the_link
         env: vec![("KTRLR_APP_HOME", app_home.into_os_string()), ("KTRLR_HC_SESSION", DROP_SESSION.into()), ("KTRLR_HC", hc.clone().into_os_string())],
         ended: Arc::new(AtomicUsize::new(0)),
     };
-    let mut hc_command = Command::new(&hc);
-    hc_command.env("HC_SESSION", DROP_SESSION);
-    let desk = Core::connect(hc_command, ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("connect to the scratch core");
+    let desk = Core::connect(hc_command(DROP_SESSION), ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("connect to the scratch core");
     let address = desk.run(&RunSpec::new(vec!["bash".into(), "-c".into(), FIXTURE.into()])).expect("start the fixture terminal");
 
     let (signer, _) = SoftwareSigner::generate();
@@ -346,9 +327,7 @@ async fn a_terminal_opens_over_ssh_on_a_hub_whose_ktrl_has_no_core_stdio_through
     let ended = Arc::new(AtomicUsize::new(0));
     let process = KtrlProcess { ktrl: "sh".into(), env: vec![("HOME", home.into_os_string()), ("KTRLR_HC_SESSION", FALLBACK_SESSION.into())], ended: ended.clone() };
 
-    let mut hc_command = Command::new(&hc);
-    hc_command.env("HC_SESSION", FALLBACK_SESSION);
-    let desk = Core::connect(hc_command, ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("connect to the scratch core");
+    let desk = Core::connect(hc_command(FALLBACK_SESSION), ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("connect to the scratch core");
     let address = desk.run(&RunSpec::new(vec!["bash".into(), "-c".into(), FIXTURE.into()])).expect("start the fixture terminal");
 
     struct ShellBackend(KtrlProcess);

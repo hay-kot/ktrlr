@@ -2,65 +2,20 @@
 //! a sleep; the two that need time to pass (a dead link) run on a paused clock.
 
 mod support;
+use support::heard::{Listened, listener};
 
-use ktrlr_mobile::hub::{Hub, HubListener, HubOptions, LinkState, read_cache};
+use ktrlr_mobile::hub::{Hub, HubOptions, LinkState, read_cache};
 use ktrlr_mobile::model::{HubError, Snapshot};
 use ktrlr_mobile::transport::{DuplexTransport, LinkFactory};
 use ktrlr_proto::{ErrorKind, notification, reply};
 use serde_json::{Value, json};
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
-
-#[derive(Debug, Clone)]
-enum Heard {
-    Link(LinkState),
-    Snapshot(Snapshot),
-}
-
-struct Listener(Mutex<mpsc::UnboundedSender<Heard>>);
-
-impl HubListener for Listener {
-    fn on_link(&self, link: LinkState) {
-        let _ = self.0.lock().unwrap().send(Heard::Link(link));
-    }
-
-    fn on_snapshot(&self, snapshot: Snapshot) {
-        let _ = self.0.lock().unwrap().send(Heard::Snapshot(snapshot));
-    }
-}
-
-struct Listened(mpsc::UnboundedReceiver<Heard>);
-
-impl Listened {
-    async fn link(&mut self, wanted: impl Fn(&LinkState) -> bool) -> LinkState {
-        loop {
-            if let Heard::Link(link) = self.0.recv().await.expect("the hub is gone") {
-                if wanted(&link) {
-                    return link;
-                }
-            }
-        }
-    }
-
-    async fn connected(&mut self) {
-        self.link(|l| matches!(l, LinkState::Connected { .. })).await;
-    }
-
-    async fn snapshot(&mut self, wanted: impl Fn(&Snapshot) -> bool) -> Snapshot {
-        loop {
-            if let Heard::Snapshot(snapshot) = self.0.recv().await.expect("the hub is gone") {
-                if wanted(&snapshot) {
-                    return snapshot;
-                }
-            }
-        }
-    }
-}
 
 /// The link factory the hub reconnects through: each open takes the next link the test pushed, and waits when there is none.
 struct Links {
@@ -196,12 +151,12 @@ struct Rig {
 impl Rig {
     fn new(cache: Option<PathBuf>) -> Rig {
         let (tx, rx) = mpsc::unbounded_channel();
-        let (heard_tx, heard_rx) = mpsc::unbounded_channel();
+        let (listener, heard) = listener();
         let options = HubOptions { backoff_initial: Duration::ZERO, backoff_max: Duration::ZERO, ..HubOptions::default() };
         let unresponsive = Arc::new(AtomicUsize::new(0));
         let links = Links { next: tokio::sync::Mutex::new(rx), unresponsive: unresponsive.clone() };
-        let hub = Hub::new_with(Arc::new(links), None, Arc::new(Listener(Mutex::new(heard_tx))), cache, options);
-        Rig { hub, heard: Listened(heard_rx), pipes: tx, unresponsive }
+        let hub = Hub::new_with(Arc::new(links), None, listener, cache, options);
+        Rig { hub, heard, pipes: tx, unresponsive }
     }
 
     fn connection(&self) -> Daemon {
@@ -447,15 +402,20 @@ async fn a_link_that_goes_silent_is_dropped_after_the_silence_limit() {
     drop(daemon);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_heartbeat_keeps_a_quiet_link_and_stop_ends_it() {
     let mut rig = Rig::new(None);
     let mut daemon = rig.pipe();
     rig.hub.start().await;
     daemon.handshake(&replies(vec![])).await;
     rig.heard.connected().await;
-    daemon.events.send(notification("heartbeat", json!({"seq": 3}))).await;
+    let between = HubOptions::default().silence_limit * 2 / 3;
+    for seq in 1..=3 {
+        tokio::time::sleep(between).await; // timing: paused time, the silence limit is under test
+        daemon.events.send(notification("heartbeat", json!({"seq": seq}))).await;
+    }
     rig.hub.stop().await;
+    // The first time the link goes is the stop: a hub that ignored the heartbeats would have called it quiet before.
     assert_eq!(rig.heard.link(|l| matches!(l, LinkState::Offline { .. })).await, LinkState::Offline { reason: "stopped".into() });
     assert!(matches!(rig.hub.refresh().await, Err(HubError::Failed { .. })));
 }

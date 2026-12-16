@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
+pub mod heard;
 pub mod ktrl_process;
+pub mod scratch_core;
 pub mod scripted_daemon;
 pub mod ssh_server;
 
