@@ -1462,7 +1462,7 @@ Show only this pane of its tab, or all again.
 
 ## `tab.menu`
 
-Open a tab's right-click menu (default: the selected tab) on its focused pane: Rename, Pin, the actions of the agent a one-pane tab shows, New tab, Duplicate tab, Close, Close other tabs, Close tabs to the right, Reopen closed tab.
+Open a tab's right-click menu (default: the selected tab) on its focused pane: Rename, Pin, under Agent the actions of the agent a one-pane tab shows, under Tab New tab, Duplicate tab, Close, Close other tabs, Close tabs to the right, Reopen closed tab.
 
 | Argument | Required |
 |---|---|
@@ -1470,7 +1470,7 @@ Open a tab's right-click menu (default: the selected tab) on its focused pane: R
 
 ## `session.menu`
 
-Open a daemon session's row menu (default: the shown session), as its right-click or its ... button in the sessions sidebar does: Edit, Color, Notify me, Pin, its agents' actions (agent_actions, under each agent's name when it has several), its actions, Stop or Start, Recycle, Delete.
+Open a daemon session's row menu (default: the shown session), as its right-click or its ... button in the sessions sidebar does: Edit, Color, Notify me, Pin; under Agent its agent's actions (agent_actions; one submenu per agent under Agents when it has several); under Session Ship settings and its actions (more than three in an Actions submenu); then Stop or Start, Recycle, Delete.
 
 | Argument | Required |
 |---|---|
@@ -1478,7 +1478,7 @@ Open a daemon session's row menu (default: the shown session), as its right-clic
 
 ## `pane.menu`
 
-Open a pane's right-click menu (default: the focused pane) near its top left corner: Edit, the splits, Zoom, its agent's actions (agent_actions), Pin, Close pane.
+Open a pane's right-click menu (default: the focused pane) near its top left corner: Edit; under Agent its agent's actions (agent_actions, notify modes in a Notify submenu); under Pane the splits (other views in a Split right with submenu), Zoom and Pin; then Close pane.
 
 | Argument | Required |
 |---|---|

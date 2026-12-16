@@ -26,7 +26,7 @@ async function machineMenu(forwards: unknown[], listening: Record<string, unknow
     div: () => ({}), image: () => ({}), svg: () => ({}), shell: () => shellStub(), h_flex: () => ({}), v_flex: () => ({}), ScrollHandle: { new: () => ({}) },
     agents: () => [], closeOverlay() {}, shared: () => null, daemonCall, daemonMachines: () => Object.keys(listening).map(name => ({ name, link: "connected" })).concat([{ name: "asleep", link: "offline" }]), keys: () => [], machines: () => [], props: () => ({}),
     run: (name: string, args: unknown) => opened.push([name, args]), notify: (n: unknown) => notes.push(n), spaces: () => [], window: () => ({ platform: "linux" }), SectionLabel: {},
-    coreMachines: async () => [], PALETTE: [], markFill: () => "", formatShortcut: () => "",
+    coreMachines: async () => [], PALETTE: [], markFill: () => "", formatShortcut: () => "", agentMenu: () => [], agentsMenu: () => [],
     canAuto: () => false, groupedSections: () => [], isAuto: () => false, moveSection() {}, moveTarget: () => null, sidebarSections: () => [], toggleAuto() {}, toggleSection() {},
   };
   const { SidebarMenu } = new Function(...Object.keys(bindings), `${text}\nreturn { SidebarMenu };`)(...Object.values(bindings));

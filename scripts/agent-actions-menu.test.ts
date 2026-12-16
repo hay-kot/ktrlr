@@ -17,7 +17,7 @@ async function sidebarMenu(options: Record<string, unknown>) {
     agents: () => [], closeOverlay() {}, shared: () => null, daemonCall: async () => ({ ok: true, result: { actions: [] } }), keys: () => [], machines: () => [], props: () => ({}),
     run: (...args: unknown[]) => ran.push(args), openOverlay: (o: unknown) => ran.push(["openOverlay", o]), spaces: () => [], window: () => ({ platform: "linux" }),
     coreMachines: async () => [], PALETTE: [], markFill: () => "",
-    formatShortcut: (await loadUi()).formatShortcut,
+    formatShortcut: (await loadUi()).formatShortcut, agentMenu: (await loadUi()).agentMenu, agentsMenu: (await loadUi()).agentsMenu,
     moveSection() {}, moveTarget: () => null, sidebarSections: () => [], toggleSection() {},
   };
   const { SidebarMenu } = new Function(...Object.keys(bindings), `${text}\nreturn { SidebarMenu };`)(...Object.values(bindings));
@@ -37,22 +37,30 @@ const actionsOf = (agent: string, disabled: string | null = null): Action[] => [
   { id: "notify-mute", label: "Mute", icon: "ban", group: "notify", command: "agent.notify", args: { session: "box/s-1", agent, mode: "mute" }, checked: true, disabled: null },
 ];
 
-test("a session row with one agent lists that agent's actions inline, each naming it, and leaves its notify modes to the agent's own menus", async () => {
+type Row = Item & { heading?: string; separated?: boolean; checked?: boolean; submenu?: string; parent?: string; open?: boolean };
+
+test("a session row with one agent lists its actions under Agent, each naming it, and leaves its notify modes to the agent's own menus", async () => {
   const { menu, ran } = await sidebarMenu({ menu: "space", space: "box/s-1", state: "active", refuses: [], agents: [{ name: "claude", actions: actionsOf("claude") }] });
-  const items = menu.spaceItems() as (Item & { heading?: string; separated?: boolean })[];
+  const items = menu.spaceItems() as Row[];
   const at = items.findIndex(i => i.label === "Conversation View");
-  expect(items.slice(at, at + 2).map(i => i.label)).toEqual(["Conversation View", "Switch agent..."]);
-  expect(items[at].heading).toBeUndefined();
-  expect(items.some(i => i.label === "Mute")).toBe(false);
+  expect([items[at].heading, items[at].separated, items[at + 1].label]).toEqual(["Agent", true, "Switch agent..."]);
+  expect(items.some(i => i.label === "Mute" || i.label === "Notify")).toBe(false);
   items[at + 1].action!();
   expect(ran).toEqual([["session.switch", { session: "box/s-1", agent: "claude" }]]);
 });
 
-test("a session row with several agents lists each agent's actions under its name", async () => {
+test("a session row with several agents folds each agent's actions into a submenu under Agents", async () => {
   const { menu, ran } = await sidebarMenu({ menu: "space", space: "box/s-1", state: "active", refuses: [], agents: [{ name: "claude", actions: actionsOf("claude") }, { name: "pi", actions: actionsOf("pi") }] });
-  const items = menu.spaceItems() as (Item & { heading?: string })[];
-  expect(items.filter(i => i.heading).map(i => [i.heading, i.label])).toEqual([["claude", "Conversation View"], ["pi", "Conversation View"]]);
-  items.filter(i => i.label === "Switch agent...")[1].action!();
+  const items = menu.spaceItems() as Row[];
+  const subs = items.filter(i => i.submenu);
+  expect(subs.map(i => [i.label, i.heading ?? null])).toEqual([["claude", "Agents"], ["pi", null]]);
+  expect(items.some(i => i.label === "Switch agent...")).toBe(false);
+  let rows = menu.expand(items) as Row[];
+  rows.find(r => r.submenu === "pi")!.action!();
+  rows = menu.expand(items) as Row[];
+  const children = rows.filter(r => r.parent === "pi");
+  expect(children.map(r => r.label)).toEqual(["Conversation View", "Switch agent..."]);
+  children[1].action!();
   expect(ran).toEqual([["session.switch", { session: "box/s-1", agent: "pi" }]]);
 });
 
@@ -66,12 +74,32 @@ test("a session that is still being made lists no agent actions", async () => {
   expect((menu.spaceItems() as Item[]).some(i => i.label === "Switch agent...")).toBe(false);
 });
 
-test("an agent row's menu (the Agents section, an unshown conversation) lists all its actions, notify modes checked", async () => {
+test("an agent row's menu (the Agents section, an unshown conversation) groups its actions under Agent and folds its notify modes", async () => {
   const { menu, ran } = await sidebarMenu({ menu: "agent", session: "box/s-1", agent: "pi", actions: actionsOf("pi") });
-  const items = menu.agentItems() as (Item & { checked?: boolean; separated?: boolean })[];
-  expect(items.map(i => [i.label, i.checked === true, i.separated === true])).toEqual([["Conversation View", false, false], ["Switch agent...", false, true], ["Mute", true, true]]);
-  items[2].action!();
+  const items = menu.agentItems() as Row[];
+  expect(items.map(i => [i.label, i.heading ?? null, Boolean(i.submenu)])).toEqual([["Conversation View", "Agent", false], ["Switch agent...", null, false], ["Notify", null, true]]);
+  (menu.expand(items) as Row[])[2].action!();
+  const rows = menu.expand(items) as Row[];
+  const mute = rows.find(r => r.parent === "Notify" && r.label === "Mute")!;
+  expect(mute.checked).toBe(true);
+  mute.action!();
   expect(ran).toEqual([["agent.notify", { session: "box/s-1", agent: "pi", mode: "mute" }]]);
+  menu.at = rows.indexOf(rows.find(r => r.parent === "Notify")!);
+  menu.side(rows, false);
+  expect((menu.expand(items) as Row[]).some(r => r.parent === "Notify")).toBe(false);
+  expect(menu.at).toBe(2);
+});
+
+test("a session's own items go under Session, and more than three actions fold into one Actions row", async () => {
+  const actions = ["a", "b", "c", "d"].map(id => ({ id, label: id.toUpperCase(), inputs: [], type: "shell" }));
+  const { menu } = await sidebarMenu({ menu: "space", space: "box/s-1", state: "active", refuses: [] });
+  menu.actions = actions;
+  const items = menu.spaceItems() as Row[];
+  expect(items.find(i => i.label === "Ship settings...")?.heading).toBe("Session");
+  const folded = items.find(i => i.submenu === "Actions") as Row & { children: Row[] };
+  expect(folded.children.map(c => c.label)).toEqual(["A", "B", "C", "D"]);
+  menu.actions = actions.slice(0, 3);
+  expect((menu.spaceItems() as Row[]).some(i => i.submenu)).toBe(false);
 });
 
 test("the agent menu the app opens runs session.switch with the pick and shows each agent's hint and icon", async () => {

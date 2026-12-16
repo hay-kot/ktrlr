@@ -3404,6 +3404,7 @@ import { Rename, formatShortcut } from "ktrlr-ui";
 - `clampWidth(width, min, most)`: `width` held between `min` and `most` (a minimum wins over a smaller most).
 - `formatShortcut(keys, mac)`: a key binding as people read it ("ctrl-shift-p" becomes "Ctrl ⇧ P").
 - `findNode(node, id)`: a node in a layout tree, by id.
+- `agentMenu(actions, { notify?, heading? })` and `agentsMenu(agents)`: how every menu groups agent actions (`agent_actions`, `agents[].actions`). They give the actions plus `{ heading }` and `{ submenu, icon, items }` markers: one agent's actions under Agent with its notify modes in a Notify submenu, or one submenu per agent under Agents for a session with several. The shipped menus draw a heading as a section label and a submenu as a row that opens its items under it (Enter, a click or Right; Left folds it).
 - `SIDEBAR`, `DEFAULT_SIDEBAR_WIDTH`, `expanded`, `railWidth`, `sidebarMode`, `sidebarWidthKey`, `resizeSidebar`, `hideSidebar`, `showSidebar`, `rememberWidth`, `toggleSidebar`: the shell sidebar's width and its show and hide.
 
 ## herdr-core (`hc`)

@@ -627,17 +627,17 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "tab.menu",
         &[opt("id")],
-        "Open a tab's right-click menu (default: the selected tab) on its focused pane: Rename, Pin, the actions of the agent a one-pane tab shows, New tab, Duplicate tab, Close, Close other tabs, Close tabs to the right, Reopen closed tab.",
+        "Open a tab's right-click menu (default: the selected tab) on its focused pane: Rename, Pin, under Agent the actions of the agent a one-pane tab shows, under Tab New tab, Duplicate tab, Close, Close other tabs, Close tabs to the right, Reopen closed tab.",
     ),
     cmd(
         "session.menu",
         &[opt("session")],
-        "Open a daemon session's row menu (default: the shown session), as its right-click or its ... button in the sessions sidebar does: Edit, Color, Notify me, Pin, its agents' actions (agent_actions, under each agent's name when it has several), its actions, Stop or Start, Recycle, Delete.",
+        "Open a daemon session's row menu (default: the shown session), as its right-click or its ... button in the sessions sidebar does: Edit, Color, Notify me, Pin; under Agent its agent's actions (agent_actions; one submenu per agent under Agents when it has several); under Session Ship settings and its actions (more than three in an Actions submenu); then Stop or Start, Recycle, Delete.",
     ),
     cmd(
         "pane.menu",
         &[opt("pane")],
-        "Open a pane's right-click menu (default: the focused pane) near its top left corner: Edit, the splits, Zoom, its agent's actions (agent_actions), Pin, Close pane.",
+        "Open a pane's right-click menu (default: the focused pane) near its top left corner: Edit; under Agent its agent's actions (agent_actions, notify modes in a Notify submenu); under Pane the splits (other views in a Split right with submenu), Zoom and Pin; then Close pane.",
     ),
     cmd("pane.rename", &[opt("pane"), opt("name")], "Name a pane (default: the focused one; asks the person when no name; an empty name: unnamed again)."),
     cmd("pane.focus", &[opt("pane"), opt("terminal")], "Focus a pane (or the pane showing a terminal)."),

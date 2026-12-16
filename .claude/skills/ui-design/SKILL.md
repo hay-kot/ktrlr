@@ -102,6 +102,8 @@ A menu or popover opened from a button hangs below that button, left edges align
 - Rows: every menu row is 28 px (`tokens::size::MENU_ROW`, mods `shell().row.menu`; Hayden, D1). A row with a second line keeps its own height (`Select` 36, the palette's rows 40); the Filter menu's rows have one line, so they are 28 too (`one_line_rows_are_menu_rows`, `src/ui/filter.rs`; Hayden, item 35). A popup that lists rows takes no height at all and fits them (the + menu's `newMenu`). One highlighted row: the keyboard cursor wears `selected`, hover the lighter `hover`.
 - Rust menus: `ui::menu` plus a `ui::MenuList` the owner keeps beside its menu state (fresh on every open) and feeds from its key handler while the menu is open, taking the focus when it opens. A pick (click or Enter) runs `on_select` and then closes, so a caller adds no close of its own. ⋮ on a row opens the same menu as its right-click, hung from the button (one definition: `row_menu` in `src/window/session_tree.rs`).
 
+- Groups (Hayden, #10): a long context menu groups its rows under section-label headings (`{ heading }`) and folds rarely used groups into a submenu row (`{ submenu, icon, items }`, a chevron on its right) whose items open indented under it, not in a flyout. The pane, tab, session and agent menus put an agent's actions under Agent (several agents: one submenu each under Agents), the pane's own under Pane, the tab's under Tab and the session's under Session, with Close last; notify modes, extra views to split with and more than three session actions are submenus. Agent actions group through `agentMenu`/`agentsMenu` in `ktrlr-ui`, so every menu groups them alike. Tests: `scripts/menu.test.ts`, `scripts/agent-actions-menu.test.ts`.
+
 Keys (APG menu; `list_nav::step` with `Edge::Wrap`):
 
 | Key | Does |
@@ -109,7 +111,8 @@ Keys (APG menu; `list_nav::step` with `Edge::Wrap`):
 | Up, Down | previous or next item, wrapping, skipping headers and dividers |
 | Home, End | first or last item |
 | a letter | the next item that starts with it, wrapping |
-| Enter | picks the item under the cursor |
+| Enter | picks the item under the cursor; on a submenu row, opens or folds it |
+| Right, Left | opens the submenu under the cursor; folds it from its row or one of its items |
 | Esc | closes |
 | a modified key | left to the owner |
 

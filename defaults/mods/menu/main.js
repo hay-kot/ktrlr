@@ -1,12 +1,13 @@
 // Context menus (Ktrlr's items). Opened as a popup with
 // props { tab: "pane" | "tab" | "space" | "page" | "view" | "icon" | "global", target }.
-// ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args, checked?, disabled?]: a disabled item stays
-// in place, faded, with its reason as the tooltip.
+// ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args, checked?, disabled?, icon?]: a disabled item stays
+// in place, faded, with its reason as the tooltip. Two markers group them (#10): `{ heading }` names the items under it, and
+// `{ submenu, icon, items }` is one row that opens its items under it (Enter, →, a click) and folds them again (←).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes, viewKinds, setShared, shared, pages, views, shell } from "ktrlr";
-import { formatShortcut } from "ktrlr-ui";
+import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes, viewKinds, setShared, shared, pages, views, shell, SectionLabel } from "ktrlr";
+import { agentMenu, formatShortcut } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -35,6 +36,13 @@ function spaceOf(pane) {
   return tab && spaces().find((s) => (s.tabs ?? []).some((c) => c.id === tab))?.id;
 }
 
+// Split right with each view the pane's space can open, under one row.
+function splitWith(pane) {
+  const kinds = viewKinds(spaceOf(pane) ?? "");
+  if (!kinds.length) return [];
+  return [{ submenu: "Split right with", icon: "panel-right", items: kinds.map((v) => [v.title, "pane.split", { direction: "right", pane, view: v.kind }]) }];
+}
+
 // Pin or Unpin for a terminal, by whether the panes list says it is pinned.
 function pinItem(address) {
   return panes().find((pane) => pane.terminal === address)?.pinned === true
@@ -42,9 +50,19 @@ function pinItem(address) {
     : ["Pin", "pin.add", { terminal: address }];
 }
 
-// An agent's actions as menu items: [label, command, args, checked, disabled, icon, group].
+// An agent's actions, grouped as every agent menu groups them (agentMenu), as this menu's items.
 function agentItems(actions) {
-  return (actions ?? []).map((a) => [a.label, a.command, a.args, a.checked === true, a.disabled || false, a.icon, a.group]);
+  const item = (a) => [a.label, a.command, a.args, a.checked === true, a.disabled || false, a.icon];
+  return agentMenu(actions).map((e) => (e.heading ? e : e.submenu ? { ...e, items: e.items.map(item) } : item(e)));
+}
+
+// The rows a menu shows now: its items with the open submenus' items under them. A heading is a row too, but never selected.
+function rows(list, open) {
+  return list.flatMap((e) => {
+    if (e.heading) return [{ heading: e.heading }];
+    if (e.submenu) return [{ submenu: e }, ...(open.has(e.submenu) ? e.items.map((it) => ({ it, parent: e.submenu })) : [])];
+    return [{ it: e }];
+  });
 }
 
 function items(p) {
@@ -63,29 +81,31 @@ function items(p) {
       const inTab = panes().some((pane) => pane.pane === tg.pane);
       // The pane's agent: the app lists what applies to it, the same list every agent menu shows (agent_actions).
       const shown = panes().find((pane) => pane.pane === tg.pane);
-      return [
+      const pane = [
         ...(inTab
           ? [
-              // A terminal edits its name and tags in one dialog; a view pane only has a name.
-              tg.terminal ? ["Edit...", "terminal.edit", { pane: tg.pane }] : ["Rename", "pane.rename", { pane: tg.pane }],
               ["Split right", "pane.split", { direction: "right", pane: tg.pane }],
               ["Split down", "pane.split", { direction: "down", pane: tg.pane }],
-              // The views that open in the pane's space (Tasks: only in a session).
-              ...viewKinds(spaceOf(tg.pane) ?? "")
-                .map((v) => [`Split right with ${v.title}`, "pane.split", { direction: "right", pane: tg.pane, view: v.kind }]),
+              // The views that open in the pane's space (Tasks: only in a session), folded: one is rarely the pick.
+              ...splitWith(tg.pane),
               ["Zoom", "pane.zoom", { pane: tg.pane }],
             ]
           : []),
-        ...agentItems(shown?.agent_actions),
         ...(term
           ? [
+              pinItem(term.address),
               toProgram
                 ? ["Use Ktrlr right-click menu", "terminal.right_click", { terminal: term.address, to: "menu" }]
                 : ["Send right-clicks to pane", "terminal.right_click", { terminal: term.address, to: "program" }],
-              pinItem(term.address),
             ]
           : []),
         ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
+      ];
+      return [
+        // A terminal edits its name and tags in one dialog; a view pane only has a name.
+        ...(inTab ? [tg.terminal ? ["Edit...", "terminal.edit", { pane: tg.pane }] : ["Rename", "pane.rename", { pane: tg.pane }]] : []),
+        ...agentItems(shown?.agent_actions),
+        ...(pane.length ? [{ heading: "Pane" }, ...pane] : []),
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
       ];
     }
@@ -133,6 +153,7 @@ function items(p) {
         ["Rename", "tab.rename", { id: tg.id }],
         ...(held.length === 1 ? [pinItem(held[0].terminal)] : []),
         ...agentItems(agent),
+        { heading: "Tab" },
         ["New tab", "tab.new", { space: tg.space }],
         ["Duplicate tab", "tab.duplicate", { id: tg.id }],
         ["Close", "tab.close", { id: tg.id }],
@@ -179,16 +200,40 @@ function shortcut(name, args) {
 
 export default class Menu extends View {
   init(_props, cx) {
-    this.at = 0;
+    // The cursor starts on the first row that is not a heading (set on the first render, which knows the rows).
+    this.at = null;
+    // The submenus shown open, by their label.
+    this.open = new Set();
     // The popup is as tall as the window lets it be; a longer menu scrolls, and the keys keep their row in view.
     this.scroll = ScrollHandle.new();
     this.handle = cx.focus_handle();
     this.handle.focus();
   }
 
+  shown() {
+    return rows(items(props()), this.open);
+  }
+
+  // The next row the keys can stop on from `from`, by `by` (1 or -1): a heading is passed over.
+  step(list, from, by) {
+    for (let n = 1; n <= list.length; n++) {
+      const i = (((from + by * n) % list.length) + list.length) % list.length;
+      if (!list[i].heading) return i;
+    }
+    return from;
+  }
+
+  toggle(label, open) {
+    if (open ?? !this.open.has(label)) this.open.add(label);
+    else this.open.delete(label);
+  }
+
   choose(i, cx) {
-    const it = items(props())[i];
-    if (!it || it[4]) return;
+    const row = this.shown()[i];
+    if (!row || row.heading) return;
+    if (row.submenu) return this.toggle(row.submenu.submenu);
+    const it = row.it;
+    if (it[4]) return;
     closeOverlay(props()?.overlay);
     // The page bar edits the tab's name in place.
     if (it[1] === "page-bar.rename") { setShared("page-bar.rename", it[2].id); run("page-bar.rename"); }
@@ -198,9 +243,24 @@ export default class Menu extends View {
     else run(it[1], it[2]);
   }
 
+  // ← on an open submenu or one of its items folds it and stays on its row; → opens the submenu under the cursor.
+  side(right) {
+    const list = this.shown();
+    const row = list[this.at];
+    if (!row) return;
+    if (right && row.submenu) this.toggle(row.submenu.submenu, true);
+    if (!right && (row.parent || row.submenu)) {
+      const label = row.parent ?? row.submenu.submenu;
+      this.toggle(label, false);
+      this.at = this.shown().findIndex((r) => r.submenu?.submenu === label);
+    }
+  }
+
   render(cx) {
     const t = theme();
-    const list = items(props());
+    const list = this.shown();
+    if (this.at === null) this.at = this.step(list, -1, 1);
+    const separated = (it, prev) => prev?.it && (it[1].endsWith(".close") && !prev.it[1].endsWith(".close") || it[1] === "tab.reopen" || it[1] === "app.help" || (it[1] === "app.theme" && prev.it[1] !== "app.theme") || (it[1].startsWith("saved_view.") && prev.it[1] === "saved_view.apply" && it[1] !== "saved_view.apply"));
     return v_flex()
       .id("menu")
       .track_focus(this.handle)
@@ -212,35 +272,44 @@ export default class Menu extends View {
       .bg(t.popover)
       .text_size(TEXT.field)
       .on_key_down((e, cx) => {
-        if (e.key === "down") this.at = (this.at + 1) % list.length;
-        else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
+        if (e.key === "down") this.at = this.step(list, this.at, 1);
+        else if (e.key === "up") this.at = this.step(list, this.at, -1);
         else if (e.key === "enter") this.choose(this.at, cx);
+        else if (e.key === "right" || e.key === "left") this.side(e.key === "right");
         else if (e.key === "escape") closeOverlay(props().overlay);
         else return;
         this.scroll.scroll_to_item(this.at);
         cx.notify();
       })
       .children(
-        list.map((it, i) =>
-          v_flex()
-            .when(i > 0 && ((it[6] !== undefined && it[6] !== list[i - 1][6]) || (it[6] === undefined && list[i - 1][6] !== undefined) || it[1].endsWith(".close") || it[1] === "tab.reopen" || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme") || (it[1].startsWith("saved_view.") && list[i - 1][1] === "saved_view.apply" && it[1] !== "saved_view.apply")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+        list.map((row, i) => {
+          if (row.heading) {
+            return div().id(`mh-${i}`).px(8).pt(i > 0 ? 6 : 2).pb(2).child(SectionLabel.new(`menu-heading-${i}`, { text: row.heading }));
+          }
+          const sub = row.submenu;
+          const it = sub ? [sub.submenu, "", {}, false, false, sub.icon] : row.it;
+          const open = sub && this.open.has(sub.submenu);
+          return v_flex()
+            .when(Boolean(separated(it, list[i - 1])), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
-            .id(`mi-${i}`)
-            .h(MENU_ROW)
-            .px(8)
-            .gap(9)
-            .rounded(RADIUS.control)
-            .items_center()
-            .justify_between()
-            .text_color(t.foreground)
-            .when(i === this.at, (el) => el.bg(t.selected))
-            .when(!it[4], (el) => el.hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.choose(i, cx)))
-            .when(Boolean(it[4]), (el) => el.opacity(FADE.disabled).tooltip(it[4]))
-            .child(svg(menuIcon(it[1], it[2], it[5])).size(14).flex_none().text_color(t.muted))
-            .child(div().flex_1().min_w(0).truncate().child(it[0]))
-            .when(it[3] === true, (el) => el.child(svg("icons/ui/check.svg").size(13).flex_none().text_color(t.accent)))
-            .child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(shortcut(it[1], it[2])))),
-        ),
+              .id(`mi-${i}`)
+              .h(MENU_ROW)
+              .px(8)
+              .when(Boolean(row.parent), (el) => el.pl(28))
+              .gap(9)
+              .rounded(RADIUS.control)
+              .items_center()
+              .justify_between()
+              .text_color(t.foreground)
+              .when(i === this.at, (el) => el.bg(t.selected))
+              .when(!it[4], (el) => el.hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.at = i; this.choose(i, cx); cx.notify(); }))
+              .when(Boolean(it[4]), (el) => el.opacity(FADE.disabled).tooltip(it[4]))
+              .child(svg(menuIcon(it[1], it[2], it[5])).size(14).flex_none().text_color(t.muted))
+              .child(div().flex_1().min_w(0).truncate().child(it[0]))
+              .when(it[3] === true, (el) => el.child(svg("icons/ui/check.svg").size(13).flex_none().text_color(t.accent)))
+              .when(Boolean(sub), (el) => el.child(svg(`icons/ui/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim)))
+              .when(!sub, (el) => el.child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(shortcut(it[1], it[2])))));
+        }),
       );
   }
 }

@@ -1,7 +1,7 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, closeOverlay, daemonCall, daemonMachines, keys, machines, notify, openOverlay, props, run, shared, spaces, window, shell, SectionLabel } from "ktrlr";
-import { formatShortcut } from "ktrlr-ui";
+import { agentMenu, agentsMenu, formatShortcut } from "ktrlr-ui";
 import { coreMachines, PALETTE, markFill } from "./spaces.js";
 import { canAuto, groupedSections, isAuto, moveSection, moveTarget, sidebarSections, toggleAuto, toggleSection } from "./sections.js";
 
@@ -46,6 +46,25 @@ export function actionItems(actions) {
     separated: i > 0 && a.group !== actions[i - 1].group,
     action: () => { closeOverlay(props().overlay); run(a.command, a.args); },
   }));
+}
+
+// Items under a heading: the heading goes on the first one, with a rule above it.
+function headed(heading, items) {
+  return items.length ? [{ ...items[0], heading, separated: true }, ...items.slice(1)] : [];
+}
+
+// A grouped agent menu (agentMenu, agentsMenu) as this menu's rows: a heading goes on the row after it, and a submenu is a row whose
+// children show under it while it is open.
+export function fromMenu(entries) {
+  const out = [];
+  let heading = null;
+  for (const e of entries) {
+    if (e.heading) { heading = e.heading; continue; }
+    const row = e.submenu ? { label: e.submenu, icon: e.icon, submenu: e.submenu, children: actionItems(e.items) } : actionItems([e])[0];
+    out.push(heading ? { ...row, heading, separated: true } : row);
+    heading = null;
+  }
+  return out;
 }
 
 export class SidebarMenu {
@@ -183,14 +202,15 @@ export class SidebarMenu {
     });
   }
 
+  // More than three fold under one Actions row, so the session's own items stay in reach.
   actionItems() {
     const id = this.options.space;
-    return (this.actions ?? []).map((action, i) => ({
+    const items = (this.actions ?? []).map(action => ({
       label: action.inputs.length > 0 || action.type === "launch-session" ? `${action.label}...` : action.label,
       icon: action.icon_svg || action.icon || (action.type === "launch-session" ? "play" : "terminal"),
-      separated: i === 0,
       action: () => { closeOverlay(props().overlay); run("session.action", { session: id, action: action.id }); },
     }));
+    return items.length > 3 ? [{ label: "Actions", icon: "play", submenu: "Actions", children: items }] : items;
   }
 
   spaceItems() {
@@ -217,24 +237,18 @@ export class SidebarMenu {
         ? { label: "Unpin", icon: "pin-off", action: () => { closeOverlay(props().overlay); run("pin.remove", { session: id }); } }
         : { label: "Pin", icon: "pin", action: () => { closeOverlay(props().overlay); run("pin.add", { session: id }); } }] : []),
       ...this.agentActionItems(),
-      ...this.shipItem(),
-      ...this.actionItems(),
+      ...headed("Session", [...this.shipItem(), ...this.actionItems()]),
       ...lifecycleItems(this.sessionState(), command, this.options.chat === true, this.refuses()),
       this.reopenItem(),
     ];
   }
 
-  // The actions of the session's agents (the app's agent_actions, the list every agent menu shows). One agent's go inline; with several,
-  // each agent's go under its name. The session's own Notify me stands for the session, so an agent's notify modes stay on its own menus.
+  // The actions of the session's agents, grouped as every agent menu groups them (agentsMenu): one agent's under Agent, several
+  // agents' in one submenu each. The session's own Notify me stands for the session, so an agent's notify modes stay on its own menus.
   agentActionItems() {
     const state = this.sessionState();
     if (!state || ["creating", "failed"].includes(state)) return [];
-    const agents = this.options.agents ?? spaces().find(s => s.id === this.options.space)?.agents ?? [];
-    return agents.flatMap(({ name, actions }) => {
-      const items = actionItems((actions ?? []).filter(a => a.group !== "notify"));
-      if (items.length > 0) items[0] = { ...items[0], separated: true, ...(agents.length > 1 ? { heading: name } : {}) };
-      return items;
-    });
+    return fromMenu(agentsMenu(this.options.agents ?? spaces().find(s => s.id === this.options.space)?.agents ?? []));
   }
 
   // How ktrlr opens and watches the session's pull request (the ship-settings dialog). Sessions only: a chat has no branch.
@@ -268,7 +282,7 @@ export class SidebarMenu {
   agentItems() {
     const { terminal } = this.options;
     const listed = this.options.actions ?? agents().find(a => a.address === terminal)?.agent_actions;
-    if (listed) return actionItems(listed);
+    if (listed) return fromMenu(agentMenu(listed));
     const mode = agents().find(a => a.address === terminal)?.notify ?? "default";
     return NOTIFY_MODES.map(([value, _label, tip]) => ({
       label: value === "default" ? "Notify by default" : value === "always" ? "Always notify" : "Mute",
@@ -304,11 +318,34 @@ export class SidebarMenu {
     closeOverlay(props().overlay);
   }
 
+  // The rows shown: a submenu row toggles its children, which show under it while it is open.
+  expand(items) {
+    this.subs ??= new Set();
+    return items.flatMap(item => {
+      if (!item.submenu) return [item];
+      const open = this.subs.has(item.submenu);
+      const row = { ...item, open, action: () => { if (open) this.subs.delete(item.submenu); else this.subs.add(item.submenu); } };
+      return [row, ...(open ? item.children.map(child => ({ ...child, parent: item.submenu })) : [])];
+    });
+  }
+
+  // → opens the submenu under the cursor; ← on it or one of its rows folds it and stays on its row.
+  side(menu, right) {
+    const item = menu[this.at];
+    if (!item) return;
+    if (right && item.submenu && !item.open) item.action();
+    if (!right && (item.parent || (item.submenu && item.open))) {
+      const label = item.parent ?? item.submenu;
+      this.subs.delete(label);
+      this.at = menu.filter(m => !m.parent || m.parent !== label).findIndex(m => m.submenu === label);
+    }
+  }
+
   render(t) {
-    const menu = this.options.menu === "space" ? this.fadeOffline(this.spaceItems())
+    const menu = this.expand(this.options.menu === "space" ? this.fadeOffline(this.spaceItems())
       : this.options.menu === "agent" ? this.agentItems()
       : this.options.menu === "items" ? this.commandItems()
-      : this.options.menu === "sections" ? this.sectionItems() : this.machines();
+      : this.options.menu === "sections" ? this.sectionItems() : this.machines());
     const selected = spaces().find(s => s.id === this.options.space)?.color ?? null;
     return v_flex().id("sidebar-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(TEXT.field)
       // As tall as its rows up to the room the window has; past that it scrolls (t-3yezmrda).
@@ -326,6 +363,8 @@ export class SidebarMenu {
           const count = swatches().length;
           this.colorAt = this.colorAt < 0 ? (e.key === "right" ? 0 : count - 1)
             : (this.colorAt + (e.key === "right" ? 1 : count - 1)) % count;
+        } else if (!this.colors && (e.key === "left" || e.key === "right")) {
+          this.side(menu, e.key === "right");
         } else if (e.key === "enter") {
           if (this.colors && this.colorAt >= 0) this.chooseColor(swatches()[this.colorAt][0]);
           else if (!menu[this.at]?.disabled) menu[this.at]?.action();
@@ -336,7 +375,7 @@ export class SidebarMenu {
       .children(menu.flatMap((item, i) => {
         const color = item.label === "Color";
         const notify = item.label === "Notify me";
-        const row = h_flex().id(`menu-item-${i}`).h(MENU_ROW).px(8).gap(9).rounded(RADIUS.control).items_center().flex_none()
+        const row = h_flex().id(`menu-item-${i}`).h(MENU_ROW).px(8).when(Boolean(item.parent), el => el.pl(28)).gap(9).rounded(RADIUS.control).items_center().flex_none()
           .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .when(Boolean(item.disabled), el => el.opacity(0.45).tooltip(item.disabled))
           .when(!item.disabled && Boolean(item.tip), el => el.tooltip(item.tip))
@@ -351,7 +390,8 @@ export class SidebarMenu {
           .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(item.hint)))
           .when(item.checked, el => el.child(icon("check", 14)))
           .when(color, el => el.child(icon(`chevron-${this.colors ? "down" : "right"}`, 11).text_color(t.dim)))
-          .when(notify, el => el.child(icon(`chevron-${this.notifyOpen ? "down" : "right"}`, 11).text_color(t.dim)));
+          .when(notify, el => el.child(icon(`chevron-${this.notifyOpen ? "down" : "right"}`, 11).text_color(t.dim)))
+          .when(Boolean(item.submenu), el => el.child(icon(`chevron-${item.open ? "down" : "right"}`, 11).text_color(t.dim)));
         if (item.separated || item.heading) {
           return [v_flex().flex_none()
             .when(Boolean(item.separated), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))

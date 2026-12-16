@@ -263,6 +263,26 @@ export function agentOf(session) {
   return pane?.agent ?? spaces().find(s => s.id === session)?.agent ?? undefined;
 }
 
+// How every menu groups agent actions (`AgentAction`, the app's one list per agent), so the pane, tab and sidebar menus read alike
+// (#10). Gives the actions themselves plus two markers each menu draws its own way: `{ heading }` names a group, and
+// `{ submenu, icon, items }` folds rarely used ones (an agent's notify modes) under one row. `notify: "omit"` leaves the notify
+// modes out, for a menu whose own Notify item already stands for the session.
+export function agentMenu(actions, { notify = "submenu", heading = "Agent" } = {}) {
+  const main = (actions ?? []).filter((a) => a.group !== "notify");
+  const modes = notify === "submenu" ? (actions ?? []).filter((a) => a.group === "notify") : [];
+  if (!main.length && !modes.length) return [];
+  return [{ heading }, ...main, ...(modes.length ? [{ submenu: "Notify", icon: "bell", items: modes }] : [])];
+}
+
+// The agent part of a session's or chat's row menu (`agents` of its spaces() row): one agent's actions under Agent, or with
+// several, one submenu per agent under Agents, so the row stays short. Notify modes stay on each agent's own menus.
+export function agentsMenu(agents) {
+  const list = (agents ?? []).filter((a) => (a.actions ?? []).length);
+  if (list.length === 1) return agentMenu(list[0].actions, { notify: "omit" });
+  if (!list.length) return [];
+  return [{ heading: "Agents" }, ...list.map((a) => ({ submenu: a.name, icon: "terminal", items: a.actions.filter((x) => x.group !== "notify") }))];
+}
+
 export function formatShortcut(keys, mac) {
   const labels = mac
     ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }

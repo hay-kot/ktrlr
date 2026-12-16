@@ -3,6 +3,7 @@
 
 import { Context, Element, MouseMoveEvent } from "gpui-kit";
 import { InputState } from "gpui-base";
+import { AgentAction } from "ktrlr";
 
 /** Inline rename: a label that turns into a text field where it stands. Call `init()` once in the view's `init`. */
 export class Rename {
@@ -60,6 +61,13 @@ export class SideWidth {
 /** A key binding as people read it: "ctrl-shift-p" becomes "Ctrl ⇧ P", or "⇧⌘P" when `mac`. */
 /** The agent a call that names one of `session`'s agents passes as `agent`: the focused pane's agent when that pane is of this session, else the agent that changed last. undefined when the session has none here. */
 export function agentOf(session: string): string | undefined;
+
+/** A heading or a folded group in a grouped agent menu (`agentMenu`, `agentsMenu`). */
+export type AgentMenuMarker = { heading: string } | { submenu: string; icon: string; items: AgentAction[] };
+/** How every menu groups one agent's actions: a heading, the actions, and its notify modes folded in a Notify submenu (`notify: "omit"` leaves them out). */
+export function agentMenu(actions: AgentAction[] | null | undefined, options?: { notify?: "submenu" | "omit"; heading?: string }): (AgentAction | AgentMenuMarker)[];
+/** The agent part of a session's or chat's row menu: one agent's actions under Agent, or one submenu per agent under Agents. */
+export function agentsMenu(agents: { name: string; actions: AgentAction[] }[] | null | undefined): (AgentAction | AgentMenuMarker)[];
 
 export function formatShortcut(keys: string | null | undefined, mac: boolean): string;
 

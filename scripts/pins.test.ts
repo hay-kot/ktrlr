@@ -20,7 +20,7 @@ async function sessionMenu(options: Record<string, unknown>, spaces: unknown[] =
     agents: () => [], closeOverlay() {}, shared: () => null, daemonCall: async (...args: unknown[]) => { asked.push(args); return { ok: true, result: { actions } }; }, keys: () => [], machines: () => [], props: () => ({}),
     run: (...args: unknown[]) => ran.push(args), spaces: () => spaces, window: () => ({ platform: "linux" }),
     coreMachines: async () => [], PALETTE: [], markFill: () => "",
-    formatShortcut: (await loadUi()).formatShortcut,
+    formatShortcut: (await loadUi()).formatShortcut, agentMenu: (await loadUi()).agentMenu, agentsMenu: (await loadUi()).agentsMenu,
     moveSection() {}, moveTarget: () => null, sidebarSections: () => [], toggleSection() {},
   };
   const { SidebarMenu } = new Function(...Object.keys(bindings), `${text}\nreturn { SidebarMenu };`)(...Object.values(bindings));
@@ -88,10 +88,11 @@ async function menuItems(target: { tab: string; target: Record<string, unknown> 
     View: class {}, div: () => ({}), svg: () => ({}), shell: () => shellStub(), v_flex: () => ({}), h_flex: () => ({}),
     run() {}, props: () => target, closeOverlay() {}, theme: () => ({}), keys: () => [], window: () => null,
     terminals: () => [{ address: "t1", labels: {} }, { address: "t2", labels: {} }], spaces: () => [{ id: "terminals", tabs: [{ id: "tab1" }, { id: "tab2" }] }],
-    panes: () => panes, viewKinds: () => [], features: () => [], setShared() {}, shared: () => null, formatShortcut: (await loadUi()).formatShortcut,
+    panes: () => panes, viewKinds: () => [], features: () => [], setShared() {}, shared: () => null, formatShortcut: (await loadUi()).formatShortcut, agentMenu: (await loadUi()).agentMenu, agentsMenu: (await loadUi()).agentsMenu,
   };
   const { items } = new Function(...Object.keys(bindings), `${text}\nreturn { items };`)(...Object.values(bindings));
-  return items(target) as [string, string, Record<string, unknown>][];
+  // Headings and submenus group the rows; the pin items are plain rows.
+  return (items(target) as unknown[]).filter(Array.isArray) as [string, string, Record<string, unknown>][];
 }
 
 const panes: Pane[] = [

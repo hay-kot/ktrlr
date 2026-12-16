@@ -5,59 +5,96 @@ import { loadUi } from "./ktrlr-ui";
 
 type Action = { id: string; label: string; icon: string; group: string; command: string; args: Record<string, unknown>; checked: boolean; disabled: string | null };
 type Pane = { pane: string; tab: string; terminal: string | null; view?: string; agent_actions?: Action[] | null };
+type Item = [string, string, Record<string, unknown>, boolean, string | false, string?];
+type Entry = Item | { heading: string } | { submenu: string; icon: string; items: Item[] };
 
-// The menu mod's items for a pane ("pane") or a tab ("tab") target.
-async function menuItems(kind: "pane" | "tab", id: string, panes: Pane[]) {
+// The menu mod evaluated with stand-ins for what it imports: its items(), rows() and Menu class.
+async function loadMenu(over: Record<string, unknown> = {}) {
   const source = (await readFile(new URL("../defaults/mods/menu/main.js", import.meta.url), "utf8"))
     .replace(/^import .*;\n/gm, "").replace("export default class Menu extends View", "class Menu extends View");
+  const ui = await loadUi();
+  const bindings: Record<string, unknown> = {
+    View: class {}, div: () => ({}), svg: () => ({}), shell: () => shellStub(), v_flex: () => ({}), h_flex: () => ({}), ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+    run() {}, props: () => ({}), closeOverlay() {}, theme: () => ({}), keys: () => [], window: () => null, SectionLabel: { new: () => ({}) },
+    terminals: () => [{ address: "t1", labels: {} }], spaces: () => [{ id: "s-1", tabs: [{ id: "tab1" }, { id: "tab2" }] }],
+    panes: () => [], viewKinds: () => [], setShared() {}, shared: () => null, pages: () => [], views: () => ({}),
+    formatShortcut: ui.formatShortcut, agentMenu: ui.agentMenu, ...over,
+  };
+  return new Function(...Object.keys(bindings), `${source}\nreturn { items, rows, Menu };`)(...Object.values(bindings));
+}
+
+// The menu mod's items for a pane ("pane") or a tab ("tab") target.
+async function menuItems(kind: "pane" | "tab", id: string, panes: Pane[], over: Record<string, unknown> = {}) {
   const target = kind === "pane"
     ? { tab: "pane", target: { pane: id, terminal: panes.find((p) => p.pane === id)?.terminal ?? undefined } }
     : { tab: "tab", target: { id, space: "s-1" } };
-  const bindings: Record<string, unknown> = {
-    View: class {}, div: () => ({}), svg: () => ({}), shell: () => shellStub(), v_flex: () => ({}), h_flex: () => ({}),
-    run() {}, props: () => target, closeOverlay() {}, theme: () => ({}), keys: () => [], window: () => null,
-    terminals: () => [{ address: "t1", labels: {} }], spaces: () => [{ id: "s-1", tabs: [{ id: "tab1" }, { id: "tab2" }] }],
-    panes: () => panes, viewKinds: () => [], setShared() {}, shared: () => null, pages: () => [], views: () => ({}),
-    formatShortcut: (await loadUi()).formatShortcut,
-  };
-  const { items } = new Function(...Object.keys(bindings), `${source}\nreturn { items };`)(...Object.values(bindings));
-  return items(target) as [string, string, Record<string, unknown>, boolean, string | false, string?, string?][];
+  const { items } = await loadMenu({ panes: () => panes, props: () => target, ...over });
+  return items(target) as Entry[];
 }
 
-// What the app's agent_actions gives an agent pane (src/agent_actions.rs): the menus show it as it comes.
+const label = (e: Entry) => (Array.isArray(e) ? e[0] : "heading" in e ? `# ${e.heading}` : `> ${e.submenu}`);
+
+// What the app's agent_actions gives an agent pane (src/agent_actions.rs): the menus group it the same way (agentMenu).
+const act = (id: string, labelText: string, group: string, command: string, extra: Partial<Action> = {}): Action =>
+  ({ id, label: labelText, icon: "x", group, command, args: { session: "s-1", agent: "claude", pane: "p1" }, checked: false, disabled: null, ...extra });
 const actions: Action[] = [
-  { id: "view", label: "Conversation View", icon: "message-square", group: "conversation", command: "conversation.switch", args: { session: "s-1", agent: "claude", pane: "p1", view: "conversation" }, checked: false, disabled: null },
-  { id: "switch", label: "Switch agent...", icon: "arrow-left-right", group: "agent", command: "session.switch", args: { session: "s-1", agent: "claude", pane: "p1" }, checked: false, disabled: null },
-  { id: "interrupt", label: "Interrupt", icon: "square", group: "agent", command: "agent.interrupt", args: { session: "s-1", agent: "claude", pane: "p1" }, checked: false, disabled: "The agent isn't working" },
-  { id: "notify-mute", label: "Mute", icon: "ban", group: "notify", command: "agent.notify", args: { session: "s-1", agent: "claude", mode: "mute" }, checked: true, disabled: null },
+  act("view", "Conversation View", "conversation", "conversation.switch"),
+  act("switch", "Switch agent...", "agent", "session.switch"),
+  act("interrupt", "Interrupt", "agent", "agent.interrupt", { disabled: "The agent isn't working" }),
+  act("notify-default", "Notify by default", "notify", "agent.notify"),
+  act("notify-mute", "Mute", "notify", "agent.notify", { checked: true }),
 ];
 const agent: Pane = { pane: "p1", tab: "tab1", terminal: "t1", agent_actions: actions };
 const shell: Pane = { pane: "p3", tab: "tab2", terminal: "t3", agent_actions: null };
 
-const asItem = (a: Action) => [a.label, a.command, a.args, a.checked, a.disabled || false, a.icon, a.group];
-
-test("an agent pane's menu lists its agent's actions as the app gives them, faded and checked ones included", async () => {
-  const items = await menuItems("pane", "p1", [agent]);
-  for (const a of actions) expect(items).toContainEqual(asItem(a));
-  const at = items.findIndex((i) => i[0] === "Conversation View");
-  expect(items.slice(at, at + actions.length).map((i) => i[0])).toEqual(actions.map((a) => a.label));
+test("an agent pane's menu: the agent's actions under Agent with its notify modes folded, then the pane's under Pane, then Close", async () => {
+  const items = await menuItems("pane", "p1", [agent], { viewKinds: () => [{ kind: "diff", title: "Diff" }] });
+  expect(items.map(label)).toEqual([
+    "Edit...", "# Agent", "Conversation View", "Switch agent...", "Interrupt", "> Notify",
+    "# Pane", "Split right", "Split down", "> Split right with", "Zoom", "Pin", "Send right-clicks to pane", "Close pane",
+  ]);
+  const notify = items.find((e) => !Array.isArray(e) && "submenu" in e && e.submenu === "Notify") as { items: Item[] };
+  expect(notify.items.map((i) => [i[0], i[1], i[3]])).toEqual([["Notify by default", "agent.notify", false], ["Mute", "agent.notify", true]]);
+  const interrupt = items.find((e) => Array.isArray(e) && e[0] === "Interrupt") as Item;
+  expect(interrupt[4]).toBe("The agent isn't working");
+  const split = items.find((e) => !Array.isArray(e) && "submenu" in e && e.submenu === "Split right with") as { items: Item[] };
+  expect(split.items).toEqual([["Diff", "pane.split", { direction: "right", pane: "p1", view: "diff" }]]);
 });
 
-test("a tab that is one agent's pane offers the same actions as the pane (#8: the sidebar row of a lone agent)", async () => {
+test("a tab that is one agent's pane groups the same agent actions as the pane (#8: the sidebar row of a lone agent)", async () => {
+  const agentPart = (list: Entry[]) => list.slice(list.findIndex((e) => label(e) === "# Agent"), list.findIndex((e) => label(e) === "> Notify") + 1);
   const tab = await menuItems("tab", "tab1", [agent]);
-  const pane = await menuItems("pane", "p1", [agent]);
-  const agentOnly = (list: typeof tab) => list.filter((i) => i[6] !== undefined);
-  expect(agentOnly(tab)).toEqual(agentOnly(pane));
-  expect(agentOnly(tab).length).toBe(actions.length);
+  expect(agentPart(tab)).toEqual(agentPart(await menuItems("pane", "p1", [agent])));
+  expect(tab.map(label)).toContain("# Tab");
 });
 
-test("a pane or tab with no agent lists no agent actions, and a split tab names no single agent", async () => {
-  expect((await menuItems("pane", "p3", [shell])).some((i) => i[6] !== undefined)).toBe(false);
-  const split = await menuItems("tab", "tab1", [agent, { ...shell, tab: "tab1" }]);
-  expect(split.some((i) => i[6] !== undefined)).toBe(false);
+test("a pane or tab with no agent has no Agent group, and a split tab names no single agent", async () => {
+  expect((await menuItems("pane", "p3", [shell])).map(label)).not.toContain("# Agent");
+  expect((await menuItems("tab", "tab1", [agent, { ...shell, tab: "tab1" }])).map(label)).not.toContain("# Agent");
 });
 
-// t-3yezmrda: Split right with Diff showed Split right's Cmd+D, because the hint matched the first argument alone.
+test("a submenu opens its items under its row and the keys pass over headings", async () => {
+  const target = { tab: "pane", target: { pane: "p1", terminal: "t1" } };
+  const ran: unknown[] = [];
+  const { Menu } = await loadMenu({ panes: () => [agent], props: () => target, run: (...a: unknown[]) => ran.push(a) });
+  const menu = new Menu();
+  menu.init({}, { focus_handle: () => ({ focus() {} }) });
+  const shown = () => menu.shown().map((r: any) => (r.heading ? `# ${r.heading}` : r.submenu ? `> ${r.submenu.submenu}` : `${r.parent ? "  " : ""}${r.it[0]}`));
+  const at = (text: string) => shown().indexOf(text);
+  expect(menu.step(menu.shown(), at("Edit..."), 1)).toBe(at("Conversation View"));
+  menu.at = at("> Notify");
+  menu.side(true);
+  expect(shown().slice(at("> Notify"), at("> Notify") + 3)).toEqual(["> Notify", "  Notify by default", "  Mute"]);
+  menu.at = at("  Mute");
+  menu.choose(menu.at);
+  expect(ran).toEqual([["agent.notify", { session: "s-1", agent: "claude", pane: "p1" }]]);
+  menu.side(false);
+  expect(shown()).not.toContain("  Mute");
+  expect(menu.at).toBe(at("> Notify"));
+  menu.choose(menu.at);
+  expect(shown()).toContain("  Mute");
+});
+
 test("a key hint shows only on the item that does what the key does", async () => {
   const source = (await readFile(new URL("../defaults/mods/menu/main.js", import.meta.url), "utf8"))
     .replace(/^import .*;\n/gm, "").replace("export default class Menu extends View", "class Menu extends View");
@@ -88,11 +125,11 @@ test("a tab menu offers Duplicate, Close other tabs, Close tabs to the right and
       View: class {}, div: () => ({}), svg: () => ({}), shell: () => shellStub(), v_flex: () => ({}), h_flex: () => ({}), ScrollHandle: { new: () => ({}) },
       run() {}, props: () => ({}), closeOverlay() {}, theme: () => ({}), keys: () => [], window: () => null,
       terminals: () => [], spaces: () => [{ id: "s-1", tabs: tabs.map((t) => ({ id: t })) }], panes: () => [], viewKinds: () => [], setShared() {},
-      shared: (k: string) => (k === "tabs.closed" ? closed : null), pages: () => [], views: () => ({}), features: () => [], formatShortcut: (await loadUi()).formatShortcut,
+      shared: (k: string) => (k === "tabs.closed" ? closed : null), pages: () => [], views: () => ({}), formatShortcut: (await loadUi()).formatShortcut, agentMenu: (await loadUi()).agentMenu,
     };
     const { items } = new Function(...Object.keys(bindings), `${source}\nreturn { items };`)(...Object.values(bindings));
     const list = items({ tab: "tab", target: { id, space: "s-1" } }) as [string, string, Record<string, unknown>, boolean, string | false][];
-    return Object.fromEntries(list.map((i) => [i[0], { command: i[1], args: i[2], disabled: i[4] || false }]));
+    return Object.fromEntries(list.filter(Array.isArray).map((i) => [i[0], { command: i[1], args: i[2], disabled: i[4] || false }]));
   };
   const middle = await tabMenu("b", ["a", "b", "c"], 2);
   expect(middle["Duplicate tab"]).toEqual({ command: "tab.duplicate", args: { id: "b" }, disabled: false });
