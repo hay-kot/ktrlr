@@ -124,6 +124,7 @@ pub(crate) fn close(inner: &Arc<Inner>, session: &str, name: &str) -> Result<(),
     if let Err(e) = inner.state().sessions.clear_agent_token(session, name) {
         tracing::warn!(session, agent = name, error = %e, "cannot drop a closed agent's token");
     }
+    crate::asks::agent_closed(inner, session, name);
     Ok(())
 }
 

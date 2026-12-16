@@ -289,6 +289,8 @@ UPDATE sessions SET props = json_remove(props,
   '$.\"ktrlr.main_promoted\"', '$.\"ktrlr.agent_session_owner\"', '$.\"ktrlr.agent_sessions\"', '$.conversations')
 WHERE json_valid(props) AND json_type(props) = 'object';
 ",
+    // The agent of the session a notification is about, so a blocked or finished agent reaches the bell under its own name. Older rows have none and are about the session.
+    "ALTER TABLE notifications ADD COLUMN target_agent TEXT;",
 ];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.

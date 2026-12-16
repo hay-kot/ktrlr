@@ -14885,6 +14885,210 @@ fn a_chat_with_claude_and_pi_in_conversation_views_brings_both_back_on_start() {
     assert!(pis.matches(&pi_id).count() >= 2 && !pis.contains(&claude_id), "pi restarts on its own conversation: {pis}");
 }
 
+/// A chat whose agents, claude and pi, both run in the conversation view.
+#[cfg(unix)]
+fn chat_with_claude_and_pi_in_views() -> (Harness, String) {
+    let h = Harness::start_seeded(|paths, _| {
+        let (claude, pi) = (executable(&paths.config_home.join("bin/claude"), STUB_CLAUDE), executable(&paths.config_home.join("bin/pi"), STUB_PI));
+        let dir = paths.config_home.join("workspaces/cv");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), "version: 7\nname: Cv\n").unwrap();
+        let agents = json!({"profiles": {"claude": {"command": claude.to_string_lossy()}, "pi": {"command": pi.to_string_lossy()}}, "open_in": {"claude": "conversation", "pi": "conversation"}});
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": agents}).to_string()).unwrap();
+    });
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Two views", "workspace": "local/workspace/personal:cv"})).unwrap();
+    let id = bare(created["id"].as_str().unwrap()).to_owned();
+    conn.call("session.open", json!({"session": &id, "terminal": "agent", "agent": "pi"})).unwrap();
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "conversation"), row("pi", "running", "conversation")]);
+    (h, id)
+}
+
+fn ask_of(conn: &mut Conn, question: &str, extra: Value) -> Value {
+    let mut params = json!({"question": question, "options": [{"label": "Yes"}, {"label": "No"}], "wait": 0});
+    params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    conn.call("ask.create", params).unwrap()
+}
+
+fn pending_ask_ids(conn: &mut Conn, params: Value) -> Vec<String> {
+    conn.call("ask.list", params).unwrap()["asks"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_owned()).collect()
+}
+
+/// t-y9ui3hw3: pi's `ktrl ask` showed in claude's conversation view. An ask names the agent that put it. Its card, its bell row and its
+/// answer belong to that agent, and an agent that closes cancels its own asks only.
+#[cfg(unix)]
+#[test]
+fn an_ask_in_a_chat_of_two_conversation_views_belongs_to_the_agent_that_asked() {
+    let (h, id) = chat_with_claude_and_pi_in_views();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let mut pi = conn_as_agent(&h, &id, None, Some("pi"));
+    let mut claude = conn_as_agent(&h, &id, None, Some("claude"));
+
+    // The core address a view agent's `ktrl` inherits from the daemon's own terminal is not its own: a view agent has no terminal.
+    let from_pi = ask_of(&mut pi, "pi: which repo?", json!({"terminal": "t7"}));
+    let from_claude = ask_of(&mut claude, "claude: which repo?", json!({}));
+    let (pi_ask, claude_ask) = (from_pi["id"].as_str().unwrap().to_owned(), from_claude["id"].as_str().unwrap().to_owned());
+    assert_eq!((from_pi["agent"].as_str(), from_pi.get("terminal")), (Some("pi"), None), "{from_pi}");
+    assert_eq!(from_claude["agent"], "claude", "{from_claude}");
+    sub.event_matching(|kind, data| kind == "ask.changed" && data["id"] == pi_ask.as_str() && data["agent"] == "pi" && data["status"] == "pending");
+
+    assert_eq!(pending_ask_ids(&mut conn, json!({"session": &id, "agent": "pi"})), [pi_ask.clone()], "pi's list holds pi's ask only");
+    assert_eq!(pending_ask_ids(&mut conn, json!({"session": &id, "agent": "claude"})), [claude_ask.clone()]);
+    assert_eq!(pending_ask_ids(&mut conn, json!({"session": &id})).len(), 2);
+    assert_eq!(kind(&conn.call("ask.list", json!({"agent": "pi"})).unwrap_err()), "invalid", "an agent belongs to a session");
+
+    let rows = conn.call("notification.list", json!({"unread": true})).unwrap();
+    let bell: Vec<(String, String)> =
+        rows["notifications"].as_array().unwrap().iter().filter(|r| r["source"] == "ask").map(|r| (r["agent"].as_str().unwrap().to_owned(), r["session"].as_str().unwrap().to_owned())).collect();
+    assert_eq!(bell, [("claude".to_owned(), id.clone()), ("pi".to_owned(), id.clone())], "each bell row names the agent that asked: {rows}");
+
+    // The answer reaches the agent that waits on the ask, and no other agent's ask settles.
+    let waiter = {
+        let (mut waiting, ask) = (conn_as_agent(&h, &id, None, Some("pi")), pi_ask.clone());
+        std::thread::spawn(move || waiting.call("ask.wait", json!({"id": ask, "wait": 20})).unwrap())
+    };
+    conn.call("ask.answer", json!({"id": &pi_ask, "answer": ["Yes"]})).unwrap();
+    let answered = waiter.join().unwrap();
+    assert_eq!((answered["status"].as_str(), answered["agent"].as_str(), answered["answer"].clone()), (Some("answered"), Some("pi"), json!(["Yes"])), "{answered}");
+    assert_eq!(pending_ask_ids(&mut conn, json!({"session": &id})), [claude_ask.clone()], "claude's ask is still pending");
+
+    // A call may name the asking agent, and it must be one of the session's.
+    let named = ask_of(&mut conn, "pi again?", json!({"session": &id, "agent": "pi"}));
+    assert_eq!(named["agent"], "pi", "{named}");
+    let unknown = conn.call("ask.create", json!({"question": "who?", "session": &id, "agent": "nobody", "wait": 0})).unwrap_err();
+    assert_eq!(kind(&unknown), "invalid", "{unknown}");
+    let outside = ask_of(&mut conn, "from outside", json!({"session": &id}));
+    assert!(outside.get("agent").is_none(), "an ask from outside the session's agents names none: {outside}");
+    conn.call("ask.cancel", json!({"id": outside["id"]})).unwrap();
+
+    // Closing pi cancels pi's ask and leaves claude's.
+    conn.call("conversation.close", json!({"session": &id, "agent": "pi"})).unwrap();
+    let cancelled = conn.call("ask.wait", json!({"id": named["id"], "wait": 0})).unwrap();
+    assert_eq!((cancelled["status"].as_str(), cancelled["note"].as_str()), (Some("cancelled"), Some("the agent closed")), "{cancelled}");
+    assert_eq!(pending_ask_ids(&mut conn, json!({"session": &id})), [claude_ask.clone()], "claude's ask survives pi closing");
+    conn.call("session.stop", json!({"session": &id})).unwrap();
+    let stopped = conn.call("ask.wait", json!({"id": &claude_ask, "wait": 0})).unwrap();
+    assert_eq!((stopped["status"].as_str(), stopped["note"].as_str()), (Some("cancelled"), Some("the session stopped")), "a stopped session cancels every ask");
+}
+
+/// A session with claude in a terminal and pi in the conversation view: each ask names its agent, and only the terminal agent's ask names a
+/// terminal, which the strip over that terminal follows.
+#[cfg(unix)]
+#[test]
+fn a_terminal_agent_and_a_conversation_view_agent_each_own_their_asks() {
+    let h = Harness::start_seeded(|paths, _| {
+        let (claude, pi) = (executable(&paths.config_home.join("bin/claude"), STUB_CLAUDE), executable(&paths.config_home.join("bin/pi"), STUB_PI));
+        let agents = json!({"profiles": {"claude": {"command": claude.to_string_lossy()}, "pi": {"command": pi.to_string_lossy()}}, "open_in": {"pi": "conversation"}});
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": agents}).to_string()).unwrap();
+    });
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "mixed", "path": h.folder("mixed"), "agent": "claude"}));
+    conn.call("session.open", json!({"session": &id, "terminal": "agent", "agent": "pi"})).unwrap();
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "terminal"), row("pi", "running", "conversation")]);
+    let address = live_agents(&h, "claude").pop().expect("claude runs in a terminal").address;
+
+    let mut claude = conn_as_agent(&h, &id, None, Some("claude"));
+    let mut pi = conn_as_agent(&h, &id, None, Some("pi"));
+    let from_claude = ask_of(&mut claude, "claude?", json!({"terminal": &address}));
+    let from_pi = ask_of(&mut pi, "pi?", json!({"terminal": &address}));
+    assert_eq!((from_claude["agent"].as_str(), from_claude["terminal"].as_str()), (Some("claude"), Some(address.as_str())), "{from_claude}");
+    assert_eq!((from_pi["agent"].as_str(), from_pi.get("terminal")), (Some("pi"), None), "pi runs in no terminal, so the claude terminal's strip never shows its ask: {from_pi}");
+
+    // A person's shell that names the terminal agent still gets the strip over that agent's own terminal, not over the shell.
+    let named = ask_of(&mut conn, "named?", json!({"session": &id, "agent": "claude", "terminal": "t99"}));
+    assert_eq!((named["agent"].as_str(), named["terminal"].as_str()), (Some("claude"), Some(address.as_str())), "{named}");
+
+    // The terminal agent ends: its asks are cancelled and the view agent's stays.
+    exit_terminal(&h, &live_agents(&h, "claude").pop().unwrap());
+    let cancelled = conn.call("ask.wait", json!({"id": from_claude["id"], "wait": 20})).unwrap();
+    assert_eq!((cancelled["status"].as_str(), cancelled["note"].as_str()), (Some("cancelled"), Some("the agent closed")), "{cancelled}");
+    assert_eq!(pending_ask_ids(&mut conn, json!({"session": &id})), [from_pi["id"].as_str().unwrap()], "pi's ask stays: claude's two are cancelled");
+}
+
+/// A notification can name the agent it is about. A read by agent marks that agent's rows only.
+#[test]
+fn a_notification_names_its_agent_and_a_read_by_agent_marks_only_that_agents_rows() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let raise = |conn: &mut Conn, title: &str, params: Value| {
+        let mut all = json!({"title": title});
+        all.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+        conn.call("notification.raise", all).unwrap()
+    };
+    let pi = raise(&mut conn, "pi needs you", json!({"session": "s-1", "agent": "pi"}));
+    assert_eq!((pi["session"].as_str(), pi["agent"].as_str()), (Some("s-1"), Some("pi")), "{pi}");
+    raise(&mut conn, "claude needs you", json!({"session": "s-1", "agent": "claude"}));
+    raise(&mut conn, "the session", json!({"session": "s-1"}));
+    for bad in [json!({"agent": "pi"}), json!({"session": "s-1", "agent": "box/pi"}), json!({"session": "s-1", "agent": " "})] {
+        let mut all = json!({"title": "x"});
+        all.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        assert_eq!(kind(&conn.call("notification.raise", all).unwrap_err()), "invalid", "{bad}");
+    }
+
+    let read = conn.call("notification.read", json!({"session": "s-1", "agent": "pi"})).unwrap();
+    assert_eq!(read["changed"], 1, "{read}");
+    let unread = conn.call("notification.list", json!({"unread": true})).unwrap();
+    let titles: Vec<&str> = unread["notifications"].as_array().unwrap().iter().map(|r| r["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["the session", "claude needs you"], "{unread}");
+    let rest = conn.call("notification.read", json!({"session": "s-1"})).unwrap();
+    assert_eq!(rest["changed"], 2, "a read by session alone marks every row of it: {rest}");
+}
+
+fn shown_agent_status(conn: &mut Conn, session: &str, agent: &str) -> Option<String> {
+    let shown = conn.call("session.show", json!({"session": session})).unwrap();
+    shown["agents"].as_array().unwrap().iter().find(|a| a["name"] == agent).and_then(|a| a["status"].as_str().map(str::to_owned))
+}
+
+/// A blocked agent in the conversation view shows on its own row in `agents` and rolls up into the session's status, and the bell and the
+/// history get one row per agent as an agent terminal's would: needs you when it blocks, finished when its turn ends. An answer reaches
+/// the agent it names.
+#[cfg(unix)]
+#[test]
+fn a_conversation_view_agents_status_rolls_up_and_raises_alerts_for_that_agent() {
+    let (h, id) = chat_with_claude_and_pi_in_views();
+    let mut conn = h.conn();
+    wait_until("both agents to start idle", || ["claude", "pi"].iter().all(|a| shown_agent_status(&mut conn, &id, a).as_deref() == Some("idle")));
+    assert_eq!(conn.call("session.show", json!({"session": &id})).unwrap()["status"], "idle");
+
+    conn.call("conversation.send", json!({"session": &id, "agent": "claude", "text": "make a file"})).unwrap();
+    wait_until("claude to block on its approval", || shown_agent_status(&mut conn, &id, "claude").as_deref() == Some("blocked"));
+    let shown = conn.call("session.show", json!({"session": &id})).unwrap();
+    assert_eq!(shown["status"], "blocked", "the session shows the agent that needs the person: {shown}");
+    assert_eq!(shown_agent_status(&mut conn, &id, "pi").as_deref(), Some("idle"), "pi's own status is its own");
+    let rows = conn.call("notification.list", json!({})).unwrap();
+    let needs: Vec<&Value> = rows["notifications"].as_array().unwrap().iter().filter(|r| r["event"] == "needs_you").collect();
+    assert_eq!(needs.len(), 1, "{rows}");
+    assert_eq!((needs[0]["title"].as_str(), needs[0]["session"].as_str(), needs[0]["agent"].as_str()), (Some("Two views needs you"), Some(id.as_str()), Some("claude")), "{rows}");
+    assert!(needs[0].get("terminal").is_none(), "a view agent has no terminal: {rows}");
+
+    conn.call("conversation.answer", json!({"session": &id, "agent": "claude", "request": "r1", "allow": true})).unwrap();
+    wait_until("claude's turn to end", || shown_agent_status(&mut conn, &id, "claude").as_deref() == Some("idle"));
+    assert_eq!(conn.call("session.show", json!({"session": &id})).unwrap()["status"], "idle", "the rollup falls back with the agent");
+    let rows = conn.call("notification.list", json!({})).unwrap();
+    let events: Vec<(&str, Option<&str>)> = rows["notifications"].as_array().unwrap().iter().rev().map(|r| (r["event"].as_str().unwrap(), r["agent"].as_str())).collect();
+    assert_eq!(events, [("needs_you", Some("claude")), ("finished", Some("claude"))], "pi raised none: {rows}");
+}
+
+/// An agent terminal's alert targets the session and the agent, by the name its terminal carries.
+#[test]
+fn an_agent_terminals_alert_names_its_session_and_agent() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "alerts", "path": h.folder("alerts"), "agent": "claude"}));
+    let claude = live_agents(&h, "claude").pop().expect("claude runs in a terminal");
+    let mut listed = h.fake.terminals();
+    for (i, t) in listed.iter_mut().enumerate() {
+        t.extra.insert("pid".into(), json!(100 + i as u64));
+    }
+    h.changes.send(vec![Change::Snapshot(listed)]).unwrap();
+    agent_report(&h, &claude.address, "working", None);
+    agent_report(&h, &claude.address, "blocked", Some("approve rm"));
+    let row = test_support::wait_for_some("the needs-you row", || conn.call("notification.list", json!({})).unwrap()["notifications"].as_array().unwrap().first().cloned());
+    assert_eq!((row["session"].as_str(), row["agent"].as_str(), row["terminal"].as_str()), (Some(bare(&id)), Some("claude"), Some(claude.address.as_str())), "{row}");
+}
+
 #[test]
 fn switching_an_agent_that_is_not_the_oldest_replaces_only_that_agent() {
     let h = Harness::start();

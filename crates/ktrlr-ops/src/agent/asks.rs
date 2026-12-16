@@ -98,7 +98,7 @@ pub enum AskStatus {
     #[default]
     Pending,
     Answered,
-    /// Skipped by the person, or its session stopped.
+    /// Skipped by the person, or its agent closed or its session stopped.
     Cancelled,
 }
 
@@ -112,8 +112,10 @@ pub struct Ask {
     /// The session that asks, when the caller was one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// The terminal that asks: its address (`t1a`, `box/t1a` off this machine). The app shows the ask over this terminal
-    /// only. None for an ask from outside the session's terminals.
+    /// The agent that asks, by its name in the session (`pi`). None for an ask from outside its agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The core terminal that asks, when its agent runs in one: its address (`t1a`, `box/t1a` off this machine).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
     /// The first question. An ask of several keeps all of them in `questions`; this and `header`, `options`, `multi`
@@ -194,6 +196,10 @@ pub struct AskCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub wait: Option<f64>,
+    /// The agent that asks, by its name in the session. Default: the caller, when it is an agent of the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
     /// The terminal that asks, by its address. Kept only for an ask of the caller's own session. `ktrl` fills it from
     /// `HC_TERMINAL_ID`, so an agent never gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -280,7 +286,7 @@ impl Op for AskCreate {
                    When you have several questions, put them all in one ask: questions takes 1 to 8, each with its question, header, 2 to 8 options, multi and other, \
                    and the person steps through them on one card and answers all at once. Never make one ask per question: they pile up as separate cards. \
                    On the command line, `ktrl ask create --input -` reads the JSON from stdin: `{\"questions\": [{\"question\": \"How should tags be stored?\", \"header\": \"Storage\", \"options\": [{\"label\": \"Join table\", \"description\": \"easy to filter\"}, {\"label\": \"JSON column\"}]}, {\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\"}, {\"label\": \"No\"}]}]}`. \
-                   The person sees it wherever they are: as a card in the conversation view, as a strip over your terminal, and in the notification bell. \
+                   The person sees it in your own agent's conversation or over your own terminal, and in the notification bell: no other agent shows it. \
                    The reply holds up to wait seconds (default 50) for the answer. Status answered: answers has one entry per question, in the order asked, with its question, the picked labels and other, the text the person typed; \
                    a question the person left out has no picks and no other. answer has the same labels and text as one flat list. \
                    Status pending: the person has not answered yet; call ask.wait with the id (the ask_wait tool) to keep waiting, and do not ask again. \
@@ -422,13 +428,27 @@ pub struct AskListIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub session: Option<String>,
+    /// Only this agent's asks, by its name in the session (`pi`). Needs `session`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
     /// Settled asks too, for the hour the daemon keeps them.
     #[serde(default, skip_serializing_if = "is_false")]
     #[arg(long)]
     pub all: bool,
 }
 
-impl Validate for AskListIn {}
+impl Validate for AskListIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.agent.as_deref().is_some_and(|a| a.trim().is_empty()) {
+            return Err(invalid("agent is a name in the session, such as claude or pi"));
+        }
+        if self.agent.is_some() && self.session.is_none() {
+            return Err(invalid("an agent belongs to a session").hint("give the session too: ktrl ask list --session s-1a2b --agent pi"));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct AskListOut {

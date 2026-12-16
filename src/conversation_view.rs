@@ -223,7 +223,7 @@ pub struct ConversationView {
     /// The background shells popover's output reads and the shells the person dismissed.
     shells: shells::Shells,
     anchors: ui::Anchors,
-    /// The session's pending asks (`ask.create`), drawn in the tail row of the main agent's conversation.
+    /// The pending asks (`ask.create`) of this pane's agent, drawn in the tail row of its conversation.
     asks: Entity<crate::ask_card::AskCards>,
     _asks: Subscription,
     _watch: Task<()>,
@@ -812,7 +812,7 @@ impl ConversationView {
                 });
             }
         });
-        let asks = cx.new(|cx| crate::ask_card::AskCards::new(crate::ask_card::Owner::Session(session.clone()), crate::ask_card::Shape::All, cx));
+        let asks = cx.new(|cx| crate::ask_card::AskCards::new(crate::ask_card::Owner::Agent { session: session.clone(), agent: terminal.clone() }, crate::ask_card::Shape::All, cx));
         // The cards sit in the list's last row, which the list measured with the asks it had then.
         let asks_changed = cx.subscribe(&asks, |this, _, _: &crate::ask_card::AskCardsEvent, cx| {
             let tail = this.seen_items.len();
@@ -1931,14 +1931,10 @@ impl ConversationView {
         })
     }
 
-    /// The card the person answers now: the agent's open question, else the oldest `ktrl ask` of the session, which
-    /// shows in the transcript only when the view is no terminal's.
+    /// The card the person answers now: the agent's open question, else the oldest `ktrl ask` of this agent.
     fn waiting_card(&mut self, cx: &mut Context<Self>) -> Option<Entity<QuestionCard>> {
         if let Some((item, request, questions)) = self.open_ask() {
             return Some(self.question_entity(&item, &request, questions, cx));
-        }
-        if self.terminal.is_some() {
-            return None;
         }
         self.asks.update(cx, |asks, cx| asks.first_card(cx))
     }
@@ -2699,7 +2695,7 @@ impl ConversationView {
     /// the transcript and the composer keeps room for it (Hayden, t-ab80b7bk: a band there hid what scrolled under it).
     fn tail_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| c.view.clone())).unwrap_or_default();
-        let asks = (self.terminal.is_none() && !self.asks.read(cx).is_empty()).then(|| div().px(self.lane_padding()).pt(z(space::BLOCK)).child(self.asks.clone()));
+        let asks = (!self.asks.read(cx).is_empty()).then(|| div().px(self.lane_padding()).pt(z(space::BLOCK)).child(self.asks.clone()));
         if !live(&view) {
             return div().id("conversation-tail").when_some(asks, |d, asks| d.child(asks)).pb(z(space::TURN)).into_any_element();
         }
@@ -4589,6 +4585,33 @@ mod tests {
         assert_eq!(kept.len(), 3, "one answer per question: {kept:?}");
         assert_eq!((kept["q1"].as_slice(), kept["q2"].as_slice()), (["Store B".to_owned()].as_slice(), ["Window A".to_owned()].as_slice()));
         assert_eq!(kept["q3"], ["Scope A", "Scope B"]);
+    }
+
+    /// t-y9ui3hw3: pi's `ktrl ask` showed in claude's conversation. Each agent's pane shows its own asks, pi's too.
+    #[gpui::test]
+    fn a_ktrl_ask_shows_in_the_pane_of_the_agent_that_asked_only(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-ask-by-agent-test";
+        daemon::apply_event_for_test(json!({"seq": 2, "machine": "local", "type": "ask.changed", "data": {
+            "id": "ask-pi", "machine": "local", "session": session, "agent": "pi", "question": "Which repo?", "options": [{"label": "api"}, {"label": "web"}], "other": true, "status": "pending",
+            "created_at": "2026-12-13T18:00:00Z"}}));
+        let pane_of = |cx: &mut gpui::TestAppContext, props: serde_json::Value| {
+            daemon::set_conversation(
+                session,
+                props["terminal"].as_str(),
+                json!({"view": "conversation", "agent": "pi", "status": "idle", "items": [{"id": "u1", "kind": "user", "text": "Add limits"}]}),
+            );
+            let (_pane, cx) = cx.add_window_view(|window, cx| {
+                let view = cx.new(|cx| super::ConversationView::from_props(&props, window, cx));
+                Pane(view)
+            });
+            redraw(cx);
+            cx.debug_bounds("question-option-ask-pi-0-0").is_some()
+        };
+        assert!(!pane_of(cx, json!({"session": session, "terminal": "claude"})), "claude's pane does not show pi's ask");
+        assert!(pane_of(cx, json!({"session": session, "terminal": "pi"})), "pi's pane shows it");
     }
 
     /// t-pngi1jnw: Answer on the last step sends every question's answer at once.

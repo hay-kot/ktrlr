@@ -265,3 +265,5 @@ UPDATE sessions SET props = json_remove(props,
   '$."ktrlr.main_promoted"', '$."ktrlr.agent_session_owner"', '$."ktrlr.agent_sessions"', '$.conversations')
 WHERE json_valid(props) AND json_type(props) = 'object';
 
+-- ktrlr migration 24
+ALTER TABLE notifications ADD COLUMN target_agent TEXT;

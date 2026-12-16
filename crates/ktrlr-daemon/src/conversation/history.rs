@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
-use ktrlr_ops::agent::conversation::{ConversationHistoryIn, ConversationHistoryOut, PastConversation};
+use ktrlr_ops::agent::conversation::{AgentView, ConversationHistoryIn, ConversationHistoryOut, ConversationStatus, PastConversation};
 use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::{Kind, Session};
 
@@ -133,17 +133,24 @@ fn listable(inner: &Inner) -> Vec<String> {
     programs
 }
 
-/// The conversation ids the session's agents run now, with the name of the agent that runs each and its core address (none for a
-/// conversation view that holds it without a terminal).
+/// The conversation ids the session's agents run now, from their rows, with the name of the agent that runs each and its core address (none
+/// for a conversation view that holds it without a terminal).
 fn held(inner: &Arc<Inner>, session: &Session) -> Vec<(String, String, Option<String>)> {
-    let terminals = live_terminals(inner, session);
-    let mut held: Vec<(String, String, Option<String>)> = terminals
-        .iter()
-        .filter(|t| t.is_live())
-        .filter_map(|t| Some((t.labels.get(sessions::view::AGENT_SESSION_LABEL)?.clone(), t.labels.get(sessions::view::TERMINAL_LABEL)?.clone(), Some(t.address.clone()))))
-        .collect();
-    held.extend(viewed(inner, session).into_iter().map(|(id, name)| (id, name, None)));
-    held
+    let live = live_terminals(inner, session);
+    let state = inner.state();
+    agent_sessions::agents_with_live(&state, session, &live)
+        .into_iter()
+        .filter(|agent| agent.state == sessions::AgentState::Running)
+        .filter_map(|agent| {
+            let id = agent.conversation?;
+            if agent.view == AgentView::Conversation.as_str() {
+                let runs = state.conversations.by_key.get(&ConvKey::new(&session.id, &agent.name)).is_some_and(|c| c.status != ConversationStatus::Stopped);
+                runs.then_some((id, agent.name, None))
+            } else {
+                Some((id, agent.name, Some(agent.terminal?)))
+            }
+        })
+        .collect()
 }
 
 /// The conversation ids that agents running in the conversation view hold, with each agent's name.
@@ -152,7 +159,7 @@ fn viewed(inner: &Inner, session: &Session) -> Vec<(String, String)> {
     agent_rows::rows(&state, &session.id)
         .into_iter()
         .filter(|row| row.state == sessions::AgentState::Running && agent_rows::in_conversation(row))
-        .filter(|row| state.conversations.by_key.get(&ConvKey::new(&session.id, &row.name)).is_some_and(|c| c.status != ktrlr_ops::agent::conversation::ConversationStatus::Stopped))
+        .filter(|row| state.conversations.by_key.get(&ConvKey::new(&session.id, &row.name)).is_some_and(|c| c.status != ConversationStatus::Stopped))
         .filter_map(|row| Some((row.conversation?, row.name)))
         .collect()
 }

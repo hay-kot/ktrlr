@@ -12,9 +12,11 @@ use ktrlr_ops::agent::asks::{
     Ask, AskAnswer, AskAnswerIn, AskAnswered, AskCancel, AskCancelIn, AskCreate, AskCreateIn, AskList, AskListIn, AskListOut, AskQuestion, AskQuestionIn, AskStatus, AskWait, DEFAULT_WAIT_S,
     question_id,
 };
+use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::Value;
-use sessions::{LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget, ReadWhich};
+use sessions::view::SessionAgent;
+use sessions::{AgentState, LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget, ReadWhich, Session};
 
 use crate::{Caller, Inner, Router, State};
 
@@ -87,7 +89,7 @@ fn raise(state: &mut State, machine: &str, ask: &Ask, asker: &str) -> Option<i64
         0 | 1 => format!("{asker} asks: {}", ask.header.as_deref().unwrap_or("a question")),
         several => format!("{asker} asks {several} questions"),
     };
-    let target = ask.session.clone().map(NotificationTarget::session).unwrap_or_default();
+    let target = NotificationTarget { agent: ask.agent.clone().filter(|_| ask.session.is_some()), ..ask.session.clone().map(NotificationTarget::session).unwrap_or_default() };
     let new = NewNotification::raised(machine, NotificationKind::Agent, NotificationLevel::Needs, title, Some(ask.question.clone()), Some(SOURCE.to_owned()), target);
     match crate::notifications::append(state, &new) {
         Ok(row) => Some(row.id),
@@ -123,25 +125,66 @@ fn kept_question(index: usize, asked: AskQuestionIn) -> AskQuestion {
     }
 }
 
+/// The agent that puts a question: the one the call names, else the caller itself when it is an agent of the session. A given name
+/// must be an agent of the session (`agent_address::resolve`). None outside the session's agents.
+fn asking_agent(inner: &Arc<Inner>, caller: Option<&Caller>, session: &Session, given: Option<&str>) -> Result<Option<SessionAgent>, RpcError> {
+    let rows = crate::agent_sessions::session_agent_rows(inner, session);
+    let given = given.map(str::trim).filter(|g| !g.is_empty());
+    let name = match given {
+        Some(given) => crate::agent_address::resolve(inner, caller, &session.id, Some(given))?.name,
+        None => caller.filter(|c| c.foreign_machine.is_none() && c.id == session.id).and_then(|c| c.agent.clone()).filter(|own| rows.iter().any(|a| &a.name == own && a.state != AgentState::Closed)),
+    };
+    let found = name.and_then(|name| rows.into_iter().find(|a| a.name == name));
+    match (given, found) {
+        (Some(given), None) => Err(RpcError::new(ErrorKind::Invalid, format!("session {} has no agent {given:?}", session.id)).hint("`ktrl session show` lists its agents")),
+        (_, found) => Ok(found),
+    }
+}
+
+/// The core terminal the strip over a terminal shows an ask on. An agent in the conversation view has none, and a core address the call
+/// carries is the caller's own: it is the asking agent's only when no other agent was named.
+fn asking_terminal(inner: &Arc<Inner>, caller: Option<&Caller>, session: &Session, agent: Option<&SessionAgent>, input: &AskCreateIn) -> Option<String> {
+    let carried = input.terminal.clone().filter(|t| input.session.is_none() && !t.trim().is_empty());
+    let Some(agent) = agent else { return carried };
+    if agent.view == AgentView::Conversation.as_str() {
+        return None;
+    }
+    let names_another = input.agent.as_deref().is_some_and(|given| caller.and_then(|c| c.agent.as_deref()) != Some(given.trim()));
+    if !names_another {
+        return carried;
+    }
+    let live = crate::agent_sessions::live_terminals(inner, session);
+    crate::agent_sessions::agent_terminal(&live, &agent.name).map(|t| t.address.clone())
+}
+
 fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Result<Ask, RpcError> {
     let wait = input.wait;
     let questions: Vec<AskQuestion> = input.asked().into_iter().enumerate().map(|(n, asked)| kept_question(n, asked)).collect();
     let first = questions.first().cloned().ok_or_else(|| RpcError::new(ErrorKind::Invalid, "give a question"))?;
-    let id = {
-        let mut state = inner.state();
-        // An agent asks for its own session; a person's shell or an outside client may name one, or none.
-        let session = match (&input.session, caller) {
+    // An agent asks for its own session; a person's shell or an outside client may name one, or none.
+    let session = {
+        let state = inner.state();
+        match (&input.session, caller) {
             (Some(reference), _) => Some(crate::agent_sessions::resolve(&state, reference)?),
             (None, Some(caller)) if caller.foreign_machine.is_none() => state.sessions.get(&caller.id).ok(),
             _ => None,
-        };
+        }
+    };
+    let agent = match &session {
+        Some(session) => asking_agent(inner, caller, session, input.agent.as_deref())?,
+        None if input.agent.as_deref().is_some_and(|a| !a.trim().is_empty()) => return Err(RpcError::new(ErrorKind::Invalid, "an agent belongs to a session").hint("give the session too")),
+        None => None,
+    };
+    // Another session's ask can't come from this caller's terminal: that terminal is in the caller's own session.
+    let terminal = session.as_ref().and_then(|session| asking_terminal(inner, caller, session, agent.as_ref(), &input));
+    let id = {
+        let mut state = inner.state();
         let asker = session.as_ref().map_or_else(|| "An agent".to_owned(), |s| s.name.clone());
-        // Another session's ask can't come from this caller's terminal: that terminal is in the caller's own session.
-        let terminal = input.terminal.filter(|t| input.session.is_none() && session.is_some() && !t.trim().is_empty());
         let ask = Ask {
             id: ktrlr_kernel::random_id("ask-"),
             machine: LOCAL_MACHINE.to_owned(),
             session: session.map(|s| s.id),
+            agent: agent.map(|a| a.name),
             terminal,
             question: first.question,
             header: first.header,
@@ -276,6 +319,7 @@ fn list(inner: &Arc<Inner>, input: AskListIn) -> Result<AskListOut, RpcError> {
     let mut state = inner.state();
     state.asks.prune();
     let session = input.session.as_deref().map(own_id);
+    let agent = input.agent.as_deref().map(str::trim);
     let asks = state
         .asks
         .by_id
@@ -283,6 +327,7 @@ fn list(inner: &Arc<Inner>, input: AskListIn) -> Result<AskListOut, RpcError> {
         .map(|entry| &entry.ask)
         .filter(|ask| input.all || ask.status == AskStatus::Pending)
         .filter(|ask| session.is_none_or(|s| ask.session.as_deref() == Some(s)))
+        .filter(|ask| agent.is_none_or(|a| ask.agent.as_deref() == Some(a)))
         .cloned()
         .collect::<Vec<_>>();
     let mut asks = asks;
@@ -292,12 +337,27 @@ fn list(inner: &Arc<Inner>, input: AskListIn) -> Result<AskListOut, RpcError> {
 
 /// Cancels the pending asks of a session that stopped or went away: no agent waits on them any more.
 pub(crate) fn session_ended(inner: &Inner, session: &str) {
+    cancel_pending(inner, session, None, "the session stopped");
+}
+
+/// Cancels the pending asks of one agent that closed. The other agents of its session wait on theirs still.
+pub(crate) fn agent_closed(inner: &Inner, session: &str, agent: &str) {
+    cancel_pending(inner, session, Some(agent), "the agent closed");
+}
+
+fn cancel_pending(inner: &Inner, session: &str, agent: Option<&str>, note: &str) {
     let mut state = inner.state();
-    let ids: Vec<String> = state.asks.by_id.values().filter(|e| e.ask.status == AskStatus::Pending && e.ask.session.as_deref() == Some(session)).map(|e| e.ask.id.clone()).collect();
+    let ids: Vec<String> = state
+        .asks
+        .by_id
+        .values()
+        .filter(|e| e.ask.status == AskStatus::Pending && e.ask.session.as_deref() == Some(session) && agent.is_none_or(|a| e.ask.agent.as_deref() == Some(a)))
+        .map(|e| e.ask.id.clone())
+        .collect();
     for id in ids {
         let _ = settle(&mut state, &id, |ask| {
             ask.status = AskStatus::Cancelled;
-            ask.note = Some("the session stopped".to_owned());
+            ask.note = Some(note.to_owned());
             Ok(())
         });
     }
@@ -348,6 +408,7 @@ mod tests {
             id: "ask-1".into(),
             machine: "local".into(),
             session: None,
+            agent: None,
             terminal: None,
             question: first.question,
             header: first.header,

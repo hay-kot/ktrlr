@@ -8,12 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use core_client::types::Terminal;
+use core_client::types::{Labels, Terminal};
 use core_client::watch::{Change, EventKind};
-use sessions::view::SESSION_LABEL;
+use sessions::view::{ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
 use sessions::{LOCAL_MACHINE, NewNotification, NotificationTarget, machine_of};
 
-use crate::Inner;
+use crate::{Inner, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Alert {
@@ -45,10 +45,12 @@ pub(crate) fn alert(prev: Option<&str>, new: Option<&str>) -> Option<Alert> {
 pub(crate) struct Raised {
     pub alert: Alert,
     pub machine: String,
-    /// Bare on its machine.
-    pub terminal: String,
+    /// Bare on its machine. None for an agent in the conversation view, which has no core terminal.
+    pub terminal: Option<String>,
     pub session: Option<String>,
-    /// The agent's own name, for a terminal outside any session.
+    /// The agent's name in its session, which the row targets. None for a terminal that is no agent of a session.
+    pub agent_name: Option<String>,
+    /// What the row calls the agent when its session has no name to give: the program's own name, for a terminal outside any session.
     pub agent: Option<String>,
     pub msg: Option<String>,
     pub title: Option<String>,
@@ -63,6 +65,8 @@ struct Tracked {
     name: Option<String>,
     title: Option<String>,
     session: Option<String>,
+    /// The agent terminal's name in its session (`ktrlr.terminal`), which is the agent's name.
+    agent_name: Option<String>,
     sub_agent: bool,
 }
 
@@ -77,9 +81,15 @@ impl Tracked {
             name: text("name"),
             title: text("title"),
             session: t.labels.get(SESSION_LABEL).filter(|s| !s.is_empty()).cloned(),
+            agent_name: agent_name(&t.labels),
             sub_agent: text("parent").is_some(),
         }
     }
+}
+
+fn agent_name(labels: &Labels) -> Option<String> {
+    let is_agent = labels.get(ROLE_LABEL).is_some_and(|role| role == Role::Agent.as_str());
+    labels.get(TERMINAL_LABEL).filter(|name| is_agent && !name.is_empty()).cloned()
 }
 
 /// Every local-core terminal's last seen status, and the alerts its changes raise.
@@ -108,6 +118,7 @@ impl Tracker {
                 EventKind::Labels { labels, record: None } => {
                     if let Some(known) = self.terminals.get_mut(&event.terminal) {
                         known.session = labels.get(SESSION_LABEL).filter(|s| !s.is_empty()).cloned();
+                        known.agent_name = agent_name(labels);
                     }
                 }
                 EventKind::Status { status, .. } => {
@@ -166,7 +177,8 @@ impl Tracker {
 fn raise(address: &str, t: &Tracked, alert: Alert) -> Raised {
     let machine = machine_of(address).to_owned();
     let terminal = address.split_once('/').map_or(address, |(_, bare)| bare).to_owned();
-    Raised { alert, machine, terminal, session: t.session.clone(), agent: t.name.clone().or_else(|| t.app.clone()), msg: t.msg.clone(), title: t.title.clone() }
+    let agent_name = t.session.as_ref().and_then(|_| t.agent_name.clone());
+    Raised { alert, machine, terminal: Some(terminal), session: t.session.clone(), agent_name, agent: t.name.clone().or_else(|| t.app.clone()), msg: t.msg.clone(), title: t.title.clone() }
 }
 
 /// The agent's title without the status glyph it puts first ("✳ Fix the build").
@@ -177,7 +189,7 @@ fn clean(text: &str) -> String {
 /// The history row for an alert. `session_name` is the session's name when the daemon knows it.
 pub(crate) fn notification(raised: &Raised, session_name: Option<&str>) -> NewNotification {
     let name = session_name.or(raised.agent.as_deref()).filter(|n| !n.is_empty()).unwrap_or("An agent");
-    let target = NotificationTarget { session: raised.session.clone(), terminal: Some(raised.terminal.clone()), task: None };
+    let target = NotificationTarget { session: raised.session.clone(), agent: raised.agent_name.clone(), terminal: raised.terminal.clone(), task: None };
     let (mut row, detail) = match raised.alert {
         Alert::NeedsYou => (NewNotification::needs_you(&raised.machine, name, target), &raised.msg),
         Alert::Finished => (NewNotification::finished(&raised.machine, name, target), &raised.title),
@@ -185,6 +197,25 @@ pub(crate) fn notification(raised: &Raised, session_name: Option<&str>) -> NewNo
     };
     row.body = detail.as_deref().map(clean).filter(|b| !b.is_empty());
     row
+}
+
+/// Raises the alert an agent in the conversation view earns when its status moves, by the rule an agent terminal's status follows. The agent
+/// has no core terminal, so the watcher over core's terminals never sees it. An agent that stops working is not alerted: a conversation
+/// ends its process on a stop or a switch, and neither is news to the person who asked for it.
+pub(crate) fn view_agent_moved(state: &mut State, session: &str, agent: &str) {
+    let key = (session.to_owned(), agent.to_owned());
+    let in_view = state.sessions.agent(session, agent).is_ok_and(|row| crate::agent_rows::in_conversation(&row) && row.state == sessions::AgentState::Running);
+    let word = in_view.then(|| state.conversations.alert_status(session, agent)).flatten();
+    let prev = match word {
+        Some(word) => state.live.view_agent_words.insert(key, word),
+        None => state.live.view_agent_words.remove(&key),
+    };
+    let Some(found) = word.and_then(|word| alert(prev, Some(word))) else { return };
+    let Ok(record) = state.sessions.get(session) else { return };
+    let raised = Raised { alert: found, machine: LOCAL_MACHINE.to_owned(), terminal: None, session: Some(session.to_owned()), agent_name: Some(agent.to_owned()), agent: None, msg: None, title: None };
+    if let Err(e) = crate::notifications::append(state, &notification(&raised, Some(&record.name))) {
+        tracing::error!(error = %e.message, "cannot record an agent alert");
+    }
 }
 
 pub(crate) fn start(inner: &Arc<Inner>) {
@@ -339,9 +370,9 @@ mod tests {
     fn a_forwarded_terminal_names_its_machine_and_a_bare_id() {
         let mut tracker = primed(vec![terminal("box/t7", 10, Some("working"))]);
         let raised = tracker.apply(&report("box/t7", Some("blocked")));
-        assert_eq!((raised[0].machine.as_str(), raised[0].terminal.as_str()), ("box", "t7"));
+        assert_eq!((raised[0].machine.as_str(), raised[0].terminal.as_deref().unwrap()), ("box", "t7"));
         let local = primed(vec![terminal("t7", 10, Some("working"))]).apply(&report("t7", Some("blocked")));
-        assert_eq!((local[0].machine.as_str(), local[0].terminal.as_str()), ("local", "t7"));
+        assert_eq!((local[0].machine.as_str(), local[0].terminal.as_deref().unwrap()), ("local", "t7"));
     }
 
     #[test]
@@ -358,5 +389,36 @@ mod tests {
         );
         let unnamed = notification(&raised[0], None);
         assert_eq!(unnamed.title, "claude needs you");
+    }
+
+    #[test]
+    fn an_agent_terminal_of_a_session_targets_its_agent_by_name_and_a_shell_targets_none() {
+        let labelled = |address: &str, role: &str, name: &str| {
+            let mut t = terminal(address, 10, Some("working"));
+            for (key, value) in [(SESSION_LABEL, "s-1"), (ROLE_LABEL, role), (TERMINAL_LABEL, name)] {
+                t.labels.insert(key.into(), value.into());
+            }
+            t
+        };
+        let mut tracker = primed(vec![labelled("t1", "agent", "pi"), labelled("t2", "shell", "shell")]);
+        let mut target = |address: &str| {
+            let raised = tracker.apply(&report(address, Some("blocked")));
+            notification(&raised[0], Some("fix-menu")).target
+        };
+        assert_eq!(target("t1"), NotificationTarget { session: Some("s-1".into()), agent: Some("pi".into()), terminal: Some("t1".into()), task: None });
+        assert_eq!(target("t2"), NotificationTarget { session: Some("s-1".into()), agent: None, terminal: Some("t2".into()), task: None });
+        let mut renamed = labelled("t3", "agent", "pi");
+        renamed.labels.remove(SESSION_LABEL);
+        let mut tracker = primed(vec![renamed]);
+        let raised = tracker.apply(&report("t3", Some("blocked")));
+        assert_eq!(notification(&raised[0], None).target.agent, None, "a terminal that is no session's has no agent of one");
+    }
+
+    #[test]
+    fn an_agent_in_the_conversation_view_raises_the_alert_its_status_earns_with_no_terminal() {
+        let raised = Raised { alert: Alert::NeedsYou, machine: "local".into(), terminal: None, session: Some("s-1".into()), agent_name: Some("pi".into()), agent: None, msg: None, title: None };
+        let row = notification(&raised, Some("fix-menu"));
+        assert_eq!(row.title, "fix-menu needs you");
+        assert_eq!(row.target, NotificationTarget { session: Some("s-1".into()), agent: Some("pi".into()), terminal: None, task: None });
     }
 }

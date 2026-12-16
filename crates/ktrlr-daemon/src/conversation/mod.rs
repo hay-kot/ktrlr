@@ -629,10 +629,12 @@ pub(crate) fn agent_key(agents: &ktrlr_ops::agent::rules::AgentsConfig, name: &s
     identity.map_or_else(|| program(&command), |identity| identity.driver)
 }
 
-/// The name a session's own agent signs a review or a memory with: its oldest agent that is not closed.
-pub(crate) fn author_name(state: &State, session: &Session) -> Option<String> {
+/// The name a session's own agent signs a review or a memory with: the calling agent's driver (`caller_agent` is its name in the session).
+pub(crate) fn author_name(state: &State, session: &Session, caller_agent: Option<&str>) -> Option<String> {
     let rows = agent_rows::rows(state, &session.id);
-    let agent = sessions::oldest_open(&rows).or(rows.first())?;
+    let calling = caller_agent.and_then(|name| rows.iter().find(|row| row.name == name && row.state != AgentState::Closed));
+    // slice 5 (t-4f09dcii): a caller that names no agent signs as the oldest one that is not closed until every client sends `KTRLR_AGENT`.
+    let agent = calling.or_else(|| sessions::oldest_open(&rows)).or(rows.first())?;
     Some(agent_rows::driver_of(agent).to_lowercase())
 }
 
@@ -744,6 +746,14 @@ impl Conversations {
     /// The status a session shows for the agent `agent` that runs in the conversation view, as an agent terminal's status word.
     pub(crate) fn session_status(&self, session: &str, agent: &str) -> Option<&'static str> {
         self.by_key.get(&ConvKey::new(session, agent)).and_then(|c| c.status.session_status())
+    }
+
+    /// `session_status` for an alert: a conversation that starts is idle, not working, so the turn it has not begun does not end with a "finished".
+    pub(crate) fn alert_status(&self, session: &str, agent: &str) -> Option<&'static str> {
+        match self.by_key.get(&ConvKey::new(session, agent))?.status {
+            ConversationStatus::Starting => Some("idle"),
+            status => status.session_status(),
+        }
     }
 
     fn keys_of(&self, session: &str) -> Vec<ConvKey> {
@@ -949,6 +959,7 @@ fn publish_changed(state: &mut State, key: &ConvKey) {
     data.as_object_mut().expect("a view is an object").remove("items");
     state.hub.publish(Topic::Sessions, "conversation.changed", data);
     publish(state, &session, "session.updated");
+    crate::agent_alerts::view_agent_moved(state, &key.session, &key.agent);
 }
 
 /// The whole conversation with its items, after the agent's record replaced them: a client replaces what it holds.

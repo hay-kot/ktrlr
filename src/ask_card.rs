@@ -24,7 +24,8 @@ pub enum Shape {
 /// Whose asks the cards show.
 #[derive(Clone, Debug)]
 pub enum Owner {
-    Session(String),
+    /// The asks of an agent of the session, shown in its conversation. `agent` is its name in the session; None is the session's first agent.
+    Agent { session: String, agent: Option<String> },
     /// The asks that came from this terminal, by its address: an agent's ask shows over its own terminal only, and an
     /// ask from outside the session's terminals over none (t-rw4h4e61).
     AgentTerminal(String),
@@ -110,7 +111,7 @@ impl AskCards {
 
 fn asks_of(owner: &Owner) -> Vec<Value> {
     match owner {
-        Owner::Session(session) => daemon::asks_of(session),
+        Owner::Agent { session, agent } => daemon::asks_of_agent(session, agent.as_deref()),
         Owner::AgentTerminal(address) => daemon::asks_from_terminal(address),
     }
 }
@@ -179,8 +180,34 @@ mod tests {
         let shown = |address: &str| asks_of(&Owner::AgentTerminal(address.into())).iter().map(|a| a["id"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>();
         assert_eq!(shown("rw4h-agent"), ["ask-rw4h-agent"], "the agent that asked shows its card");
         assert!(shown("rw4h-shell").is_empty(), "the session's main agent terminal does not take another terminal's ask");
-        let in_conversation = asks_of(&Owner::Session(session.into()));
-        assert_eq!(in_conversation.len(), 2, "the session's own list still holds both");
+        let in_conversation = asks_of(&Owner::Agent { session: session.into(), agent: None });
+        assert_eq!(in_conversation.len(), 2, "an ask with no agent and the first agent's own both show in its conversation");
+    }
+
+    /// t-y9ui3hw3: pi's `ktrl ask` showed in claude's conversation.
+    #[test]
+    fn an_ask_shows_in_the_conversation_of_the_agent_that_asked_only() {
+        let session = "s-y9ui-ask";
+        let ask = |id: &str, agent: Option<&str>| {
+            crate::daemon::apply_event_for_test(json!({"seq": 2, "machine": "local", "type": "ask.changed",
+                "data": {"id": id, "machine": "local", "session": session, "agent": agent, "question": "Which repo?", "options": [], "other": true, "status": "pending", "created_at": "2026-12-10T18:00:00Z"}}));
+        };
+        ask("ask-y9ui-pi", Some("pi"));
+        ask("ask-y9ui-claude", Some("claude"));
+        let shown = |agent: &str| {
+            let owner = Owner::Agent { session: session.into(), agent: Some(agent.to_owned()) };
+            asks_of(&owner).iter().map(|a| a["id"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(shown("pi"), ["ask-y9ui-pi"]);
+        assert_eq!(shown("claude"), ["ask-y9ui-claude"]);
+    }
+
+    #[test]
+    fn a_pane_with_no_agent_is_the_first_one_that_is_not_closed() {
+        let agent = |name: &str, state: &str| json!({"name": name, "view": "conversation", "state": state});
+        let session = json!({"agents": [agent("codex", "closed"), agent("claude", "running"), agent("pi", "running")]});
+        assert_eq!(crate::daemon::first_open_agent(&session).as_deref(), Some("claude"));
+        assert_eq!(crate::daemon::first_open_agent(&json!({"agents": []})), None);
     }
 
     #[test]

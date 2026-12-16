@@ -2123,9 +2123,26 @@ fn ask_loop() {
     }
 }
 
-/// The pending asks of `session` (the app's id), oldest first.
-pub fn asks_of(session: &str) -> Vec<Value> {
-    pending_asks(|ask| ask["session"].as_str() == Some(session))
+/// The pending asks of `session` (the app's id) that show in the conversation of its agent `agent`, oldest first. `agent` is the name the
+/// pane carries; None is the session's first agent that is not closed. An ask that names an agent is that agent's alone (t-y9ui3hw3). One
+/// that names none (a person's shell, an outside client) shows in the pane of the first agent. slice 5 (t-4f09dcii): panes always carry
+/// their agent's name then, and the first-agent fallback goes.
+pub fn asks_of_agent(session: &str, agent: Option<&str>) -> Vec<Value> {
+    let first = with_sessions(|sessions| first_open_agent(sessions.items.get(session)?));
+    let name = agent.map(str::to_owned).or_else(|| first.clone());
+    let takes_unowned = agent.is_none() || agent == first.as_deref();
+    pending_asks(|ask| {
+        ask["session"].as_str() == Some(session)
+            && match ask["agent"].as_str() {
+                Some(asker) => name.as_deref().is_none_or(|name| asker == name),
+                None => takes_unowned,
+            }
+    })
+}
+
+pub(crate) fn first_open_agent(session: &Value) -> Option<String> {
+    let agents = session["agents"].as_array()?;
+    agents.iter().find(|agent| agent["state"].as_str() != Some("closed")).and_then(|agent| agent["name"].as_str()).map(str::to_owned)
 }
 
 /// The pending asks that came from the terminal at `address`, oldest first.

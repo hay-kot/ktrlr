@@ -77,7 +77,7 @@ pub enum ReadWhich<'a> {
     All,
 }
 
-const COLUMNS: &str = "id, machine, at, kind, level, event, title, body, source, target_session, target_terminal, target_task, read_at, deliver_to, target_url";
+const COLUMNS: &str = "id, machine, at, kind, level, event, title, body, source, target_session, target_terminal, target_task, read_at, deliver_to, target_url, target_agent";
 
 fn column_error<E: std::fmt::Display>(column: usize, what: &str, value: E) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, format!("unknown notification {what} {value}").into())
@@ -95,7 +95,7 @@ fn row(row: &Row<'_>) -> rusqlite::Result<Notification> {
         title: row.get(6)?,
         body: row.get(7)?,
         source: row.get(8)?,
-        target: NotificationTarget { session: row.get(9)?, terminal: row.get(10)?, task: row.get(11)? },
+        target: NotificationTarget { session: row.get(9)?, terminal: row.get(10)?, task: row.get(11)?, agent: row.get(15)? },
         read_at: row.get::<_, Option<i64>>(12)?.map(Timestamp),
         deliver_to: row.get(13)?,
         target_url: row.get(14)?,
@@ -107,8 +107,8 @@ impl SessionStore {
     pub fn append_notification(&mut self, new: &NewNotification, now: Timestamp) -> Result<Notification, SessionError> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO notifications (machine, at, kind, level, event, title, body, source, target_session, target_terminal, target_task, deliver_to, target_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![new.machine, now.0, new.kind.as_str(), new.level.as_str(), new.event.as_str(), new.title, new.body, new.source, new.target.session, new.target.terminal, new.target.task, new.deliver_to, new.target_url],
+            "INSERT INTO notifications (machine, at, kind, level, event, title, body, source, target_session, target_terminal, target_task, deliver_to, target_url, target_agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![new.machine, now.0, new.kind.as_str(), new.level.as_str(), new.event.as_str(), new.title, new.body, new.source, new.target.session, new.target.terminal, new.target.task, new.deliver_to, new.target_url, new.target.agent],
         )?;
         let id = tx.last_insert_rowid();
         tx.execute("DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY id DESC LIMIT ?)", [KEEP])?;
@@ -165,7 +165,7 @@ impl SessionStore {
             ReadWhich::Target { machine, target } => {
                 filter.push_str(" AND machine = ?");
                 values.push(machine.to_owned().into());
-                for (column, id) in [("target_session", &target.session), ("target_terminal", &target.terminal), ("target_task", &target.task)] {
+                for (column, id) in [("target_session", &target.session), ("target_agent", &target.agent), ("target_terminal", &target.terminal), ("target_task", &target.task)] {
                     if let Some(id) = id {
                         filter.push_str(&format!(" AND {column} = ?"));
                         values.push(id.clone().into());
@@ -204,7 +204,7 @@ mod tests {
     #[test]
     fn an_append_answers_the_stored_row() {
         let mut store = store();
-        let new = NewNotification::needs_you("box", "fix-menu", NotificationTarget { session: Some("s-1".into()), terminal: Some("t7".into()), task: None });
+        let new = NewNotification::needs_you("box", "fix-menu", NotificationTarget { session: Some("s-1".into()), agent: None, terminal: Some("t7".into()), task: None });
         let row = store.append_notification(&new, Timestamp(5)).unwrap();
         assert_eq!((row.id, row.machine.as_str(), row.at, row.read_at), (1, "box", Timestamp(5), None));
         assert_eq!((row.kind, row.level, row.event), (NotificationKind::Agent, NotificationLevel::Needs, NotificationEvent::NeedsYou));
@@ -237,9 +237,11 @@ mod tests {
         let mut deliver = raised("local", "new", NotificationTarget::default());
         deliver.deliver_to = Some("app-bbbb".into());
         let open = raised("local", "new", NotificationTarget::default()).opening(Some("https://example.com/pr/1".into()));
-        let cases: [(&str, &[&str], NewNotification, Field, &str); 2] = [
-            ("deliver_to", &["deliver_to", "target_url"], deliver, |n| n.deliver_to.as_deref(), "app-bbbb"),
-            ("target_url", &["target_url"], open, |n| n.target_url.as_deref(), "https://example.com/pr/1"),
+        let about = raised("local", "new", NotificationTarget { agent: Some("pi".into()), ..NotificationTarget::session("s-1") });
+        let cases: [(&str, &[&str], NewNotification, Field, &str); 3] = [
+            ("deliver_to", &["deliver_to", "target_url", "target_agent"], deliver, |n| n.deliver_to.as_deref(), "app-bbbb"),
+            ("target_url", &["target_url", "target_agent"], open, |n| n.target_url.as_deref(), "https://example.com/pr/1"),
+            ("target_agent", &["target_agent"], about, |n| n.target.agent.as_deref(), "pi"),
         ];
         for (column, dropped, new, field, value) in cases {
             let (_dir, mut store) = store_before(column, dropped);
@@ -313,6 +315,21 @@ mod tests {
         assert_eq!(ids(&read), [3, 4]);
         assert_eq!(store.unread_notifications().unwrap(), 0);
         assert_eq!(store.notifications(None, 10, false, None, None).unwrap().iter().filter(|n| n.id == 1).map(|n| n.read_at).next(), Some(Some(Timestamp(9))), "a read keeps its first time");
+    }
+
+    #[test]
+    fn a_read_by_agent_marks_that_agents_rows_and_a_read_by_session_marks_them_all() {
+        let mut store = store();
+        let about = |agent: Option<&str>| raised("local", "t", NotificationTarget { agent: agent.map(str::to_owned), ..NotificationTarget::session("s-1") });
+        for new in [about(Some("pi")), about(Some("claude")), about(None), about(Some("pi"))] {
+            store.append_notification(&new, Timestamp(1)).unwrap();
+        }
+        let pi = NotificationTarget { agent: Some("pi".into()), ..NotificationTarget::session("s-1") };
+        let read = store.mark_notifications_read(ReadWhich::Target { machine: "local", target: &pi }, Timestamp(2)).unwrap();
+        assert_eq!(ids(&read), [1, 4], "only pi's rows");
+        let session = NotificationTarget::session("s-1");
+        let read = store.mark_notifications_read(ReadWhich::Target { machine: "local", target: &session }, Timestamp(3)).unwrap();
+        assert_eq!(ids(&read), [2, 3], "the session's own read leaves nothing unread");
     }
 
     #[test]

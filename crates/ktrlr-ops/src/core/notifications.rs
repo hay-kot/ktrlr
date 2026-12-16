@@ -87,7 +87,7 @@ impl From<ListKind> for ktrlr_kernel::notifications::NotificationKind {
 }
 
 /// The machine and bare ids of a target. An id with its machine (`box/s-1a2b`) names that machine; it must agree with `machine` unless that is `local`, its default.
-pub fn resolve_target(machine: &str, session: &Option<String>, terminal: &Option<String>, task: &Option<String>) -> Result<(String, NotificationTarget), RpcError> {
+pub fn resolve_target(machine: &str, session: &Option<String>, agent: &Option<String>, terminal: &Option<String>, task: &Option<String>) -> Result<(String, NotificationTarget), RpcError> {
     if machine.trim().is_empty() {
         return Err(invalid("give the machine's name"));
     }
@@ -109,8 +109,14 @@ pub fn resolve_target(machine: &str, session: &Option<String>, terminal: &Option
         }
         Ok(Some(bare.to_owned()))
     };
-    let target = NotificationTarget { session: split(session, "session")?, terminal: split(terminal, "terminal")?, task: split(task, "task")? };
-    Ok((found.unwrap_or_else(|| machine.to_owned()), target))
+    let target = NotificationTarget { session: split(session, "session")?, agent: None, terminal: split(terminal, "terminal")?, task: split(task, "task")? };
+    let agent = match agent.as_deref().map(str::trim) {
+        None => None,
+        Some(name) if name.is_empty() || name.contains('/') => return Err(invalid(format!("agent is a name in the session, such as claude or pi; got {name:?}"))),
+        Some(_) if target.session.is_none() => return Err(invalid("an agent belongs to a session").hint("give the session too")),
+        Some(name) => Some(name.to_owned()),
+    };
+    Ok((found.unwrap_or_else(|| machine.to_owned()), NotificationTarget { agent, ..target }))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -142,6 +148,10 @@ pub struct NotificationRaiseIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub session: Option<String>,
+    /// The agent of the session it is about, by its name (`claude`, `pi`): its row in the bell opens that agent's pane. Needs the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
     /// The terminal it is about: `t7` on machine, or `box/t7`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -154,7 +164,7 @@ pub struct NotificationRaiseIn {
 
 impl NotificationRaiseIn {
     pub fn target(&self) -> Result<(String, NotificationTarget), RpcError> {
-        resolve_target(&self.machine, &self.session, &self.terminal, &self.task)
+        resolve_target(&self.machine, &self.session, &self.agent, &self.terminal, &self.task)
     }
 }
 
@@ -268,6 +278,10 @@ pub struct NotificationReadIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub session: Option<String>,
+    /// Mark the rows about this agent of the session, by its name. Needs the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
     /// Mark the rows about this terminal: `t7`, or `box/t7`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -291,10 +305,10 @@ pub enum ReadSelection {
 
 impl NotificationReadIn {
     pub fn selection(&self) -> Result<ReadSelection, RpcError> {
-        let (machine, target) = resolve_target(&self.machine, &self.session, &self.terminal, &self.task)?;
+        let (machine, target) = resolve_target(&self.machine, &self.session, &self.agent, &self.terminal, &self.task)?;
         let ways = usize::from(self.ids.is_some()) + usize::from(!target.is_empty()) + usize::from(self.all);
         if ways != 1 {
-            return Err(invalid("give exactly one of ids, a target (session, terminal or task) or all"));
+            return Err(invalid("give exactly one of ids, a target (session, agent, terminal or task) or all"));
         }
         Ok(match (&self.ids, self.all) {
             (Some(ids), _) => ReadSelection::Ids(ids.clone()),
@@ -379,12 +393,15 @@ mod tests {
     use super::*;
 
     fn resolve(machine: &str, session: Option<&str>, terminal: Option<&str>) -> Result<(String, NotificationTarget), RpcError> {
-        resolve_target(machine, &session.map(str::to_owned), &terminal.map(str::to_owned), &None)
+        resolve_target(machine, &session.map(str::to_owned), &None, &terminal.map(str::to_owned), &None)
     }
 
     #[test]
     fn a_qualified_id_names_its_machine_and_must_agree_with_the_rest() {
-        assert_eq!(resolve("local", Some("box/s-1"), Some("box/t7")).unwrap(), ("box".into(), NotificationTarget { session: Some("s-1".into()), terminal: Some("t7".into()), task: None }));
+        assert_eq!(
+            resolve("local", Some("box/s-1"), Some("box/t7")).unwrap(),
+            ("box".into(), NotificationTarget { session: Some("s-1".into()), agent: None, terminal: Some("t7".into()), task: None })
+        );
         assert_eq!(resolve("box", Some("s-1"), None).unwrap().0, "box");
         assert_eq!(resolve("local", Some("local/s-1"), None).unwrap().0, "local");
         assert_eq!(resolve("local", Some("s-1"), None).unwrap().0, "local");
@@ -396,8 +413,28 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_is_a_bare_name_that_needs_its_session() {
+        let target = |session: Option<&str>, agent: &str| resolve_target("local", &session.map(str::to_owned), &Some(agent.to_owned()), &None, &None);
+        assert_eq!(target(Some("s-1"), " pi ").unwrap().1, NotificationTarget { session: Some("s-1".into()), agent: Some("pi".into()), terminal: None, task: None });
+        assert!(target(None, "pi").is_err(), "an agent belongs to a session");
+        for bad in ["", "  ", "box/pi"] {
+            assert!(target(Some("s-1"), bad).is_err(), "{bad:?}");
+        }
+        let read = NotificationReadIn { machine: "local".into(), ids: None, session: Some("s-1".into()), agent: Some("pi".into()), terminal: None, task: None, all: false };
+        assert!(matches!(read.selection(), Ok(ReadSelection::Target { target, .. }) if target.agent.as_deref() == Some("pi")));
+    }
+
+    #[test]
     fn a_read_gives_exactly_one_way_to_choose_rows() {
-        let read = |ids: Option<Vec<i64>>, session: Option<&str>, all: bool| NotificationReadIn { machine: "local".into(), ids, session: session.map(str::to_owned), terminal: None, task: None, all };
+        let read = |ids: Option<Vec<i64>>, session: Option<&str>, all: bool| NotificationReadIn {
+            machine: "local".into(),
+            ids,
+            session: session.map(str::to_owned),
+            agent: None,
+            terminal: None,
+            task: None,
+            all,
+        };
         assert!(read(None, None, false).selection().is_err());
         assert!(read(Some(vec![1]), Some("s-1"), false).selection().is_err());
         assert!(read(None, None, true).selection().is_ok());

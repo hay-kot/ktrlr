@@ -10,6 +10,8 @@
 
 #### Fixes
 
+- A `ktrl ask` from one agent of a chat no longer shows in another agent's Conversation View. An ask names the agent that put it, and its card, its bell row and its answer belong to that agent only. Closing an agent cancels its own asks and leaves the other agents' asks waiting.
+- The session's status follows every agent. A blocked agent in a Conversation View shows on its session, raises a notification that names it, and `session.show` gives each agent its own `status`.
 - Closing or exiting an agent ends only that agent. Its record stays, so opening its program again resumes it. A coding session keeps its shells and stays active.
 
 ### Chats

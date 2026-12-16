@@ -48,6 +48,9 @@ text_enum! {
 pub struct NotificationTarget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// The agent of `session` it is about, by its name in the session. None for a row about the session as a whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,7 +59,7 @@ pub struct NotificationTarget {
 
 impl NotificationTarget {
     pub fn is_empty(&self) -> bool {
-        self.session.is_none() && self.terminal.is_none() && self.task.is_none()
+        self.session.is_none() && self.agent.is_none() && self.terminal.is_none() && self.task.is_none()
     }
 
     pub fn session(id: impl Into<String>) -> Self {

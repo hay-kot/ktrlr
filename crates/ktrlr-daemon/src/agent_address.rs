@@ -110,7 +110,7 @@ mod tests {
     use super::*;
 
     fn agent(name: &str, state: AgentState) -> SessionAgent {
-        SessionAgent { name: name.to_owned(), driver: None, view: "terminal".to_owned(), state, conversation: None, terminal: None }
+        SessionAgent { name: name.to_owned(), driver: None, view: "terminal".to_owned(), state, conversation: None, terminal: None, status: None }
     }
 
     fn running(names: &[&str]) -> Vec<SessionAgent> {

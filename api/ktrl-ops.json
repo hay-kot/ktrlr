@@ -1345,7 +1345,7 @@
               },
               {
                 "const": "cancelled",
-                "description": "Skipped by the person, or its session stopped.",
+                "description": "Skipped by the person, or its agent closed or its session stopped.",
                 "type": "string"
               }
             ]
@@ -1358,6 +1358,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "An ask as the daemon keeps it.",
         "properties": {
+          "agent": {
+            "description": "The agent that asks, by its name in the session (`pi`). None for an ask from outside its agents.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "answer": {
             "description": "The picked labels and any typed text, in that order, of every question in turn. Empty until answered.",
             "items": {
@@ -1443,7 +1450,7 @@
             "$ref": "#/$defs/AskStatus"
           },
           "terminal": {
-            "description": "The terminal that asks: its address (`t1a`, `box/t1a` off this machine). The app shows the ask over this terminal\nonly. None for an ask from outside the session's terminals.",
+            "description": "The core terminal that asks, when its agent runs in one: its address (`t1a`, `box/t1a` off this machine).",
             "type": [
               "string",
               "null"
@@ -1594,7 +1601,7 @@
               },
               {
                 "const": "cancelled",
-                "description": "Skipped by the person, or its session stopped.",
+                "description": "Skipped by the person, or its agent closed or its session stopped.",
                 "type": "string"
               }
             ]
@@ -1607,6 +1614,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "An ask as the daemon keeps it.",
         "properties": {
+          "agent": {
+            "description": "The agent that asks, by its name in the session (`pi`). None for an ask from outside its agents.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "answer": {
             "description": "The picked labels and any typed text, in that order, of every question in turn. Empty until answered.",
             "items": {
@@ -1692,7 +1706,7 @@
             "$ref": "#/$defs/AskStatus"
           },
           "terminal": {
-            "description": "The terminal that asks: its address (`t1a`, `box/t1a` off this machine). The app shows the ask over this terminal\nonly. None for an ask from outside the session's terminals.",
+            "description": "The core terminal that asks, when its agent runs in one: its address (`t1a`, `box/t1a` off this machine).",
             "type": [
               "string",
               "null"
@@ -1716,7 +1730,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Use it when you need the person to choose before you go on: a design choice, an approval (options Yes and No), anything you would otherwise stop and ask in text. When you have several questions, put them all in one ask: questions takes 1 to 8, each with its question, header, 2 to 8 options, multi and other, and the person steps through them on one card and answers all at once. Never make one ask per question: they pile up as separate cards. On the command line, `ktrl ask create --input -` reads the JSON from stdin: `{\"questions\": [{\"question\": \"How should tags be stored?\", \"header\": \"Storage\", \"options\": [{\"label\": \"Join table\", \"description\": \"easy to filter\"}, {\"label\": \"JSON column\"}]}, {\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\"}, {\"label\": \"No\"}]}]}`. The person sees it wherever they are: as a card in the conversation view, as a strip over your terminal, and in the notification bell. The reply holds up to wait seconds (default 50) for the answer. Status answered: answers has one entry per question, in the order asked, with its question, the picked labels and other, the text the person typed; a question the person left out has no picks and no other. answer has the same labels and text as one flat list. Status pending: the person has not answered yet; call ask.wait with the id (the ask_wait tool) to keep waiting, and do not ask again. Status cancelled: the person skipped it; go on without it or ask in text. ktrl ask create keeps waiting by itself until the person answers.",
+      "guidance": "Use it when you need the person to choose before you go on: a design choice, an approval (options Yes and No), anything you would otherwise stop and ask in text. When you have several questions, put them all in one ask: questions takes 1 to 8, each with its question, header, 2 to 8 options, multi and other, and the person steps through them on one card and answers all at once. Never make one ask per question: they pile up as separate cards. On the command line, `ktrl ask create --input -` reads the JSON from stdin: `{\"questions\": [{\"question\": \"How should tags be stored?\", \"header\": \"Storage\", \"options\": [{\"label\": \"Join table\", \"description\": \"easy to filter\"}, {\"label\": \"JSON column\"}]}, {\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\"}, {\"label\": \"No\"}]}]}`. The person sees it in your own agent's conversation or over your own terminal, and in the notification bell: no other agent shows it. The reply holds up to wait seconds (default 50) for the answer. Status answered: answers has one entry per question, in the order asked, with its question, the picked labels and other, the text the person typed; a question the person left out has no picks and no other. answer has the same labels and text as one flat list. Status pending: the person has not answered yet; call ask.wait with the id (the ask_wait tool) to keep waiting, and do not ask again. Status cancelled: the person skipped it; go on without it or ask in text. ktrl ask create keeps waiting by itself until the person answers.",
       "input_schema": {
         "$defs": {
           "AskOption": {
@@ -1779,6 +1793,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent that asks, by its name in the session. Default: the caller, when it is an agent of the session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "header": {
             "description": "A short tag shown before the question, such as `Storage`.",
             "type": [
@@ -1964,7 +1985,7 @@
               },
               {
                 "const": "cancelled",
-                "description": "Skipped by the person, or its session stopped.",
+                "description": "Skipped by the person, or its agent closed or its session stopped.",
                 "type": "string"
               }
             ]
@@ -1977,6 +1998,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "An ask as the daemon keeps it.",
         "properties": {
+          "agent": {
+            "description": "The agent that asks, by its name in the session (`pi`). None for an ask from outside its agents.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "answer": {
             "description": "The picked labels and any typed text, in that order, of every question in turn. Empty until answered.",
             "items": {
@@ -2062,7 +2090,7 @@
             "$ref": "#/$defs/AskStatus"
           },
           "terminal": {
-            "description": "The terminal that asks: its address (`t1a`, `box/t1a` off this machine). The app shows the ask over this terminal\nonly. None for an ask from outside the session's terminals.",
+            "description": "The core terminal that asks, when its agent runs in one: its address (`t1a`, `box/t1a` off this machine).",
             "type": [
               "string",
               "null"
@@ -2090,6 +2118,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "Only this agent's asks, by its name in the session (`pi`). Needs `session`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "all": {
             "description": "Settled asks too, for the hour the daemon keeps them.",
             "type": "boolean"
@@ -2119,6 +2154,13 @@
           "Ask": {
             "description": "An ask as the daemon keeps it.",
             "properties": {
+              "agent": {
+                "description": "The agent that asks, by its name in the session (`pi`). None for an ask from outside its agents.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "answer": {
                 "description": "The picked labels and any typed text, in that order, of every question in turn. Empty until answered.",
                 "items": {
@@ -2204,7 +2246,7 @@
                 "$ref": "#/$defs/AskStatus"
               },
               "terminal": {
-                "description": "The terminal that asks: its address (`t1a`, `box/t1a` off this machine). The app shows the ask over this terminal\nonly. None for an ask from outside the session's terminals.",
+                "description": "The core terminal that asks, when its agent runs in one: its address (`t1a`, `box/t1a` off this machine).",
                 "type": [
                   "string",
                   "null"
@@ -2330,7 +2372,7 @@
               },
               {
                 "const": "cancelled",
-                "description": "Skipped by the person, or its session stopped.",
+                "description": "Skipped by the person, or its agent closed or its session stopped.",
                 "type": "string"
               }
             ]
@@ -2496,7 +2538,7 @@
               },
               {
                 "const": "cancelled",
-                "description": "Skipped by the person, or its session stopped.",
+                "description": "Skipped by the person, or its agent closed or its session stopped.",
                 "type": "string"
               }
             ]
@@ -2509,6 +2551,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "An ask as the daemon keeps it.",
         "properties": {
+          "agent": {
+            "description": "The agent that asks, by its name in the session (`pi`). None for an ask from outside its agents.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "answer": {
             "description": "The picked labels and any typed text, in that order, of every question in turn. Empty until answered.",
             "items": {
@@ -2594,7 +2643,7 @@
             "$ref": "#/$defs/AskStatus"
           },
           "terminal": {
-            "description": "The terminal that asks: its address (`t1a`, `box/t1a` off this machine). The app shows the ask over this terminal\nonly. None for an ask from outside the session's terminals.",
+            "description": "The core terminal that asks, when its agent runs in one: its address (`t1a`, `box/t1a` off this machine).",
             "type": [
               "string",
               "null"
@@ -30142,6 +30191,13 @@
           "Notification": {
             "description": "One row of the history.",
             "properties": {
+              "agent": {
+                "description": "The agent of `session` it is about, by its name in the session. None for a row about the session as a whole.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "at": {
                 "$ref": "#/$defs/Timestamp"
               },
@@ -30338,6 +30394,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent of the session it is about, by its name (`claude`, `pi`): its row in the bell opens that agent's pane. Needs the session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "body": {
             "description": "More detail.",
             "type": [
@@ -30454,6 +30517,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "One row of the history.",
         "properties": {
+          "agent": {
+            "description": "The agent of `session` it is about, by its name in the session. None for a row about the session as a whole.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "at": {
             "$ref": "#/$defs/Timestamp"
           },
@@ -30555,6 +30625,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "Mark the rows about this agent of the session, by its name. Needs the session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "all": {
             "default": false,
             "description": "Mark every unread row.",
@@ -53551,6 +53628,13 @@
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
+              "status": {
+                "description": "blocked, done, working or idle, as for a terminal: from the agent's terminal, or from its conversation in the conversation view. None for an agent that does not run and one that has not reported.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "terminal": {
                 "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
                 "type": [
@@ -53777,7 +53861,7 @@
                 "$ref": "#/$defs/State"
               },
               "status": {
-                "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+                "description": "What needs the person most over its agents and terminals, whichever view an agent runs in: blocked, done, working or idle. None: no agent reports.",
                 "type": [
                   "string",
                   "null"
@@ -54065,7 +54149,7 @@
                 "$ref": "#/$defs/State"
               },
               "status": {
-                "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+                "description": "What needs the person most over its agents and terminals, whichever view an agent runs in: blocked, done, working or idle. None: no agent reports.",
                 "type": [
                   "string",
                   "null"
@@ -54959,6 +55043,13 @@
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
+              "status": {
+                "description": "blocked, done, working or idle, as for a terminal: from the agent's terminal, or from its conversation in the conversation view. None for an agent that does not run and one that has not reported.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "terminal": {
                 "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
                 "type": [
@@ -55215,7 +55306,7 @@
                 "$ref": "#/$defs/State"
               },
               "status": {
-                "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+                "description": "What needs the person most over its agents and terminals, whichever view an agent runs in: blocked, done, working or idle. None: no agent reports.",
                 "type": [
                   "string",
                   "null"
@@ -56003,6 +56094,13 @@
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
+              "status": {
+                "description": "blocked, done, working or idle, as for a terminal: from the agent's terminal, or from its conversation in the conversation view. None for an agent that does not run and one that has not reported.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "terminal": {
                 "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
                 "type": [
@@ -56259,7 +56357,7 @@
                 "$ref": "#/$defs/State"
               },
               "status": {
-                "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+                "description": "What needs the person most over its agents and terminals, whichever view an agent runs in: blocked, done, working or idle. None: no agent reports.",
                 "type": [
                   "string",
                   "null"
@@ -57172,6 +57270,13 @@
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
+              "status": {
+                "description": "blocked, done, working or idle, as for a terminal: from the agent's terminal, or from its conversation in the conversation view. None for an agent that does not run and one that has not reported.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "terminal": {
                 "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
                 "type": [
@@ -57533,7 +57638,7 @@
             "$ref": "#/$defs/State"
           },
           "status": {
-            "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+            "description": "What needs the person most over its agents and terminals, whichever view an agent runs in: blocked, done, working or idle. None: no agent reports.",
             "type": [
               "string",
               "null"
@@ -58564,6 +58669,13 @@
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
+              "status": {
+                "description": "blocked, done, working or idle, as for a terminal: from the agent's terminal, or from its conversation in the conversation view. None for an agent that does not run and one that has not reported.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "terminal": {
                 "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
                 "type": [
@@ -58925,7 +59037,7 @@
             "$ref": "#/$defs/State"
           },
           "status": {
-            "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+            "description": "What needs the person most over its agents and terminals, whichever view an agent runs in: blocked, done, working or idle. None: no agent reports.",
             "type": [
               "string",
               "null"
@@ -59485,6 +59597,13 @@
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
+              "status": {
+                "description": "blocked, done, working or idle, as for a terminal: from the agent's terminal, or from its conversation in the conversation view. None for an agent that does not run and one that has not reported.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "terminal": {
                 "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
                 "type": [
@@ -59846,7 +59965,7 @@
             "$ref": "#/$defs/State"
           },
           "status": {
-            "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+            "description": "What needs the person most over its agents and terminals, whichever view an agent runs in: blocked, done, working or idle. None: no agent reports.",
             "type": [
               "string",
               "null"
@@ -60406,6 +60525,13 @@
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
+              "status": {
+                "description": "blocked, done, working or idle, as for a terminal: from the agent's terminal, or from its conversation in the conversation view. None for an agent that does not run and one that has not reported.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "terminal": {
                 "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
                 "type": [
@@ -60767,7 +60893,7 @@
             "$ref": "#/$defs/State"
           },
           "status": {
-            "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+            "description": "What needs the person most over its agents and terminals, whichever view an agent runs in: blocked, done, working or idle. None: no agent reports.",
             "type": [
               "string",
               "null"
@@ -61371,6 +61497,13 @@
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
+              "status": {
+                "description": "blocked, done, working or idle, as for a terminal: from the agent's terminal, or from its conversation in the conversation view. None for an agent that does not run and one that has not reported.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "terminal": {
                 "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
                 "type": [
@@ -61773,7 +61906,7 @@
             "$ref": "#/$defs/State"
           },
           "status": {
-            "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+            "description": "What needs the person most over its agents and terminals, whichever view an agent runs in: blocked, done, working or idle. None: no agent reports.",
             "type": [
               "string",
               "null"
@@ -62381,6 +62514,13 @@
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
+              "status": {
+                "description": "blocked, done, working or idle, as for a terminal: from the agent's terminal, or from its conversation in the conversation view. None for an agent that does not run and one that has not reported.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "terminal": {
                 "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
                 "type": [
@@ -62742,7 +62882,7 @@
             "$ref": "#/$defs/State"
           },
           "status": {
-            "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+            "description": "What needs the person most over its agents and terminals, whichever view an agent runs in: blocked, done, working or idle. None: no agent reports.",
             "type": [
               "string",
               "null"
@@ -63320,6 +63460,13 @@
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
+              "status": {
+                "description": "blocked, done, working or idle, as for a terminal: from the agent's terminal, or from its conversation in the conversation view. None for an agent that does not run and one that has not reported.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "terminal": {
                 "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
                 "type": [
@@ -63576,7 +63723,7 @@
                 "$ref": "#/$defs/State"
               },
               "status": {
-                "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+                "description": "What needs the person most over its agents and terminals, whichever view an agent runs in: blocked, done, working or idle. None: no agent reports.",
                 "type": [
                   "string",
                   "null"

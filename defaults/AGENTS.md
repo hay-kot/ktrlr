@@ -2113,6 +2113,12 @@ view on its own id, in coding sessions and chats alike. `conversation.changed` a
 carry `terminal` for an agent other than the oldest one that is not closed (the app's "main agent" until it
 names agents).
 
+Each entry of `agents` has a `status` (blocked, done, working or idle) from its terminal, or from its
+conversation while it runs in the Conversation View, and the session's own `status` is the one that needs
+the person most over all of its agents. A blocked agent in a view shows on the session that holds it.
+An agent in either view raises a notification when it needs the person (`needs_you`) and when its turn ends
+(`finished`), and the row names it: `session` and `agent`, plus `terminal` for an agent in a terminal.
+
 The conversation runs the agent's own official CLI under the person's own
 login, as the terminal does, and reads only that CLI's output: claude's
 stream-json and its own transcript under `~/.claude/projects`, codex's
@@ -2153,9 +2159,15 @@ doesn't show.
   turn goes on, Stop ends the turn. A `ktrl ask` of the session shows as the
   same card, with Decline as `ask.cancel`, and takes the same keys when no
   agent question waits. An ask of several questions steps through them the
-  same way and sends one answer with all of them. Over a terminal the card shows only on the terminal
-  that asked (`ktrl` names it from `HC_TERMINAL_ID`); an ask from outside the
-  session's terminals shows in the conversation and the bell only.
+  same way and sends one answer with all of them. An ask names the agent that
+  put it (`ask.create {agent?}`: `ktrl` sends `KTRLR_AGENT`, so an agent never
+  gives it), and its card shows in that agent's conversation only, never in another
+  agent's. An agent in a terminal also names its terminal (`ktrl` names it from
+  `HC_TERMINAL_ID`), and the card shows over that terminal only. An ask that names
+  no agent (from a person's shell or an outside client) shows in the first agent's
+  conversation and the bell. `ask.list {session, agent}` lists one agent's asks. When
+  an agent closes, its asks are cancelled and the other agents' stay; a stopped session
+  cancels them all.
   `conversation.question {pane?, key?, other?}` sends
   one of those keys, or sets the shown question's Other text.
 - `conversation.add_files {pane?, paths}` attaches files of this computer
@@ -3668,7 +3680,7 @@ unavailable (exit 5) with the reason and both paths.
   machine (`terminal:box/t7`).
 - Notifications are the history of alerts for the person. `ktrl notification
   raise --title T [--body B] [--level info|needs|error|success] [--source S] [--kind
-  system|mod|task] [--session s-1a2b] [--terminal t7] [--task t-1a2b]
+  system|mod|task] [--session s-1a2b [--agent pi]] [--terminal t7] [--task t-1a2b]
   [--machine box]` adds one and answers with the row; `ktrl notify --title T
   [--body B] [--session S] [--level info|needs|error|success]` is short for it with source
   `ktrl`. `--level needs` asks the person to act, so use it only for that; `error` (something
@@ -3678,8 +3690,8 @@ unavailable (exit 5) with the reason and both paths.
   [--kind agent|task|mod|system|inbox] [--machine box]` answers `{notifications,
   unread}`, newest first (limit at most 1000); pass the last row's id as
   `--before` for the next page. `ktrl notification read` marks rows read with
-  exactly one of `--ids 1,2`, a target (`--session`, `--terminal` or `--task`,
-  with `--machine`) or `--all`, and answers `{changed}`. The daemon keeps the
+  exactly one of `--ids 1,2`, a target (`--session` with an optional `--agent`, `--terminal` or
+  `--task`, with `--machine`) or `--all`, and answers `{changed}`. The daemon keeps the
   newest 1000 rows and sends `notification {machine, op: appended|read, ids}`
   on the `notifications` topic; read the list again when it arrives.
 - One call makes one session or many: `ktrl session create --input <file|->`

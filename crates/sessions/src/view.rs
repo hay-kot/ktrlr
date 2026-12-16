@@ -71,7 +71,7 @@ pub struct SessionView {
     /// The ship settings that apply to the session (daemon.json, its rules and its own override) with the agent's pull request draft, as the pull request thread last resolved them. None for a chat and before the first read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ship: Option<crate::ship::ShipState>,
-    /// What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.
+    /// What needs the person most over its agents and terminals, whichever view an agent runs in: blocked, done, working or idle. None: no agent reports.
     pub status: Option<String>,
     /// Agents first, then by name.
     pub terminals: Vec<SessionTerminal>,
@@ -103,6 +103,9 @@ pub struct SessionAgent {
     /// The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
+    /// blocked, done, working or idle, as for a terminal: from the agent's terminal, or from its conversation in the conversation view. None for an agent that does not run and one that has not reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -198,6 +201,14 @@ impl SessionView {
         SessionView { refuses: session.kind.refuses(), session, branch, git: None, pr: None, ship: None, status, terminals, agents: Vec::new(), run_id: None }
     }
 
+    /// Sets the agents and rolls the session's status up over them and the terminals: an agent in the conversation view has no terminal, so
+    /// only its own status shows that it needs the person.
+    pub fn with_agents(mut self, agents: Vec<SessionAgent>) -> Self {
+        self.status = rollup(self.terminals.iter().map(|t| t.status.as_deref()).chain(agents.iter().map(|a| a.status.as_deref())));
+        self.agents = agents;
+        self
+    }
+
     /// The named terminal, else the first agent, else the first terminal.
     pub fn terminal(&self, name: Option<&str>) -> Option<&SessionTerminal> {
         match name {
@@ -274,6 +285,26 @@ mod tests {
         assert_eq!(view.terminal(Some("shell")).unwrap().name, "shell");
         assert_eq!(view.terminal(Some("t-codex")).unwrap().name, "codex");
         assert!(view.terminal(Some("nope")).is_none());
+    }
+
+    #[test]
+    fn a_view_agent_with_no_terminal_counts_in_the_status_rollup() {
+        let agent = |name: &str, status: Option<&str>| SessionAgent {
+            name: name.into(),
+            driver: None,
+            view: "conversation".into(),
+            state: AgentState::Running,
+            conversation: None,
+            terminal: None,
+            status: status.map(str::to_owned),
+        };
+        let view = SessionView::new(session(), None, vec![term("claude", Role::Agent, Some("working"))]);
+        assert_eq!(view.status.as_deref(), Some("working"));
+        let view = view.with_agents(vec![agent("claude", Some("working")), agent("pi", Some("blocked"))]);
+        assert_eq!(view.status.as_deref(), Some("blocked"), "a blocked view agent shows on the session");
+        let idle = SessionView::new(session(), None, Vec::new()).with_agents(vec![agent("pi", Some("idle")), agent("claude", None)]);
+        assert_eq!(idle.status.as_deref(), Some("idle"));
+        assert_eq!(SessionView::new(session(), None, Vec::new()).with_agents(vec![agent("pi", None)]).status, None);
     }
 
     #[test]

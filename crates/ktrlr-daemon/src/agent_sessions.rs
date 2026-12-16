@@ -73,6 +73,8 @@ pub struct LiveSessions {
     pub(crate) ship: BTreeMap<String, sessions::ship::ShipState>,
     /// The remote each session in `ship` was resolved for, so a config edit can resolve it again without git.
     pub(crate) ship_remotes: BTreeMap<String, String>,
+    /// The status word each agent in the conversation view last had, by session and agent name, for its alerts (`agent_alerts::view_agent_moved`).
+    pub(crate) view_agent_words: BTreeMap<(String, String), &'static str>,
     /// The watcher has applied a snapshot from core, so `terminals` is current.
     loaded: bool,
 }
@@ -134,16 +136,12 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
     let mut record = session.clone();
     record.workspace = record.workspace.map(|key| WorkspaceId::new(LOCAL, key).to_string());
     agent_rows::legacy_record(&mut record, &rows);
-    let mut view = SessionView::new(record, git::branch(Path::new(&session.path)), terminals);
     let live: &[Terminal] = state.live.terminals.get(&session.id).map_or(&[], Vec::as_slice);
-    view.agents = agents_of(rows.clone(), session, live, state.started);
+    let agents = agents_of(rows.clone(), session, live, state.started, &state.conversations);
+    let mut view = SessionView::new(record, git::branch(Path::new(&session.path)), terminals).with_agents(agents);
     view.git = state.live.git.get(&session.id).cloned();
     view.pr = state.live.pr.get(&session.id).cloned();
     view.ship = state.live.ship.get(&session.id).cloned();
-    // A session whose oldest agent runs in the conversation view shows that agent's status; clients that still think in a main agent read it as the session's. slice 5 (t-4f09dcii) removes this.
-    if let Some(oldest) = sessions::oldest_open(&rows).filter(|agent| agent_rows::in_conversation(agent)) {
-        view.status = state.conversations.session_status(&session.id, &oldest.name).map(str::to_owned);
-    }
     view.run_id = state.runs.latest_for_session(&session.id, &SESSION_RUN_KINDS).unwrap_or_else(|e| {
         tracing::error!(session = %session.id, error = %e, "cannot look up a session's run");
         None
@@ -153,12 +151,13 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
 
 /// The session's agents as `session_agents` lists them, with `live` as its terminals.
 pub(crate) fn agents_with_live(state: &State, session: &Session, live: &[Terminal]) -> Vec<SessionAgent> {
-    agents_of(agent_rows::rows(state, &session.id), session, live, state.started)
+    agents_of(agent_rows::rows(state, &session.id), session, live, state.started, &state.conversations)
 }
 
 /// The session's agents: its `session_agents` rows, each with the address of the live terminal of its name, then the running
-/// agent terminals that no row names (one not adopted yet), as running agents derived from their labels.
-fn agents_of(rows: Vec<AgentRecord>, session: &Session, live: &[Terminal], started: Timestamp) -> Vec<SessionAgent> {
+/// agent terminals that no row names (one not adopted yet), as running agents derived from their labels. An agent's status comes from its
+/// terminal, or from its conversation while it runs in the conversation view.
+fn agents_of(rows: Vec<AgentRecord>, session: &Session, live: &[Terminal], started: Timestamp, conversations: &crate::conversation::Conversations) -> Vec<SessionAgent> {
     let live: &[Terminal] = if session.state == SessionState::Active { live } else { &[] };
     let mut agents: Vec<SessionAgent> = rows
         .into_iter()
@@ -168,7 +167,22 @@ fn agents_of(rows: Vec<AgentRecord>, session: &Session, live: &[Terminal], start
             // daemon stopped or closed stays as it is: the terminal that still shows is one core has not reported ended yet.
             let unadopted = row.state == AgentState::Closed && row.active_at < started && terminal.is_some();
             let state = if unadopted { AgentState::Running } else { row.state };
-            SessionAgent { terminal: terminal.map(|t| t.address.clone()), driver: row.identity.map(|identity| identity.driver), name: row.name, view: row.view, state, conversation: row.conversation }
+            let status = if state != AgentState::Running {
+                None
+            } else if agent_rows::in_conversation(&row) {
+                conversations.session_status(&session.id, &row.name).map(str::to_owned)
+            } else {
+                terminal.and_then(|t| session_terminal(t).status)
+            };
+            SessionAgent {
+                terminal: terminal.map(|t| t.address.clone()),
+                driver: row.identity.map(|identity| identity.driver),
+                name: row.name,
+                view: row.view,
+                state,
+                conversation: row.conversation,
+                status,
+            }
         })
         .collect();
     let running_agents = live.iter().filter(|t| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str()));
@@ -181,6 +195,7 @@ fn agents_of(rows: Vec<AgentRecord>, session: &Session, live: &[Terminal], start
                 state: AgentState::Running,
                 conversation: terminal.labels.get(AGENT_SESSION_LABEL).filter(|id| !id.is_empty()).cloned(),
                 terminal: Some(terminal.address.clone()),
+                status: session_terminal(terminal).status,
                 name,
             });
         }

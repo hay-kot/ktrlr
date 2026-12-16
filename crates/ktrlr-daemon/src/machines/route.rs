@@ -854,11 +854,18 @@ fn list_tags(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Rout
 fn list_asks(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
     let Ok(input) = serde_json::from_value::<ktrlr_ops::agent::asks::AskListIn>(params.clone()) else { return Routed::Here(params) };
     // A session names its machine, so only that machine is asked.
-    let (wanted, own) = match input.session.as_deref().map(|s| split(inner, s)) {
-        Some((Target::There(machine), id)) => (Some(machine), json!({ "session": format!("{LOCAL}/{id}"), "all": input.all })),
-        Some((Target::Here, id)) => (Some(LOCAL.to_owned()), json!({ "session": id, "all": input.all })),
-        None => (input.machine.clone(), json!({ "all": input.all })),
+    let (wanted, session) = match input.session.as_deref().map(|s| split(inner, s)) {
+        Some((Target::There(machine), id)) => (Some(machine), Some(format!("{LOCAL}/{id}"))),
+        Some((Target::Here, id)) => (Some(LOCAL.to_owned()), Some(id.to_owned())),
+        None => (input.machine.clone(), None),
     };
+    let mut own = json!({ "all": input.all });
+    if let Some(session) = session {
+        own["session"] = json!(session);
+    }
+    if let Some(agent) = &input.agent {
+        own["agent"] = json!(agent);
+    }
     let keep = |_: &Value| true;
     let how = Merge { method: "ask.list", key: "asks", qualify_row: qualify::ask_row, cached: |_, _| None, keep: &keep };
     Routed::Done(merged(inner, caller, wanted.as_deref(), &own, &own, &how).map(|(asks, machines)| json!({ "asks": asks, "machines": machines })))

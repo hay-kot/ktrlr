@@ -177,7 +177,7 @@ fn title(d: &Due) -> String {
 fn notify(inner: &Arc<Inner>, d: &Due, level: NotificationLevel, detail: Option<String>) {
     let what = format!("{}: {}", d.session.name, d.pr.title);
     let body = detail.map_or_else(|| what.clone(), |detail| format!("{what}\n{detail}"));
-    let target = NotificationTarget { session: Some(d.session.id.clone()), terminal: None, task: None };
+    let target = NotificationTarget::session(d.session.id.clone());
     let new = NewNotification::raised(LOCAL, NotificationKind::Agent, level, title(d), Some(body), Some("ship".to_owned()), target).opening(Some(d.pr.url.clone()));
     if let Err(e) = crate::notifications::append(&mut inner.state(), &new) {
         tracing::warn!(session = %d.session.id, error = %e.message, "cannot store a pull request notification");
