@@ -47,7 +47,6 @@ markdown = "1.0.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-bidi = "0.3.18"
-fancy-regex = "0.19"
 regex = "1"
 notify = "7"
 sha2 = "0.10"

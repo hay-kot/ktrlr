@@ -4729,7 +4729,6 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "block2 0.6.2",
- "fancy-regex 0.19.2",
  "ghostty-sys",
  "gpui-base",
  "gpui-pre",
