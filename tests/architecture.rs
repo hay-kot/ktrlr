@@ -510,6 +510,51 @@ fn a_raw_notify_watcher_is_listed_with_its_fallback() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Calls that only work on POSIX systems, outside the modules made for them (`POSIX_HOMES`), how many times, and what
+/// keeps each off Windows. There is no Windows machine here, so such a call fails only after the push (t-24g3pnxt).
+/// These may only shrink.
+const POSIX_CALLS: &[(&str, usize, &str)] = &[
+    ("crates/ktrlr-daemon/src/conversation/group.rs", 1, "cfg(unix); Windows ends the agent alone (Child::kill)"),
+    ("crates/ktrlr-daemon/src/conversation/host.rs", 2, "cfg(unix); agents run hosted only on Unix"),
+    ("crates/ktrlr-daemon/src/inbox.rs", 1, "cfg(not(windows)); Windows runs the line with cmd /C"),
+    ("crates/ktrlr-daemon/src/machines/catalog.rs", 1, "cfg(unix) kill_group"),
+    ("crates/ktrlr-daemon/src/machines/mod.rs", 2, "Windows returns before it and searches PATH itself"),
+    ("crates/ktrlr-shell/src/process.rs", 1, "cfg(unix) process group"),
+    ("src/core_bin.rs", 1, "cfg(unix); Windows kills the child alone"),
+    ("src/macos_check.rs", 1, "macOS only"),
+    ("src/mods/spawned.rs", 2, "cfg(unix); Windows kills the child alone"),
+    ("src/update.rs", 1, "the Unix relaunch"),
+];
+
+const POSIX_HOMES: &[&str] = &["crates/spawn/", "crates/ktrlr-daemon/src/platform/"];
+
+fn posix_calls(text: &str) -> usize {
+    ["libc::kill(", "libc::killpg(", "Command::new(\"sh\")", "Command::new(\"tar\")", "Command::new(\"kill\")"].iter().map(|call| text.matches(call).count()).sum()
+}
+
+#[test]
+fn posix_only_calls_stay_in_the_platform_modules_or_where_listed() {
+    let mut sources = Vec::new();
+    files(&root().join("src"), &["rs"], &mut sources);
+    files(&root().join("crates"), &["rs"], &mut sources);
+    let mut wrong = Vec::new();
+    for path in &sources {
+        let file = relative(path);
+        let test_only = file.contains("/tests/") || file.contains("/examples/") || file.ends_with("tests.rs");
+        if test_only || POSIX_HOMES.iter().any(|home| file.starts_with(home)) {
+            continue;
+        }
+        let count = posix_calls(&without_unit_tests(path));
+        let cap = POSIX_CALLS.iter().find(|(f, _, _)| *f == file).map_or(0, |(_, n, _)| *n);
+        if count != cap {
+            wrong.push(format!(
+                "{file}: {count} POSIX-only calls (kill, killpg, or a start of sh, tar or kill), listed {cap}. Use ktrlr-spawn or the daemon's platform module, or gate it and list it with what Windows does (lower the entry when it shrinks)"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Daemon files that call `fs::rename` themselves, how many times, and why. A file write goes through
 /// `paths::write_atomic`, which gives each write its own temporary name: e18fffca moved 11 writes that renamed a fixed
 /// temporary name into place, where two writers could swap each other's half-written file. These may only shrink.
