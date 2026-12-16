@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### CLI
+
+#### Features
+
+- `ktrlr diagnostics [file]` writes one file to send with a report about slow input or a stalled window. It holds the newest diagnostic lines and the versions, with no terminal text, prompts or paths.
+
 ## [0.1.318] - 2026-12-16
 
 ### Sessions

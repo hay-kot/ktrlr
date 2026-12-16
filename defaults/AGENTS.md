@@ -66,6 +66,8 @@ commands. They're rewritten on every start to match this version.
 
 ## Seeing the window
 
+`ktrlr diagnostics [file]` writes one file to send with a report about slow input or a stalled window. It holds the newest diagnostic lines from `app.log` and the app, core and OS versions. It leaves out terminal output, prompts and paths. It needs no running window.
+
 `ktrlr shot [file.png]` saves the current window frame as a PNG
 and prints its absolute path (default: `ktrlr-shot.png` in your current
 folder). Use it when debugging mod UIs: inspect spacing, colors, terminal
