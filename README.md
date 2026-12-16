@@ -28,7 +28,7 @@ It puts the app in `%LOCALAPPDATA%\Programs\ktrlr`, adds it to your PATH and the
 
 ## Bring any agent
 
-Ktrlr ships presets for 22 agent CLIs, among them Claude, Codex, Pi, OpenCode, Cursor, Copilot, Amp and Gemini.
+Ktrlr ships presets for 23 agent CLIs, among them Claude, Codex, Pi, OpenCode, Cursor, Copilot, Amp and Gemini.
 Anything else that runs in a terminal runs here too: herdr-core runs it, so there is no list of supported tools to wait on.
 Agents that report their status (Claude Code and Codex do) also show whether they are working, blocked or done.
 
