@@ -999,7 +999,11 @@ The main ones:
   it has nothing to show. The toolbar's two pickers choose what it compares:
   Branch (against the default branch or a ref from `ktrl diff branches`),
   Uncommitted, Staged, Unstaged, Last commit or A commit of the branch; the tab
-  keeps the choice. `diff.target {base?, against?, commit?, pane?}` does the
+  keeps the choice. The commits button steps through the branch's commits one at a
+  time, oldest first: a bar under the toolbar says "Commit 3 of 12" with the
+  subject, author and id, has the steps to the older and newer commit, and Whole
+  branch goes back. A merge shows against its first parent. The file list and your
+  comments are the shown commit's; an agent's review draws on the whole branch. `diff.target {base?, against?, commit?, pane?}` does the
   same from a script. A gap of up to 20 hidden lines between hunks opens whole with "Show N
   unchanged lines"; a bigger one offers "Expand down" and "Expand up" (20 lines
   from the hunk above or below) and "Show all N" (`ktrl diff context`). After the
@@ -1007,7 +1011,7 @@ The main ones:
   Keys (`view:diff` in keys.json, while the file list or the stream has the
   keyboard): `j`/`k` `diff.next_file`/`diff.prev_file`, `n`/`shift-n`
   `diff.next_hunk`/`diff.prev_hunk`, `[`/`]` `diff.prev_commit` (older) and
-  `diff.next_commit` (newer), `f` `diff.isolate` (one file at a time; `j`/`k`
+  `diff.next_commit` (newer; from the whole branch it starts at the oldest commit; both answer `commit` and `commits`), `f` `diff.isolate` (one file at a time; `j`/`k`
   then show the next file alone), `o` `diff.fold`, `b` `diff.rail` (hide the
   file list; drag its right edge to resize it, double-click to reset; every diff pane
   keeps its width and whether it is hidden), `s` `diff.split`, `alt-z` `diff.wrap` (one line per row with sideways scrolling, or wrapped again; the
@@ -1020,7 +1024,7 @@ The main ones:
   The wide one reads like a pull request: the branch, its Description (the newest one a review wrote on the
   branch the checkout is on now, Markdown with Mermaid diagrams; a line under it says when it was written for an
   older commit, "Written for 7a42892, 3 commits behind", or for one the branch no longer has; Clear hides it, as
-  `ktrl review clear_description <session>` does), a foldable Commits section with one row per commit (a click shows its message), then
+  `ktrl review clear_description <session>` does), a foldable Commits section with one row per commit, oldest first (a click shows its message, a click on its id its diff), then
   each open review (who, when, its verdict and summary, Dismiss all) with every comment as a thread: its file,
   "Comment on lines +5 to +7", the diff rows it is about, the comment, the replies, a Reply box and Resolve.
   Resolve dismisses the comment, so it is not sent, and folds the thread. Your own comments follow, then Earlier

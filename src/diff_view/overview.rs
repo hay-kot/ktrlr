@@ -22,6 +22,11 @@ pub(super) struct ThreadCode {
     pub(super) hidden: usize,
 }
 
+/// Who made a commit and how long ago.
+pub(super) fn commit_meta(commit: &CommitInfo) -> String {
+    [commit.author.clone(), ui::time::ago_ms(commit.time * 1000)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")
+}
+
 /// The words of a review's verdict, from its summary's "Verdict: ..." line.
 pub(super) fn verdict(summary: &str) -> Option<String> {
     let rest = summary.split("Verdict:").nth(1)?;
@@ -274,8 +279,8 @@ impl DiffView {
         let selector = format!("diff-overview-commit-{i}");
         let has_body = !commit.body.is_empty();
         let open = has_body && self.open_commits.contains(&commit.id);
-        let meta = [commit.author.clone(), ui::time::ago_ms(commit.time * 1000)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
-        let id = commit.id.clone();
+        let meta = commit_meta(commit);
+        let (id, shown) = (commit.id.clone(), commit.id.clone());
         let row = div()
             .id(("diff-overview-commit-row", i))
             .flex()
@@ -294,7 +299,23 @@ impl DiffView {
             })
             .child(div().flex().flex_none().w(z(14.0)).when(has_body, |d| d.child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0, c("dim")))))
             .child(div().flex_1().min_w_0().truncate().text_color(c("foreground")).child(if commit.subject.is_empty() { "(no subject)".to_owned() } else { commit.subject.clone() }))
-            .child(div().flex_none().font_family(mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(short_id(&commit.id)))
+            .child(
+                div()
+                    .id(("diff-overview-commit-id", i))
+                    .debug_selector(move || format!("diff-overview-commit-id-{i}"))
+                    .flex_none()
+                    .font_family(mono())
+                    .text_size(z(tokens::text::CAPTION))
+                    .text_color(c("dim"))
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(c("foreground")).underline())
+                    .tooltip(|_, cx| cx.new(|_| ui::Tip("Show this commit's diff".into())).into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.show_commit(shown.clone(), cx);
+                    }))
+                    .child(short_id(&commit.id)),
+            )
             .child(div().flex_none().max_w(z(180.0)).truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(meta));
         div()
             .id(("diff-overview-commit", i))

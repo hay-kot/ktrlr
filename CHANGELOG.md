@@ -4,8 +4,17 @@
 
 ### Sessions
 
+#### Features
+
+- Review a branch one commit at a time in the Diff pane. The commits button in the toolbar, or `]`, shows the branch's first commit on its own. A bar says which one it is ("Commit 3 of 12") with its subject, author and id, steps to the older and newer commit, and goes back to the whole branch. A merge shows what it brought into the branch.
+
+#### Improvements
+
+- The Overview of a diff lists the branch's commits oldest first, and a click on a commit's id opens its diff.
+
 #### Fixes
 
+- Showing one commit of a branch that you compare with another branch than the default one no longer forgets that branch.
 - A past conversation from another checkout of the repo now resumes. Pick one in Resume past conversation, or use `ktrl session open <session> agent --resume <id>`, and ktrlr copies the Claude or pi conversation to the session's folder and continues it there. The other checkout keeps its own. Before, the agent started a new conversation. The list shows a conversation with several copies once.
 - A pi chat whose workspace folder moved continues in the new folder. Before, pi asked about the old folder, which was gone.
 

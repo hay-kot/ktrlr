@@ -304,7 +304,7 @@ Open a file of a session's checkout (session and path, relative to it, as diff.c
 
 ## `diff.target`
 
-Change what a diff pane compares (default pane: the focused diff, else the only one): base is branch (default; against is a full ref such as refs/remotes/origin/dev, default the remote's default branch), uncommitted, staged, unstaged, last_commit or commit (commit is a commit id, default the newest of the branch). The pane keeps it with the tab.
+Change what a diff pane compares (default pane: the focused diff, else the only one): base is branch (default; against is a full ref such as refs/remotes/origin/dev, default the remote's default branch; with base commit it decides which commits are the branch's), uncommitted, staged, unstaged, last_commit or commit (commit is a commit id, default the newest of the branch). The pane keeps it with the tab.
 
 | Argument | Required |
 |---|---|
@@ -347,7 +347,7 @@ In a diff pane, scroll to the previous hunk, across files.
 
 ## `diff.prev_commit`
 
-In a diff pane, show the commit before the one shown (older); from any other target, the branch's newest commit.
+In a diff pane, show the commit before the one shown (older); from any other target, the branch's newest commit. The answer has the place: commit 3 of commits 12, from the branch's oldest.
 
 | Argument | Required |
 |---|---|
@@ -355,7 +355,7 @@ In a diff pane, show the commit before the one shown (older); from any other tar
 
 ## `diff.next_commit`
 
-In a diff pane, show the commit after the one shown (newer); from any other target, the branch's newest commit.
+In a diff pane, show the commit after the one shown (newer); from any other target, the branch's oldest commit, so a review reads them in order. The bar over the diff has the same steps. Go back to the whole branch with diff.target.
 
 | Argument | Required |
 |---|---|

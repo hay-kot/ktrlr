@@ -34,7 +34,7 @@ Keys, while the pane has the keyboard:
 | --- | --- |
 | <kbd>j</kbd> / <kbd>k</kbd> | Next or previous file |
 | <kbd>n</kbd> / <kbd>Shift</kbd>+<kbd>n</kbd> | Next or previous hunk |
-| <kbd>[</kbd> / <kbd>]</kbd> | Older or newer commit, when you compare one commit |
+| <kbd>[</kbd> / <kbd>]</kbd> | Older or newer commit (see [Step through the commits](#step-through-the-commits)) |
 | <kbd>f</kbd> | Show one file at a time |
 | <kbd>o</kbd> | Fold the file |
 | <kbd>b</kbd> | Hide or show the file list |
@@ -60,6 +60,19 @@ Two pickers in the toolbar set what the pane compares. The tab keeps your choice
 | **A commit** | One commit of the branch | The commit |
 
 On the default branch, the pane shows uncommitted work, and a chip says so.
+
+## Step through the commits
+
+To review a branch one commit at a time, click the commits button in the toolbar or press <kbd>]</kbd>. The pane shows the branch's first commit on its own, against the commit before it.
+
+A bar under the toolbar says where you are, such as **Commit 3 of 12**, with the commit's subject, id and author. The arrows there, or <kbd>[</kbd> and <kbd>]</kbd>, go to the older and the newer commit. **Whole branch** goes back to the full diff.
+
+- The file list shows the files of that commit.
+- A comment you write on a commit belongs to that commit. The Overview lists it while you look at another one. An agent's review comments show on the whole branch.
+- A merge is one step, marked **Merge**. It shows what the merge brought into the branch.
+- If you compare with another branch than the default one, the steps cover the commits since that branch.
+
+In the Overview, click a commit's id to open its diff.
 
 ## Search the diff
 
@@ -101,7 +114,7 @@ In the **Branch** comparison, each open comment is a card under its rows. It sho
 The **Overview** row (or <kbd>r</kbd>) opens a pull-request-style page. A diff with a review, a description or comments opens on it, until you move to a file. The page shows:
 
 - **Description**: what the branch changes and why, with before and after diagrams, as the newest review on the current branch wrote it. A line under it says when it is out of date: "Written for 7a42892, 3 commits behind", or that its commit is not in the branch's history (written on another branch, or before a rebase). **Clear** hides it until a review writes a new one; `ktrl review clear_description <session>` does the same.
-- **Commits**: one row per commit. Click a row to read its message, or the heading to fold the section.
+- **Commits**: one row per commit, oldest first. Click a row to read its message, its id to see its diff, or the heading to fold the section.
 - Each review: the agent, when it reviewed, its verdict and summary, and **Dismiss all**. Each comment is a thread, as on GitHub: the file, the lines ("Comment on lines +5 to +7"), the code it is about, the comment and its replies. **Reply** answers it and **Resolve** dismisses it, so it is not sent. A resolved thread folds to one line.
 
 Click a thread's file or lines to open it in the diff. The facts column beside the page has the counts, the reviewers and **Walk**; in a narrow pane it sits above the description. <kbd>Esc</kbd> closes the Overview.

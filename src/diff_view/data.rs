@@ -92,6 +92,8 @@ pub struct CommitInfo {
     pub body: String,
     pub author: String,
     pub time: i64,
+    /// A merge, which a commit comparison shows against its first parent.
+    pub merge: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -132,7 +134,10 @@ pub struct Changes {
     pub default_branch: String,
     pub branch_available: bool,
     pub head: String,
+    /// Newest first.
     pub commits: Vec<CommitInfo>,
+    /// The branch has older commits than `commits` lists.
+    pub more_commits: bool,
     pub files: Vec<ChangedFile>,
 }
 

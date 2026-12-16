@@ -14460,6 +14460,10 @@
                 "description": "Full commit id.",
                 "type": "string"
               },
+              "merge": {
+                "description": "A merge: base `commit` shows it against its first parent, so as what it brought into the branch.",
+                "type": "boolean"
+              },
               "subject": {
                 "description": "First line of the message.",
                 "type": "string"
@@ -14548,7 +14552,7 @@
             "type": "boolean"
           },
           "commits": {
-            "description": "The branch's commits, newest first, or HEAD's recent history with no merge base (at most 200).",
+            "description": "The branch's commits, newest first and never a parent before its child, or HEAD's recent history with no merge base (at most 200).",
             "items": {
               "$ref": "#/$defs/CommitInfo"
             },
@@ -14579,6 +14583,10 @@
           "machine": {
             "description": "The machine whose checkout was read.",
             "type": "string"
+          },
+          "more_commits": {
+            "description": "There are older commits than `commits` lists.",
+            "type": "boolean"
           },
           "resolved": {
             "$ref": "#/$defs/Target",

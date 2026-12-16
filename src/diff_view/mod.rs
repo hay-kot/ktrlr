@@ -5,6 +5,7 @@
 //! again on that session's `diff.changed` event, never on a timer.
 
 pub mod card;
+mod commit_bar;
 pub mod data;
 pub mod inline;
 mod overview;
@@ -152,6 +153,13 @@ pub struct DiffView {
     target: Target,
     source: Arc<dyn DiffSource>,
     changes: Option<Changes>,
+    /// The branch's commits, oldest first: a review steps through them as they were written. They stay while another comparison is
+    /// read, so the commit bar does not come and go with each step.
+    commits: Vec<CommitInfo>,
+    /// `commits` are the branch's own. Without a base to compare with they are HEAD's recent history, which has no first commit to count from.
+    commits_of_branch: bool,
+    /// The last comparison had files: the rail keeps its place while the next one is read.
+    had_files: bool,
     /// The last read failed; a diff read before it stays on screen.
     error: Option<String>,
     /// Each read of `diff.changes` gets a number, and answers for an older one are dropped.
@@ -376,7 +384,7 @@ impl DiffView {
                 let SelectEvent::Change(item) = event;
                 let value = (!item.value.is_empty()).then(|| item.value.to_string());
                 let target = match this.target.base {
-                    Base::Commit => Target { base: Base::Commit, against: None, commit: value },
+                    Base::Commit => Target { commit: value, ..this.target.clone() },
                     _ => Target { base: Base::Branch, against: value, commit: None },
                 };
                 this.set_target(target, cx);
@@ -425,6 +433,9 @@ impl DiffView {
             target,
             source,
             changes: None,
+            commits: Vec::new(),
+            commits_of_branch: false,
+            had_files: false,
             error: None,
             read: 0,
             loaded: HashMap::new(),
@@ -540,7 +551,7 @@ impl DiffView {
                 (items, Some(selected), String::new(), None)
             }
             Base::Commit => {
-                let commits = changes.map_or(&[][..], |c| c.commits.as_slice());
+                let commits = self.commits.as_slice();
                 let item = |c: &data::CommitInfo| SelectItem::new(c.id.clone(), c.subject.clone()).detail(format!("{} \u{b7} {}", short_id(&c.id), c.author));
                 let items = commits.iter().map(item).collect();
                 let selected = self.target.commit.as_ref().map(|id| commits.iter().find(|c| &c.id == id).map(item).unwrap_or_else(|| SelectItem::new(id.clone(), short_id(id))));
@@ -560,8 +571,17 @@ impl DiffView {
         if base == self.target.base {
             return;
         }
-        let commit = (base == Base::Commit).then(|| self.changes.as_ref().and_then(|c| c.commits.first()).map(|c| c.id.clone())).flatten();
-        self.set_target(Target { base, against: None, commit }, cx);
+        if base == Base::Commit && !self.commits.is_empty() {
+            self.step_commit(1, cx);
+            return;
+        }
+        self.set_target(Target { base, against: self.kept_against(base), commit: None }, cx);
+    }
+
+    /// The branch picked to compare with, for the bases it means something to. A commit comparison keeps it: it decides which commits are
+    /// the branch's own, and the way back to the branch needs it.
+    fn kept_against(&self, base: Base) -> Option<String> {
+        self.target.against.clone().filter(|_| matches!(base, Base::Branch | Base::Commit))
     }
 
     /// Reads another comparison and tells the window to keep it with the pane.
@@ -574,6 +594,7 @@ impl DiffView {
         self.loaded.clear();
         self.spans.clear();
         self.expanded.clear();
+        self.had_files = self.changes.as_ref().map_or(self.had_files, |c| !c.files.is_empty());
         self.changes = None;
         self.rebuild(cx);
         self.sync_pickers(cx);
@@ -731,6 +752,8 @@ impl DiffView {
         windows.extend(stream::file_order(&changes.files, self.tree, &HashSet::new()).first().map(|f| f / stream::WINDOW));
         windows.sort_unstable();
         windows.dedup();
+        self.commits = changes.commits.iter().rev().cloned().collect();
+        self.commits_of_branch = changes.branch_available;
         self.changes = Some(changes);
         self.asked.clear();
         // The list may have changed under the index.
@@ -1276,16 +1299,42 @@ impl DiffView {
         }
     }
 
-    /// Steps through the branch's commits (newest first): `by` 1 goes back in history. Off a
-    /// commit, the newest one.
+    /// The id of the commit on screen, as the daemon resolved it or, while it reads, as the pane asked for it.
+    fn shown_commit(&self) -> Option<&str> {
+        if self.target.base != Base::Commit {
+            return None;
+        }
+        self.changes.as_ref().and_then(|c| c.resolved.commit.as_deref()).or(self.target.commit.as_deref())
+    }
+
+    /// Where the commit on screen is in `commits`.
+    fn commit_at(&self) -> Option<usize> {
+        let id = self.shown_commit()?;
+        self.commits.iter().position(|c| c.id == id)
+    }
+
+    /// Steps through the branch's commits: `by` 1 goes to the newer one. From any other comparison, forward starts at the
+    /// branch's first commit and back at its newest; with no branch to count from both start at the newest.
     fn step_commit(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(commits) = self.changes.as_ref().map(|c| c.commits.clone()).filter(|c| !c.is_empty()) else { return };
-        let at = match (&self.target.base, &self.target.commit) {
-            (Base::Commit, Some(id)) => commits.iter().position(|c| &c.id == id).map_or(0, |i| (i as isize + by).clamp(0, commits.len() as isize - 1) as usize),
-            (Base::Commit, None) => (by.max(0) as usize).min(commits.len() - 1),
-            _ => 0,
+        let Some(last) = self.commits.len().checked_sub(1) else { return };
+        let at = match self.commit_at() {
+            Some(at) => at.saturating_add_signed(by).min(last),
+            None if by > 0 && self.commits_of_branch => 0,
+            None => last,
         };
-        self.set_target(Target { base: Base::Commit, against: None, commit: Some(commits[at].id.clone()) }, cx);
+        self.show_commit(self.commits[at].id.clone(), cx);
+    }
+
+    /// Shows one commit's own diff, from the Overview too.
+    fn show_commit(&mut self, id: String, cx: &mut Context<Self>) {
+        self.overview = false;
+        self.overview_settled = true;
+        self.set_target(Target { base: Base::Commit, against: self.kept_against(Base::Commit), commit: Some(id) }, cx);
+        cx.notify();
+    }
+
+    fn show_branch(&mut self, cx: &mut Context<Self>) {
+        self.set_target(Target { base: Base::Branch, against: self.kept_against(Base::Branch), commit: None }, cx);
     }
 
     /// Shows the file at the top alone, or every file again.
@@ -2067,8 +2116,8 @@ impl DiffView {
             "diff.next_hunk" if self.walk.is_some() => self.step_walk(1, cx),
             "diff.next_hunk" => self.step_hunk(1, cx),
             "diff.prev_hunk" => self.step_hunk(-1, cx),
-            "diff.prev_commit" => self.step_commit(1, cx),
-            "diff.next_commit" => self.step_commit(-1, cx),
+            "diff.prev_commit" => self.step_commit(-1, cx),
+            "diff.next_commit" => self.step_commit(1, cx),
             "diff.isolate" => self.toggle_isolate(cx),
             // While a walk is on, r replies to its comment, as in Hive.
             "diff.overview" if self.walk.is_some() => return self.act("diff.reply", args, window, cx),
@@ -2133,12 +2182,12 @@ impl DiffView {
                     None => Base::Branch,
                 };
                 let text = |key: &str| args[key].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
-                self.set_target(Target { base, against: text("against").filter(|_| base == Base::Branch), commit: text("commit").filter(|_| base == Base::Commit) }, cx);
+                self.set_target(Target { base, against: text("against").filter(|_| matches!(base, Base::Branch | Base::Commit)), commit: text("commit").filter(|_| base == Base::Commit) }, cx);
             }
             other => return Err(format!("no diff command {other:?}")),
         }
         Ok(
-            json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "wrap": self.wrap_drawn, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed, "walk": self.walk.map(|at| at + 1), "comments": self.cards.len(), "composer": self.composer.as_ref().map(|c| c.purpose.name()), "draft": self.drafts.len(), "sending": self.sending, "overview": self.overview, "send_menu": self.send_menu, "note_box": self.note.is_some(), "publish_box": self.publish.is_some(), "sent": self.last_sent }),
+            json!({ "target": self.target, "commit": self.commit_at().map(|at| at + 1), "commits": self.commits.len(), "isolate": self.isolate, "split": self.split, "wrap": self.wrap_drawn, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed, "walk": self.walk.map(|at| at + 1), "comments": self.cards.len(), "composer": self.composer.as_ref().map(|c| c.purpose.name()), "draft": self.drafts.len(), "sending": self.sending, "overview": self.overview, "send_menu": self.send_menu, "note_box": self.note.is_some(), "publish_box": self.publish.is_some(), "sent": self.last_sent }),
         )
     }
 
@@ -2181,12 +2230,12 @@ impl DiffView {
         if self.overview { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("row_step"))) }
     }
 
-    /// The commits the Overview describes: the branch's, newest first, or the one commit on screen.
+    /// The commits the Overview describes: the branch's, oldest first as the commit bar counts them, or the one commit on screen.
     /// A comparison of uncommitted work has none.
     fn described_commits(&self) -> Vec<&CommitInfo> {
         let Some(changes) = &self.changes else { return Vec::new() };
         match changes.resolved.base {
-            Base::Branch => changes.commits.iter().collect(),
+            Base::Branch => self.commits.iter().collect(),
             Base::LastCommit => changes.commits.first().into_iter().collect(),
             Base::Commit => changes.resolved.commit.as_ref().and_then(|id| changes.commits.iter().find(|c| &c.id == id)).into_iter().collect(),
             Base::Uncommitted | Base::Staged | Base::Unstaged => Vec::new(),
@@ -2813,7 +2862,7 @@ impl DiffView {
             })))
             // In a narrow pane the pickers and the search field give way, down to what still reads, so the toggles and Send stay on screen.
             .child(div().w(z(150.0)).min_w(z(120.0)).child(self.base_picker.clone()))
-            .child(div().w(z(240.0)).min_w(z(140.0)).child(self.ref_picker.clone()))
+            .child(div().w(z(240.0)).min_w(z(100.0)).child(self.ref_picker.clone()))
             .when_some(fallback.zip(self.changes.as_ref().map(|c| c.resolved.base)), |d, (why, read)| {
                 // The pickers keep what was asked; the chip says what was read instead, and why on hover.
                 let why = SharedString::from(why);
@@ -2827,18 +2876,18 @@ impl DiffView {
             })
             .child(div().flex_1())
             .child(self.search_field())
-            .when(self.changes.is_some(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .gap(z(6.0))
+            .child({
+                // It keeps a place while a comparison is read, so a step does not move the search field.
+                let counts = div().flex().flex_none().justify_end().min_w(z(76.0));
+                counts.when(self.changes.is_some(), |d| {
+                    d.gap(z(6.0))
                         .font_family(mono())
                         .text_size(z(tokens::text::BODY))
                         .child(div().text_color(c(FileChange::Added.count_token(added))).child(format!("+{added}")))
-                        .child(div().text_color(c(FileChange::Deleted.count_token(removed))).child(format!("-{removed}"))),
-                )
+                        .child(div().text_color(c(FileChange::Deleted.count_token(removed))).child(format!("-{removed}")))
+                })
             })
+            .child(self.commits_toggle(cx))
             .child(
                 ui::icon_button("diff-wrap", Icon::Wrap, wrap)
                     .debug_selector(|| "diff-wrap".to_owned())
@@ -3440,7 +3489,7 @@ impl Render for DiffView {
         });
         let note = self.note_dialog(cx);
         let publish = self.publish_dialog(window, cx);
-        let shows_rail = !self.rail.hidden() && self.changes.as_ref().is_some_and(|c| c.unavailable.is_none() && !c.files.is_empty());
+        let shows_rail = !self.rail.hidden() && self.changes.as_ref().map_or(self.had_files && self.error.is_none(), |c| c.unavailable.is_none() && !c.files.is_empty());
         let rail = shows_rail.then(|| self.rail(cx));
         let body = self.body(cx);
         let mut keys = KeyContext::default();
@@ -3455,6 +3504,7 @@ impl Render for DiffView {
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
             .child(self.toolbar(cx))
+            .children(self.commit_bar(cx))
             .children(menu)
             .children(file_menu)
             .children(note)
@@ -4115,6 +4165,109 @@ mod tests {
         assert_eq!(act(&view, cx, "diff.next_commit", json!({}))["target"]["commit"], "c2");
         let kept: Vec<Base> = kept.lock().unwrap().iter().map(|t| t.base).collect();
         assert_eq!(kept, [Base::Staged, Base::Commit, Base::Commit, Base::Commit], "each change once; the oldest staying is no change");
+    }
+
+    /// Three commits as the daemon lists them, newest first: c3, c2 (a merge), c1.
+    fn three_commits() -> Changes {
+        let commit = |id: &str, subject: &str, merge: bool| CommitInfo { id: id.into(), subject: subject.into(), author: "Sam".into(), merge, ..CommitInfo::default() };
+        Changes { commits: vec![commit("c3", "docs: say how", false), commit("c2", "Merge branch 'parser'", true), commit("c1", "feat: retry once", false)], ..changed(2) }
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn")).center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// t-hzqnupla: the branch's commits one at a time, from its first, with a way back to the branch as it was compared.
+    #[gpui::test]
+    fn the_commit_bar_steps_from_the_first_commit_to_the_last_and_back_to_the_branch(cx: &mut TestAppContext) {
+        let fake = Fake { changes: three_commits(), ..Fake::default() };
+        let targets = fake.targets.clone();
+        let (view, cx) = open(cx, fake);
+        let against = Some("refs/remotes/origin/dev".to_owned());
+        act(&view, cx, "diff.target", json!({ "base": "branch", "against": against }));
+        assert!(cx.debug_bounds("diff-commit-bar").is_none(), "the whole branch shows no commit bar");
+        let shown = |view: &Entity<DiffView>, cx: &mut VisualTestContext| cx.read(|cx| (view.read(cx).target.commit.clone().unwrap(), view.read(cx).commit_position().unwrap()));
+
+        click(cx, "diff-commits");
+        assert_eq!(shown(&view, cx), ("c1".into(), "Commit 1 of 3".into()), "a review starts at the branch's first commit");
+        assert_eq!(targets.lock().unwrap().last(), Some(&Target { base: Base::Commit, against: against.clone(), commit: Some("c1".into()) }), "the daemon counts the commits from the same branch");
+        click(cx, "diff-commit-older");
+        assert_eq!(shown(&view, cx).0, "c1", "nothing is older");
+        click(cx, "diff-commit-newer");
+        assert_eq!(shown(&view, cx), ("c2".into(), "Commit 2 of 3".into()));
+        let state = act(&view, cx, "diff.next_commit", json!({}));
+        assert_eq!((&state["commit"], &state["commits"]), (&json!(3), &json!(3)));
+        click(cx, "diff-commit-newer");
+        assert_eq!(shown(&view, cx).0, "c3", "nothing is newer");
+
+        click(cx, "diff-whole-branch");
+        assert_eq!(targets.lock().unwrap().last(), Some(&Target { base: Base::Branch, against, commit: None }), "back to the same comparison");
+        assert!(cx.debug_bounds("diff-commit-bar").is_none());
+    }
+
+    #[gpui::test]
+    fn a_step_keeps_the_bar_and_the_rail_in_place_while_the_next_commit_is_read(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake { changes: three_commits(), ..Fake::default() });
+        act(&view, cx, "diff.next_commit", json!({}));
+        let place = |cx: &mut VisualTestContext| ["diff-commit-bar", "diff-rail-edge", "diff-wrap"].map(|s| cx.debug_bounds(s).unwrap_or_else(|| panic!("{s} is drawn")));
+        let before = place(cx);
+        view.update(cx, |v, cx| {
+            v.step_commit(1, cx);
+            // The answer of the step's own read counts as an old one, so the pane stays in between.
+            v.read += 1;
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.changes.is_none());
+            assert_eq!(v.commit_position().as_deref(), Some("Commit 2 of 3"));
+        });
+        assert_eq!(place(cx), before);
+    }
+
+    #[gpui::test]
+    fn the_way_back_to_the_branch_stays_on_screen_in_a_narrow_pane(cx: &mut TestAppContext) {
+        let mut changes = three_commits();
+        changes.commits[1].subject = "Merge branch 'a-branch-with-a-long-name' into another one".into();
+        let (view, cx) = open(cx, Fake { changes, ..Fake::default() });
+        let width = px(440.0);
+        cx.simulate_resize(gpui::size(width, px(600.0)));
+        for _ in 0..2 {
+            act(&view, cx, "diff.next_commit", json!({}));
+        }
+        assert_eq!(cx.read(|cx| view.read(cx).commit_position()).as_deref(), Some("Commit 2 of 3"));
+        let back = cx.debug_bounds("diff-whole-branch").expect("the button is drawn");
+        assert!(back.origin.x + back.size.width <= width, "{back:?}");
+    }
+
+    #[gpui::test]
+    fn a_commit_of_the_overview_opens_its_own_diff(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake { changes: three_commits(), ..Fake::default() });
+        act(&view, cx, "diff.overview", json!({}));
+        click(cx, "diff-overview-commit-id-1");
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(!v.overview, "the diff shows, not the page");
+            assert_eq!(v.target.commit.as_deref(), Some("c2"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_branch_with_no_commits_and_a_history_with_no_base_count_nothing(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake { changes: changed(1), ..Fake::default() });
+        click(cx, "diff-commits");
+        cx.read(|cx| assert_eq!(view.read(cx).target.base, Base::Branch, "there is no commit to step to"));
+
+        let on_main = Changes { branch_available: false, ..three_commits() };
+        view.update(cx, |v, cx| {
+            v.read += 1;
+            v.changes_read(v.read, Ok(on_main), cx);
+            v.step_commit(1, cx);
+            assert_eq!(v.target.commit.as_deref(), Some("c3"), "the newest of the history, which has no first commit here");
+            assert_eq!(v.commit_position(), None);
+        });
     }
 
     #[gpui::test]
@@ -4896,9 +5049,10 @@ mod tests {
         let (view, cx) = open(cx, Fake { changes, ..Fake::default() });
         act(&view, cx, "diff.overview", json!({}));
         cx.run_until_parked();
-        let first = cx.debug_bounds("diff-overview-commit-0").expect("the newest commit leads the description");
+        let first = cx.debug_bounds("diff-overview-commit-0").expect("the first commit leads the description");
         let second = cx.debug_bounds("diff-overview-commit-1").expect("each commit is described");
         assert!(first.origin.y < second.origin.y);
+        cx.read(|cx| assert_eq!(view.read(cx).described_commits().iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c1", "c2"], "oldest first, as the commit bar counts them"));
         cx.read(|cx| assert!(view.read(cx).markdown.contains_key("cm:c1"), "a commit's body reads as Markdown"));
         assert!(cx.debug_bounds("diff-overview-commit-2").is_none());
         let facts = cx.debug_bounds("diff-overview-facts").expect("the facts sit in their own column");

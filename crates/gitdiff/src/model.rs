@@ -50,6 +50,9 @@ pub struct CommitInfo {
     pub author: String,
     /// Commit time, Unix seconds.
     pub time: i64,
+    /// A merge: base `commit` shows it against its first parent, so as what it brought into the branch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merge: bool,
 }
 
 /// How a file changed.
@@ -112,8 +115,11 @@ pub struct Changes {
     pub branch_available: bool,
     /// Full id of HEAD; empty with no commits.
     pub head: String,
-    /// The branch's commits, newest first, or HEAD's recent history with no merge base (at most 200).
+    /// The branch's commits, newest first and never a parent before its child, or HEAD's recent history with no merge base (at most 200).
     pub commits: Vec<CommitInfo>,
+    /// There are older commits than `commits` lists.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more_commits: bool,
     /// The changed files, sorted by path.
     pub files: Vec<ChangedFile>,
 }

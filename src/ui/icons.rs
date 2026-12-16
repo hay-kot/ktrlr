@@ -28,6 +28,7 @@ pub enum Icon {
     Retry,
     Plus,
     GitBranch,
+    GitCommit,
     Play,
     Code,
     Chat,
@@ -116,6 +117,7 @@ fn body(icon: Icon) -> &'static str {
         Icon::Pencil => r#"<path d="M10.8 2.7a1.6 1.6 0 0 1 2.5 2.5L5.2 13.3 2 14l.7-3.2Z"/><path d="M9.5 4l2.5 2.5"/>"#,
         Icon::Trash => r#"<path d="M2.8 4.5h10.4M6 4.5V3a.8.8 0 0 1 .8-.8h2.4A.8.8 0 0 1 10 3v1.5M4.2 4.5l.6 8.3a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.6-8.3M6.8 7v4M9.2 7v4"/>"#,
         Icon::Send => r#"<path d="M14 2 7.2 8.8M14 2l-4.4 12-2.4-5.2L2 6.4Z"/>"#,
+        Icon::GitCommit => r#"<circle cx="8" cy="8" r="2.5"/><path d="M1.5 8h4M10.5 8h4"/>"#,
         Icon::GitBranch => r#"<path d="M4 2v8"/><circle cx="12" cy="4" r="2"/><circle cx="4" cy="12" r="2"/><path d="M12 6a6 6 0 0 1-6 6"/>"#,
         Icon::Play => r#"<path d="M4.5 3 12.5 8 4.5 13Z"/>"#,
         Icon::Code => r#"<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/>"#,
@@ -160,7 +162,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 64] = [
+const ALL: [Icon; 65] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -181,6 +183,7 @@ const ALL: [Icon; 64] = [
     Icon::Retry,
     Icon::Plus,
     Icon::GitBranch,
+    Icon::GitCommit,
     Icon::Play,
     Icon::Code,
     Icon::Chat,

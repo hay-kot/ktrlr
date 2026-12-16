@@ -163,16 +163,25 @@ impl<'a> Repo<'a> {
             .collect())
     }
 
-    fn commits(&self, merge_base: Option<&str>) -> Vec<CommitInfo> {
+    /// The newest `MAX_COMMITS` commits, and whether there are older ones.
+    fn commits(&self, merge_base: Option<&str>) -> (Vec<CommitInfo>, bool) {
         let revisions = merge_base.map_or_else(|| "HEAD".to_owned(), |base| format!("{base}..HEAD"));
-        let max = format!("--max-count={MAX_COMMITS}");
+        let max = format!("--max-count={}", MAX_COMMITS + 1);
         // log.showSignature would otherwise write gpg's output between the records.
-        let Ok(out) = self.read(&["log", "--no-show-signature", "--no-color", "-z", "--format=%H%x00%s%x00%b%x00%an%x00%ct", &max, "--end-of-options", &revisions, "--"]) else {
-            return Vec::new();
+        let Ok(out) = self.read(&["log", "--no-show-signature", "--no-color", "--topo-order", "-z", "--format=%H%x00%s%x00%b%x00%an%x00%ct%x00%P", &max, "--end-of-options", &revisions, "--"]) else {
+            return (Vec::new(), false);
         };
         let fields = nul_fields_keeping_empty(&out);
-        let (records, _) = fields.as_chunks::<5>();
-        records.iter().map(|f| CommitInfo { id: f[0].clone(), subject: f[1].clone(), body: f[2].trim().to_owned(), author: f[3].clone(), time: f[4].parse().unwrap_or(0) }).collect()
+        let (records, _) = fields.as_chunks::<6>();
+        let commit = |f: &[String; 6]| CommitInfo {
+            id: f[0].clone(),
+            subject: f[1].clone(),
+            body: f[2].trim().to_owned(),
+            author: f[3].clone(),
+            time: f[4].parse().unwrap_or(0),
+            merge: f[5].split_whitespace().count() > 1,
+        };
+        (records.iter().take(MAX_COMMITS).map(commit).collect(), records.len() > MAX_COMMITS)
     }
 
     /// The chosen ref and the merge base a branch read compares with, or why there is none. A chosen ref that
@@ -227,9 +236,9 @@ impl<'a> Repo<'a> {
             Base::Uncommitted => (Target { base: Base::Uncommitted, ..Target::default() }, DiffRange { options: vec![], revs: vec![head_rev], untracked: true }),
         };
 
-        let commits = self.commits(merge_base.as_ref().ok().map(String::as_str));
+        let (commits, more_commits) = self.commits(merge_base.as_ref().ok().map(String::as_str));
         let files = self.changed_files(&range)?;
-        let changes = Changes { resolved, fallback, branch, default_branch: default_branch.unwrap_or_default(), branch_available: merge_base.is_ok(), head, commits, files };
+        let changes = Changes { resolved, fallback, branch, default_branch: default_branch.unwrap_or_default(), branch_available: merge_base.is_ok(), head, commits, more_commits, files };
         Ok((changes, range))
     }
 

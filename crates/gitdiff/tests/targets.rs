@@ -124,6 +124,31 @@ fn a_commit_body_reads_without_shifting_the_next_commit() {
 }
 
 #[test]
+fn a_merge_is_marked_and_shows_what_it_brought_into_the_branch() {
+    let f = clone_of_origin();
+    on_branch(&f);
+    let commit = |name: &str| {
+        write(&f.dir, name, "x\n");
+        git(&f.dir, &["add", "."]);
+        git(&f.dir, &["commit", "-qm", name]);
+    };
+    commit("first.txt");
+    git(&f.dir, &["checkout", "-q", "-b", "side"]);
+    commit("side.txt");
+    git(&f.dir, &["checkout", "-q", "feature"]);
+    commit("second.txt");
+    git(&f.dir, &["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    let branch = read(&f.dir, &target(Base::Branch));
+    let listed: Vec<_> = branch.commits.iter().map(|c| (c.subject.as_str(), c.merge)).collect();
+    assert_eq!(listed.len(), 4);
+    assert_eq!(listed[0], ("merge side", true));
+    assert_eq!(listed[3], ("first.txt", false), "a parent never comes before its child");
+    assert!(!branch.more_commits);
+    let merge = read(&f.dir, &Target { base: Base::Commit, against: None, commit: Some(branch.commits[0].id.clone()) });
+    assert_eq!(merge.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["side.txt"]);
+}
+
+#[test]
 fn branch_with_no_merge_base_falls_back_and_lists_head_history() {
     let f = clone_of_origin();
     git(&f.dir, &["checkout", "-q", "--orphan", "lonely"]);
