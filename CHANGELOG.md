@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.312] - 2026-12-16
+
 ### Sessions
 
 #### Improvements
@@ -18,7 +20,7 @@
 
 #### Improvements
 
-- [UI coming] A chat can hold several agents. Add agent and Switch agent work in a chat, and the workspace's tools, skills and settings apply to each agent the chat starts, rendered for that agent's own program. Reopening pi in a claude chat resumes pi's own last conversation.
+- [UI coming] A chat can hold several agents. Add agent and Switch agent work in a chat, and the workspace's tools, skills and settings apply to each agent the chat starts, rendered for that agent's own program. Reopening pi in a claude chat resumes pi's own last conversation. Try it: `ktrl session open <chat> agent --agent pi`.
 
 #### Fixes
 
