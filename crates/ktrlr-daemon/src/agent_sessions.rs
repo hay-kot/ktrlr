@@ -148,23 +148,24 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
 /// The session's agents: its `session_agents` rows, each with the address of the live terminal of its name, then the running
 /// agent terminals that no row names (a terminal-only extra), as running agents derived from their labels.
 fn session_agents(state: &State, session: &Session) -> Vec<SessionAgent> {
+    let live: &[Terminal] = state.live.terminals.get(&session.id).map_or(&[], Vec::as_slice);
+    agents_with_live(state, session, live)
+}
+
+/// The session's agents as `session_agents` lists them, with `live` as its terminals.
+pub(crate) fn agents_with_live(state: &State, session: &Session, live: &[Terminal]) -> Vec<SessionAgent> {
     let rows = state.sessions.agents(&session.id).unwrap_or_else(|e| {
         tracing::error!(session = %session.id, error = %e, "cannot read a session's agents");
         Vec::new()
     });
-    let live: &[Terminal] = match state.live.terminals.get(&session.id) {
-        Some(terminals) if session.state == SessionState::Active => terminals,
-        _ => &[],
-    };
+    let live: &[Terminal] = if session.state == SessionState::Active { live } else { &[] };
     let mut agents: Vec<SessionAgent> = rows
         .into_iter()
-        .map(|row| SessionAgent {
-            terminal: agent_terminal(live, &row.name).map(|t| t.address.clone()),
-            driver: row.identity.map(|identity| identity.driver),
-            name: row.name,
-            view: row.view,
-            state: row.state,
-            conversation: row.conversation,
+        .map(|row| {
+            let terminal = agent_terminal(live, &row.name);
+            // A row closes when the session's fields stop naming it, which a terminal agent that no field names meets at once. A terminal that runs is not closed.
+            let state = if row.state == AgentState::Closed && terminal.is_some() { AgentState::Running } else { row.state };
+            SessionAgent { terminal: terminal.map(|t| t.address.clone()), driver: row.identity.map(|identity| identity.driver), name: row.name, view: row.view, state, conversation: row.conversation }
         })
         .collect();
     let running_agents = live.iter().filter(|t| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str()));
@@ -182,6 +183,11 @@ fn session_agents(state: &State, session: &Session) -> Vec<SessionAgent> {
         }
     }
     agents
+}
+
+/// The session's agents from its rows alone, with no terminals: a name in them is an agent of the session without asking core.
+pub(crate) fn session_agent_rows(inner: &Inner, session: &Session) -> Vec<SessionAgent> {
+    agents_with_live(&inner.state(), session, &[])
 }
 
 /// Sends the session's view as `kind` when it differs from the last one sent.
@@ -778,6 +784,19 @@ pub(crate) fn issue_token(inner: &Arc<Inner>, id: &str) -> Result<String, RpcErr
     Ok(token)
 }
 
+/// Gives the agent `name` of the session a new token for the process that starts now, and answers it. The agent's previous token
+/// stops working; the other agents' tokens and the session's stay. The store keeps a row for an agent that no field of the
+/// session names, so its token has a place (`SessionStore::set_agent_token`).
+pub(crate) fn issue_agent_token(inner: &Inner, session: &str, name: &str) -> Result<String, RpcError> {
+    let token = session_token::mint();
+    inner.state().sessions.set_agent_token(session, name, &session_token::hash(&token), Timestamp::now()).map_err(store_error)?;
+    Ok(token)
+}
+
+/// The name of the agent in the variable `KTRLR_AGENT`: the agent's name in the session, which `ktrl` sends in `hello` and
+/// every op that addresses an agent takes in `agent`.
+pub(crate) const AGENT_ENV: &str = "KTRLR_AGENT";
+
 /// Tells a process where its agent runs, `conversation` or `terminal`, so the person's own hooks can add context for
 /// one view only. A documented contract (defaults/AGENTS.md): ktrlr only sets it and never acts on it.
 pub(crate) const VIEW_ENV: &str = "KTRLR_VIEW";
@@ -790,6 +809,14 @@ pub(crate) fn run_spec(inner: &Inner, session: &Session, token: Option<&str>, na
     spec.env.insert(VIEW_ENV.into(), "terminal".into());
     if let Some(token) = token {
         spec.env.insert("KTRLR_TOKEN".into(), token.to_owned());
+    }
+    // An agent holds a token of its own: it proves which agent of the session calls. A shell has the session's.
+    if role == Role::Agent {
+        spec.env.insert(AGENT_ENV.into(), name.to_owned());
+        match issue_agent_token(inner, &session.id, name) {
+            Ok(own) => drop(spec.env.insert("KTRLR_TOKEN".into(), own)),
+            Err(e) => tracing::warn!(session = %session.id, agent = name, error = %e.message, "cannot give the agent its own token; it starts with the session's"),
+        }
     }
     // ktrlr.space and ktrlr.tab make the app adopt the terminal into a space
     // named for the session, one tab per terminal.
@@ -814,6 +841,9 @@ pub(crate) fn mark(inner: &Arc<Inner>, session: &Session, to: SessionState) -> S
     next.state = to;
     if to != SessionState::Active {
         next.token_hash = None;
+        if let Err(e) = inner.state().sessions.clear_agent_tokens(&next.id) {
+            tracing::error!(session = %next.id, error = %e, "cannot drop a session's agent tokens");
+        }
     }
     next.updated_at = Timestamp::now();
     let mut state = inner.state();
@@ -1279,7 +1309,8 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     // A conversation that a conversation view runs already is shown there, not started a second time.
     if let Some(slot) = input.resume.as_deref().filter(|_| terminal == "agent" && input.argv.is_empty()).and_then(|id| crate::conversation::history::conversation_view_holding(inner, &session, id)) {
         let view = publish(&mut inner.state(), &session, "session.updated");
-        return Ok(SessionOpenOut { session: view, terminal: None, conversation: Some(OpenedConversation { terminal: slot }) });
+        let agent = slot.clone().or_else(|| sessions::agents::main_agent_name(&session));
+        return Ok(SessionOpenOut { session: view, terminal: None, conversation: Some(OpenedConversation { terminal: slot }), agent });
     }
     // A second agent is an extra only beside a main agent that runs, in its terminal or its conversation. A main agent
     // left in the conversation view with nothing running it (a stop, a daemon restart) opens again, in that view
@@ -1431,7 +1462,7 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     let mut state = inner.state();
     let active = state.sessions.get(&active.id).unwrap_or(active);
     state.live.terminals.insert(active.id.clone(), terminals);
-    Ok(SessionOpenOut { session: publish(&mut state, &active, "session.updated"), terminal: Some(address), conversation: None })
+    Ok(SessionOpenOut { session: publish(&mut state, &active, "session.updated"), terminal: Some(address), conversation: None, agent: (role == Role::Agent).then_some(name) })
 }
 
 /// `session.revive`: the argv that brings back the agent of the caller's agent terminal, which herdr-core lost and now
@@ -1447,11 +1478,23 @@ fn revive(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SessionReviveIn) 
     if session.state != SessionState::Active {
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is {}: its agent stays stopped", session.id, session.state.as_str())));
     }
-    let wanted = input.terminal.as_deref().unwrap_or_default();
     let short = |address: &str| address.rsplit('/').next().unwrap_or(address).to_owned();
     let live = live_terminals(inner, &session);
     let is_agent = |t: &Terminal| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str());
-    let Some(terminal) = live.iter().find(|t| is_agent(t) && short(&t.address) == short(wanted)) else {
+    let by_name = input.terminal.as_deref().is_none_or(|t| t.trim().is_empty());
+    let (wanted, terminal) = if by_name {
+        let named = crate::agent_address::resolve(inner, Some(caller), &session.id, input.agent.as_deref())?.name;
+        let Some(name) = named.or_else(|| sessions::agents::main_agent_name(&session)) else {
+            return Err(RpcError::new(ErrorKind::Invalid, "terminal is missing").hint("run it in the agent's terminal, where KTRLR_AGENT and HC_TERMINAL_ID are set"));
+        };
+        let found = live.iter().find(|t| is_agent(t) && t.labels.get(TERMINAL_LABEL).is_some_and(|n| *n == name));
+        (name, found)
+    } else {
+        let wanted = input.terminal.as_deref().unwrap_or_default().to_owned();
+        let found = live.iter().find(|t| is_agent(t) && short(&t.address) == short(&wanted));
+        (wanted, found)
+    };
+    let Some(terminal) = terminal else {
         return Err(RpcError::new(ErrorKind::NotFound, format!("session {} has no running agent terminal {wanted}", session.id)));
     };
     let name = terminal.labels.get(TERMINAL_LABEL).cloned().unwrap_or_default();
@@ -1525,7 +1568,8 @@ fn open_in_conversation(
     let mut state = inner.state();
     state.live.terminals.insert(active.id.clone(), terminals);
     let view = publish(&mut state, &active, "session.updated");
-    Ok(SessionOpenOut { session: view, terminal: None, conversation: Some(OpenedConversation { terminal: name }) })
+    let agent = name.clone().or_else(|| sessions::agents::main_agent_name(&session)).unwrap_or_else(|| crate::conversation::terminal_name(identity, agent));
+    Ok(SessionOpenOut { session: view, terminal: None, conversation: Some(OpenedConversation { terminal: name }), agent: Some(agent) })
 }
 
 fn risk(inner: &Arc<Inner>, reference: &str) -> Result<SessionRiskOut, RpcError> {
@@ -1772,12 +1816,13 @@ pub fn session_handlers(router: &mut Router) {
 
     router.bind_free::<SessionDelete>(|inner, _, input| delete(inner, &input.session, input.force));
 
-    router.bind_free::<SessionRead>(|inner, _, input| {
+    router.bind_free::<SessionRead>(|inner, caller, input| {
         let lines = input.lines.unwrap_or(DEFAULT_LINES);
-        if let Some(read) = crate::conversation::read::read(inner, &input.session, input.terminal.as_deref(), lines)? {
+        let (terminal, conversation) = crate::agent_address::terminal_target(inner, caller, &input.session, input.agent.as_deref(), input.terminal.as_deref())?;
+        if let Some(read) = crate::conversation::read::read(inner, &input.session, conversation.as_deref(), lines)? {
             return Ok(read);
         }
-        let (session, terminal, address, role) = target(inner, &input.session, input.terminal.as_deref())?;
+        let (session, terminal, address, role) = target(inner, &input.session, terminal.as_deref())?;
         let read = inner.terminals.read(&address, lines)?;
         let input = if role == Role::Agent { sessions::input::read(&inner.terminals.screen(&address)?) } else { None };
         Ok(SessionReadOut { session, terminal, address, text: read.text, complete: read.complete, input })
@@ -1787,11 +1832,12 @@ pub fn session_handlers(router: &mut Router) {
 
     router.bind_free::<SessionWait>(|inner, _, input| crate::machines::session_wait(inner, input));
 
-    router.bind_free::<SessionSend>(|inner, _, input| {
-        let terminal = input.terminal.as_deref();
+    router.bind_free::<SessionSend>(|inner, caller, input| {
+        let (terminal, conversation) = crate::agent_address::terminal_target(inner, caller, &input.session, input.agent.as_deref(), input.terminal.as_deref())?;
+        let terminal = terminal.as_deref();
         let delivered = match &input.text {
-            Some(text) => crate::conversation::deliver(inner, &input.session, terminal, text, &input.options)?,
-            None => crate::conversation::deliver_keys(inner, &input.session, terminal, &input.keys)?,
+            Some(text) => crate::conversation::deliver(inner, &input.session, conversation.as_deref(), text, &input.options)?,
+            None => crate::conversation::deliver_keys(inner, &input.session, conversation.as_deref(), &input.keys)?,
         };
         if let Some(out) = delivered {
             return Ok(out);

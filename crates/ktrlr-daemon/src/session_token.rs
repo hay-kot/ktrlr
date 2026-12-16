@@ -32,10 +32,24 @@ fn matches(stored_hash: &str, token: &str) -> bool {
     stored_hash.len() == given.len() && stored_hash.bytes().zip(given.bytes()).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 
-/// Whether `token` belongs to the active session `id`. A stopped session's token is dead: its terminals are gone.
-pub(crate) fn verifies(inner: &Arc<Inner>, id: &str, token: &str) -> bool {
-    let Ok(session) = inner.state().sessions.get(id) else { return false };
-    session.state == SessionState::Active && session.token_hash.as_deref().is_some_and(|stored| matches(stored, token))
+/// What a token proves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Proof {
+    /// The session's own token, which every agent and shell started before per-agent tokens holds.
+    Session,
+    /// The token of one agent of the session, minted when that agent started.
+    Agent(String),
+}
+
+/// What `token` proves about the active session `id`. A stopped session's tokens are dead: its terminals are gone.
+pub(crate) fn proof(inner: &Arc<Inner>, id: &str, token: &str) -> Option<Proof> {
+    let state = inner.state();
+    let session = state.sessions.get(id).ok().filter(|s| s.state == SessionState::Active)?;
+    if session.token_hash.as_deref().is_some_and(|stored| matches(stored, token)) {
+        return Some(Proof::Session);
+    }
+    let agents = state.sessions.agent_tokens(id).ok()?;
+    agents.into_iter().find(|(_, stored)| matches(stored, token)).map(|(name, _)| Proof::Agent(name))
 }
 
 fn hex(bytes: &[u8]) -> String {

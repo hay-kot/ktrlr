@@ -100,7 +100,7 @@ fn needs(inner: &Inner, identity: &Identity, cwd: &Path, wrapper: &Wrapper) -> N
         read: BTreeSet::from([wiring.join(&identity.driver).display().to_string(), wiring.join("claude-session").display().to_string()]),
         write: BTreeSet::from([workdir]),
         sockets: BTreeSet::from([paths.socket.display().to_string()]),
-        env: ["KTRLR_SESSION", "KTRLR_TOKEN", "KTRLR_SOCKET", "KTRLR_VIEW"].map(str::to_owned).into_iter().collect(),
+        env: ["KTRLR_SESSION", "KTRLR_TOKEN", "KTRLR_AGENT", "KTRLR_SOCKET", "KTRLR_VIEW"].map(str::to_owned).into_iter().collect(),
         domains: wrapper.allowed_domains.iter().cloned().collect(),
     };
     if let Ok(path) = std::env::current_exe() {

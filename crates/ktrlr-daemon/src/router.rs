@@ -11,11 +11,15 @@ use crate::{Inner, State};
 
 /// Who a connection acts for, from `hello`'s `caller`. Agents send the token a daemon gave
 /// their terminal, `<machine_id>/<session id>`; any other string is a free name, kept as given.
-/// `verified` is true only when `hello` also carried the session's `KTRLR_TOKEN`.
+/// `verified` is true only when `hello` also carried a `KTRLR_TOKEN` of that session: its own or one of its agents'.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
     pub id: String,
     pub verified: bool,
+    /// The agent of the session that runs the caller, from `KTRLR_AGENT`. An agent's own token names the agent itself;
+    /// the session's token accepts the name `hello` gave, since every agent started before per-agent tokens has that token.
+    /// Without a proof it is a hint, which only decides what a call that names no agent means.
+    pub agent: Option<String>,
     /// The machine a token names when it is not this daemon's: such a caller cannot act here.
     pub foreign_machine: Option<String>,
 }
@@ -23,7 +27,7 @@ pub struct Caller {
 impl Caller {
     /// A free-string caller, as an outside client or an agent started before callers named their machine sends.
     pub fn free(id: impl Into<String>) -> Self {
-        Caller { id: id.into(), verified: false, foreign_machine: None }
+        Caller { id: id.into(), verified: false, agent: None, foreign_machine: None }
     }
 
     /// Reads `caller` as this daemon (`own_machine_id`) sees it: its own token becomes the bare session id.

@@ -3820,6 +3820,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "allow": {
             "description": "Let the tool run. Without it the tool is declined.",
             "type": "boolean"
@@ -3860,7 +3867,7 @@
             "type": "string"
           },
           "terminal": {
-            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "description": "The same as agent, as older clients name it. Both given and different fails with kind invalid.",
             "type": [
               "string",
               "null"
@@ -4653,6 +4660,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent the file is for, by its name in the session. The file goes to the session's machine whatever it names; a name that is no agent of the session fails.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "append": {
             "description": "The path an earlier call for this session answered: `data` goes on the end of that file. A file over 8 MiB goes\nin parts this way.",
             "type": [
@@ -4730,18 +4744,27 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent to end, by its name in the session: one of the session's agents that is not closed. Absent: the calling\nagent itself, else the session's only agent. A session with several agents answers its main agent, which cannot close.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
             "description": "The session's id, or an active session's name or slug.",
             "type": "string"
           },
           "terminal": {
-            "description": "The extra agent terminal's name (`pi-2`).",
-            "type": "string"
+            "description": "The extra agent's name (`pi-2`), as agent takes it. Older clients send it as terminal.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "session",
-          "terminal"
+          "session"
         ],
         "title": "ConversationCloseIn",
         "type": "object"
@@ -5525,6 +5548,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent the files are for, by its name in the session. The folder listed is the session's whatever it names; a name that is no agent of the session fails.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "limit": {
             "default": 50,
             "description": "The most entries to answer (1-200).",
@@ -5763,6 +5793,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "image": {
             "description": "The image's id, from an item's `images`.",
             "type": "string"
@@ -5772,7 +5809,7 @@
             "type": "string"
           },
           "terminal": {
-            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "description": "The same as agent, as older clients name it. Both given and different fails with kind invalid.",
             "type": [
               "string",
               "null"
@@ -5827,12 +5864,19 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
             "description": "The session's id, or an active session's name or slug.",
             "type": "string"
           },
           "terminal": {
-            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "description": "The same as agent, as older clients name it. Both given and different fails with kind invalid.",
             "type": [
               "string",
               "null"
@@ -6624,6 +6668,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "mode": {
             "description": "The permission mode, one of the view's `modes`.",
             "type": "string"
@@ -6633,7 +6684,7 @@
             "type": "string"
           },
           "terminal": {
-            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "description": "The same as agent, as older clients name it. Both given and different fails with kind invalid.",
             "type": [
               "string",
               "null"
@@ -7426,6 +7477,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "effort": {
             "description": "The effort level, one of the chosen model's `efforts`.",
             "type": [
@@ -7445,7 +7503,7 @@
             "type": "string"
           },
           "terminal": {
-            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "description": "The same as agent, as older clients name it. Both given and different fails with kind invalid.",
             "type": [
               "string",
               "null"
@@ -8237,6 +8295,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "force": {
             "description": "Start it although the agent is working: its turn is cut off.",
             "type": "boolean"
@@ -8246,7 +8311,7 @@
             "type": "string"
           },
           "terminal": {
-            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "description": "The same as agent, as older clients name it. Both given and different fails with kind invalid.",
             "type": [
               "string",
               "null"
@@ -9038,6 +9103,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "attachments": {
             "description": "Files to send with the message, as absolute paths on the session's machine (`conversation.attach` puts a file there).",
             "items": {
@@ -9054,7 +9126,7 @@
             "type": "boolean"
           },
           "terminal": {
-            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "description": "The same as agent, as older clients name it. Both given and different fails with kind invalid.",
             "type": [
               "string",
               "null"
@@ -9851,6 +9923,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "command": {
             "description": "The shell command, without the `!` a person types before it in the Reply box.",
             "type": "string"
@@ -9860,7 +9939,7 @@
             "type": "string"
           },
           "terminal": {
-            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "description": "The same as agent, as older clients name it. Both given and different fails with kind invalid.",
             "type": [
               "string",
               "null"
@@ -10649,16 +10728,23 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer the session's agent view (terminal or conversation), the conversation runtime's status and the conversation's items, oldest first: user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (claude, codex and pi, and gemini, copilot and opencode through ACP, have one so far). terminal picks an agent terminal opened beside the main agent (`session.open agent`), by name: each agent terminal has its own conversation, view and settings. Absent, it is the session's main agent. Events: conversation.item carries one changed item with the session, and terminal for an extra agent; conversation.changed carries the view without items.",
+      "guidance": "Answer the session's agent view (terminal or conversation), the conversation runtime's status and the conversation's items, oldest first: user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (claude, codex and pi, and gemini, copilot and opencode through ACP, have one so far). agent picks one of the session's agents by name (terminal is its old name): each agent has its own conversation, view and settings. Absent, it is the calling agent when it runs in this session, else the session's only agent, else its main agent. A name that is no agent of the session, or an agent that is closed, fails with kind invalid and lists the names. Events: conversation.item carries one changed item with the session, and terminal for an extra agent; conversation.changed carries the view without items.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
             "description": "The session's id, or an active session's name or slug.",
             "type": "string"
           },
           "terminal": {
-            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "description": "The same as agent, as older clients name it. Both given and different fails with kind invalid.",
             "type": [
               "string",
               "null"
@@ -11446,7 +11532,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Hand the agent's conversation from one process to the other: the conversation id stays, the process changes. To conversation: the agent terminal closes and the runtime starts the agent's structured process on the same conversation at once, idle until the first message, so it can list its models (claude --resume; codex thread/resume, which also loads the history; pi --session-id); the items load from the agent's own record. A codex session that has no thread yet gets the one codex picks on the first message, stored as agent_session_id. To terminal: the runtime's process ends and the agent terminal starts again with the agent's resume line. A working agent fails with kind conflict unless force. A session whose agent has no structured mode fails with kind invalid. With send, the agent terminal is sent that text once it reports ready (up to 30 s), for commands only the terminal runs: the view's commands of kind terminal. terminal switches an agent terminal opened beside the main agent, by name; only that terminal closes or starts again. ktrlr starts an extra claude or pi with its own conversation id, and finds an extra codex's thread as the newest one no other agent of the session holds. Answers the conversation view.",
+      "guidance": "Hand the agent's conversation from one process to the other: the conversation id stays, the process changes. To conversation: the agent terminal closes and the runtime starts the agent's structured process on the same conversation at once, idle until the first message, so it can list its models (claude --resume; codex thread/resume, which also loads the history; pi --session-id); the items load from the agent's own record. A codex session that has no thread yet gets the one codex picks on the first message, stored as agent_session_id. To terminal: the runtime's process ends and the agent terminal starts again with the agent's resume line. A working agent fails with kind conflict unless force. A session whose agent has no structured mode fails with kind invalid. With send, the agent terminal is sent that text once it reports ready (up to 30 s), for commands only the terminal runs: the view's commands of kind terminal. agent switches one agent of the session, by name (absent: as conversation.show picks it); only that agent's terminal closes or starts again. ktrlr starts an extra claude or pi with its own conversation id, and finds an extra codex's thread as the newest one no other agent of the session holds. Answers the conversation view.",
       "input_schema": {
         "$defs": {
           "AgentView": {
@@ -11460,6 +11546,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "force": {
             "description": "Switch although the agent is working: its turn is cut off.",
             "type": "boolean"
@@ -11476,7 +11569,7 @@
             "type": "string"
           },
           "terminal": {
-            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "description": "The same as agent, as older clients name it. Both given and different fails with kind invalid.",
             "type": [
               "string",
               "null"
@@ -12273,6 +12366,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "call": {
             "description": "The id of the tool call that started the background task: an item whose `tool.background` is set.",
             "type": "string"
@@ -12282,7 +12382,7 @@
             "type": "string"
           },
           "terminal": {
-            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "description": "The same as agent, as older clients name it. Both given and different fails with kind invalid.",
             "type": [
               "string",
               "null"
@@ -12351,6 +12451,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents answers its\nmain agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "call": {
             "description": "The id of the tool call that started the background task: an item whose `tool.background` is set.",
             "type": "string"
@@ -12360,7 +12467,7 @@
             "type": "string"
           },
           "terminal": {
-            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "description": "The same as agent, as older clients name it. Both given and different fails with kind invalid.",
             "type": [
               "string",
               "null"
@@ -19409,6 +19516,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent of the session that gets the comments, by its name there. Absent: as session.send picks it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "note": {
             "description": "A comment on the document as a whole, sent first. It is not kept in the draft.",
             "type": [
@@ -47291,10 +47405,17 @@
     },
     {
       "effect": "write",
-      "guidance": "Formats the person's draft comments and every open agent comment, with the person's replies under it, as a \"# Code Review Feedback\" text and types it into the session's agent, or into terminal, or into the session to names (only one on the same machine, such as a chat). On success the comments are marked sent and the draft ends. An agent waiting on a prompt is refused, since the Enter would answer it. If the text cannot be typed nothing changes, and the error's detail.text holds the text so it can be copied.",
+      "guidance": "Formats the person's draft comments and every open agent comment, with the person's replies under it, as a \"# Code Review Feedback\" text and types it into the session's agent (agent names it, else the calling agent, else the session's only agent, else its main agent), or into terminal, or into the session to names (only one on the same machine, such as a chat). On success the comments are marked sent and the draft ends. An agent waiting on a prompt is refused, since the Enter would answer it. If the text cannot be typed nothing changes, and the error's detail.text holds the text so it can be copied.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent that gets the review, by its name in the receiving session. Absent with no terminal: the calling agent itself when it runs\nthere, else the session's only agent. A session with several agents answers its main agent. Given with terminal, they must be the same name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "note": {
             "description": "A note on the changes as a whole, sent first and not stored.",
             "type": [
@@ -53516,6 +53637,197 @@
             ],
             "type": "object"
           },
+          "SessionCreated": {
+            "description": "The session a single create made, as `session.show` gives it, and the name of the agent it starts.",
+            "properties": {
+              "agent": {
+                "description": "The name of the agent the session starts (`claude`): the key of its `agents` entry. Absent for a session created with no agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "agent_session_id": {
+                "default": null,
+                "description": "The id the agent keeps its conversation under (`--session-id`, `--resume`). Only chats have one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "agents": {
+                "default": [],
+                "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
+                "items": {
+                  "$ref": "#/$defs/SessionAgent"
+                },
+                "type": "array"
+              },
+              "branch": {
+                "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "git": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GitStatus"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/Kind",
+                "default": "code"
+              },
+              "launch": {
+                "$ref": "#/$defs/Launch"
+              },
+              "machine": {
+                "description": "The machine the session runs on: `local` for the daemon's own.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "owned": {
+                "description": "The daemon cloned the folder, so it may reset and reuse it. A folder it adopted is never reset.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "The checkout on this machine.",
+                "type": "string"
+              },
+              "pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PullRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The pull request of the checkout's branch, as its forge reported it on the session's machine (every 60 s). None without a branch, without a pull request, for a host with no forge in `forges` of daemon.json, when the forge's CLI is missing or logged out, and before the first read."
+              },
+              "props": {
+                "additionalProperties": true,
+                "description": "Client-defined data. The store keeps it as given and never reads it.",
+                "type": "object"
+              },
+              "refuses": {
+                "default": [],
+                "description": "Commands this session's kind does not support (`Kind::refuses`): the daemon refuses them, and clients do not offer them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "remote": {
+                "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "owner/repo from the remote, empty when there is none.",
+                "type": "string"
+              },
+              "run_id": {
+                "default": null,
+                "description": "The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ship": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShipState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The ship settings that apply to the session (daemon.json, its rules and its own override) with the agent's pull request draft, as the pull request thread last resolved them. None for a chat and before the first read."
+              },
+              "slug": {
+                "description": "The name as a slug: unique among active and stopped sessions.",
+                "type": "string"
+              },
+              "source_item": {
+                "description": "The inbox item the session was started from (`launch-session` actions). A bare id is an item of this machine; one of another machine names it (`box/i-1a2b3c4d`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/State"
+              },
+              "status": {
+                "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "default": [],
+                "description": "Labels for finding sessions, in the order they were added. Rules are in `tags`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "terminals": {
+                "description": "Agents first, then by name.",
+                "items": {
+                  "$ref": "#/$defs/SessionTerminal"
+                },
+                "type": "array"
+              },
+              "updated_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "workspace": {
+                "default": null,
+                "description": "A chat's workspace on this machine: the folder name under the root, or the absolute path of an external workspace.\nClients see it as `<machine>/workspace/<key>`, which the daemon and the hub write into the view.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "name",
+              "slug",
+              "remote",
+              "repo",
+              "path",
+              "owned",
+              "state",
+              "launch",
+              "props",
+              "created_at",
+              "updated_at",
+              "terminals"
+            ],
+            "type": "object"
+          },
           "SessionTerminal": {
             "properties": {
               "about": {
@@ -53912,7 +54224,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
           {
-            "$ref": "#/$defs/SessionView"
+            "$ref": "#/$defs/SessionCreated"
           },
           {
             "$ref": "#/$defs/SessionBatchOut"
@@ -56106,6 +56418,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "What `session.open` started, and the session as it is now: a terminal, or an agent in the conversation view.",
         "properties": {
+          "agent": {
+            "description": "The name of the agent that started, as every op that addresses an agent takes it in `agent`. Absent when the call started a shell.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "conversation": {
             "anyOf": [
               {
@@ -56239,6 +56558,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent to read, by its name in the session (`claude`, `pi-2`): one of its agents that is not closed. Absent with no terminal:\nthe calling agent itself, else the session's only agent. A session with several agents answers its main agent.\nGiven with terminal, they must be the same name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "lines": {
             "description": "Lines of history above the screen. Default: 200.",
             "format": "uint",
@@ -57268,6 +57594,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The calling agent's name in the session (`KTRLR_AGENT`, which ktrl fills in). It names the agent terminal when terminal is absent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "terminal": {
             "description": "The calling agent's terminal, as core names it (`HC_TERMINAL_ID`, which ktrl fills in).",
             "type": [
@@ -57394,6 +57727,13 @@
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent to send to, by its name in the session (`claude`, `pi-2`): one of its agents that is not closed. Absent with no terminal:\nthe calling agent itself, else the session's only agent. A session with several agents answers its main agent.\nGiven with terminal, they must be the same name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "force": {
             "description": "Type even when the program reports blocked.",
             "type": "boolean"
@@ -57483,10 +57823,17 @@
     },
     {
       "effect": "write",
-      "guidance": "Without settings, answer what applies to the session: `ship` in daemon.json on the session's machine, then each matching rule's `ship`, then the session's own. Each setting given becomes the session's own and outlasts restarts; reset drops the session's own first. checks and reviews: off, notify (a notification) or agent (a message to the session's agent). conflicts also takes catch_up (catch the branch up; a clash goes to the agent). max_fix_rounds caps the agent messages per pull request; past it the person gets a notification. Everything is off by default.",
+      "guidance": "Without settings, answer what applies to the session: `ship` in daemon.json on the session's machine, then each matching rule's `ship`, then the session's own. Each setting given becomes the session's own and outlasts restarts; reset drops the session's own first. checks and reviews: off, notify (a notification) or agent (a message to the session's agent). conflicts also takes catch_up (catch the branch up; a clash goes to the agent). max_fix_rounds caps the agent messages per pull request; past it the person gets a notification. Everything is off by default. agent names the session's agent that gets those messages; the agent must be one of the session's agents that is not closed.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent of the session that gets the messages of the agent setting, by its name there. It becomes the session's own and outlasts restarts;\nreset drops it. Without one the messages go to the calling agent, else the session's only agent, else its main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "checks": {
             "description": "Failing checks: off, notify or agent.",
             "type": [
@@ -57666,6 +58013,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent the session's own setting sends the messages to; absent when it names none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "machine": {
             "type": "string"
           },
@@ -60491,6 +60845,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "The agent to move, by its name in the session. Only the session's main agent moves: another agent fails with kind invalid.\nAbsent: the calling agent itself, else the session's only agent, else its main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "force": {
             "description": "Switch although the agent is working: its turn is cut off.",
             "type": "boolean"

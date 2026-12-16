@@ -269,7 +269,7 @@ mod tests {
         assert_eq!(wired("claude", false, false), ["claude"]);
         assert_eq!(
             wired("codex", true, true),
-            ["codex", "-c", "mcp_servers.ktrl.command=\"/opt/k trl\"", "-c", "mcp_servers.ktrl.args=[\"mcp\"]", "-c", "mcp_servers.ktrl.env_vars=[\"KTRLR_SESSION\",\"KTRLR_TOKEN\"]"]
+            ["codex", "-c", "mcp_servers.ktrl.command=\"/opt/k trl\"", "-c", "mcp_servers.ktrl.args=[\"mcp\"]", "-c", "mcp_servers.ktrl.env_vars=[\"KTRLR_SESSION\",\"KTRLR_TOKEN\",\"KTRLR_AGENT\"]"]
         );
         assert_eq!(wired("pi", true, true), ["pi", "--skill", "/d/pi/skills/ktrl-tasks", "--skill", "/d/pi/skills/ktrl-drive"]);
         assert_eq!(wired("pi", true, false), ["pi"]);

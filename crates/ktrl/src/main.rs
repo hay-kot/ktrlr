@@ -417,8 +417,18 @@ fn launcher() -> Result<ktrlr_client::Launcher, RpcError> {
 
 pub(crate) fn connect(paths: &Paths, caller: Option<String>) -> Result<ktrlr_client::Client, RpcError> {
     let launcher = launcher()?;
-    let token = std::env::var("KTRLR_TOKEN").ok().filter(|s| !s.is_empty());
-    ktrlr_client::connect(paths, Some(&launcher), &client_name(), caller, token).map(|(client, _)| client)
+    ktrlr_client::connect_with(paths, Some(&launcher), agent_hello(caller)).map(|(client, _)| client)
+}
+
+/// The `hello` of a call made from inside an agent: its session, its token and its name, from `KTRLR_SESSION`, `KTRLR_TOKEN` and `KTRLR_AGENT`.
+/// The daemon takes the name as the agent a call means when the call names none and runs in its own session.
+pub(crate) fn agent_hello(caller: Option<String>) -> ktrlr_proto::HelloParams {
+    hello_from(caller, |name| std::env::var(name).ok())
+}
+
+fn hello_from(caller: Option<String>, env: impl Fn(&str) -> Option<String>) -> ktrlr_proto::HelloParams {
+    let given = |name: &str| env(name).filter(|s| !s.is_empty());
+    ktrlr_proto::HelloParams { client: Some(client_name()), caller, token: given("KTRLR_TOKEN"), agent: given("KTRLR_AGENT"), ..ktrlr_proto::HelloParams::default() }
 }
 
 /// `daemon run` fails with an `RpcError` for expected refusals (lock held, socket
@@ -537,5 +547,23 @@ mod tests {
         let mut other = json!({"id": "ask-1"});
         super::with_asking_terminal("ask.wait", &mut other, Some("t7".into()));
         assert!(other.get("terminal").is_none(), "only ask.create names one");
+    }
+}
+
+#[cfg(test)]
+mod hello_tests {
+    use super::*;
+
+    #[test]
+    fn a_call_from_inside_an_agent_sends_its_token_and_its_name() {
+        let env = |name: &str| match name {
+            "KTRLR_TOKEN" => Some("t0ken".to_owned()),
+            "KTRLR_AGENT" => Some("pi".to_owned()),
+            _ => None,
+        };
+        let hello = hello_from(Some("m-abcdefghij012345/s-1".into()), env);
+        assert_eq!((hello.caller.as_deref(), hello.token.as_deref(), hello.agent.as_deref()), (Some("m-abcdefghij012345/s-1"), Some("t0ken"), Some("pi")));
+        let outside = hello_from(None, |name| (name == "KTRLR_AGENT").then(String::new));
+        assert_eq!((outside.caller, outside.token, outside.agent), (None, None, None), "an empty variable is no variable");
     }
 }

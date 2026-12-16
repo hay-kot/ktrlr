@@ -101,7 +101,9 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result
     let summary = handoff.as_ref().map(|h| h.by);
     if let Some(handoff) = handoff {
         let sent = match (view, address) {
-            (AgentView::Conversation, _) => send(inner, ConversationSendIn { session: session.id.clone(), terminal: None, text: handoff.text, attachments: Vec::new(), start: false }).map(drop),
+            (AgentView::Conversation, _) => {
+                send(inner, ConversationSendIn { session: session.id.clone(), terminal: None, agent: None, text: handoff.text, attachments: Vec::new(), start: false }).map(drop)
+            }
             (AgentView::Terminal, Some(address)) => {
                 send_when_ready(inner, address, handoff.text);
                 Ok(())
@@ -202,7 +204,7 @@ fn summary_from_agent(inner: &Arc<Inner>, session: &Session, source: &Slot, from
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &line);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path);
-    cmd.envs(super::agent_env(inner, session));
+    cmd.envs(super::agent_env(inner, session, Some(&source.agent_name())));
     let kept = file.as_deref().map(handoff::KeptLength::of);
     let said = handoff::run_bounded(&mut cmd, handoff::SUMMARY_TIMEOUT);
     if let Some(kept) = kept {

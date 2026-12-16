@@ -3,6 +3,7 @@
 //! `ktrlr-ops` and bound to a handler here.
 
 mod actions;
+mod agent_address;
 mod agent_alerts;
 mod agent_drivers;
 mod agent_launches;

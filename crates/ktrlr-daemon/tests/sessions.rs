@@ -3574,6 +3574,27 @@ fn conn_as(h: &Harness, session: Option<&str>, token: Option<&str>) -> Conn {
     conn
 }
 
+/// A connection whose `hello` names `session`, `token` and `agent`, as `ktrl` sends them from inside an agent.
+fn conn_as_agent(h: &Harness, session: &str, token: Option<&str>, agent: Option<&str>) -> Conn {
+    let mut conn = Conn::connect(&h.paths.socket);
+    let mut params = json!({"caller": bare(session)});
+    if let Some(token) = token {
+        params["token"] = json!(token);
+    }
+    if let Some(agent) = agent {
+        params["agent"] = json!(agent);
+    }
+    conn.call("hello", params).unwrap();
+    conn
+}
+
+/// The environment core gave the terminal named `name` of the session.
+fn env_of(h: &Harness, name: &str) -> std::collections::BTreeMap<String, String> {
+    let core = h.fake.core.lock().unwrap();
+    let terminal = core.terminals.values().find(|t| t.labels["ktrlr.terminal"] == name).unwrap_or_else(|| panic!("no terminal {name}"));
+    core.env[&terminal.address].iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
 /// The `KTRLR_TOKEN` of the session's newest agent terminal.
 fn token_of(h: &Harness, session: &str) -> String {
     let session = bare(session);
@@ -3593,32 +3614,12 @@ fn sha256_hex(token: &str) -> String {
 }
 
 #[test]
-fn every_terminal_of_a_session_gets_the_same_token_and_the_store_keeps_its_hash() {
-    let h = Harness::start();
-    let mut conn = h.conn();
-    let folder = h.folder("work");
-    let view = create(&mut conn, json!({"name": "s", "path": folder, "agent": "codex", "terminal": ["api"]})).unwrap();
-    let id = view["id"].as_str().unwrap();
-    let core = h.fake.core.lock().unwrap();
-    let tokens: Vec<&str> = core.env.values().map(|env| env["KTRLR_TOKEN"].as_str()).collect();
-    assert_eq!(tokens.len(), 2);
-    assert_eq!(tokens[0], tokens[1]);
-    assert_eq!(tokens[0].len(), 64);
-    assert!(tokens[0].bytes().all(|b| b.is_ascii_hexdigit()));
-    let token = tokens[0].to_owned();
-    drop(core);
-    assert_eq!(stored_hash(&h, id), Some(sha256_hex(&token)));
-    assert!(view.get("token_hash").is_none() && !view.to_string().contains(&token));
-}
-
-#[test]
 fn session_end_stops_the_callers_own_session_when_its_token_verifies() {
     let h = chat_harness();
     let mut conn = h.conn();
     let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap();
     let id = created["id"].as_str().unwrap().to_owned();
     let token = token_of(&h, &id);
-    assert_eq!(stored_hash(&h, &id), Some(sha256_hex(&token)));
 
     let mut agent = conn_as(&h, Some(&h.caller_token(&id)), Some(&token));
     let reply = agent.call("session.end", json!({"delay_s": 0})).unwrap();
@@ -3690,6 +3691,130 @@ fn session_end_refuses_a_caller_without_a_valid_token() {
     assert_eq!(conn.call("session.show", json!({"session": &id})).unwrap()["state"], "active", "no refused call ended it");
 }
 
+/// The name of the terminal `session.read` answers.
+fn read_terminal(conn: &mut Conn, session: &str, extra: Value) -> Result<String, Value> {
+    let mut params = json!({"session": session});
+    params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    conn.call("session.read", params).map(|read| read["terminal"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn a_call_that_names_no_agent_means_the_calling_agent_else_the_only_agent_and_a_name_must_be_an_agent() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "two", "path": h.folder("two"), "agent": "codex", "terminal": ["api"]}));
+    let id = bare(&id).to_owned();
+
+    // One agent: no name needed, and the old words for it still work.
+    assert_eq!(read_terminal(&mut conn, &id, json!({})).unwrap(), "codex");
+    assert_eq!(read_terminal(&mut conn, &id, json!({"agent": "codex"})).unwrap(), "codex");
+    assert_eq!(read_terminal(&mut conn, &id, json!({"agent": "agent"})).unwrap(), "codex", "agent still means the main agent");
+    assert_eq!(read_terminal(&mut conn, &id, json!({"terminal": "codex"})).unwrap(), "codex");
+    assert_eq!(read_terminal(&mut conn, &id, json!({"terminal": "api"})).unwrap(), "api", "terminal still names a shell");
+    assert_eq!(read_terminal(&mut conn, &id, json!({"agent": "codex", "terminal": "codex"})).unwrap(), "codex");
+    assert_eq!(kind(&read_terminal(&mut conn, &id, json!({"agent": "codex", "terminal": "api"})).unwrap_err()), "invalid", "two different names");
+    let unknown = read_terminal(&mut conn, &id, json!({"agent": "nope"})).unwrap_err();
+    assert_eq!(kind(&unknown), "invalid");
+    assert!(unknown["data"]["hint"].as_str().unwrap().contains("codex"), "the error lists the agents: {unknown}");
+    assert_eq!(kind(&read_terminal(&mut conn, &id, json!({"agent": "api"})).unwrap_err()), "invalid", "a shell is no agent");
+
+    // Two agents: a name picks one; the caller's own agent is the default for a call about its own session.
+    let opened = conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": "pi"})).unwrap();
+    assert_eq!(opened["agent"], "pi", "the reply names the agent that started: {opened}");
+    assert_eq!(read_terminal(&mut conn, &id, json!({"agent": "pi"})).unwrap(), "pi");
+    assert_eq!(read_terminal(&mut conn, &id, json!({"agent": "agent"})).unwrap(), "codex");
+    assert_eq!(read_terminal(&mut conn, &id, json!({})).unwrap(), "codex", "no name and several agents: what the call did before names were required");
+    let mut pi = conn_as_agent(&h, &id, None, Some("pi"));
+    assert_eq!(read_terminal(&mut pi, &id, json!({})).unwrap(), "pi", "a caller that is an agent of the session means itself");
+    assert_eq!(read_terminal(&mut pi, &id, json!({"agent": "codex"})).unwrap(), "codex", "a given name wins");
+    let other = create_id(&mut conn, json!({"name": "other", "path": h.folder("other"), "agent": "codex"}));
+    assert_eq!(read_terminal(&mut pi, &other, json!({})).unwrap(), "codex", "the caller's agent is no agent of another session");
+    let stranger = conn_as_agent(&h, "s-elsewhere", None, Some("pi")).call("session.read", json!({"session": id})).unwrap();
+    assert_eq!(stranger["terminal"], "codex");
+    let mut gone = conn_as_agent(&h, &id, None, Some("gone"));
+    assert_eq!(read_terminal(&mut gone, &id, json!({})).unwrap(), "codex", "an agent the session does not have counts for nothing");
+
+    // The ops that type take the same names.
+    conn.call("session.send", json!({"session": id, "text": "to pi", "agent": "pi"})).unwrap();
+    pi.call("session.send", json!({"session": id, "text": "to itself"})).unwrap();
+    conn.call("session.send", json!({"session": id, "text": "to the main agent"})).unwrap();
+    let core = h.fake.core.lock().unwrap();
+    let to = |text: &str| {
+        let (address, _) = core.sent.iter().find(|(_, sent)| sent.as_str() == text).unwrap();
+        core.terminals[address].labels["ktrlr.terminal"].clone()
+    };
+    assert_eq!((to("to pi"), to("to itself"), to("to the main agent")), ("pi".to_owned(), "pi".to_owned(), "codex".to_owned()));
+}
+
+#[test]
+fn a_session_with_no_agent_answers_a_call_that_names_none_as_it_did() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "plain", "path": h.folder("plain"), "no_agent": true, "terminal": ["api"]}));
+    let id = bare(&id).to_owned();
+    assert_eq!(read_terminal(&mut conn, &id, json!({})).unwrap(), "api", "the first terminal, as before");
+    assert_eq!(read_terminal(&mut conn, &id, json!({"agent": "agent"})).unwrap(), "api");
+    assert_eq!(kind(&read_terminal(&mut conn, &id, json!({"agent": "claude"})).unwrap_err()), "not_found", "a name goes to the op as it is when the session has no agent");
+    let shown = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!(shown["view"], "terminal", "{shown}");
+    let mut own = conn_as_agent(&h, &id, None, Some("claude"));
+    assert_eq!(read_terminal(&mut own, &id, json!({})).unwrap(), "api", "a calling agent that the session does not have counts for nothing");
+}
+
+#[test]
+fn an_agent_gets_its_own_name_and_token_and_a_shell_gets_the_sessions() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "env", "path": h.folder("env"), "agent": "codex", "terminal": ["api"]}));
+    let id = bare(&id).to_owned();
+    conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": "pi"})).unwrap();
+
+    let (codex, pi, api) = (env_of(&h, "codex"), env_of(&h, "pi"), env_of(&h, "api"));
+    assert_eq!((codex["KTRLR_AGENT"].as_str(), pi["KTRLR_AGENT"].as_str(), api.get("KTRLR_AGENT")), ("codex", "pi", None));
+    assert_eq!(codex["KTRLR_SESSION"], h.caller_token(&id));
+    let tokens = [&codex["KTRLR_TOKEN"], &pi["KTRLR_TOKEN"], &api["KTRLR_TOKEN"]];
+    assert!(tokens.iter().all(|t| t.len() == 64) && tokens[0] != tokens[1] && tokens[0] != tokens[2] && tokens[1] != tokens[2], "one token each: {tokens:?}");
+    assert_eq!(stored_hash(&h, &id), Some(sha256_hex(tokens[2])), "the shell holds the session's token");
+}
+
+#[test]
+fn an_agents_own_token_proves_which_agent_calls_and_the_session_token_still_proves_the_session() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "proof", "path": h.folder("proof"), "agent": "codex", "terminal": ["api"]}));
+    let id = bare(&id).to_owned();
+    conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": "pi"})).unwrap();
+    let (pi_token, session_token) = (env_of(&h, "pi")["KTRLR_TOKEN"].clone(), env_of(&h, "api")["KTRLR_TOKEN"].clone());
+
+    // The token names the agent, whatever hello says; the session token takes the name from hello.
+    let mut by_token = conn_as_agent(&h, &id, Some(&pi_token), Some("codex"));
+    assert_eq!(read_terminal(&mut by_token, &id, json!({})).unwrap(), "pi");
+    let mut by_session = conn_as_agent(&h, &id, Some(&session_token), Some("pi"));
+    assert_eq!(read_terminal(&mut by_session, &id, json!({})).unwrap(), "pi");
+    let mut by_claim = conn_as_agent(&h, &id, Some(&"0".repeat(64)), Some("pi"));
+    assert_eq!(read_terminal(&mut by_claim, &id, json!({})).unwrap(), "pi", "an unverified name is a hint");
+    assert_eq!(kind(&by_claim.call("session.end", json!({"delay_s": 0})).unwrap_err()), "invalid", "a wrong token proves nothing");
+    let other_session = create_id(&mut conn, json!({"name": "second", "path": h.folder("second"), "agent": "codex"}));
+    assert_eq!(kind(&conn_as_agent(&h, &other_session, Some(&pi_token), None).call("session.end", json!({"delay_s": 0})).unwrap_err()), "invalid", "an agent's token is of its own session");
+
+    let reply = by_token.call("session.end", json!({"delay_s": 0})).unwrap();
+    assert_eq!(bare(reply["session"].as_str().unwrap()), id, "the agent's own token is a proof of its session");
+    wait_for_state(&mut conn, &id, "stopped");
+    assert_eq!(kind(&conn_as_agent(&h, &id, Some(&pi_token), None).call("session.end", json!({"delay_s": 0})).unwrap_err()), "invalid", "a stopped session's tokens are dead");
+}
+
+#[test]
+fn the_session_token_ends_the_session_for_an_agent_started_with_it() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "old", "path": h.folder("old"), "agent": "codex", "terminal": ["api"]}));
+    let id = bare(&id).to_owned();
+    let session_token = env_of(&h, "api")["KTRLR_TOKEN"].clone();
+    let reply = conn_as_agent(&h, &id, Some(&session_token), Some("codex")).call("session.end", json!({"delay_s": 0})).unwrap();
+    assert_eq!(bare(reply["session"].as_str().unwrap()), id);
+    wait_for_state(&mut conn, &id, "stopped");
+}
+
 #[test]
 fn a_restart_mints_a_new_token_and_the_old_one_stops_verifying() {
     let h = chat_harness();
@@ -3704,7 +3829,7 @@ fn a_restart_mints_a_new_token_and_the_old_one_stops_verifying() {
     conn.call("session.start", json!({"session": &id})).unwrap();
     let second = token_of(&h, &id);
     assert_ne!(first, second);
-    assert_eq!(stored_hash(&h, &id), Some(sha256_hex(&second)));
+    assert!(stored_hash(&h, &id).is_some(), "the session has a token again");
     let old = conn_as(&h, Some(&id), Some(&first)).call("session.end", json!({"delay_s": 0})).unwrap_err();
     assert_eq!(kind(&old), "invalid");
     conn_as(&h, Some(&id), Some(&second)).call("session.end", json!({"delay_s": 0})).unwrap();
@@ -9690,6 +9815,8 @@ fn an_agent_that_dies_inside_a_tool_call_ends_its_turn_and_takes_the_next_messag
 /// A claude that records the KTRLR_VIEW it was started with, then answers like STUB_CLAUDE_CUT.
 const STUB_CLAUDE_VIEW: &str = r#"#!/bin/sh
 printf '%s' "$KTRLR_VIEW" > "$0.view"
+printf '%s' "$KTRLR_AGENT" > "$0.agent"
+printf '%s' "$KTRLR_TOKEN" > "$0.token"
 echo $ > "$0.pid"
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
 while IFS= read -r line; do :; done
@@ -9714,6 +9841,9 @@ fn agents_learn_their_view_from_ktrlr_view() {
     conn.call("conversation.send", json!({"session": id, "text": "hi"})).unwrap();
     wait_until("the agent to start", || bin.join("claude.pid").exists());
     assert_eq!(std::fs::read_to_string(bin.join("claude.view")).unwrap(), "conversation");
+    assert_eq!(std::fs::read_to_string(bin.join("claude.agent")).unwrap(), "claude", "the agent learns its name from KTRLR_AGENT");
+    let token = std::fs::read_to_string(bin.join("claude.token")).unwrap();
+    assert!(token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()), "the Conversation View gives its agent a token of its own: {token:?}");
 
     conn.call("conversation.switch", json!({"session": id, "view": "terminal", "force": true})).unwrap();
     let views = terminal_views(&h);
@@ -10887,7 +11017,9 @@ fn a_clear_in_an_agent_terminal_moves_its_place_to_the_new_conversation() {
     let token = token_of(&h, &id);
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     let extra = agent(&h, "claude-2");
-    assert!(!h.fake.core.lock().unwrap().env[&extra.address].contains_key("KTRLR_TOKEN"), "an agent opened on a running session has no token");
+    let extra_env = h.fake.core.lock().unwrap().env[&extra.address].clone();
+    assert_eq!(extra_env["KTRLR_AGENT"], "claude-2");
+    assert!(extra_env["KTRLR_TOKEN"].len() == 64 && extra_env["KTRLR_TOKEN"] != token, "an agent opened on a running session has a token of its own");
 
     let mut caller = conn_as(&h, Some(&id), Some(&token));
     let short = |address: &str| address.rsplit('/').next().unwrap().to_owned();
@@ -11054,7 +11186,15 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     let main_view = conn.call("conversation.show", json!({"session": id})).unwrap();
     assert_eq!((main_view["view"].as_str(), main_view.get("terminal")), (Some("terminal"), None), "{main_view}");
     assert_eq!(kind(&conn.call("conversation.send", json!({"session": id, "text": "hi"})).unwrap_err()), "conflict", "the main agent takes no conversation message");
-    assert_eq!(kind(&conn.call("conversation.show", json!({"session": id, "terminal": "nope"})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("conversation.show", json!({"session": id, "terminal": "nope"})).unwrap_err()), "invalid", "a name that is no agent of the session");
+    let by_agent = conn.call("conversation.show", json!({"session": id, "agent": "claude-2"})).unwrap();
+    assert_eq!((by_agent["terminal"].as_str(), by_agent["view"].as_str()), (Some("claude-2"), Some("conversation")), "agent is the new name of terminal: {by_agent}");
+    assert_eq!(kind(&conn.call("conversation.show", json!({"session": id, "agent": "claude-2", "terminal": "claude"})).unwrap_err()), "invalid", "two different names");
+    assert_eq!(kind(&conn.call("conversation.show", json!({"session": id, "agent": "nope"})).unwrap_err()), "invalid");
+    let own = conn_as_agent(&h, &id, None, Some("claude-2")).call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!(own["terminal"], "claude-2", "no name from the calling agent of the session means itself: {own}");
+    let main_default = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!((main_default["view"].as_str(), main_default.get("terminal")), (Some("terminal"), None), "no name and several agents keep the main agent for now: {main_default}");
 
     let extra_until = |conn: &mut Conn, pick: &dyn Fn(&Value) -> bool| {
         test_support::wait_for_some("the conversation matches", || {

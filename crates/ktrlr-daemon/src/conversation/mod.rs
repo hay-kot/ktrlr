@@ -764,6 +764,11 @@ impl Slot {
         runs_workspace_command(&self.session, &self.key)
     }
 
+    /// The agent's name in the session: an extra's terminal name, else the main agent's, else what its terminal would be named.
+    pub(crate) fn agent_name(&self) -> String {
+        self.key.terminal.clone().or_else(|| sessions::agents::main_agent_name(&self.session)).unwrap_or_else(|| terminal_name(self.identity.as_ref(), &self.command))
+    }
+
     /// The agent's name for a message: its driver's, else its command's program.
     fn program(&self) -> String {
         self.identity.as_ref().map_or_else(|| program(&self.command), |identity| identity.driver.clone())
@@ -1014,7 +1019,7 @@ pub(crate) fn start_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str
     let view = show(inner, session, terminal)?;
     inner.state().hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
     if let Some(text) = prompt.filter(|p| !p.trim().is_empty()) {
-        send(inner, ConversationSendIn { session: session.to_owned(), terminal: terminal.map(str::to_owned), text: text.to_owned(), attachments: Vec::new(), start: false })?;
+        send(inner, ConversationSendIn { session: session.to_owned(), terminal: terminal.map(str::to_owned), agent: None, text: text.to_owned(), attachments: Vec::new(), start: false })?;
     }
     Ok(())
 }
@@ -1166,9 +1171,12 @@ fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
 }
 
 /// The variables of every process the Conversation View starts for an agent (its turns, history reads and summaries):
-/// the session it acts for, and `KTRLR_VIEW=conversation`.
-fn agent_env(inner: &Inner, session: &Session) -> [(&'static str, String); 2] {
-    [("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id)), (agent_sessions::VIEW_ENV, "conversation".to_owned())]
+/// the session it acts for, `KTRLR_VIEW=conversation` and the agent's name in `KTRLR_AGENT`. A process that is no agent of the
+/// session (a probe that lists what an agent program offers) names none.
+fn agent_env(inner: &Inner, session: &Session, agent: Option<&str>) -> Vec<(&'static str, String)> {
+    let mut env = vec![("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id)), (agent_sessions::VIEW_ENV, "conversation".to_owned())];
+    env.extend(agent.map(|name| (agent_sessions::AGENT_ENV, name.to_owned())));
+    env
 }
 
 /// How long a read waits for codex to start and answer `thread/read`.
@@ -1187,7 +1195,7 @@ fn codex_history(inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> 
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &line);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    cmd.envs(agent_env(inner, session));
+    cmd.envs(agent_env(inner, session, Some(&slot.agent_name())));
     let mut child = spawn::spawn(&mut cmd).map_err(|e| format!("cannot start {}: {e}", program(&command)))?;
     let stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
@@ -1968,7 +1976,7 @@ pub(crate) fn deliver(inner: &Arc<Inner>, reference: &str, terminal: Option<&str
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is {word}, not {wanted}; nothing sent", session.id)));
         }
     }
-    send(inner, ConversationSendIn { session: session.id.clone(), terminal: slot.key.terminal.clone(), text: text.to_owned(), attachments: Vec::new(), start: false })?;
+    send(inner, ConversationSendIn { session: session.id.clone(), terminal: slot.key.terminal.clone(), agent: None, text: text.to_owned(), attachments: Vec::new(), start: false })?;
     if options.wait {
         let deadline = Instant::now() + Duration::from_secs_f64(options.timeout.unwrap_or(DEFAULT_WAIT_S));
         while matches!(status(&inner.state()), ConversationStatus::Working | ConversationStatus::Starting) && Instant::now() < deadline {
@@ -2314,9 +2322,15 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
         "agent launched"
     );
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &line);
+    let name = slot.agent_name();
+    // The token is of this start: a process that began earlier holds one that no longer verifies.
+    let token = agent_sessions::issue_agent_token(inner, &session.id, &name)
+        .map_err(|e| tracing::warn!(session = %session.id, agent = %name, error = %e.message, "cannot give the agent its own token; it starts without one"))
+        .ok();
     let prepare = |cmd: &mut Command| {
         cmd.current_dir(&session.path);
-        cmd.envs(agent_env(inner, session));
+        cmd.envs(agent_env(inner, session, Some(&name)));
+        cmd.envs(token.as_ref().map(|token| ("KTRLR_TOKEN", token.as_str())));
         cmd.envs(crate::plugin_bindings::session_env(inner, session));
     };
     let cannot_start = |e: std::io::Error| RpcError::new(ErrorKind::Unavailable, format!("cannot start {}: {e}", program(command)));
@@ -2826,9 +2840,14 @@ pub(crate) fn stop_session(inner: &Inner, session: &str) {
 fn close(inner: &Arc<Inner>, input: ConversationCloseIn) -> Result<ConversationView, RpcError> {
     let session = resolve(&inner.state(), &input.session)?;
     let command = agent_command(inner, &session)?;
-    let slot = slot(inner, &session, Some(&input.terminal), command)?;
+    let Some(wanted) = input.terminal.as_deref() else {
+        return Err(
+            RpcError::new(ErrorKind::Invalid, format!("the main agent of session {} ends with the session", session.id)).hint("stop the session, or switch its agent back with conversation.switch")
+        );
+    };
+    let slot = slot(inner, &session, Some(wanted), command)?;
     let Some(name) = slot.key.terminal.clone() else {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("{} is the main agent of session {}, which ends with the session", input.terminal, session.id))
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{wanted} is the main agent of session {}, which ends with the session", session.id))
             .hint("stop the session, or switch its agent back with conversation.switch"));
     };
     let agent = inner.state().conversations.by_key.remove(&slot.key).map(|conversation| {
@@ -2948,24 +2967,78 @@ fn adopt(inner: &Arc<Inner>, caller: Option<&Caller>, input: ConversationAdoptIn
     Ok(ConversationAdoptOut { session: record.id, terminal: name, agent_session_id: id })
 }
 
+/// Checks that `agent`, when a call names one, is an agent of the session. The call acts on the session whatever it names.
+fn check_agent(inner: &Arc<Inner>, caller: Option<&Caller>, session: &str, agent: Option<&str>) -> Result<(), RpcError> {
+    match ktrlr_ops::agent::conversation::named_agent(agent, None)? {
+        Some(name) => crate::agent_address::resolve(inner, caller, session, Some(name)).map(drop),
+        None => Ok(()),
+    }
+}
+
 pub fn conversation_handlers(router: &mut Router) {
-    router.bind_free::<ConversationShow>(|inner, _, input| show(inner, &input.session, input.terminal.as_deref()));
-    router.bind_free::<ConversationSwitch>(|inner, _, input| switch(inner, input));
-    router.bind_free::<ktrlr_ops::agent::sessions::SessionSwitch>(|inner, _, input| swap::switch_agent(inner, input));
-    router.bind_free::<ConversationSend>(|inner, _, input| send(inner, input));
-    router.bind_free::<ConversationShell>(|inner, _, input| shell::shell(inner, input));
-    router.bind_free::<ConversationAnswer>(|inner, _, input| answer(inner, input));
-    router.bind_free::<ConversationInterrupt>(|inner, _, input| interrupt(inner, &input.session, input.terminal.as_deref()));
-    router.bind_free::<ConversationMode>(|inner, _, input| set_mode(inner, input));
-    router.bind_free::<ConversationModel>(|inner, _, input| set_model(inner, input));
-    router.bind_free::<ConversationAttach>(|inner, _, input| attach(inner, input));
-    router.bind_free::<ConversationFiles>(|inner, _, input| list_files(inner, input));
+    use crate::agent_address::conversation_terminal as agent_of;
+    router.bind_free::<ConversationShow>(|inner, caller, input| show(inner, &input.session, agent_of(inner, caller, &input.session, &input)?.as_deref()));
+    router.bind_free::<ConversationSwitch>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        switch(inner, input)
+    });
+    router.bind_free::<ktrlr_ops::agent::sessions::SessionSwitch>(|inner, caller, input| {
+        let main = crate::agent_address::conversation_terminal_of(inner, caller, &input.session, input.agent.as_deref())?;
+        if let Some(other) = main {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("agent {other} of session {} is not its main agent, and only the main agent switches", input.session)));
+        }
+        swap::switch_agent(inner, input)
+    });
+    router.bind_free::<ConversationSend>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        send(inner, input)
+    });
+    router.bind_free::<ConversationShell>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        shell::shell(inner, input)
+    });
+    router.bind_free::<ConversationAnswer>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        answer(inner, input)
+    });
+    router.bind_free::<ConversationInterrupt>(|inner, caller, input| interrupt(inner, &input.session, agent_of(inner, caller, &input.session, &input)?.as_deref()));
+    router.bind_free::<ConversationMode>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        set_mode(inner, input)
+    });
+    router.bind_free::<ConversationModel>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        set_model(inner, input)
+    });
+    router.bind_free::<ConversationAttach>(|inner, caller, input| {
+        check_agent(inner, caller, &input.session, input.agent.as_deref())?;
+        attach(inner, input)
+    });
+    router.bind_free::<ConversationFiles>(|inner, caller, input| {
+        check_agent(inner, caller, &input.session, input.agent.as_deref())?;
+        list_files(inner, input)
+    });
     router.bind_free::<ktrlr_ops::agent::conversation::ConversationHistory>(|inner, _, input| history::history(inner, input));
-    router.bind_free::<ConversationImageShow>(|inner, _, input| image(inner, input));
-    router.bind_free::<ConversationTaskOutputShow>(|inner, _, input| task_output(inner, input));
-    router.bind_free::<ConversationTaskStop>(|inner, _, input| task_stop(inner, input));
-    router.bind_free::<ConversationClose>(|inner, _, input| close(inner, input));
-    router.bind_free::<ConversationNew>(|inner, _, input| new_conversation(inner, input));
+    router.bind_free::<ConversationImageShow>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        image(inner, input)
+    });
+    router.bind_free::<ConversationTaskOutputShow>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        task_output(inner, input)
+    });
+    router.bind_free::<ConversationTaskStop>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        task_stop(inner, input)
+    });
+    router.bind_free::<ConversationClose>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        close(inner, input)
+    });
+    router.bind_free::<ConversationNew>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        new_conversation(inner, input)
+    });
     router.bind_free::<ConversationAdopt>(|inner, caller, input| adopt(inner, caller, input));
 }
 

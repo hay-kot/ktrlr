@@ -166,7 +166,11 @@ pub(crate) fn send_comments(inner: &Arc<Inner>, caller: Option<&Caller>, input: 
     let document = document_name(inner, caller, &input.project, &path, &session_machine);
     let text = doc_feedback(&document, marked, note, &comments);
     let undelivered = |e: RpcError| e.detail(json!({ "text": text }));
-    crate::call(inner, caller, "session.send", json!({ "session": session_id, "text": text })).map_err(undelivered)?;
+    let mut send = json!({ "session": session_id, "text": text });
+    if let Some(agent) = &input.agent {
+        send["agent"] = json!(agent);
+    }
+    crate::call(inner, caller, "session.send", send).map_err(undelivered)?;
     if let Some(draft) = &draft {
         // The draft's id names its machine (`box/rv-1`); the document's machine knows it bare.
         let review = draft.id.rsplit('/').next().unwrap_or(&draft.id);

@@ -154,7 +154,10 @@ mod tests {
     fn codex_gets_the_server_with_the_session_env_and_pi_gets_skills() {
         let dir = tempfile::tempdir().unwrap();
         let line = wired("codex --no-daemon", driver::built_in("codex"), &wiring("codex", true, false), dir.path(), Path::new("/opt/k trl"), &skills()).unwrap();
-        assert_eq!(line, r#"codex --no-daemon -c 'mcp_servers.ktrl.command="/opt/k trl"' -c 'mcp_servers.ktrl.args=["mcp"]' -c 'mcp_servers.ktrl.env_vars=["KTRLR_SESSION","KTRLR_TOKEN"]'"#);
+        assert_eq!(
+            line,
+            r#"codex --no-daemon -c 'mcp_servers.ktrl.command="/opt/k trl"' -c 'mcp_servers.ktrl.args=["mcp"]' -c 'mcp_servers.ktrl.env_vars=["KTRLR_SESSION","KTRLR_TOKEN","KTRLR_AGENT"]'"#
+        );
         let line = wired("pi", driver::built_in("pi"), &wiring("pi", false, true), dir.path(), Path::new("/k"), &skills()).unwrap();
         assert_eq!(line, format!("pi --skill {}", shell_word(&dir.path().join("pi").join("skills").join("ktrl-tasks").to_string_lossy())));
     }

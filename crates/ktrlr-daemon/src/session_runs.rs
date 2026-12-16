@@ -16,7 +16,7 @@ use std::sync::mpsc::channel;
 use core_client::types::Terminal;
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::rules::{AgentSource, RulesResolveOut};
-use ktrlr_ops::agent::sessions::{BatchStatus, CloneStrategy, CopyOnWrite, SessionBatchOut, SessionBatchResult, SessionCreateIn, SessionCreateOut, SessionSpec};
+use ktrlr_ops::agent::sessions::{BatchStatus, CloneStrategy, CopyOnWrite, SessionBatchOut, SessionBatchResult, SessionCreateIn, SessionCreateOut, SessionCreated, SessionSpec};
 use ktrlr_proto::{ErrorKind, RpcError};
 use runs::{Links, Run, StepStatus};
 use sessions::git::{self, GitRunner, SYSTEM};
@@ -346,7 +346,7 @@ pub(crate) fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<Sessi
     }
     let spec = specs.remove(0);
     if spec.workspace.is_some() {
-        return chats::create(inner, &spec).map(|view| SessionCreateOut::One(Box::new(view)));
+        return chats::create(inner, &spec).map(created_out);
     }
     let plan = plan(inner, &spec)?;
     let Accepted { created, pipeline, handle } = accept(inner, spec, plan, None)?;
@@ -355,9 +355,15 @@ pub(crate) fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<Sessi
         outcome.recv().map_err(|_| RpcError::new(ErrorKind::Internal, "internal error"))??;
         let state = inner.state();
         let session = state.sessions.get(&created.session.id).map_err(store_error)?;
-        return Ok(SessionCreateOut::One(Box::new(agent_sessions::view(&state, &session))));
+        return Ok(created_out(agent_sessions::view(&state, &session)));
     }
-    Ok(SessionCreateOut::One(Box::new(created)))
+    Ok(created_out(created))
+}
+
+/// A single create's answer: the session, and the name of the agent it starts.
+fn created_out(session: SessionView) -> SessionCreateOut {
+    let agent = session.agents.first().map(|agent| agent.name.clone());
+    SessionCreateOut::One(Box::new(SessionCreated { session, agent }))
 }
 
 /// What a list entry became: its session and create run, or why none was made.

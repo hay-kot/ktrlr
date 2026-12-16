@@ -2077,7 +2077,7 @@ When herdr-core loses an agent terminal (its holder dies, the core stops, the
 computer restarts) it brings the agent back in the same tab. On macOS and Linux
 every agent terminal ktrlr starts runs through `ktrl hook agent-launch`, which
 tells core to run `ktrl hook agent-revive` in its place after a loss; that asks
-`ktrl session revive --terminal <t>` (`session.revive`) for the agent's line on
+`ktrl session revive --terminal <t>` (`session.revive`, or `--agent <name>`) for the agent's line on
 the conversation its place holds then. An agent that had exited comes back as a
 shell, and a stopped session stays stopped. A Conversation View agent whose
 process is gone (after a restart of the computer) starts again when the daemon
@@ -2090,9 +2090,12 @@ when its transcript exists, in the terminal or the conversation view, and start
 new under that id otherwise.
 
 Each agent terminal of a coding session has its own conversation. Every daemon
-`conversation.*` op that names a session also takes `terminal`, the agent
-terminal's name (`pi-2`, `--terminal pi-2` in ktrl); without it, it is the
-session's main agent. An extra claude or pi starts with its own id (`--session-id`,
+`conversation.*` op that names a session also takes `agent`, the agent's name
+(`pi-2`, `--agent pi-2` in ktrl; `terminal` is its old name and still works, and
+two different names fail). A name must be an agent of the session that is not
+closed: `session.list` and `session.show` list them as `agents`. Without a name
+the op means the calling agent when it runs in that session (`KTRLR_AGENT`),
+else the session's only agent, else its main agent. An extra claude or pi starts with its own id (`--session-id`,
 kept on its terminal as `ktrlr.agent_session`), so its view never resumes the
 other agent's conversation in the same folder; an extra codex takes the newest
 thread no other agent of the session holds. The session keeps an extra's view,
@@ -3554,7 +3557,11 @@ unavailable (exit 5) with the reason and both paths.
   delay (its terminals end and it becomes `stopped`). An agent in a chat, such
   as a scheduled one, runs it when its work is done. It fails without a valid
   token, and always acts on the machine `ktrl` runs on. Starting the session
-  again makes a new token, so do not copy the old one.
+  again makes a new token, so do not copy the old one. An agent has a token of
+  its own, made each time that agent starts: `ktrl` sends it with the agent's
+  name in `KTRLR_AGENT`, which shows the daemon which agent of the session calls.
+  A shell of the session has the session's token. `KTRLR_AGENT` is set for every
+  agent ktrlr starts, in a terminal or the Conversation View.
 - Every agent ktrlr starts has `KTRLR_VIEW`: `conversation` for the agent of
   the Conversation View (its turns, history reads and summaries), `terminal`
   for anything in a session's terminal, also after a switch back, a restart or
@@ -3743,7 +3750,7 @@ unavailable (exit 5) with the reason and both paths.
   with ahead and behind null without an upstream; `behind_base` and `ahead_base` count against origin's copy of the default branch `base`
   as of the last fetch (the poll never fetches), `unpushed` counts the commits a push sends (none that a remote has, so not main merged in after a push, which `ahead` counts), and `next` is the one step to offer: commit, catch_up, push or up_to_date; and `pr`: `{number, url, state, draft, checks}`
   for the pull request of its branch, read every 60 s on the session's own machine (GitHub with `gh`, Gitea and Forgejo through the `tea` login there), null
-  without one; `state` is open, merged or closed, `checks` is passing, failing, pending or null), `ktrl session read <session> [--terminal shell]`,
+  without one; `state` is open, merged or closed, `checks` is passing, failing, pending or null), `ktrl session read <session> [--terminal shell | --agent pi-2]`,
   `ktrl session send <session> "text" [--wait] [--if idle]`, `--key
   esc` to press keys. The send is herdr-core's own: it pastes and presses
   Enter, waits while a person has an unsent draft in the box, refuses a
@@ -3851,7 +3858,7 @@ unavailable (exit 5) with the reason and both paths.
   `insert`, the text that runs it: `/compact`, or `$review` for a codex
   skill). A background shell or Monitor call ends when the agent answers it, and
   its item's `tool.background` holds the task's id, status, exit code and output
-  file. `ktrl conversation task_output <session> <call> [--terminal <name>]` reads
+  file. `ktrl conversation task_output <session> <call> [--agent <name>]` reads
   that task's last lines and the web addresses it printed, also after the task or
   the agent ended; `ktrl conversation task_stop <session> <call>` stops it while
   the agent runs. A `box/` session id runs the

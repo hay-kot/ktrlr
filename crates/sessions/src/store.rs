@@ -405,6 +405,45 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Keeps `hash` as the agent's token, for the agent that starts now. An agent with no row yet (a terminal agent that no
+    /// field of the session describes) gets a running row, so its token has a place; `save` closes such a row when the
+    /// session's fields do not name it, and keeps its token.
+    pub fn set_agent_token(&mut self, session: &str, name: &str, hash: &str, now: Timestamp) -> Result<(), SessionError> {
+        let changed = self.conn.execute("UPDATE session_agents SET token_hash = ?, active_at = ? WHERE session = ? AND name = ?", params![hash, now.0, session, name])?;
+        if changed == 0 {
+            let row = AgentRecord {
+                session: session.to_owned(),
+                name: name.to_owned(),
+                command: String::new(),
+                identity: None,
+                conversation: None,
+                view: "terminal".to_owned(),
+                mode: None,
+                model: None,
+                effort: None,
+                state: AgentState::Running,
+                created_at: now,
+                active_at: now,
+            };
+            write_agent(&self.conn, &row)?;
+            self.conn.execute("UPDATE session_agents SET token_hash = ? WHERE session = ? AND name = ?", params![hash, session, name])?;
+        }
+        Ok(())
+    }
+
+    /// The token hash of each agent of the session that has one.
+    pub fn agent_tokens(&self, session: &str) -> Result<Vec<(String, String)>, SessionError> {
+        let mut stmt = self.conn.prepare("SELECT name, token_hash FROM session_agents WHERE session = ? AND token_hash IS NOT NULL ORDER BY name")?;
+        let rows = stmt.query_map(params![session], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Drops every agent token of the session: its agents ended with it.
+    pub fn clear_agent_tokens(&mut self, session: &str) -> Result<(), SessionError> {
+        self.conn.execute("UPDATE session_agents SET token_hash = NULL WHERE session = ? AND token_hash IS NOT NULL", params![session])?;
+        Ok(())
+    }
+
     /// Every record, oldest first.
     pub fn list(&self) -> Result<Vec<Session>, SessionError> {
         let mut stmt = self.conn.prepare(&format!("SELECT {READ_COLUMNS} FROM sessions ORDER BY created_at ASC, id ASC"))?;
@@ -1853,6 +1892,30 @@ mod tests {
         assert_eq!(states(&store, "s-b").len(), 1);
         store.delete("s-b").unwrap();
         assert!(store.agents("s-b").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_agent_token_is_set_per_row_makes_a_row_for_an_agent_no_field_names_and_survives_a_save_and_a_close() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let both = serde_json::json!({"conversations": {"pi": {"view": "conversation"}}});
+        store.save(&agent_session("s-a", State::Active, 2, both)).unwrap();
+        store.set_agent_token("s-a", "claude", "h-claude", Timestamp(3)).unwrap();
+        store.set_agent_token("s-a", "pi", "h-pi", Timestamp(3)).unwrap();
+        store.set_agent_token("s-a", "codex", "h-codex", Timestamp(4)).unwrap();
+        let rows: Vec<_> = store.agents("s-a").unwrap().into_iter().map(|a| (a.name, a.state)).collect();
+        assert_eq!(rows, [("claude".into(), AgentState::Running), ("pi".into(), AgentState::Running), ("codex".into(), AgentState::Running)]);
+
+        store.save(&agent_session("s-a", State::Active, 5, serde_json::json!({"ktrlr.mode": "plan"}))).unwrap();
+        let tokens = store.agent_tokens("s-a").unwrap();
+        assert_eq!(tokens, [("claude".to_owned(), "h-claude".to_owned()), ("codex".to_owned(), "h-codex".to_owned()), ("pi".to_owned(), "h-pi".to_owned())]);
+        let states: Vec<_> = store.agents("s-a").unwrap().into_iter().map(|a| (a.name, a.state)).collect();
+        assert_eq!(states, [("claude".into(), AgentState::Running), ("pi".into(), AgentState::Closed), ("codex".into(), AgentState::Closed)], "the fields name no codex and no pi any more");
+
+        store.set_agent_token("s-a", "claude", "h-new", Timestamp(6)).unwrap();
+        assert_eq!(store.agent_tokens("s-a").unwrap()[0], ("claude".to_owned(), "h-new".to_owned()), "a new start replaces the token");
+        store.clear_agent_tokens("s-a").unwrap();
+        assert!(store.agent_tokens("s-a").unwrap().is_empty());
+        assert_eq!(store.agents("s-a").unwrap().len(), 3, "the rows stay");
     }
 
     #[test]

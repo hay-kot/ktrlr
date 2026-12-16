@@ -37,6 +37,11 @@ pub struct SessionShipIn {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[arg(long)]
     pub reset: bool,
+    /// The agent of the session that gets the messages of the agent setting, by its name there. It becomes the session's own and outlasts restarts;
+    /// reset drops it. Without one the messages go to the calling agent, else the session's only agent, else its main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
 }
 
 fn parse<T: serde::de::DeserializeOwned>(field: &str, value: &Option<String>, allowed: &str) -> Result<Option<T>, RpcError> {
@@ -60,6 +65,7 @@ impl SessionShipIn {
 impl Validate for SessionShipIn {
     fn validate(&self) -> Result<(), RpcError> {
         need_session(&self.session)?;
+        super::conversation::named_agent(self.agent.as_deref(), None)?;
         self.layer().map(|_| ())
     }
 }
@@ -74,6 +80,9 @@ pub struct SessionShipOut {
     pub ship: ShipSettings,
     /// The session's own settings; empty when it follows daemon.json and its rules.
     pub own: ShipLayer,
+    /// The agent the session's own setting sends the messages to; absent when it names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 pub struct SessionShip;
@@ -88,7 +97,8 @@ impl Op for SessionShip {
         guidance: "Without settings, answer what applies to the session: `ship` in daemon.json on the session's machine, then each matching rule's `ship`, then the session's own. \
                    Each setting given becomes the session's own and outlasts restarts; reset drops the session's own first. \
                    checks and reviews: off, notify (a notification) or agent (a message to the session's agent). conflicts also takes catch_up (catch the branch up; a clash goes to the agent). \
-                   max_fix_rounds caps the agent messages per pull request; past it the person gets a notification. Everything is off by default.",
+                   max_fix_rounds caps the agent messages per pull request; past it the person gets a notification. Everything is off by default. \
+                   agent names the session's agent that gets those messages; the agent must be one of the session's agents that is not closed.",
     };
     type In = SessionShipIn;
     type Out = SessionShipOut;

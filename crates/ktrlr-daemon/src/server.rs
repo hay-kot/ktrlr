@@ -193,7 +193,12 @@ fn talk(inner: &Arc<Inner>, connection: u64, stream: &Stream) -> io::Result<()> 
                 }
                 caller = hello.caller.map(|raw| {
                     let mut caller = Caller::from_hello(&inner.machines.machine_id, raw);
-                    caller.verified = caller.foreign_machine.is_none() && hello.token.as_deref().is_some_and(|token| crate::session_token::verifies(inner, &caller.id, token));
+                    caller.agent = hello.agent.clone().filter(|agent| !agent.is_empty());
+                    let proof = hello.token.as_deref().filter(|_| caller.foreign_machine.is_none()).and_then(|token| crate::session_token::proof(inner, &caller.id, token));
+                    caller.verified = proof.is_some();
+                    if let Some(crate::session_token::Proof::Agent(name)) = proof {
+                        caller.agent = Some(name);
+                    }
                     caller
                 });
                 result

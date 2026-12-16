@@ -28,6 +28,13 @@ const MAX_ANSWER: usize = 1 << 20;
 /// The kv namespace of each session's own settings, keyed by bare session id.
 pub(crate) const OWN_NS: &str = "session.ship";
 
+/// The kv namespace of the agent each session's pull request messages go to, keyed by bare session id. A session with none sends them as `session.send` does.
+const AGENT_NS: &str = "session.ship.agent";
+
+fn own_agent(state: &State, session: &str) -> Option<String> {
+    state.kv.get(AGENT_NS, session).ok().and_then(|entry| entry.value.as_str().map(str::to_owned))
+}
+
 /// The session's own settings. A record that no longer parses (written by a newer daemon) counts as none.
 pub(crate) fn own_layer(state: &State, session: &str) -> ShipLayer {
     match state.kv.get(OWN_NS, session) {
@@ -203,10 +210,12 @@ fn tell_agent(inner: &Arc<Inner>, d: &Due, text: &str) {
 
 fn send_to_agent(inner: &Arc<Inner>, session: &str, text: &str) -> Result<(), RpcError> {
     let options = SendText::default();
-    if crate::conversation::deliver(inner, session, None, text, &options)?.is_some() {
+    let chosen = own_agent(&inner.state(), session);
+    let (terminal, conversation) = crate::agent_address::terminal_target(inner, None, session, chosen.as_deref(), None)?;
+    if crate::conversation::deliver(inner, session, conversation.as_deref(), text, &options)?.is_some() {
         return Ok(());
     }
-    let (_, _, address, role) = crate::agent_sessions::target(inner, session, None)?;
+    let (_, _, address, role) = crate::agent_sessions::target(inner, session, terminal.as_deref())?;
     if role != Role::Agent {
         return Err(RpcError::new(ErrorKind::NotFound, "the session has no agent running"));
     }
@@ -219,9 +228,12 @@ pub(crate) fn retain(state: &mut State, keep: impl Fn(&str) -> bool) {
     state.live.ship_remotes.retain(|id, _| keep(id));
 }
 
-fn session_ship(inner: &Arc<Inner>, input: &SessionShipIn) -> Result<SessionShipOut, RpcError> {
+fn session_ship(inner: &Arc<Inner>, caller: Option<&crate::Caller>, input: &SessionShipIn) -> Result<SessionShipOut, RpcError> {
     let layer = input.layer()?;
     let session = resolve_session(&inner.state(), &input.session)?;
+    if let Some(agent) = input.agent.as_deref() {
+        crate::agent_address::resolve(inner, caller, &session.id, Some(agent))?;
+    }
     let remote = remote_of(&session);
     let config = lock(&inner.config).clone();
     let mut state = inner.state();
@@ -231,10 +243,15 @@ fn session_ship(inner: &Arc<Inner>, input: &SessionShipIn) -> Result<SessionShip
         let value = (!own.is_empty()).then(|| serde_json::to_value(&own).unwrap_or(Value::Null));
         state.kv.put(OWN_NS, &session.id, value.as_ref(), None)?;
     }
+    if input.reset || input.agent.is_some() {
+        let agent = input.agent.as_ref().map(|agent| Value::String(agent.clone()));
+        state.kv.put(AGENT_NS, &session.id, agent.as_ref(), None)?;
+    }
+    let agent = own_agent(&state, &session.id);
     let (repo, _) = settings(&config, &remote, &own);
     let ship = refresh(&mut state, &config, &session.id, &remote);
     publish(&mut state, &session, "session.updated");
-    Ok(SessionShipOut { machine: LOCAL.to_owned(), session: session.id, repo, ship, own })
+    Ok(SessionShipOut { machine: LOCAL.to_owned(), session: session.id, repo, ship, own, agent })
 }
 
 /// The session's live ship entry, resolved first when the poll has not reached the session yet.
@@ -315,7 +332,7 @@ pub(crate) fn pr_open(inner: &Arc<Inner>, input: &PrOpenIn) -> Result<PrOpenOut,
 }
 
 pub fn ship_handlers(router: &mut Router) {
-    router.bind_free::<SessionShip>(|inner, _, input| session_ship(inner, &input));
+    router.bind_free::<SessionShip>(|inner, caller, input| session_ship(inner, caller, &input));
     router.bind_free::<PrDraftSet>(|inner, _, input| pr_draft(inner, input));
     router.bind_free::<PrOpen>(|inner, _, input| pr_open(inner, &input));
 }

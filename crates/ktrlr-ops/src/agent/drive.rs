@@ -424,9 +424,17 @@ pub struct DriveSendCommentsIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub note: Option<String>,
+    /// The agent of the session that gets the comments, by its name there. Absent: as session.send picks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
 }
 
-impl Validate for DriveSendCommentsIn {}
+impl Validate for DriveSendCommentsIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        super::conversation::named_agent(self.agent.as_deref(), None).map(drop)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DriveSendCommentsOut {

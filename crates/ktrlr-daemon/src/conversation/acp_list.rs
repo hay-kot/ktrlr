@@ -118,7 +118,7 @@ pub(crate) fn probe(inner: &Arc<Inner>, session: &Session, program: &str, line: 
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), line);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    cmd.envs(agent_env(inner, session));
+    cmd.envs(agent_env(inner, session, None));
     group::own_group(&mut cmd);
     let mut child = spawn::spawn(&mut cmd).map_err(|e| format!("cannot start {program}: {e}"))?;
     let pid = child.id();

@@ -35,7 +35,7 @@ pub fn review_handlers(router: &mut Router) {
     // Free: a comment on lines reads the diff to quote them, and a send types into a terminal.
     router.bind_free::<ReviewComment>(|inner, _, input| comment(inner, &input));
     router.bind::<ReviewUncomment>(|ctx: &mut Ctx, input| uncomment(ctx.state, &input));
-    router.bind_free::<ReviewSend>(|inner, _, input| send(inner, &input));
+    router.bind_free::<ReviewSend>(|inner, caller, input| send(inner, caller, &input));
     // Free: gh runs against GitHub for seconds, which must not hold the state lock.
     router.bind_free::<ReviewPublish>(|inner, _, input| crate::review_publish::publish_review(inner, &input));
     router.bind::<ReviewReply>(|ctx: &mut Ctx, input| reply(ctx.state, &input));
@@ -221,7 +221,7 @@ fn uncomment(state: &mut State, input: &ReviewUncommentIn) -> Result<ReviewState
 
 /// Types the review into the agent the way `session.send` types text, then marks what it held as sent. A failure before the
 /// text lands changes nothing and carries the text in `detail.text`, so the pane can offer it to copy.
-fn send(inner: &Arc<Inner>, input: &ReviewSendIn) -> Result<ReviewSendOut, RpcError> {
+fn send(inner: &Arc<Inner>, caller: Option<&crate::Caller>, input: &ReviewSendIn) -> Result<ReviewSendOut, RpcError> {
     let (session, out) = {
         let state = inner.state();
         let session = session_id(&state, &input.session)?;
@@ -234,10 +234,11 @@ fn send(inner: &Arc<Inner>, input: &ReviewSendIn) -> Result<ReviewSendOut, RpcEr
     let text = feedback(&out.comments);
     let undelivered = |e: RpcError| e.detail(json!({ "text": text }));
     let receiver = input.to.as_deref().unwrap_or(&session);
-    let (name, address) = match crate::conversation::deliver(inner, receiver, input.terminal.as_deref(), &text, &SendText::default()).map_err(undelivered)? {
+    let (terminal, conversation) = crate::agent_address::terminal_target(inner, caller, receiver, input.agent.as_deref(), input.terminal.as_deref()).map_err(undelivered)?;
+    let (name, address) = match crate::conversation::deliver(inner, receiver, conversation.as_deref(), &text, &SendText::default()).map_err(undelivered)? {
         Some(out) => (receiver.to_owned(), out.address),
         None => {
-            let (_, name, address, _) = target(inner, receiver, input.terminal.as_deref()).map_err(undelivered)?;
+            let (_, name, address, _) = target(inner, receiver, terminal.as_deref()).map_err(undelivered)?;
             // The Enter after the text would answer the prompt, as in Hive.
             if shown(&inner.terminals.get(&address).map_err(undelivered)?).as_deref() == Some("blocked") {
                 return Err(undelivered(RpcError::new(ErrorKind::Conflict, format!("{name} is waiting on a prompt; nothing typed"))));

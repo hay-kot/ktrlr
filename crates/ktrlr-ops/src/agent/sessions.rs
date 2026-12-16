@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use sessions::Risk;
 use sessions::view::SessionView;
 
+use super::conversation::named_agent;
 use super::workspaces::WorkspaceId;
 use crate::core::machines::MachineStatus;
 use crate::core::tasks::{is_false, parse_props};
@@ -366,7 +367,17 @@ pub struct SessionBatchOut {
 #[serde(untagged)]
 pub enum SessionCreateOut {
     Batch(SessionBatchOut),
-    One(Box<SessionView>),
+    One(Box<SessionCreated>),
+}
+
+/// The session a single create made, as `session.show` gives it, and the name of the agent it starts.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionCreated {
+    #[serde(flatten)]
+    pub session: SessionView,
+    /// The name of the agent the session starts (`claude`): the key of its `agents` entry. Absent for a session created with no agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 impl JsonSchema for SessionCreateOut {
@@ -376,7 +387,7 @@ impl JsonSchema for SessionCreateOut {
 
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         // The root stays an object schema: MCP output schemas must be objects.
-        let one = generator.subschema_for::<SessionView>();
+        let one = generator.subschema_for::<SessionCreated>();
         let batch = generator.subschema_for::<SessionBatchOut>();
         schemars::json_schema!({
             "type": "object",
@@ -757,6 +768,9 @@ pub struct SessionOpenOut {
     /// The conversation the agent opened in, when `agents.open_in` puts its program in the conversation view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<OpenedConversation>,
+    /// The name of the agent that started, as every op that addresses an agent takes it in `agent`. Absent when the call started a shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// An agent `session.open` started in the conversation view.
@@ -864,6 +878,11 @@ pub struct SessionSwitchIn {
     #[serde(default, skip_serializing_if = "is_false")]
     #[arg(long)]
     pub force: bool,
+    /// The agent to move, by its name in the session. Only the session's main agent moves: another agent fails with kind invalid.
+    /// Absent: the calling agent itself, else the session's only agent, else its main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
 }
 
 impl Validate for SessionSwitchIn {
@@ -871,6 +890,7 @@ impl Validate for SessionSwitchIn {
         if self.to.trim().is_empty() {
             return Err(invalid("to names the agent to switch to"));
         }
+        named_agent(self.agent.as_deref(), None)?;
         Ok(())
     }
 }
@@ -944,13 +964,18 @@ pub struct SessionReviveIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
+    /// The calling agent's name in the session (`KTRLR_AGENT`, which ktrl fills in). It names the agent terminal when terminal is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
 }
 
 impl Validate for SessionReviveIn {
     fn validate(&self) -> Result<(), RpcError> {
-        if self.terminal.as_deref().is_none_or(|t| t.trim().is_empty()) {
-            return Err(invalid("terminal is missing").hint("run it in the agent's terminal, where HC_TERMINAL_ID is set"));
+        if self.terminal.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            return Err(invalid("terminal is empty"));
         }
+        named_agent(self.agent.as_deref(), None)?;
         Ok(())
     }
 }
@@ -1071,13 +1096,23 @@ pub struct SessionReadIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
+    /// The agent to read, by its name in the session (`claude`, `pi-2`): one of its agents that is not closed. Absent with no terminal:
+    /// the calling agent itself, else the session's only agent. A session with several agents answers its main agent.
+    /// Given with terminal, they must be the same name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
     /// Lines of history above the screen. Default: 200.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub lines: Option<usize>,
 }
 
-impl Validate for SessionReadIn {}
+impl Validate for SessionReadIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        named_agent(self.agent.as_deref(), self.terminal.as_deref()).map(drop)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionReadOut {
@@ -1126,6 +1161,12 @@ pub struct SessionSendIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
+    /// The agent to send to, by its name in the session (`claude`, `pi-2`): one of its agents that is not closed. Absent with no terminal:
+    /// the calling agent itself, else the session's only agent. A session with several agents answers its main agent.
+    /// Given with terminal, they must be the same name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
     #[serde(flatten)]
     #[command(flatten)]
     pub options: SendText,
@@ -1141,6 +1182,7 @@ impl Validate for SessionSendIn {
         if !self.keys.is_empty() && (self.options.wait || self.options.only_if.is_some() || self.options.force) {
             return Err(invalid("if, force and wait apply to text only"));
         }
+        named_agent(self.agent.as_deref(), self.terminal.as_deref())?;
         self.options.check()
     }
 }

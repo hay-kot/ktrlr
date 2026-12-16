@@ -239,6 +239,11 @@ pub struct HelloParams {
     /// The secret `KTRLR_TOKEN` holds. The daemon checks it against the session's stored hash; without a match `caller` stays a plain claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// The agent of that session this connection runs in, from `KTRLR_AGENT`. The daemon takes it as the calling agent when the session's
+    /// token proved the session; an agent's own token names the agent itself and wins over this field. Without a proof it is only a hint
+    /// for which agent a call that names none means.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// From an installed ktrlr app (`client` starting with [`APP_CLIENT`]): the release channel it updates from,
     /// `stable` or `dev`. The daemon then belongs to that app ([`Owner::App`]) and keeps the channel. Absent from a
     /// build from source, from `ktrl` and from a hub.

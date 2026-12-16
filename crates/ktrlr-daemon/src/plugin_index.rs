@@ -204,7 +204,7 @@ mod tests {
         let inner = &daemon.inner;
         let outside = dir.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
-        let agent = Caller { id: "s-1".into(), verified: true, foreign_machine: None };
+        let agent = Caller { id: "s-1".into(), verified: true, agent: None, foreign_machine: None };
         let made = crate::call(inner, Some(&agent), "plugin.new", json!({"name": "lab"})).unwrap();
         assert_eq!((made["name"].as_str(), made["enabled"].as_bool()), (Some("lab"), Some(true)), "{made}");
         assert!(collection.join("lab").join("workspaces").is_dir());

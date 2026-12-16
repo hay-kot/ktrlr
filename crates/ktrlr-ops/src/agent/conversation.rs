@@ -15,6 +15,44 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "sessions";
 
+/// The agent a call names: `agent`, or `terminal`, which older clients send for it. Both given and different fails
+/// with kind invalid. Neither: None, and the daemon picks by its addressing rule.
+pub fn named_agent<'a>(agent: Option<&'a str>, terminal: Option<&'a str>) -> Result<Option<&'a str>, RpcError> {
+    match (agent, terminal) {
+        (Some(agent), Some(terminal)) if agent != terminal => {
+            Err(RpcError::new(ErrorKind::Invalid, format!("agent {agent:?} and terminal {terminal:?} differ")).hint("terminal is the old name of agent: give only agent"))
+        }
+        (Some(name), _) | (None, Some(name)) => {
+            if name.trim().is_empty() {
+                return Err(RpcError::new(ErrorKind::Invalid, "agent is empty"));
+            }
+            Ok(Some(name))
+        }
+        (None, None) => Ok(None),
+    }
+}
+
+/// An op input that names an agent of a session by `agent`, or by `terminal` as older clients do.
+pub trait NamesAgent {
+    fn agent_fields(&self) -> (Option<&str>, Option<&str>);
+
+    /// The agent the call names, if any (`named_agent`).
+    fn agent_name(&self) -> Result<Option<&str>, RpcError> {
+        let (agent, terminal) = self.agent_fields();
+        named_agent(agent, terminal)
+    }
+}
+
+macro_rules! names_agent {
+    ($($input:ty),+) => {$(
+        impl NamesAgent for $input {
+            fn agent_fields(&self) -> (Option<&str>, Option<&str>) {
+                (self.agent.as_deref(), self.terminal.as_deref())
+            }
+        }
+    )+};
+}
+
 /// The tool item an adapter makes for an agent's own ask channel that has no tool of its own (ACP elicitation, pi's
 /// dialogs). Its input is codex's request_user_input shape: `{"questions": [{"id", "header", "question", "options",
 /// "multiSelect", "isOther"}]}`, plus keys only the adapter reads back.
@@ -463,14 +501,25 @@ pub struct ConversationRef {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
-    /// session's main agent.
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
+    /// main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
 }
 
-impl Validate for ConversationRef {}
+names_agent!(ConversationRef);
+
+impl Validate for ConversationRef {
+    fn validate(&self) -> Result<(), RpcError> {
+        self.agent_name().map(drop)
+    }
+}
 
 pub struct ConversationShow;
 
@@ -484,7 +533,7 @@ impl Op for ConversationShow {
         guidance: "Answer the session's agent view (terminal or conversation), the conversation runtime's status and the conversation's items, oldest first: \
                    user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. \
                    A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (claude, codex and pi, and gemini, copilot and opencode through ACP, have one so far). \
-                   terminal picks an agent terminal opened beside the main agent (`session.open agent`), by name: each agent terminal has its own conversation, view and settings. Absent, it is the session's main agent. \
+                   agent picks one of the session's agents by name (terminal is its old name): each agent has its own conversation, view and settings. Absent, it is the calling agent when it runs in this session, else the session's only agent, else its main agent. A name that is no agent of the session, or an agent that is closed, fails with kind invalid and lists the names. \
                    Events: conversation.item carries one changed item with the session, and terminal for an extra agent; conversation.changed carries the view without items.",
     };
     type In = ConversationRef;
@@ -496,8 +545,13 @@ pub struct ConversationViewIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
-    /// session's main agent.
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
+    /// main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
@@ -520,7 +574,7 @@ impl Validate for ConversationViewIn {
         if self.send.is_some() && self.view != AgentView::Terminal {
             return Err(RpcError::new(ErrorKind::Invalid, "send goes with view terminal"));
         }
-        Ok(())
+        self.agent_name().map(drop)
     }
 }
 
@@ -538,7 +592,7 @@ impl Op for ConversationSwitch {
                    To terminal: the runtime's process ends and the agent terminal starts again with the agent's resume line. \
                    A working agent fails with kind conflict unless force. A session whose agent has no structured mode fails with kind invalid. \
                    With send, the agent terminal is sent that text once it reports ready (up to 30 s), for commands only the terminal runs: the view's commands of kind terminal. \
-                   terminal switches an agent terminal opened beside the main agent, by name; only that terminal closes or starts again. ktrlr starts an extra claude or pi with its own conversation id, and finds an extra codex's thread as the newest one no other agent of the session holds. \
+                   agent switches one agent of the session, by name (absent: as conversation.show picks it); only that agent's terminal closes or starts again. ktrlr starts an extra claude or pi with its own conversation id, and finds an extra codex's thread as the newest one no other agent of the session holds. \
                    Answers the conversation view.",
     };
     type In = ConversationViewIn;
@@ -550,8 +604,13 @@ pub struct ConversationSendIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
-    /// session's main agent.
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
+    /// main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
@@ -578,7 +637,7 @@ impl Validate for ConversationSendIn {
         if let Some(path) = self.attachments.iter().find(|p| !absolute_on_any_os(p)) {
             return Err(RpcError::new(ErrorKind::Invalid, format!("attachment {path} is not an absolute path")));
         }
-        Ok(())
+        self.agent_name().map(drop)
     }
 }
 
@@ -614,8 +673,13 @@ pub struct ConversationShellIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
-    /// session's main agent.
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
+    /// main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
@@ -629,7 +693,7 @@ impl Validate for ConversationShellIn {
         if self.command.trim().is_empty() {
             return Err(RpcError::new(ErrorKind::Invalid, "command is empty"));
         }
-        Ok(())
+        self.agent_name().map(drop)
     }
 }
 
@@ -657,8 +721,13 @@ pub struct ConversationAnswerIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
-    /// session's main agent.
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
+    /// main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
@@ -690,7 +759,11 @@ fn parse_answers(text: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
     serde_json::from_str(text).map_err(|e| format!("answers must be a JSON object of string lists, for example '{{\"q1\": [\"Yes\"]}}': {e}"))
 }
 
-impl Validate for ConversationAnswerIn {}
+impl Validate for ConversationAnswerIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        self.agent_name().map(drop)
+    }
+}
 
 pub struct ConversationAnswer;
 
@@ -713,8 +786,13 @@ pub struct ConversationModeIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
-    /// session's main agent.
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
+    /// main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
@@ -728,7 +806,7 @@ impl Validate for ConversationModeIn {
         if self.mode.trim().is_empty() {
             return Err(RpcError::new(ErrorKind::Invalid, "mode is empty"));
         }
-        Ok(())
+        self.agent_name().map(drop)
     }
 }
 
@@ -754,8 +832,13 @@ pub struct ConversationModelIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
-    /// session's main agent.
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
+    /// main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
@@ -778,7 +861,7 @@ impl Validate for ConversationModelIn {
         if self.model.as_deref().is_some_and(|v| v.trim().is_empty()) || self.effort.as_deref().is_some_and(|v| v.trim().is_empty()) {
             return Err(RpcError::new(ErrorKind::Invalid, "model and effort cannot be empty"));
         }
-        Ok(())
+        self.agent_name().map(drop)
     }
 }
 
@@ -820,6 +903,10 @@ pub struct ConversationAttachIn {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[arg(long)]
     pub unpack: bool,
+    /// The agent the file is for, by its name in the session. The file goes to the session's machine whatever it names; a name that is no agent of the session fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
 }
 
 impl Validate for ConversationAttachIn {
@@ -827,7 +914,7 @@ impl Validate for ConversationAttachIn {
         if self.name.trim().is_empty() {
             return Err(RpcError::new(ErrorKind::Invalid, "name is empty"));
         }
-        Ok(())
+        named_agent(self.agent.as_deref(), None).map(drop)
     }
 }
 
@@ -876,6 +963,10 @@ pub struct ConversationFilesIn {
     #[arg(long, default_value_t = default_files_limit())]
     #[serde(default = "default_files_limit")]
     pub limit: u32,
+    /// The agent the files are for, by its name in the session. The folder listed is the session's whatever it names; a name that is no agent of the session fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
 }
 
 fn default_files_limit() -> u32 {
@@ -887,7 +978,7 @@ impl Validate for ConversationFilesIn {
         if !(1..=200).contains(&self.limit) {
             return Err(RpcError::new(ErrorKind::Invalid, "limit must be 1-200"));
         }
-        Ok(())
+        named_agent(self.agent.as_deref(), None).map(drop)
     }
 }
 
@@ -1048,8 +1139,13 @@ pub struct ConversationImageIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
-    /// session's main agent.
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
+    /// main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
@@ -1058,7 +1154,11 @@ pub struct ConversationImageIn {
     pub image: String,
 }
 
-impl Validate for ConversationImageIn {}
+impl Validate for ConversationImageIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        self.agent_name().map(drop)
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ConversationImage {
@@ -1092,8 +1192,13 @@ pub struct ConversationTaskIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
-    /// session's main agent.
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
+    /// main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
@@ -1107,7 +1212,7 @@ impl Validate for ConversationTaskIn {
         if self.call.trim().is_empty() {
             return Err(RpcError::new(ErrorKind::Invalid, "call is empty"));
         }
-        Ok(())
+        self.agent_name().map(drop)
     }
 }
 
@@ -1169,17 +1274,25 @@ pub struct ConversationCloseIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The extra agent terminal's name (`pi-2`).
+    /// The extra agent's name (`pi-2`), as agent takes it. Older clients send it as terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(index = 2)]
-    pub terminal: String,
+    pub terminal: Option<String>,
+    /// The agent to end, by its name in the session: one of the session's agents that is not closed. Absent: the calling
+    /// agent itself, else the session's only agent. A session with several agents answers its main agent, which cannot close.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
 }
+
+names_agent!(ConversationCloseIn);
 
 impl Validate for ConversationCloseIn {
     fn validate(&self) -> Result<(), RpcError> {
-        if self.terminal.trim().is_empty() {
+        if self.terminal.as_deref().is_some_and(|t| t.trim().is_empty()) {
             return Err(RpcError::new(ErrorKind::Invalid, "terminal is empty"));
         }
-        Ok(())
+        self.agent_name().map(drop)
     }
 }
 
@@ -1205,8 +1318,13 @@ pub struct ConversationNewIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
-    /// session's main agent.
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents answers its
+    /// main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
@@ -1221,9 +1339,11 @@ impl Validate for ConversationNewIn {
         if self.terminal.as_deref().is_some_and(|t| t.trim().is_empty()) {
             return Err(RpcError::new(ErrorKind::Invalid, "terminal is empty"));
         }
-        Ok(())
+        self.agent_name().map(drop)
     }
 }
+
+names_agent!(ConversationViewIn, ConversationSendIn, ConversationShellIn, ConversationAnswerIn, ConversationModeIn, ConversationModelIn, ConversationImageIn, ConversationTaskIn, ConversationNewIn);
 
 pub struct ConversationNew;
 
@@ -1304,6 +1424,23 @@ mod tests {
 
     fn valid<T: DeserializeOwned + Validate>(input: Value) -> Result<(), String> {
         serde_json::from_value::<T>(input).unwrap().validate().map_err(|e| e.message)
+    }
+
+    #[test]
+    fn agent_and_its_old_name_terminal_name_one_agent_and_two_different_names_fail() {
+        assert_eq!(named_agent(Some("pi"), None).unwrap(), Some("pi"));
+        assert_eq!(named_agent(None, Some("pi")).unwrap(), Some("pi"));
+        assert_eq!(named_agent(Some("pi"), Some("pi")).unwrap(), Some("pi"));
+        assert_eq!(named_agent(None, None).unwrap(), None);
+        assert_eq!(named_agent(Some("pi"), Some("claude")).unwrap_err().kind(), ErrorKind::Invalid);
+        assert_eq!(named_agent(Some(" "), None).unwrap_err().message, "agent is empty");
+        assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "text": "hi", "agent": "pi-2"})), Ok(()));
+        assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "text": "hi", "agent": "pi-2", "terminal": "pi-2"})), Ok(()));
+        assert!(valid::<ConversationSendIn>(json!({"session": "s", "text": "hi", "agent": "pi-2", "terminal": "pi-3"})).unwrap_err().contains("differ"));
+        assert_eq!(valid::<ConversationCloseIn>(json!({"session": "s", "agent": "pi-2"})), Ok(()));
+        assert_eq!(valid::<ConversationCloseIn>(json!({"session": "s"})), Ok(()), "no name: the calling agent, the only agent or the main agent");
+        assert_eq!(valid::<ConversationRef>(json!({"session": "s", "agent": "claude"})), Ok(()));
+        assert_eq!(valid::<ConversationFilesIn>(json!({"session": "s", "agent": " "})), Err("agent is empty".into()));
     }
 
     #[test]

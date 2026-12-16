@@ -49,6 +49,11 @@ pub fn derive(session: &Session) -> Vec<AgentRecord> {
     agents
 }
 
+/// The name of the session's main agent: the first row `derive` gives, when the session has a main agent at all.
+pub fn main_agent_name(session: &Session) -> Option<String> {
+    main_agent(session).map(|agent| agent.name)
+}
+
 fn state_of(session: &Session) -> AgentState {
     if session.state == State::Active { AgentState::Running } else { AgentState::Stopped }
 }

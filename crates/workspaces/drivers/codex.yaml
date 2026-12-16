@@ -23,14 +23,14 @@ mcp:
   owns_dir: true
   env_refs: codex
   # codex filters the environment of an MCP server: env_vars lets the session's token through, so `ktrl mcp` acts
-  # as the session.
+  # as the session and its agent.
   session_args:
     - "-c"
     - "mcp_servers.ktrl.command={ktrl_json}"
     - "-c"
     - 'mcp_servers.ktrl.args=["mcp"]'
     - "-c"
-    - 'mcp_servers.ktrl.env_vars=["KTRLR_SESSION","KTRLR_TOKEN"]'
+    - 'mcp_servers.ktrl.env_vars=["KTRLR_SESSION","KTRLR_TOKEN","KTRLR_AGENT"]'
 
 skills:
   dir: .agents/skills

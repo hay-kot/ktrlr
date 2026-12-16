@@ -30,6 +30,15 @@ pub(crate) fn launch(socket: Option<&str>, argv: &[String]) -> RpcError {
     exec(argv)
 }
 
+/// The params of `session.revive`: the terminal core named, and the agent's name when `KTRLR_AGENT` has one.
+fn revive_params(terminal: &str, agent: Option<String>) -> serde_json::Value {
+    let mut params = json!({"terminal": terminal});
+    if let Some(agent) = agent.filter(|name| !name.is_empty()) {
+        params["agent"] = json!(agent);
+    }
+    params
+}
+
 /// Asks the daemon at `paths` how to bring back the agent of this terminal, then launches it.
 pub(crate) fn revive(paths: &Paths, socket: Option<&str>, caller: Option<String>) -> RpcError {
     let terminal = std::env::var("HC_TERMINAL_ID").unwrap_or_default();
@@ -37,9 +46,8 @@ pub(crate) fn revive(paths: &Paths, socket: Option<&str>, caller: Option<String>
     let mut told = false;
     let reply = loop {
         // No launcher: a revive waits for the daemon that started the agent and never starts one of its own.
-        let token = std::env::var("KTRLR_TOKEN").ok().filter(|s| !s.is_empty());
-        let connected = ktrlr_client::connect(paths, None, &crate::client_name(), caller.clone(), token).map(|(client, _)| client);
-        match connected.and_then(|mut client| client.call("session.revive", json!({"terminal": terminal}))) {
+        let connected = ktrlr_client::connect_with(paths, None, crate::agent_hello(caller.clone())).map(|(client, _)| client);
+        match connected.and_then(|mut client| client.call("session.revive", revive_params(&terminal, std::env::var("KTRLR_AGENT").ok()))) {
             Ok(reply) => break reply,
             Err(e) if e.kind() == ErrorKind::Unavailable && started.elapsed() < DAEMON_WAIT => {
                 if !told {
@@ -103,6 +111,13 @@ fn exec(_: &[String]) -> RpcError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_revive_names_the_agent_only_when_the_environment_does() {
+        assert_eq!(revive_params("t7", None), json!({"terminal": "t7"}));
+        assert_eq!(revive_params("t7", Some(String::new())), json!({"terminal": "t7"}));
+        assert_eq!(revive_params("t7", Some("pi".into())), json!({"terminal": "t7", "agent": "pi"}));
+    }
 
     /// herdr-core's own test vector (crates/herdr-core/src/resume/protocol.rs, v0.1.23): the same body and token must give
     /// the MAC core expects, or core drops every report.
