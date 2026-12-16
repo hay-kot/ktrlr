@@ -52920,6 +52920,26 @@
       "name": "session.create",
       "output_schema": {
         "$defs": {
+          "AgentState": {
+            "description": "Whether an agent of a session runs, waits for the session to start, or was ended.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "It runs, or ran when last seen and its session is active.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "It ran when its session stopped, so a start brings it back.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "The person or the agent ended it. The row stays so that opening the same program again resumes its conversation.",
+                "type": "string"
+              }
+            ]
+          },
           "BatchStatus": {
             "description": "What a session of a list is when the answer goes out.",
             "oneOf": [
@@ -53386,6 +53406,49 @@
             ],
             "type": "string"
           },
+          "SessionAgent": {
+            "description": "An agent of the session, in the terminal or the conversation view.",
+            "properties": {
+              "conversation": {
+                "description": "The conversation id the agent holds.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "driver": {
+                "description": "What the agent runs (`claude`, `pi`): from its record, else from its terminal. None when neither knows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/AgentState"
+              },
+              "terminal": {
+                "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "view": {
+                "description": "`terminal` or `conversation`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "view",
+              "state"
+            ],
+            "type": "object"
+          },
           "SessionBatchOut": {
             "properties": {
               "batch_id": {
@@ -53567,6 +53630,14 @@
                   "string",
                   "null"
                 ]
+              },
+              "agents": {
+                "default": [],
+                "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
+                "items": {
+                  "$ref": "#/$defs/SessionAgent"
+                },
+                "type": "array"
               },
               "branch": {
                 "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
@@ -54008,6 +54079,26 @@
       "name": "session.list",
       "output_schema": {
         "$defs": {
+          "AgentState": {
+            "description": "Whether an agent of a session runs, waits for the session to start, or was ended.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "It runs, or ran when last seen and its session is active.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "It ran when its session stopped, so a start brings it back.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "The person or the agent ended it. The row stays so that opening the same program again resumes its conversation.",
+                "type": "string"
+              }
+            ]
+          },
           "ConflictMode": {
             "description": "What happens when the pull request conflicts with its base.",
             "oneOf": [
@@ -54532,6 +54623,49 @@
             ],
             "type": "string"
           },
+          "SessionAgent": {
+            "description": "An agent of the session, in the terminal or the conversation view.",
+            "properties": {
+              "conversation": {
+                "description": "The conversation id the agent holds.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "driver": {
+                "description": "What the agent runs (`claude`, `pi`): from its record, else from its terminal. None when neither knows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/AgentState"
+              },
+              "terminal": {
+                "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "view": {
+                "description": "`terminal` or `conversation`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "view",
+              "state"
+            ],
+            "type": "object"
+          },
           "SessionTerminal": {
             "properties": {
               "about": {
@@ -54646,6 +54780,14 @@
                   "string",
                   "null"
                 ]
+              },
+              "agents": {
+                "default": [],
+                "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
+                "items": {
+                  "$ref": "#/$defs/SessionAgent"
+                },
+                "type": "array"
               },
               "branch": {
                 "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
@@ -55052,6 +55194,26 @@
       "name": "session.open",
       "output_schema": {
         "$defs": {
+          "AgentState": {
+            "description": "Whether an agent of a session runs, waits for the session to start, or was ended.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "It runs, or ran when last seen and its session is active.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "It ran when its session stopped, so a start brings it back.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "The person or the agent ended it. The row stays so that opening the same program again resumes its conversation.",
+                "type": "string"
+              }
+            ]
+          },
           "ConflictMode": {
             "description": "What happens when the pull request conflicts with its base.",
             "oneOf": [
@@ -55505,6 +55667,49 @@
             ],
             "type": "string"
           },
+          "SessionAgent": {
+            "description": "An agent of the session, in the terminal or the conversation view.",
+            "properties": {
+              "conversation": {
+                "description": "The conversation id the agent holds.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "driver": {
+                "description": "What the agent runs (`claude`, `pi`): from its record, else from its terminal. None when neither knows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/AgentState"
+              },
+              "terminal": {
+                "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "view": {
+                "description": "`terminal` or `conversation`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "view",
+              "state"
+            ],
+            "type": "object"
+          },
           "SessionTerminal": {
             "properties": {
               "about": {
@@ -55619,6 +55824,14 @@
                   "string",
                   "null"
                 ]
+              },
+              "agents": {
+                "default": [],
+                "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
+                "items": {
+                  "$ref": "#/$defs/SessionAgent"
+                },
+                "type": "array"
               },
               "branch": {
                 "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
@@ -56149,6 +56362,26 @@
       "name": "session.recycle",
       "output_schema": {
         "$defs": {
+          "AgentState": {
+            "description": "Whether an agent of a session runs, waits for the session to start, or was ended.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "It runs, or ran when last seen and its session is active.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "It ran when its session stopped, so a start brings it back.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "The person or the agent ended it. The row stays so that opening the same program again resumes its conversation.",
+                "type": "string"
+              }
+            ]
+          },
           "ConflictMode": {
             "description": "What happens when the pull request conflicts with its base.",
             "oneOf": [
@@ -56589,6 +56822,49 @@
             ],
             "type": "string"
           },
+          "SessionAgent": {
+            "description": "An agent of the session, in the terminal or the conversation view.",
+            "properties": {
+              "conversation": {
+                "description": "The conversation id the agent holds.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "driver": {
+                "description": "What the agent runs (`claude`, `pi`): from its record, else from its terminal. None when neither knows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/AgentState"
+              },
+              "terminal": {
+                "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "view": {
+                "description": "`terminal` or `conversation`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "view",
+              "state"
+            ],
+            "type": "object"
+          },
           "SessionTerminal": {
             "properties": {
               "about": {
@@ -56808,6 +57084,14 @@
               "string",
               "null"
             ]
+          },
+          "agents": {
+            "default": [],
+            "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
+            "items": {
+              "$ref": "#/$defs/SessionAgent"
+            },
+            "type": "array"
           },
           "branch": {
             "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
@@ -57442,6 +57726,26 @@
       "name": "session.show",
       "output_schema": {
         "$defs": {
+          "AgentState": {
+            "description": "Whether an agent of a session runs, waits for the session to start, or was ended.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "It runs, or ran when last seen and its session is active.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "It ran when its session stopped, so a start brings it back.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "The person or the agent ended it. The row stays so that opening the same program again resumes its conversation.",
+                "type": "string"
+              }
+            ]
+          },
           "ConflictMode": {
             "description": "What happens when the pull request conflicts with its base.",
             "oneOf": [
@@ -57882,6 +58186,49 @@
             ],
             "type": "string"
           },
+          "SessionAgent": {
+            "description": "An agent of the session, in the terminal or the conversation view.",
+            "properties": {
+              "conversation": {
+                "description": "The conversation id the agent holds.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "driver": {
+                "description": "What the agent runs (`claude`, `pi`): from its record, else from its terminal. None when neither knows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/AgentState"
+              },
+              "terminal": {
+                "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "view": {
+                "description": "`terminal` or `conversation`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "view",
+              "state"
+            ],
+            "type": "object"
+          },
           "SessionTerminal": {
             "properties": {
               "about": {
@@ -58101,6 +58448,14 @@
               "string",
               "null"
             ]
+          },
+          "agents": {
+            "default": [],
+            "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
+            "items": {
+              "$ref": "#/$defs/SessionAgent"
+            },
+            "type": "array"
           },
           "branch": {
             "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
@@ -58292,6 +58647,26 @@
       "name": "session.start",
       "output_schema": {
         "$defs": {
+          "AgentState": {
+            "description": "Whether an agent of a session runs, waits for the session to start, or was ended.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "It runs, or ran when last seen and its session is active.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "It ran when its session stopped, so a start brings it back.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "The person or the agent ended it. The row stays so that opening the same program again resumes its conversation.",
+                "type": "string"
+              }
+            ]
+          },
           "ConflictMode": {
             "description": "What happens when the pull request conflicts with its base.",
             "oneOf": [
@@ -58732,6 +59107,49 @@
             ],
             "type": "string"
           },
+          "SessionAgent": {
+            "description": "An agent of the session, in the terminal or the conversation view.",
+            "properties": {
+              "conversation": {
+                "description": "The conversation id the agent holds.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "driver": {
+                "description": "What the agent runs (`claude`, `pi`): from its record, else from its terminal. None when neither knows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/AgentState"
+              },
+              "terminal": {
+                "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "view": {
+                "description": "`terminal` or `conversation`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "view",
+              "state"
+            ],
+            "type": "object"
+          },
           "SessionTerminal": {
             "properties": {
               "about": {
@@ -58951,6 +59369,14 @@
               "string",
               "null"
             ]
+          },
+          "agents": {
+            "default": [],
+            "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
+            "items": {
+              "$ref": "#/$defs/SessionAgent"
+            },
+            "type": "array"
           },
           "branch": {
             "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
@@ -59142,6 +59568,26 @@
       "name": "session.stop",
       "output_schema": {
         "$defs": {
+          "AgentState": {
+            "description": "Whether an agent of a session runs, waits for the session to start, or was ended.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "It runs, or ran when last seen and its session is active.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "It ran when its session stopped, so a start brings it back.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "The person or the agent ended it. The row stays so that opening the same program again resumes its conversation.",
+                "type": "string"
+              }
+            ]
+          },
           "ConflictMode": {
             "description": "What happens when the pull request conflicts with its base.",
             "oneOf": [
@@ -59582,6 +60028,49 @@
             ],
             "type": "string"
           },
+          "SessionAgent": {
+            "description": "An agent of the session, in the terminal or the conversation view.",
+            "properties": {
+              "conversation": {
+                "description": "The conversation id the agent holds.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "driver": {
+                "description": "What the agent runs (`claude`, `pi`): from its record, else from its terminal. None when neither knows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/AgentState"
+              },
+              "terminal": {
+                "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "view": {
+                "description": "`terminal` or `conversation`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "view",
+              "state"
+            ],
+            "type": "object"
+          },
           "SessionTerminal": {
             "properties": {
               "about": {
@@ -59801,6 +60290,14 @@
               "string",
               "null"
             ]
+          },
+          "agents": {
+            "default": [],
+            "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
+            "items": {
+              "$ref": "#/$defs/SessionAgent"
+            },
+            "type": "array"
           },
           "branch": {
             "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
@@ -60029,6 +60526,26 @@
       "name": "session.switch",
       "output_schema": {
         "$defs": {
+          "AgentState": {
+            "description": "Whether an agent of a session runs, waits for the session to start, or was ended.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "It runs, or ran when last seen and its session is active.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "It ran when its session stopped, so a start brings it back.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "The person or the agent ended it. The row stays so that opening the same program again resumes its conversation.",
+                "type": "string"
+              }
+            ]
+          },
           "ConflictMode": {
             "description": "What happens when the pull request conflicts with its base.",
             "oneOf": [
@@ -60468,6 +60985,49 @@
               "shell"
             ],
             "type": "string"
+          },
+          "SessionAgent": {
+            "description": "An agent of the session, in the terminal or the conversation view.",
+            "properties": {
+              "conversation": {
+                "description": "The conversation id the agent holds.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "driver": {
+                "description": "What the agent runs (`claude`, `pi`): from its record, else from its terminal. None when neither knows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/AgentState"
+              },
+              "terminal": {
+                "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "view": {
+                "description": "`terminal` or `conversation`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "view",
+              "state"
+            ],
+            "type": "object"
           },
           "SessionTerminal": {
             "properties": {
@@ -60719,6 +61279,14 @@
               "null"
             ]
           },
+          "agents": {
+            "default": [],
+            "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
+            "items": {
+              "$ref": "#/$defs/SessionAgent"
+            },
+            "type": "array"
+          },
           "branch": {
             "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
             "type": [
@@ -60968,6 +61536,26 @@
       "name": "session.update",
       "output_schema": {
         "$defs": {
+          "AgentState": {
+            "description": "Whether an agent of a session runs, waits for the session to start, or was ended.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "It runs, or ran when last seen and its session is active.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "It ran when its session stopped, so a start brings it back.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "The person or the agent ended it. The row stays so that opening the same program again resumes its conversation.",
+                "type": "string"
+              }
+            ]
+          },
           "ConflictMode": {
             "description": "What happens when the pull request conflicts with its base.",
             "oneOf": [
@@ -61407,6 +61995,49 @@
               "shell"
             ],
             "type": "string"
+          },
+          "SessionAgent": {
+            "description": "An agent of the session, in the terminal or the conversation view.",
+            "properties": {
+              "conversation": {
+                "description": "The conversation id the agent holds.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "driver": {
+                "description": "What the agent runs (`claude`, `pi`): from its record, else from its terminal. None when neither knows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/AgentState"
+              },
+              "terminal": {
+                "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "view": {
+                "description": "`terminal` or `conversation`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "view",
+              "state"
+            ],
+            "type": "object"
           },
           "SessionTerminal": {
             "properties": {
@@ -61628,6 +62259,14 @@
               "null"
             ]
           },
+          "agents": {
+            "default": [],
+            "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
+            "items": {
+              "$ref": "#/$defs/SessionAgent"
+            },
+            "type": "array"
+          },
           "branch": {
             "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
             "type": [
@@ -61836,6 +62475,26 @@
       "name": "session.wait",
       "output_schema": {
         "$defs": {
+          "AgentState": {
+            "description": "Whether an agent of a session runs, waits for the session to start, or was ended.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "It runs, or ran when last seen and its session is active.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "It ran when its session stopped, so a start brings it back.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "The person or the agent ended it. The row stays so that opening the same program again resumes its conversation.",
+                "type": "string"
+              }
+            ]
+          },
           "ConflictMode": {
             "description": "What happens when the pull request conflicts with its base.",
             "oneOf": [
@@ -62276,6 +62935,49 @@
             ],
             "type": "string"
           },
+          "SessionAgent": {
+            "description": "An agent of the session, in the terminal or the conversation view.",
+            "properties": {
+              "conversation": {
+                "description": "The conversation id the agent holds.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "driver": {
+                "description": "What the agent runs (`claude`, `pi`): from its record, else from its terminal. None when neither knows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/AgentState"
+              },
+              "terminal": {
+                "description": "The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "view": {
+                "description": "`terminal` or `conversation`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "view",
+              "state"
+            ],
+            "type": "object"
+          },
           "SessionTerminal": {
             "properties": {
               "about": {
@@ -62390,6 +63092,14 @@
                   "string",
                   "null"
                 ]
+              },
+              "agents": {
+                "default": [],
+                "description": "The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.",
+                "items": {
+                  "$ref": "#/$defs/SessionAgent"
+                },
+                "type": "array"
               },
               "branch": {
                 "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",

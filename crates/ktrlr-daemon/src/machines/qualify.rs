@@ -144,6 +144,13 @@ pub(crate) fn session_view(machine: &str, view: &mut Value) {
             }
         }
     }
+    if let Some(Value::Array(agents)) = view.get_mut("agents") {
+        for agent in agents {
+            if let Some(Value::String(address)) = agent.get_mut("terminal") {
+                qualify_address(machine, address);
+            }
+        }
+    }
 }
 
 /// A task or an epic as `task.show` has it.
@@ -1404,9 +1411,12 @@ mod tests {
 
     #[test]
     fn a_session_view_names_its_machine_in_every_id_and_address() {
-        let mut view = json!({"id": "s-1", "machine": "local", "run_id": "r-1", "terminals": [{"address": "t7", "machine": "local"}, {"address": "x/t9", "machine": "x"}]});
+        let mut view = json!({"id": "s-1", "machine": "local", "run_id": "r-1", "terminals": [{"address": "t7", "machine": "local"}, {"address": "x/t9", "machine": "x"}], "agents": [{"name": "claude", "terminal": "t7"}, {"name": "pi"}]});
         session_view("box", &mut view);
-        assert_eq!(view, json!({"id": "box/s-1", "machine": "box", "run_id": "box/r-1", "terminals": [{"address": "box/t7", "machine": "box"}, {"address": "x/t9", "machine": "box"}]}));
+        assert_eq!(
+            view,
+            json!({"id": "box/s-1", "machine": "box", "run_id": "box/r-1", "terminals": [{"address": "box/t7", "machine": "box"}, {"address": "x/t9", "machine": "box"}], "agents": [{"name": "claude", "terminal": "box/t7"}, {"name": "pi"}]})
+        );
     }
 
     #[test]

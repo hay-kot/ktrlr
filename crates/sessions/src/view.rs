@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::Session;
+use crate::{AgentState, Session};
 
 /// The label that ties a core terminal to its session: the session id.
 pub const SESSION_LABEL: &str = "ktrlr.session";
@@ -75,12 +75,34 @@ pub struct SessionView {
     pub status: Option<String>,
     /// Agents first, then by name.
     pub terminals: Vec<SessionTerminal>,
+    /// The session's agents, oldest first, from its `session_agents` rows. A running agent terminal that has no row follows them.
+    #[serde(default)]
+    pub agents: Vec<SessionAgent>,
     /// The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.
     #[serde(default)]
     pub run_id: Option<String>,
     /// Commands this session's kind does not support (`Kind::refuses`): the daemon refuses them, and clients do not offer them.
     #[serde(default)]
     pub refuses: Vec<String>,
+}
+
+/// An agent of the session, in the terminal or the conversation view.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionAgent {
+    /// Unique within the session: the agent's terminal name, and the key of its conversation view.
+    pub name: String,
+    /// What the agent runs (`claude`, `pi`): from its record, else from its terminal. None when neither knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
+    /// `terminal` or `conversation`.
+    pub view: String,
+    pub state: AgentState,
+    /// The conversation id the agent holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    /// The address of the agent's live core terminal, for the terminal ops. None for an agent in the conversation view and for one that does not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -173,7 +195,7 @@ impl SessionView {
     pub fn new(session: Session, branch: Option<String>, mut terminals: Vec<SessionTerminal>) -> Self {
         terminals.sort_by(|a, b| (a.role != Role::Agent, &a.name, &a.address).cmp(&(b.role != Role::Agent, &b.name, &b.address)));
         let status = rollup(terminals.iter().map(|t| t.status.as_deref()));
-        SessionView { refuses: session.kind.refuses(), session, branch, git: None, pr: None, ship: None, status, terminals, run_id: None }
+        SessionView { refuses: session.kind.refuses(), session, branch, git: None, pr: None, ship: None, status, terminals, agents: Vec::new(), run_id: None }
     }
 
     /// The named terminal, else the first agent, else the first terminal.

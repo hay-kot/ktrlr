@@ -28,10 +28,10 @@ use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::Value;
 use sessions::git::{GitRunner, SYSTEM};
 use sessions::view::{
-    AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, MAIN_AGENT_SLOT, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionTerminal,
-    SessionView, TAB_LABEL, TERMINAL_LABEL, shown_status,
+    AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, MAIN_AGENT_SLOT, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionAgent,
+    SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL, shown_status,
 };
-use sessions::{Identity, Kind, LOCAL_MACHINE, Risk, Session, State as SessionState, TagChanges, discover, git, remote, worktree};
+use sessions::{AgentState, Identity, Kind, LOCAL_MACHINE, Risk, Session, State as SessionState, TagChanges, discover, git, remote, worktree};
 
 use ::inbox::github_client::BranchRef;
 
@@ -131,6 +131,7 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
     let mut record = session.clone();
     record.workspace = record.workspace.map(|key| WorkspaceId::new(LOCAL, key).to_string());
     let mut view = SessionView::new(record, git::branch(Path::new(&session.path)), terminals);
+    view.agents = session_agents(state, session);
     view.git = state.live.git.get(&session.id).cloned();
     view.pr = state.live.pr.get(&session.id).cloned();
     view.ship = state.live.ship.get(&session.id).cloned();
@@ -142,6 +143,45 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
         None
     });
     view
+}
+
+/// The session's agents: its `session_agents` rows, each with the address of the live terminal of its name, then the running
+/// agent terminals that no row names (a terminal-only extra), as running agents derived from their labels.
+fn session_agents(state: &State, session: &Session) -> Vec<SessionAgent> {
+    let rows = state.sessions.agents(&session.id).unwrap_or_else(|e| {
+        tracing::error!(session = %session.id, error = %e, "cannot read a session's agents");
+        Vec::new()
+    });
+    let live: &[Terminal] = match state.live.terminals.get(&session.id) {
+        Some(terminals) if session.state == SessionState::Active => terminals,
+        _ => &[],
+    };
+    let mut agents: Vec<SessionAgent> = rows
+        .into_iter()
+        .map(|row| SessionAgent {
+            terminal: agent_terminal(live, &row.name).map(|t| t.address.clone()),
+            driver: row.identity.map(|identity| identity.driver),
+            name: row.name,
+            view: row.view,
+            state: row.state,
+            conversation: row.conversation,
+        })
+        .collect();
+    let running_agents = live.iter().filter(|t| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str()));
+    for terminal in running_agents {
+        let name = session_terminal(terminal).name;
+        if agents.iter().all(|a| a.name != name) {
+            agents.push(SessionAgent {
+                driver: crate::conversation::terminal_identity(terminal).map(|identity| identity.driver),
+                view: AgentView::Terminal.as_str().to_owned(),
+                state: AgentState::Running,
+                conversation: terminal.labels.get(AGENT_SESSION_LABEL).filter(|id| !id.is_empty()).cloned(),
+                terminal: Some(terminal.address.clone()),
+                name,
+            });
+        }
+    }
+    agents
 }
 
 /// Sends the session's view as `kind` when it differs from the last one sent.
@@ -1786,6 +1826,40 @@ mod tests {
         let kinds: Vec<Value> = std::iter::from_fn(|| sub.rx.try_recv().ok()).map(|line| line["params"].clone()).collect();
         assert_eq!(kinds.len(), 1, "{kinds:?}");
         assert_eq!((kinds[0]["type"].as_str(), kinds[0]["data"]["session"].as_str(), kinds[0]["data"]["machine"].as_str()), (Some("diff.changed"), Some("s-1"), Some("local")));
+    }
+
+    fn terminal(address: &str, labels: &[(&str, &str)]) -> Terminal {
+        serde_json::from_value(serde_json::json!({"address": address, "state": "live", "labels": labels.iter().copied().collect::<BTreeMap<_, _>>()})).unwrap()
+    }
+
+    #[test]
+    fn a_view_lists_the_agent_rows_with_their_terminals_and_the_running_agents_that_have_no_row() {
+        let mut state = State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), runs::RunStore::open_in_memory().unwrap());
+        let mut session = sessions::new_session("s-1".into(), "one".into(), "/w".into(), String::new(), false, Default::default(), Timestamp(1));
+        session.launch.identity = Some(Identity::of("claude"));
+        session.props.insert("conversations".into(), serde_json::json!({"pi": {"view": "conversation", "agent_session_id": "pi-id", "driver": "pi"}}));
+        session.updated_at = Timestamp(2);
+        state.sessions.save(&session).unwrap();
+        let claude = terminal("t1", &[(ROLE_LABEL, "agent"), (TERMINAL_LABEL, "claude")]);
+        let codex = terminal("t2", &[(ROLE_LABEL, "agent"), (TERMINAL_LABEL, "codex"), (AGENT_DRIVER_LABEL, "codex"), (AGENT_SESSION_LABEL, "codex-id")]);
+        let shell = terminal("t3", &[(ROLE_LABEL, "shell"), (TERMINAL_LABEL, "shell")]);
+        state.live.terminals.insert("s-1".into(), vec![claude, codex, shell]);
+
+        let agents = view(&state, &session).agents;
+        let shown: Vec<_> = agents.iter().map(|a| (a.name.as_str(), a.driver.as_deref(), a.view.as_str(), a.state, a.conversation.as_deref(), a.terminal.as_deref())).collect();
+        assert_eq!(
+            shown,
+            [
+                ("claude", Some("claude"), "terminal", AgentState::Running, None, Some("t1")),
+                ("pi", Some("pi"), "conversation", AgentState::Running, Some("pi-id"), None),
+                ("codex", Some("codex"), "terminal", AgentState::Running, Some("codex-id"), Some("t2")),
+            ]
+        );
+
+        session.state = SessionState::Stopped;
+        state.sessions.save(&session).unwrap();
+        let stopped = view(&state, &session).agents;
+        assert_eq!(stopped.iter().map(|a| (a.name.as_str(), a.state, a.terminal.as_deref())).collect::<Vec<_>>(), [("claude", AgentState::Stopped, None), ("pi", AgentState::Stopped, None)]);
     }
 
     #[test]

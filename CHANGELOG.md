@@ -4,6 +4,10 @@
 
 ### Sessions
 
+#### Improvements
+
+- [Backend only] A session or chat keeps each of its agents as a record of its own. `session.list` and `session.show` answer them as `agents`, with each agent's name, driver, view, state, conversation id and terminal address. Nothing else reads them yet.
+
 #### Fixes
 
 - The pull request link copy button in a session clears its copied mark after a moment instead of failing because the plugin shell has no browser timer.

@@ -5,6 +5,7 @@
 //!
 //! Naming, recycling and remote matching follow Hive's session service.
 
+pub mod agents;
 pub mod context;
 pub mod cow;
 pub mod discover;
@@ -31,7 +32,7 @@ pub fn machine_of(address: &str) -> &str {
 }
 
 pub use git::{GitRunner, Risk};
-pub use model::{Identity, ItemKind, KIND_ONLY, Kind, Launch, Pin, PinKind, ScheduleState, Session, SessionError, State, TagCount, Timestamp};
+pub use model::{AgentRecord, AgentState, Identity, ItemKind, KIND_ONLY, Kind, Launch, Pin, PinKind, ScheduleState, Session, SessionError, State, TagCount, Timestamp};
 pub use notifications::{NewNotification, Notification, NotificationEvent, NotificationKind, NotificationLevel, NotificationTarget, ReadWhich};
 pub use store::{ItemKey, SessionStore, new_id, new_session, new_uuid, random_chars};
 pub use tags::TagChanges;

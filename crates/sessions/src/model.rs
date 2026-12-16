@@ -340,6 +340,62 @@ pub struct Session {
     pub token_hash: Option<String>,
 }
 
+/// Whether an agent of a session runs, waits for the session to start, or was ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    /// It runs, or ran when last seen and its session is active.
+    Running,
+    /// It ran when its session stopped, so a start brings it back.
+    Stopped,
+    /// The person or the agent ended it. The row stays so that opening the same program again resumes its conversation.
+    Closed,
+}
+
+impl AgentState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentState::Running => "running",
+            AgentState::Stopped => "stopped",
+            AgentState::Closed => "closed",
+        }
+    }
+
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        match s {
+            "running" => Some(AgentState::Running),
+            "stopped" => Some(AgentState::Stopped),
+            "closed" => Some(AgentState::Closed),
+            _ => None,
+        }
+    }
+}
+
+/// One agent of a session or chat: a running or resumable instance of a driver, stored in `session_agents`.
+/// Its full id is `<machine>/<session>/<name>`, with the machine of the session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentRecord {
+    pub session: String,
+    /// Unique within the session. It is the agent's terminal name (`ktrlr.terminal`) and the key of its conversation view.
+    pub name: String,
+    /// The command line the agent runs, as the person wrote it. Empty when nothing recorded it: a chat's agent runs its
+    /// workspace's command, and an agent that only held a conversation id has no line yet.
+    pub command: String,
+    /// What `command` runs, as resolved when the agent started.
+    pub identity: Option<Identity>,
+    /// The conversation id the agent holds.
+    pub conversation: Option<String>,
+    /// `terminal` or `conversation`.
+    pub view: String,
+    pub mode: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub state: AgentState,
+    pub created_at: Timestamp,
+    /// When the agent last changed: the "last active" time for history and reopen.
+    pub active_at: Timestamp,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
     #[error("{0}")]

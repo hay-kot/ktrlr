@@ -3222,6 +3222,39 @@ mod tests {
     }
 
     #[test]
+    fn the_agent_rows_read_the_props_the_daemon_writes() {
+        use sessions::agents;
+        assert_eq!(
+            [VIEW_PROP, MODE_PROP, MODEL_PROP, EFFORT_PROP, CONVERSATIONS_PROP, COMMAND_PROP, DRIVER_PROP, ADAPTER_PROP, VARIANT_PROP, WRAPPER_PROP, PROMOTED_PROP],
+            [
+                agents::VIEW_PROP,
+                agents::MODE_PROP,
+                agents::MODEL_PROP,
+                agents::EFFORT_PROP,
+                agents::CONVERSATIONS_PROP,
+                agents::COMMAND_PROP,
+                agents::DRIVER_PROP,
+                agents::ADAPTER_PROP,
+                agents::VARIANT_PROP,
+                agents::WRAPPER_PROP,
+                agents::PROMOTED_PROP
+            ]
+        );
+        let mut entry: Map<String, Value> = SLOT_FIELDS.iter().map(|(field, _)| ((*field).to_owned(), json!(field))).collect();
+        entry.insert("view".into(), json!("conversation"));
+        entry.insert(SLOT_ID_FIELD.into(), json!("id-1"));
+        let mut session = sessions::new_session("s-1".into(), "n".into(), "/w".into(), String::new(), false, Map::new(), ktrlr_kernel::Timestamp(1));
+        session.props.insert(CONVERSATIONS_PROP.into(), json!({"extra": entry}));
+        let rows = agents::derive(&session);
+        let row = rows.iter().find(|r| r.name == "extra").expect("the entry is a row");
+        assert_eq!(
+            (row.view.as_str(), row.mode.as_deref(), row.model.as_deref(), row.effort.as_deref(), row.command.as_str(), row.conversation.as_deref()),
+            ("conversation", Some("mode"), Some("model"), Some("effort"), "command", Some("id-1"))
+        );
+        assert_eq!(row.identity, Some(Identity { driver: "driver".into(), adapter: Some("adapter".into()), variant: Some("variant".into()), wrapper: Some("wrapper".into()) }));
+    }
+
+    #[test]
     fn flags_come_out_and_the_rest_of_the_line_stays_as_written() {
         assert_eq!(without_flags("claude  --a 1 --settings '{\"x\":  2}' --b", &["--a"], &["--b"]), "claude --settings '{\"x\":  2}'");
         assert_eq!(without_flags("codex -s=read-only -c k=v", &["-s"], &[]), "codex -c k=v");

@@ -184,3 +184,76 @@ DROP TABLE notifications;
 ALTER TABLE notifications_next RENAME TO notifications;
 CREATE INDEX notifications_unread ON notifications (read_at) WHERE read_at IS NULL;
 
+-- ktrlr migration 22
+
+CREATE TABLE session_agents (
+  session TEXT NOT NULL, name TEXT NOT NULL,
+  command TEXT NOT NULL, identity TEXT,
+  conversation TEXT, view TEXT NOT NULL DEFAULT 'terminal',
+  mode TEXT, model TEXT, effort TEXT,
+  state TEXT NOT NULL CHECK (state IN ('running','stopped','closed')),
+  token_hash TEXT,
+  created_at INTEGER NOT NULL, active_at INTEGER NOT NULL,
+  PRIMARY KEY (session, name));
+INSERT INTO session_agents (session, name, command, identity, conversation, view, mode, model, effort, state, created_at, active_at)
+WITH p AS (
+  SELECT id, state, created_at, updated_at, agent_session_id,
+    json_extract(launch, '$.agent') AS line,
+    CASE json_type(launch, '$.identity') WHEN 'object' THEN json_extract(launch, '$.identity') END AS launch_identity,
+    CASE json_type(launch, '$.identity.driver') WHEN 'text' THEN json_extract(launch, '$.identity.driver') END AS launch_driver,
+    CASE json_type(props, '$."ktrlr.main_promoted"') WHEN 'text' THEN json_extract(props, '$."ktrlr.main_promoted"') END AS promoted,
+    CASE json_type(props, '$."ktrlr.agent_command"') WHEN 'text' THEN json_extract(props, '$."ktrlr.agent_command"') END AS kept_command,
+    CASE json_type(props, '$."ktrlr.agent_driver"') WHEN 'text' THEN json_extract(props, '$."ktrlr.agent_driver"') END AS kept_driver,
+    CASE json_type(props, '$."ktrlr.agent_adapter"') WHEN 'text' THEN json_extract(props, '$."ktrlr.agent_adapter"') END AS kept_adapter,
+    CASE json_type(props, '$."ktrlr.agent_variant"') WHEN 'text' THEN json_extract(props, '$."ktrlr.agent_variant"') END AS kept_variant,
+    CASE json_type(props, '$."ktrlr.agent_wrapper"') WHEN 'text' THEN json_extract(props, '$."ktrlr.agent_wrapper"') END AS kept_wrapper,
+    CASE json_type(props, '$."ktrlr.view"') WHEN 'text' THEN json_extract(props, '$."ktrlr.view"') END AS view,
+    CASE json_type(props, '$."ktrlr.mode"') WHEN 'text' THEN json_extract(props, '$."ktrlr.mode"') END AS mode,
+    CASE json_type(props, '$."ktrlr.model"') WHEN 'text' THEN json_extract(props, '$."ktrlr.model"') END AS model,
+    CASE json_type(props, '$."ktrlr.effort"') WHEN 'text' THEN json_extract(props, '$."ktrlr.effort"') END AS effort
+  FROM sessions
+  WHERE json_type(launch, '$.agent') = 'text' OR kind = 'chat'
+),
+f AS (
+  SELECT p.*, trim(coalesce(line, '')) AS trimmed FROM p
+),
+w AS (
+  SELECT f.*, substr(trimmed, 1, instr(trimmed || ' ', ' ') - 1) AS first_word FROM f
+)
+SELECT id,
+  coalesce(nullif(promoted, ''), nullif(launch_driver, ''), nullif(replace(first_word, rtrim(first_word, replace(first_word, '/', '')), ''), ''), 'claude'),
+  coalesce(kept_command, line, ''),
+  CASE WHEN kept_driver IS NOT NULL
+    THEN json_patch(json_object('driver', kept_driver), json_object('adapter', kept_adapter, 'variant', kept_variant, 'wrapper', kept_wrapper))
+    ELSE launch_identity END,
+  agent_session_id,
+  CASE view WHEN 'conversation' THEN 'conversation' ELSE 'terminal' END,
+  mode, model, effort,
+  CASE state WHEN 'active' THEN 'running' ELSE 'stopped' END,
+  created_at, updated_at
+FROM w;
+INSERT OR IGNORE INTO session_agents (session, name, command, identity, conversation, view, mode, model, effort, state, created_at, active_at)
+WITH x AS (
+  SELECT s.id, s.state, s.created_at, s.updated_at, e.key AS name,
+    CASE json_type(e.value, '$.command') WHEN 'text' THEN json_extract(e.value, '$.command') END AS command,
+    CASE json_type(e.value, '$.driver') WHEN 'text' THEN json_extract(e.value, '$.driver') END AS driver,
+    CASE json_type(e.value, '$.adapter') WHEN 'text' THEN json_extract(e.value, '$.adapter') END AS adapter,
+    CASE json_type(e.value, '$.variant') WHEN 'text' THEN json_extract(e.value, '$.variant') END AS variant,
+    CASE json_type(e.value, '$.wrapper') WHEN 'text' THEN json_extract(e.value, '$.wrapper') END AS wrapper,
+    CASE json_type(e.value, '$.agent_session_id') WHEN 'text' THEN json_extract(e.value, '$.agent_session_id') END AS conversation,
+    CASE json_type(e.value, '$.view') WHEN 'text' THEN json_extract(e.value, '$.view') END AS view,
+    CASE json_type(e.value, '$.mode') WHEN 'text' THEN json_extract(e.value, '$.mode') END AS mode,
+    CASE json_type(e.value, '$.model') WHEN 'text' THEN json_extract(e.value, '$.model') END AS model,
+    CASE json_type(e.value, '$.effort') WHEN 'text' THEN json_extract(e.value, '$.effort') END AS effort
+  FROM sessions s, json_each(s.props, '$.conversations') e
+  WHERE json_type(s.props, '$.conversations') = 'object' AND e.type = 'object'
+)
+SELECT id, name, coalesce(command, ''),
+  CASE WHEN driver IS NOT NULL THEN json_patch(json_object('driver', driver), json_object('adapter', adapter, 'variant', variant, 'wrapper', wrapper)) END,
+  conversation,
+  CASE view WHEN 'conversation' THEN 'conversation' ELSE 'terminal' END,
+  mode, model, effort,
+  CASE state WHEN 'active' THEN 'running' ELSE 'stopped' END,
+  max(created_at + 1, updated_at), updated_at
+FROM x;
+
