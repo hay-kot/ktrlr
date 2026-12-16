@@ -3,7 +3,7 @@
 // module-level state: a helper that needs a mod's state takes it as a parameter.
 import { div, image, svg } from "gpui-kit";
 import { InputState, Input, v_flex, h_flex, TextView } from "gpui-base";
-import { layout, layoutOptions, run, setShared, settings, shared, theme, window, shell, Chip, SectionLabel } from "ktrlr";
+import { focused, layout, layoutOptions, panes, run, setShared, settings, shared, spaces, theme, window, shell, Chip, SectionLabel } from "ktrlr";
 
 // Inline rename, as in Hive: a double-click makes a label editable where it
 // stands, with the same font and spot, the text selected and no box. Enter or a
@@ -252,6 +252,15 @@ export class SideWidth {
     this.live = null;
     setShared(this.key, { width: null });
   }
+}
+
+// The agent a call that names one of `session`'s agents passes as `agent`: the agent of the focused pane when that pane is of this session,
+// else the one that changed last, which a click on the session's row opens. undefined when the session has no agent here, so the daemon's
+// own rule (the only agent) decides.
+export function agentOf(session) {
+  const f = focused();
+  const pane = f?.space === session && f.pane ? panes().find(p => p.pane === f.pane) : undefined;
+  return pane?.agent ?? spaces().find(s => s.id === session)?.agent ?? undefined;
 }
 
 export function formatShortcut(keys, mac) {

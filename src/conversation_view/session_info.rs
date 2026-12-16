@@ -195,9 +195,8 @@ pub(super) fn stopped(view: &Value) -> bool {
 impl ConversationView {
     /// Scrolls the feed to a subagent's call and opens its run, so its records show.
     pub(super) fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
-        let found = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| {
-            c.and_then(|c| c.items.iter().position(|i| i["id"] == id).map(|ix| (ix, super::run_bounds(&c.items, ix), c.items.clone())))
-        });
+        let found =
+            daemon::with_conversation(&self.session, &self.agent, |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == id).map(|ix| (ix, super::run_bounds(&c.items, ix), c.items.clone()))));
         let Some((ix, run, items)) = found else { return };
         let key = super::run_key(items[run.start]["id"].as_str().unwrap_or_default());
         self.open.insert(key);
@@ -214,7 +213,7 @@ impl ConversationView {
         let left: Vec<AnyElement> = if self.shell_mode {
             vec![self.shell_hint().into_any_element()]
         } else {
-            let items = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| c.items.clone())).unwrap_or_default();
+            let items = daemon::with_conversation(&self.session, &self.agent, |c| c.map(|c| c.items.clone())).unwrap_or_default();
             let subagents = shown(lineage(&items, stopped(view)));
             let chip = chip_face(&subagents).map(|(label, status)| {
                 let look = status.map_or(ChipLook::Quiet, ChipLook::Status);

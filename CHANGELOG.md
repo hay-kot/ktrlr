@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- Every agent pane and agent row has Switch agent, in code sessions and chats. The switch moves that agent and leaves the session's other agents alone. `session.switch`, `conversation.switch` and `conversation.new` take an `agent`.
+- A click on a session row that shows no tab opens the agent that changed last. A session with one agent opens that agent.
+
+#### Fixes
+
+- The x on an agent's row ends only that agent, in a code session and in a chat, in a terminal and in the Conversation View. The session's other agents, shells and panes stay. Before, the x on the first agent stopped its session, and the x on an extra agent in a chat stopped the whole chat.
+
+### Chats
+
+#### Features
+
+- Add agent and Switch agent work in a chat from the app, so a chat can hold claude and pi side by side.
+
 ## [0.1.312] - 2026-12-16
 
 ### Sessions

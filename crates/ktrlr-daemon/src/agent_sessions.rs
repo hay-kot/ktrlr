@@ -182,6 +182,7 @@ fn agents_of(rows: Vec<AgentRecord>, session: &Session, live: &[Terminal], start
                 state,
                 conversation: row.conversation,
                 status,
+                active_at: Some(row.active_at),
             }
         })
         .collect();
@@ -196,6 +197,7 @@ fn agents_of(rows: Vec<AgentRecord>, session: &Session, live: &[Terminal], start
                 conversation: terminal.labels.get(AGENT_SESSION_LABEL).filter(|id| !id.is_empty()).cloned(),
                 terminal: Some(terminal.address.clone()),
                 status: session_terminal(terminal).status,
+                active_at: None,
                 name,
             });
         }

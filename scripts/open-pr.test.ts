@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
+import { loadUi } from "./ktrlr-ui";
 
 // Renders the open-pr dialog without a window, against a fake daemon.
 class Element {
@@ -68,6 +69,7 @@ async function dialog(ship: Record<string, unknown> | null, replies: Record<stri
     closeOverlay: (id: string) => closed.push(id), notify: (toast: unknown) => toasts.push(toast),
     props: () => ({ session: "box/s-1", overlay: "o1" }), spaces: () => [space],
     theme: () => ({}), shell: () => shellStub(),
+    agentOf: (await loadUi({ focused: () => null, panes: () => [], spaces: () => [{ id: "box/s-1", agent: "claude" }] })).agentOf,
   };
   const Dialog = new Function(...Object.keys(values), source)(...Object.values(values));
   const view = new Dialog();
@@ -103,7 +105,7 @@ test("Ask agent sends the draft request, and the draft fills the fields when it 
   const d = await dialog(SHIP);
   click(d.render().findById("open-pr-ask")!, d.cx);
   await d.settle();
-  expect(d.calls).toEqual([["session.send", { session: "box/s-1", text: expect.stringContaining("ktrl pr draft box/s-1") }]]);
+  expect(d.calls).toEqual([["session.send", { session: "box/s-1", agent: "claude", text: expect.stringContaining("ktrl pr draft box/s-1") }]]);
   expect(d.render().findById("open-pr-ask")!.text()).toContain("waiting for the draft");
   d.space.ship = { ...SHIP, draft_pr: { title: "Drafted", body: "Body" } };
   d.tick();

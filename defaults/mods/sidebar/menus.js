@@ -214,14 +214,14 @@ export class SidebarMenu {
     ];
   }
 
-  // Moves the session's agent to another one, keeping its conversation. The daemon says a chat refuses it. The app opens
+  // Moves the session's agent that changed last to another one, keeping its conversation (each agent's own pane and row offer it for that agent). The app opens
   // the list of agents it can switch to (session.switch without `to`), so the words and the choice stay on its side.
   switchItem() {
-    const { space: id } = this.options;
+    const { space: id, agent } = this.options;
     const state = this.sessionState();
     if (!state || ["creating", "failed"].includes(state) || this.refuses().includes("session.switch")) return [];
     const disabled = state === "active" ? undefined : "Start the session first";
-    return [{ label: "Switch agent...", icon: "arrow-left-right", command: "session.switch", disabled, action: () => { closeOverlay(props().overlay); run("session.switch", { session: id }); } }];
+    return [{ label: "Switch agent...", icon: "arrow-left-right", command: "session.switch", disabled, action: () => { closeOverlay(props().overlay); run("session.switch", agent ? { session: id, agent } : { session: id }); } }];
   }
 
   // How ktrlr opens and watches the session's pull request (the ship-settings dialog). Sessions only: a chat has no branch.

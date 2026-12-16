@@ -142,9 +142,8 @@ pub(super) struct TreeRename {
     _events: Subscription,
 }
 
-/// A main agent's row asking "Stop the agent?" in place of its label before its x stops the session: while the agent is
-/// mid-turn, because a stop mid-turn loses the turn (t-ispv3uah, option D), and while other agents run in the session,
-/// because the stop ends them too (t-tzowuj8q). Keep or Esc leaves it running; Stop or Enter stops it.
+/// An agent's row asking "Stop the agent?" in place of its label before its x ends it, while the agent is mid-turn, because ending
+/// it mid-turn loses the turn (t-ispv3uah). Keep or Esc leaves it running; Stop or Enter ends it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct StopAsk {
     node: NodeId,
@@ -219,12 +218,15 @@ impl AppWindow {
         panes
             .filter_map(|n| match n.content() {
                 Some(crate::layout::Content::View { view, props }) if view == crate::conversation_view::VIEW => {
-                    Some((n.id.clone(), props["session"].as_str()?.to_owned(), props["terminal"].as_str().map(str::to_owned)))
+                    Some((n.id.clone(), props["session"].as_str()?.to_owned(), crate::sessions::agents::of_pane(props)?.to_owned()))
                 }
                 _ => None,
             })
-            .filter_map(|(pane, session, terminal)| {
-                let agent = crate::daemon::with_conversation(&session, terminal.as_deref(), |c| c.and_then(|c| crate::sessions::PaneAgent::of(c.view["agent"].as_str(), c.view["status"].as_str())))?;
+            .filter_map(|(pane, session, agent)| {
+                let record = crate::sessions::agents::item(&session).and_then(|item| crate::sessions::agents::named(&item, &agent)?["status"].as_str().map(str::to_owned));
+                let agent = crate::daemon::with_conversation(&session, &agent, |c| {
+                    c.and_then(|c| crate::sessions::PaneAgent::of(&agent, c.view["agent"].as_str(), crate::sessions::PaneAgent::status_of(record.as_deref(), c.view["status"].as_str())))
+                })?;
                 Some((pane, agent))
             })
             .collect()
@@ -1089,8 +1091,8 @@ impl AppWindow {
                     this.open_row_menu(&id, window, cx);
                 })))
             })
-            // A session's Recycle lives in its menu; a terminal row closes from its X, as its tab does. A main agent's row
-            // stops its session, and asks first while the agent is mid-turn or other agents would end with it.
+            // A session's Recycle lives in its menu; a terminal row closes from its X, as its tab does. An agent's row ends only
+            // that agent, and asks first while it is mid-turn.
             .when(matches!(row.id, NodeId::Terminal { .. }) && self.tree_close_command(&row.id).is_some(), |d| {
                 let (id, busy) = (row.id.clone(), agent_busy(row));
                 d.child(button("close", Icon::Close).on_click(cx.listener(move |this, _, window, cx| {
@@ -1146,10 +1148,18 @@ impl AppWindow {
                         item.cloned(),
                     )
                 });
-                let setup_failed = item.is_some_and(|item| crate::daemon::with_runs(|runs| crate::sessions::unseen_setup_failure(&item, runs)).is_some());
+                let setup_failed = item.as_ref().is_some_and(|item| crate::daemon::with_runs(|runs| crate::sessions::unseen_setup_failure(item, runs)).is_some());
                 Some(
-                    json!({ "mod": "sidebar", "kind": "popup", "width": 216, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "notify": notify, "refuses": refuses, "setupFailed": setup_failed } }),
+                    json!({ "mod": "sidebar", "kind": "popup", "width": 216, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "notify": notify, "refuses": refuses, "setupFailed": setup_failed, "agent": item.as_ref().and_then(crate::sessions::agents::last_active) } }),
                 )
+            }
+            // An agent in the conversation view that no pane shows has no tab or pane to menu: it still switches and closes.
+            NodeId::Terminal { session, pane } if let Some((_, agent)) = crate::sessions::unshown_conversation(pane) => {
+                let switch = Self::kind_refusal(session, "session.switch")
+                    .is_none()
+                    .then(|| ("Switch agent...".to_owned(), "arrow-left-right", "session.switch", json!({ "session": session, "agent": agent }), false));
+                let close = ("Close agent".to_owned(), "x", "conversation.close", json!({ "session": session, "agent": agent }), true);
+                Some(items_menu(&switch.into_iter().chain([close]).collect::<Vec<_>>()))
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
             NodeId::Workspace(id) => {
@@ -1320,12 +1330,14 @@ impl AppWindow {
         }
     }
 
-    /// A terminal closes as its tab would: the last one asks before it ends
-    /// its space. A daemon session's X is its lifecycle's Recycle, which asks
-    /// first when the checkout has work at risk.
+    /// A terminal closes as its tab would. The x of an agent's row ends only that agent: its pane closes (its terminal ends, or its
+    /// conversation process through `conversation.close`), or, for a conversation no pane shows, `conversation.close` itself. The
+    /// agent's other panes and the session's other agents stay (t-rcuruobn: the x of an extra agent in a chat stopped the chat). A chat
+    /// stops when its last agent ends; the daemon does that. A daemon session's X is its lifecycle's Recycle, which asks first when the
+    /// checkout has work at risk.
     pub(super) fn tree_close_command(&self, node: &NodeId) -> Option<(&'static str, Value)> {
         match node {
-            NodeId::Terminal { .. } if let Some(id) = self.main_agent_session(node) => Some(("session.stop", json!({ "id": id }))),
+            NodeId::Terminal { session, pane } if let Some((_, agent)) = crate::sessions::unshown_conversation(pane) => Some(("conversation.close", json!({ "session": session, "agent": agent }))),
             NodeId::Terminal { pane, .. } => self.model.tab_of(pane).map(|_| ("pane.close", json!({ "pane": pane }))),
             // A failed create has nothing to recycle: its X deletes it. A creating one has no X until its run ends.
             NodeId::Session(id) => match crate::daemon::with_sessions(|d| d.items.get(id).map(|s| s["state"].as_str().unwrap_or_default().to_owned()))?.as_str() {
@@ -1338,35 +1350,25 @@ impl AppWindow {
         }
     }
 
-    /// The session whose main agent a terminal row shows, while it runs: the agent's terminal, its conversation pane, or
-    /// the row of a conversation no pane shows. Closing only its view left the agent running and the row in place, so
-    /// this row's x stops the session instead (t-ispv3uah). A main agent in a terminal beside other agents' terminals is
-    /// not one: its x closes only its own terminal, so the others keep their turns and the session stays active while one
-    /// of them runs (t-tzowuj8q).
-    pub(super) fn main_agent_session(&self, node: &NodeId) -> Option<String> {
+    /// The agent a terminal row of a running session shows, by session and name: its terminal, its conversation pane, or the row of a
+    /// conversation no pane shows. None for a shell, a view pane and a stopped session.
+    pub(super) fn agent_of_row(&self, node: &NodeId) -> Option<crate::daemon::ConversationKey> {
         let NodeId::Terminal { session, pane } = node else { return None };
-        let main = match crate::sessions::unshown_conversation(pane) {
-            Some((shown, terminal)) => shown == *session && terminal.is_none(),
+        let agent = match crate::sessions::unshown_conversation(pane) {
+            Some((shown, agent)) => (shown == *session).then_some(agent)?,
             None => match self.model.tabs().find_map(|t| t.root.find(pane)).and_then(|n| n.content()) {
-                Some(crate::layout::Content::View { view, props }) => view == crate::conversation_view::VIEW && props["session"] == session.as_str() && props["terminal"].is_null(),
-                _ => self.model.address_of(pane).is_some_and(|address| super::agent_slot(session, &address) == Some(None) && !super::runs_other_agents(session, Some(&address))),
+                Some(crate::layout::Content::View { view, props }) if view == crate::conversation_view::VIEW => crate::sessions::agents::of_pane(props)?.to_owned(),
+                _ => crate::sessions::agents::at_terminal(session, &self.model.address_of(pane)?)?,
             },
         };
-        let stops = main && self.session_state(session).as_deref() == Some("active") && Self::kind_refusal(session, "session.stop").is_none();
-        stops.then(|| session.clone())
+        let running =
+            crate::sessions::agents::item(session).is_some_and(|item| item["state"] == "active" && crate::sessions::agents::named(&item, &agent).is_some_and(crate::sessions::agents::is_running));
+        running.then(|| (session.clone(), agent))
     }
 
-    /// Whether the x of a main agent's row would end other agents with it: the main agent has no terminal of its own to
-    /// close (it runs in the conversation view), so its x stops the whole session.
-    pub(super) fn stop_ends_other_agents(&self, node: &NodeId) -> bool {
-        let NodeId::Terminal { pane, .. } = node else { return false };
-        self.main_agent_session(node).is_some_and(|session| super::runs_other_agents(&session, self.model.address_of(pane).as_deref()))
-    }
-
-    /// A row's x, as `tree_close_command` says, except that a main agent's row asks first while it is busy or its stop
-    /// would end other agents.
+    /// A row's x, as `tree_close_command` says, except that an agent's row asks first while it is busy.
     pub(super) fn close_tree_row(&mut self, node: &NodeId, place: Place, busy: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.main_agent_session(node).is_some() && (busy || self.stop_ends_other_agents(node)) {
+        if busy && self.agent_of_row(node).is_some() {
             self.tree_stop_ask = Some(StopAsk { node: node.clone(), place });
             // The question takes Enter and Esc through the tree's keys.
             self.place_focus(place).focus(window, cx);
@@ -1387,7 +1389,7 @@ impl AppWindow {
     }
 
     fn asks_to_stop(&self, node: &NodeId, place: Place) -> bool {
-        self.tree_stop_ask.as_ref().is_some_and(|a| a.node == *node && a.place == place) && self.main_agent_session(node).is_some()
+        self.tree_stop_ask.as_ref().is_some_and(|a| a.node == *node && a.place == place) && self.agent_of_row(node).is_some()
     }
 
     fn place_focus(&self, place: Place) -> &FocusHandle {
@@ -1398,12 +1400,11 @@ impl AppWindow {
         }
     }
 
-    /// A main agent's row while it asks: the question where its label was, Keep and Stop at its end.
+    /// An agent's row while it asks: the question where its label was, Keep and Stop at its end.
     fn stop_ask_row(&self, el: Stateful<Div>, row: &Row, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let key = place.key(&row.id);
         let quiet = Row { status: None, ..row.clone() };
-        let words = if self.stop_ends_other_agents(&row.id) { "Stop every agent?" } else { "Stop the agent?" };
-        let question = div().flex_1().min_w_0().truncate().child(words).into_any_element();
+        let question = div().flex_1().min_w_0().truncate().child("Stop the agent?").into_any_element();
         let answer = |name: &str, label: &'static str, kind: ButtonKind, stop: bool| {
             Button::new(SharedString::from(format!("sessions-{name}-{key}")), label, kind).in_row().on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -1874,18 +1875,20 @@ impl AppWindow {
                 }
             }
             // A stopped chat or code session in the conversation view opens read-only (Hayden, #286): its conversation
-            // shows, and only Send or a Start button starts it.
-            // A machine that is down leaves the empty view to say why.
-            NodeId::Session(id) if self.model.space(&id).is_none() && self.stopped_session_reads_its_conversation(&id) => {
-                return self.open_unshown_conversation(&id, None, window, cx);
+            // shows, and only Send or a Start button starts it. A session with several agents opens the one that changed
+            // last. A machine that is down leaves the empty view to say why.
+            NodeId::Session(id) if self.model.space(&id).is_none() && self.stopped_session_reads_its_conversation(&id).is_some() => {
+                let Some(agent) = self.stopped_session_reads_its_conversation(&id) else { return };
+                return self.open_unshown_conversation(&id, &agent, window, cx);
             }
             // An agent that runs in the conversation view with no tab showing it opens there, not in a second agent.
-            NodeId::Session(id) if self.model.space(&id).is_none() && self.runs_unshown_conversation(&id) => {
-                return self.open_unshown_conversation(&id, None, window, cx);
+            NodeId::Session(id) if self.model.space(&id).is_none() && self.runs_unshown_conversation(&id).is_some() => {
+                let Some(agent) = self.runs_unshown_conversation(&id) else { return };
+                return self.open_unshown_conversation(&id, &agent, window, cx);
             }
             NodeId::Terminal { pane, .. } if crate::sessions::unshown_conversation(&pane).is_some() => {
-                let Some((session, terminal)) = crate::sessions::unshown_conversation(&pane) else { return };
-                return self.open_unshown_conversation(&session, terminal.as_deref(), window, cx);
+                let Some((session, agent)) = crate::sessions::unshown_conversation(&pane) else { return };
+                return self.open_unshown_conversation(&session, &agent, window, cx);
             }
             // A session with no open tabs has no space to show: its pane area offers what to start.
             NodeId::Session(id) if self.model.space(&id).is_none() && crate::daemon::with_sessions(|d| d.items.get(&id).is_some_and(|s| matches!(s["state"].as_str(), Some("active" | "stopped")))) => {
@@ -1902,14 +1905,14 @@ impl AppWindow {
         self.leave_session_tree(window, cx);
     }
 
-    /// Whether the session's main agent runs in the conversation view, as the daemon says.
-    fn runs_unshown_conversation(&self, id: &str) -> bool {
-        crate::daemon::with_sessions(|d| d.items.get(id).is_some_and(|s| s["state"] == "active" && s["props"]["ktrlr.view"] == "conversation"))
+    /// The agent of an active session that runs in the conversation view and changed last, as the daemon says.
+    fn runs_unshown_conversation(&self, id: &str) -> Option<String> {
+        crate::daemon::with_sessions(|d| d.items.get(id).filter(|s| s["state"] == "active").and_then(crate::sessions::agents::last_active_in_conversation))
     }
 
-    fn open_unshown_conversation(&mut self, session: &str, terminal: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_unshown_conversation(&mut self, session: &str, agent: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_session_tree(window, cx);
-        match self.open_conversation_tab(session, terminal, None, true) {
+        match self.open_conversation_tab(session, agent, None, true) {
             Ok(_) => {
                 self.sync_pane_views(window, cx);
                 self.sync(window, cx);
@@ -1919,8 +1922,9 @@ impl AppWindow {
         cx.notify();
     }
 
-    fn stopped_session_reads_its_conversation(&self, id: &str) -> bool {
-        crate::daemon::with_sessions(|d| d.items.get(id).is_some_and(|s| s["state"] == "stopped" && s["props"]["ktrlr.view"] == "conversation" && Offline::of(s).is_none()))
+    /// The agent of a stopped session in the conversation view that changed last, whose conversation a click opens read-only.
+    fn stopped_session_reads_its_conversation(&self, id: &str) -> Option<String> {
+        crate::daemon::with_sessions(|d| d.items.get(id).filter(|s| s["state"] == "stopped" && Offline::of(s).is_none()).and_then(crate::sessions::agents::last_active_in_conversation))
     }
 
     /// Gives the keyboard back to the focused pane.

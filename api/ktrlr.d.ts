@@ -281,6 +281,8 @@ export interface SpaceInfo {
   color: string | null;
   /** How the session notifies: "default", "always" or "mute" (`session.notify`). */
   notify: "default" | "always" | "mute";
+  /** The session's agent that changed last, by its name: the one a click on its row opens and a call that names no agent of it acts on. Null for a plain space and a session with no agent running. */
+  agent: string | null;
   /** The session or chat is in the Pinned list (`pin.add`, `pin.remove`). */
   pinned: boolean;
   /** A ktrl daemon session's state: "active", or "stopped" (`session.stop`); null for a plain space. */
@@ -400,6 +402,8 @@ export interface AgentInfo {
   pinned: boolean;
   /** How this agent notifies by its own flag: "default" (its session's mode), "always" or "mute" (`agent.notify`). */
   notify: "default" | "always" | "mute";
+  /** The agent's name in its session (`claude`, `pi-2`), null for an agent of a plain terminal. */
+  agent: string | null;
   focused: boolean;
 }
 
@@ -468,9 +472,12 @@ export interface PaneInfo {
   /** On an agent's pane: the conversation it holds, for a tooltip (its first message, quoted, and when it was last
    *  used, or "New conversation"). Null when ktrlr knows no conversation for it. */
   conversation_tip?: string | null;
-  /** On a conversation pane: whether `session.switch` can move its session's own agent to another one (not an agent
-   *  opened beside it, not a chat). */
+  /** On an agent's pane, in a terminal or in the conversation view: whether `session.switch` can move its agent to another one. */
   switch_agent?: boolean;
+  /** The session whose space holds an agent's pane. */
+  space?: string;
+  /** The agent's name in its session (`claude`, `pi-2`) on an agent's pane; null on a terminal that is no agent. */
+  agent?: string | null;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
   /** Solid program background as #rrggbb under an opted-in header, including

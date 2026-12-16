@@ -143,9 +143,9 @@ Scripts read the status with `ktrl session list`. To wait for one, use `ktrl ses
 
 ## Switch a session's agent
 
-Move a coding session to another agent and keep its conversation, for example when one agent is stuck or out of quota.
+Move one agent of a session or chat to another agent and keep its conversation, for example when one agent is stuck or out of quota. The session's other agents keep running.
 
-1. Right-click the session's row in the sidebar, or click its **...** button. In the Conversation View, right-click the conversation pane.
+1. Right-click the agent's row in the sidebar, or click its **...** button. You can also right-click the agent's pane, in a terminal or in the Conversation View. The session's own row menu switches the agent that changed last.
 2. Click **Switch agent...**.
 
     The menu lists the agents on the session's machine that it can switch to. Each says **keeps the conversation** or **sends a summary**.
@@ -161,16 +161,17 @@ The move depends on the two agents:
 - Between Claude, Codex and pi, the conversation carries over: your messages, its answers, and every tool call and result. Thinking, images and a subagent's own steps do not. The notice says "Thinking did not carry over."
 - To or from Gemini, Copilot or OpenCode, the new agent starts a new conversation. Its first message is a summary of the old one, with the path of the old transcript. The old agent writes the summary when it can (Claude, Codex and pi, in up to about 40 seconds). Otherwise ktrlr builds a digest. The notice says "With a summary by Claude." or "With a digest of the conversation."
 
-A chat and a stopped session cannot switch. The menu item is not there for a chat and is faded for a stopped session. A session whose agent has not started a conversation is refused with the reason.
+A chat can switch too. A stopped session cannot: the menu item is faded for it. A session whose agent has not started a conversation is refused with the reason.
 
 In a terminal, `--to` takes the new agent's command line:
 
 ```sh
 ktrl session switch login-limit --to codex
+ktrl session switch login-limit --agent pi --to codex
 ktrl session switch login-limit --to "claude --model opus" --how handoff
 ```
 
-`--how handoff` sends a summary between any two agents. `--force` switches a working agent and cuts its turn off. If a switch cannot do all you asked, `fallback` in its answer says so.
+`--agent` names the agent to move when the session has several. `--how handoff` sends a summary between any two agents. `--force` switches a working agent and cuts its turn off. If a switch cannot do all you asked, `fallback` in its answer says so.
 
 ## From an agent or the CLI
 

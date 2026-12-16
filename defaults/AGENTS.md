@@ -145,10 +145,12 @@ the highlighted line shows where it will land.
   tab, so the tree and the tab bar show one name. The X on a tab or a
   terminal row closes it. Hovering a session row in the tree shows + (a
   terminal, agent, view or launcher in that session) and ⋮ (its right-click
-  menu, where Recycle is); a terminal row shows ⋮ and its X. The X on a session's main agent row (its
-  terminal, its Conversation View pane, or the row of a conversation no tab shows) stops the session
-  (`session.stop`) instead of closing a view; while the agent works or waits on the person, the row
-  asks "Stop the agent?" in place first (Keep or Esc leaves it, Stop or Enter stops it). A stopped
+  menu, where Recycle is); a terminal row shows ⋮ and its X. The X on an agent's row (its
+  terminal, its Conversation View pane, or the row of a conversation no tab shows) ends only that agent:
+  its pane closes and its terminal or conversation process ends (`conversation.close`), and the session's other
+  agents, shells and panes stay. A chat stops when its last agent ends. While the agent works or waits on the
+  person, the row asks "Stop the agent?" in place first (Keep or Esc leaves it, Stop or Enter ends it). A click on a session
+  row that shows no tab opens the agent that changed last (`active_at`), or the only agent. A stopped
   session in the Conversation View, code session or chat, opens read-only, as an ended chat does. The tree lists a session's terminals in its tab
   order: `tab.move` moves both, and dragging a terminal row within its
   session (or within its space in the Terminals section) runs it. Dragging a session
@@ -923,7 +925,7 @@ The main ones:
   for the automatic one, and its tags; a pane's right-click Edit... opens it),
   `task.edit {id}` (Edit for a task: its title and tags in one `task.update`; the task
   menu's Edit... opens it),
-  `session.notify {id?, mode}` and `agent.notify {terminal, mode}` (how one session or
+  `session.notify {id?, mode}` and `agent.notify {session, agent, mode}` (or `terminal` for an agent of a plain terminal; how one session or
   agent notifies: `default` follows the `notifications` setting, `always` alerts for every
   row whatever its `events`, `kinds` and `mute_tags` leave out (toast, sound, and a desktop
   notification even while Ktrlr is in front; do not disturb, quiet hours and `desktop:
@@ -1039,11 +1041,11 @@ The main ones:
   An agent card has Reply (`diff.reply {comment?, text?}`), and your replies sit under it. Each draft comment has Edit and Delete
   (`ktrl review uncomment`). Comments of the comparison on screen sit under their rows; others are listed
   on the Overview, where you edit them. The toolbar's Send pill (the count of your comments and the agent's open
-  ones; `cmd-enter` or `ctrl-enter`, `diff.send {note?, to?, terminal?}`) types them into the session's agent
-  (`ktrl review send`); its chevron adds Send with a note and Send to another agent terminal of the session or a chat on the
+  ones; `cmd-enter` or `ctrl-enter`, `diff.send {note?, to?, agent?}`) types them into the session's agent that changed last
+  (`ktrl review send`); its chevron adds Send with a note and Send to another agent of the session or a chat on the
   same machine, then Post to GitHub PR #n when the session's branch has an open GitHub pull request (a dialog that lists your comments
   ticked and the agent's unticked, with the verdict and a summary; it runs `ktrl review publish`; Tab and Shift-Tab walk the comments, the verdict and the summary, Space ticks a comment, Left and Right pick the verdict). `diff.send {open: "menu"}`, `{open: "note"}` or `{open: "github"}` shows the menu, the note box or that dialog. Send fades, with
-  the reason, when there is nothing to send or the agent waits on a prompt (the other places still work). After a send the window shows the terminal the review went to (`pane.focus {terminal}`), on its machine. A failed send raises a toast that offers Copy comments (`app.copy {text}`), which keeps the formatted text. Comments and replies render Markdown; the comment box is plain text.
+  the reason, when there is nothing to send or the agent waits on a prompt (the other places still work). After a send to an agent in a terminal the window shows the terminal the review went to (`pane.focus {terminal}`), on its machine. A failed send raises a toast that offers Copy comments (`app.copy {text}`), which keeps the formatted text. Comments and replies render Markdown; the comment box is plain text.
   Each takes `pane`; without it, the focused diff pane, else the only one.
   `file.edit {session, path, line?, pane?}` opens a file of a session's checkout
   (path as `ktrl diff changes` names it) at `line` in the person's editor, chosen
@@ -1614,7 +1616,7 @@ The main ones:
 - Pinned: the `{"view": "pinned"}` block at the top of the Code page's `sidebar-lists` lists every pin in the order it was made, across machines (a row of another machine shows the machine's name). A pinned session or chat is a session row that starts folded and opens to its terminals; a pinned terminal is one row named `session · terminal`. Drag a top-level pinned row onto another to reorder the pins (`pin.move`); a terminal inside an unfolded pinned session is not a pin and does not drag. A stopped chat or session is dimmed, and a click resumes it as in the Sessions tree. A pin whose target the app cannot find (an offline machine, an ended terminal not yet dropped) is dimmed with Unpin, never hidden. With nothing pinned it says "Pin sessions and terminals here." A pin has no tags of its own: the tab's filter keeps a pinned session or chat, or a pinned terminal of a session, when the session passes, and a terminal no session holds by its own tags, so a project page (`tag:project/<name>`) pins only that project's things. Pin and Unpin are in a session or chat row's menu and in the menu of a pane or tab that holds a terminal; Agents' pin button pins the terminal too. The Code page shows every chat, pinned or not. The feature `sessions` owns the `pinned` section.
 - Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.
 - Sessions sort: `sessions.sort {by?}` orders the Sessions section: `priority` (the session that needs you most first, one flat list), `repo` (machine > repository > session, the default), `machine` or `tag` (a session with several tags shows under each). Without `by` it opens the menu the section header's sort button opens, the Agents section's menu. The choice is kept in shared state as `sessions.sort`.
-- Go to: a toast's or bell row's click, every palette Go to row, a Tasks or Inbox session chip, a Drive memory's session link and a sidebar Agents row run `nav.go`, and a session that just started or was made shows in the shown page tab when it lists it, else where `nav.go` takes it; a notification about a session with no tab open here opens it as its sidebar row would. `nav.go {session | terminal | tab | pane}` (exactly one) shows a session or chat, an agent or terminal, a tab or a pane where it belongs. A terminal may come with its `session`: once the terminal is gone it goes to the session, which is how a toast or bell row about an agent that has since ended still lands. It picks the page tab first: the tab that shows it or showed it last, if its filter still lists it; else the open tab whose filter lists it and is the narrowest (ties: the shown tab, then the one shown last, then the first in the bar); else a new Code tab with no filter. Then it shows the space, tab and pane, with the keyboard on it; a session with no open tab opens as its sidebar row does. `space.select`, `tab.select` and `pane.focus` stay in the shown page tab. A page tab only keeps a session its filter lists: one shown there in place (a Tasks chip, `space.select` on a Chats tab) is not what the tab shows next time.
+- Go to: a toast's or bell row's click, every palette Go to row, a Tasks or Inbox session chip, a Drive memory's session link and a sidebar Agents row run `nav.go`, and a session that just started or was made shows in the shown page tab when it lists it, else where `nav.go` takes it; a notification about a session with no tab open here opens it as its sidebar row would. `nav.go {session | terminal | tab | pane}` (exactly one; `agent` comes with its `session` and shows that agent's pane, its conversation tab when no pane shows it) shows a session or chat, an agent or terminal, a tab or a pane where it belongs. A terminal may come with its `session`: once the terminal is gone it goes to the session, which is how a toast or bell row about an agent that has since ended still lands. It picks the page tab first: the tab that shows it or showed it last, if its filter still lists it; else the open tab whose filter lists it and is the narrowest (ties: the shown tab, then the one shown last, then the first in the bar); else a new Code tab with no filter. Then it shows the space, tab and pane, with the keyboard on it; a session with no open tab opens as its sidebar row does. `space.select`, `tab.select` and `pane.focus` stay in the shown page tab. A page tab only keeps a session its filter lists: one shown there in place (a Tasks chip, `space.select` on a Chats tab) is not what the tab shows next time.
 - History: `nav.back` and `nav.forward` move through what the window showed (the page tab, the shown session, the selected task), across page tabs: back after a Go to row or a notification that switched page tabs returns to the tab it left. A page tab closed since is passed over. The mouse's back and forward buttons do the same, and the keys are Cmd+Ctrl+[ / ] on macOS, Ctrl+Alt+[ / ] elsewhere.
 - Sessions: `sessions.focus` gives the sessions tree the keyboard (arrows move,
   right and left open and close, Enter shows a session or focuses a terminal,
@@ -2049,9 +2051,9 @@ left in, also across a restart, and any agent with a conversation view can
 switch either way. An agent row of a session carries `conversation` (offered)
 and `conversation_off` (why not: the agent has no conversation view);
 `conversation.switch` refuses with that reason, and such an agent says so in
-Settings and in `agent detect` (`view.unavailable`). The switch moves the session's own agent (its terminal carries
-`ktrlr.agent_slot=main`); another agent opened beside it (`ktrl session open
-<session> agent`) keeps running in its terminal and does not hold the switch.
+Settings and in `agent detect` (`view.unavailable`). The switch moves one agent: the agent of the pane or row that offers it ("Switch agent..."
+is on every agent's pane and row, in code sessions and chats), or `session.switch {session, agent?, to}`. The other agents of
+the session keep running and do not hold the switch.
 An agent tab can run another agent than its session's (a claude tab in a pi
 session: `ktrl session open <session> agent --agent claude`, which the app
 sends for a new agent tab). The daemon starts it as it starts the session's own
@@ -2110,8 +2112,8 @@ own conversation, or starts a new one (`claude`, then `claude-2`); an agent that
 marks it `closed`, and the other agents keep running. A chat stops when its last agent closes; a coding session keeps its
 shells. A stop marks each agent that ran `stopped`, and `session.start` brings every one back in its own
 view on its own id, in coding sessions and chats alike. `conversation.changed` and `conversation.item`
-carry `terminal` for an agent other than the oldest one that is not closed (the app's "main agent" until it
-names agents).
+carry `agent_name`, the agent's name. They also carry `terminal` for an agent other than the oldest one that is not closed: the
+phone reads a conversation with no `terminal` as the session's agent until it picks an agent by name.
 
 Each entry of `agents` has a `status` (blocked, done, working or idle) from its terminal, or from its
 conversation while it runs in the Conversation View, and the session's own `status` is the one that needs
@@ -2177,9 +2179,10 @@ doesn't show.
   hover; a folder goes as a tar its machine unpacks, and a file over 1 GiB or
   a missing file is refused with the reason. Answers `{attached, refused}`.
 - Each agent terminal's pane switches on its own, in sessions and chats: a
-  second agent (`claude-2`) gets its own conversation pane (props `terminal`),
-  its own row in the session tree and its own status. Closing that pane or its
-  tab ends that agent (`conversation.close`).
+  second agent (`claude-2`) gets its own conversation pane (props `agent`, the
+  agent's name), its own row in the session tree and its own status. Closing
+  a conversation pane or its tab ends that agent (`conversation.close`), the
+  first agent's too.
 - The session keeps the agent's permission mode across a switch either way.
   Moving to the conversation reads the mode the agent was last in (claude's
   transcript, codex's last turn), so a Shift+Tab or `/approvals` in the
@@ -2402,10 +2405,11 @@ the daemon did less than asked: a transcript it could not write, so it sent a
 handoff; a summary that failed, so it sent the digest; a handoff message the new
 agent did not take).
 
-In the app a coding session offers it as "Switch agent..." in its row menu (the
-sessions sidebar) and in the right-click menu of its conversation pane. A chat
-and a stopped session do not offer it (a stopped one shows it faded). The
-command is `session.switch {session?, pane?, to?, how?, force?}`: with `to` it
+In the app every agent offers it as "Switch agent...": in the right-click menu
+of its pane (terminal or conversation), in the menu of its row, and in its
+session's row menu for the agent that changed last. A chat offers it too; a
+stopped session shows it faded. The
+command is `session.switch {session?, pane?, agent?, to?, how?, force?}`: with `to` it
 runs the op, and without it opens a menu of the agents installed on the
 session's machine that the daemon says it can switch to (`agent.detect` with
 `switch_from`, whose answers carry `switch`: `transcript`, `handoff` or none),

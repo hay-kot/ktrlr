@@ -58,6 +58,9 @@ export class SideWidth {
 }
 
 /** A key binding as people read it: "ctrl-shift-p" becomes "Ctrl ⇧ P", or "⇧⌘P" when `mac`. */
+/** The agent a call that names one of `session`'s agents passes as `agent`: the focused pane's agent when that pane is of this session, else the agent that changed last. undefined when the session has none here. */
+export function agentOf(session: string): string | undefined;
+
 export function formatShortcut(keys: string | null | undefined, mac: boolean): string;
 
 export const SIDEBAR: { id: string };

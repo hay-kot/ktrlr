@@ -16,6 +16,12 @@ pub(super) enum Target {
     Session(String),
     /// A terminal by address: its pane when the window has one, else its session.
     Terminal(String),
+    /// An agent of a session, by name: its pane when the window has one (its terminal's, or its conversation's), else its conversation
+    /// opens in a tab, else the session.
+    Agent {
+        session: String,
+        agent: String,
+    },
     Tab(String),
     Pane(String),
 }
@@ -47,9 +53,31 @@ impl AppWindow {
             }
             let mut rest = a.clone();
             rest.as_object_mut().map(|o| o.remove("terminal"));
-            return Target::from_args(&rest);
+            return self.nav_target(&rest);
+        }
+        if let Some(agent) = arg("agent") {
+            let session = arg("session").map(crate::daemon::own_id).ok_or("nav.go takes agent with its session")?;
+            if arg("terminal").is_some() || arg("tab").is_some() || arg("pane").is_some() {
+                return Err("nav.go takes agent only with its session".into());
+            }
+            let runs = crate::sessions::agents::item(&session).is_some_and(|item| crate::sessions::agents::named(&item, agent).is_some_and(crate::sessions::agents::is_running));
+            return Ok(if runs { Target::Agent { session, agent: agent.to_owned() } } else { Target::Session(session) });
         }
         Target::from_args(a)
+    }
+
+    /// The pane that shows agent `agent` of `session`: its conversation pane, else its terminal's.
+    fn agent_pane(&self, session: &str, agent: &str) -> Option<String> {
+        let space = self.model.space(session)?;
+        let conversation =
+            space.tabs.iter().flat_map(|t| t.root.panes()).find(
+                |n| matches!(n.content(), Some(crate::layout::Content::View { view, props }) if view == crate::conversation_view::VIEW && crate::sessions::agents::of_pane(props) == Some(agent)),
+            );
+        let terminal = || {
+            let item = crate::sessions::agents::item(session)?;
+            self.model.pane_of(crate::sessions::agents::named(&item, agent)?["terminal"].as_str()?)
+        };
+        conversation.map(|n| n.id.clone()).or_else(terminal)
     }
 
     /// The space a target lives in, if the window has one, and the daemon session it belongs to, if any.
@@ -57,10 +85,11 @@ impl AppWindow {
         let space = match target {
             Target::Session(id) => self.model.space(id).map(|s| s.id.clone()),
             Target::Terminal(addr) => self.model.pane_of(addr).and_then(|p| self.model.space_of(&p)).map(|s| s.id.clone()),
+            Target::Agent { session, .. } => self.model.space(session).map(|s| s.id.clone()),
             Target::Tab(id) | Target::Pane(id) => self.model.space_of(id).map(|s| s.id.clone()),
         };
         let session = match target {
-            Target::Session(id) => Some(id.clone()),
+            Target::Session(id) | Target::Agent { session: id, .. } => Some(id.clone()),
             Target::Terminal(addr) => space.clone().filter(|s| self.session_item(s).is_some()).or_else(|| {
                 crate::daemon::with_sessions(|d| d.items.iter().find(|(_, s)| s["terminals"].as_array().is_some_and(|ts| ts.iter().any(|x| x["address"] == addr.as_str()))).map(|(id, _)| id.clone()))
             }),
@@ -115,7 +144,7 @@ impl AppWindow {
         let (space, session) = self.target_space(&target);
         if space.is_none() && session.is_none() {
             return Err(match &target {
-                Target::Session(id) => format!("no session {id:?}"),
+                Target::Session(id) | Target::Agent { session: id, .. } => format!("no session {id:?}"),
                 Target::Terminal(a) => format!("no terminal {a:?}"),
                 Target::Tab(id) => format!("no tab {id:?}"),
                 Target::Pane(id) => format!("no pane {id:?}"),
@@ -148,6 +177,17 @@ impl AppWindow {
                 self.agent = self.model.address_of(id);
             }
             (Target::Terminal(addr), Some(_)) => self.focus_agent(addr),
+            (Target::Agent { session, agent }, _) => match self.agent_pane(session, agent) {
+                Some(pane) => {
+                    self.model.focus_pane(&pane);
+                    self.focused_pane = None;
+                    self.agent = self.model.address_of(&pane);
+                }
+                None if crate::sessions::agents::item(session).is_some_and(|item| crate::sessions::agents::named(&item, agent).is_some_and(crate::sessions::agents::in_conversation)) => {
+                    self.open_unshown_conversation(session, agent, window, cx)
+                }
+                None => self.session_tree_open(Some(Action::Open(NodeId::Session(session.clone()))), window, cx),
+            },
             (_, Some(space)) => self.model.active = Some(space.clone()),
             (_, None) => {
                 let id = session.clone().unwrap_or_default();

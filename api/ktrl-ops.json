@@ -4563,6 +4563,13 @@
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
+          "agent_name": {
+            "description": "The name of the agent this conversation belongs to, as every op takes it in `agent`. Absent from a daemon older than the field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent_session_id": {
             "description": "The id the agent keeps the conversation under, once known.",
             "type": [
@@ -4671,7 +4678,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -5451,6 +5458,13 @@
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
+          "agent_name": {
+            "description": "The name of the agent this conversation belongs to, as every op takes it in `agent`. Absent from a daemon older than the field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent_session_id": {
             "description": "The id the agent keeps the conversation under, once known.",
             "type": [
@@ -5559,7 +5573,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -6571,6 +6585,13 @@
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
+          "agent_name": {
+            "description": "The name of the agent this conversation belongs to, as every op takes it in `agent`. Absent from a daemon older than the field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent_session_id": {
             "description": "The id the agent keeps the conversation under, once known.",
             "type": [
@@ -6679,7 +6700,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -7380,6 +7401,13 @@
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
+          "agent_name": {
+            "description": "The name of the agent this conversation belongs to, as every op takes it in `agent`. Absent from a daemon older than the field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent_session_id": {
             "description": "The id the agent keeps the conversation under, once known.",
             "type": [
@@ -7488,7 +7516,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -8198,6 +8226,13 @@
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
+          "agent_name": {
+            "description": "The name of the agent this conversation belongs to, as every op takes it in `agent`. Absent from a daemon older than the field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent_session_id": {
             "description": "The id the agent keeps the conversation under, once known.",
             "type": [
@@ -8306,7 +8341,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -9006,6 +9041,13 @@
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
+          "agent_name": {
+            "description": "The name of the agent this conversation belongs to, as every op takes it in `agent`. Absent from a daemon older than the field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent_session_id": {
             "description": "The id the agent keeps the conversation under, once known.",
             "type": [
@@ -9114,7 +9156,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -9826,6 +9868,13 @@
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
+          "agent_name": {
+            "description": "The name of the agent this conversation belongs to, as every op takes it in `agent`. Absent from a daemon older than the field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent_session_id": {
             "description": "The id the agent keeps the conversation under, once known.",
             "type": [
@@ -9934,7 +9983,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -10635,6 +10684,13 @@
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
+          "agent_name": {
+            "description": "The name of the agent this conversation belongs to, as every op takes it in `agent`. Absent from a daemon older than the field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent_session_id": {
             "description": "The id the agent keeps the conversation under, once known.",
             "type": [
@@ -10743,7 +10799,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -11439,6 +11495,13 @@
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
+          "agent_name": {
+            "description": "The name of the agent this conversation belongs to, as every op takes it in `agent`. Absent from a daemon older than the field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent_session_id": {
             "description": "The id the agent keeps the conversation under, once known.",
             "type": [
@@ -11547,7 +11610,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -12269,6 +12332,13 @@
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
+          "agent_name": {
+            "description": "The name of the agent this conversation belongs to, as every op takes it in `agent`. Absent from a daemon older than the field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent_session_id": {
             "description": "The id the agent keeps the conversation under, once known.",
             "type": [
@@ -12377,7 +12447,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -13163,6 +13233,13 @@
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
+          "agent_name": {
+            "description": "The name of the agent this conversation belongs to, as every op takes it in `agent`. Absent from a daemon older than the field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent_session_id": {
             "description": "The id the agent keeps the conversation under, once known.",
             "type": [
@@ -13271,7 +13348,7 @@
             "$ref": "#/$defs/ConversationStatus"
           },
           "terminal": {
-            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "description": "The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one\nas \"the session's agent\" until it picks an agent by name; every other client reads `agent_name`.",
             "type": [
               "string",
               "null"
@@ -53607,6 +53684,17 @@
           "SessionAgent": {
             "description": "An agent of the session, in the terminal or the conversation view.",
             "properties": {
+              "active_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the agent last changed (opened, closed, stopped, started): a click on a session with several agents opens the one with the newest. None for a running agent terminal that has no row yet."
+              },
               "conversation": {
                 "description": "The conversation id the agent holds.",
                 "type": [
@@ -55022,6 +55110,17 @@
           "SessionAgent": {
             "description": "An agent of the session, in the terminal or the conversation view.",
             "properties": {
+              "active_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the agent last changed (opened, closed, stopped, started): a click on a session with several agents opens the one with the newest. None for a running agent terminal that has no row yet."
+              },
               "conversation": {
                 "description": "The conversation id the agent holds.",
                 "type": [
@@ -56073,6 +56172,17 @@
           "SessionAgent": {
             "description": "An agent of the session, in the terminal or the conversation view.",
             "properties": {
+              "active_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the agent last changed (opened, closed, stopped, started): a click on a session with several agents opens the one with the newest. None for a running agent terminal that has no row yet."
+              },
               "conversation": {
                 "description": "The conversation id the agent holds.",
                 "type": [
@@ -57249,6 +57359,17 @@
           "SessionAgent": {
             "description": "An agent of the session, in the terminal or the conversation view.",
             "properties": {
+              "active_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the agent last changed (opened, closed, stopped, started): a click on a session with several agents opens the one with the newest. None for a running agent terminal that has no row yet."
+              },
               "conversation": {
                 "description": "The conversation id the agent holds.",
                 "type": [
@@ -58648,6 +58769,17 @@
           "SessionAgent": {
             "description": "An agent of the session, in the terminal or the conversation view.",
             "properties": {
+              "active_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the agent last changed (opened, closed, stopped, started): a click on a session with several agents opens the one with the newest. None for a running agent terminal that has no row yet."
+              },
               "conversation": {
                 "description": "The conversation id the agent holds.",
                 "type": [
@@ -59576,6 +59708,17 @@
           "SessionAgent": {
             "description": "An agent of the session, in the terminal or the conversation view.",
             "properties": {
+              "active_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the agent last changed (opened, closed, stopped, started): a click on a session with several agents opens the one with the newest. None for a running agent terminal that has no row yet."
+              },
               "conversation": {
                 "description": "The conversation id the agent holds.",
                 "type": [
@@ -60504,6 +60647,17 @@
           "SessionAgent": {
             "description": "An agent of the session, in the terminal or the conversation view.",
             "properties": {
+              "active_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the agent last changed (opened, closed, stopped, started): a click on a session with several agents opens the one with the newest. None for a running agent terminal that has no row yet."
+              },
               "conversation": {
                 "description": "The conversation id the agent holds.",
                 "type": [
@@ -61476,6 +61630,17 @@
           "SessionAgent": {
             "description": "An agent of the session, in the terminal or the conversation view.",
             "properties": {
+              "active_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the agent last changed (opened, closed, stopped, started): a click on a session with several agents opens the one with the newest. None for a running agent terminal that has no row yet."
+              },
               "conversation": {
                 "description": "The conversation id the agent holds.",
                 "type": [
@@ -62493,6 +62658,17 @@
           "SessionAgent": {
             "description": "An agent of the session, in the terminal or the conversation view.",
             "properties": {
+              "active_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the agent last changed (opened, closed, stopped, started): a click on a session with several agents opens the one with the newest. None for a running agent terminal that has no row yet."
+              },
               "conversation": {
                 "description": "The conversation id the agent holds.",
                 "type": [
@@ -63439,6 +63615,17 @@
           "SessionAgent": {
             "description": "An agent of the session, in the terminal or the conversation view.",
             "properties": {
+              "active_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the agent last changed (opened, closed, stopped, started): a click on a session with several agents opens the one with the newest. None for a running agent terminal that has no row yet."
+              },
               "conversation": {
                 "description": "The conversation id the agent holds.",
                 "type": [

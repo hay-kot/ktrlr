@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentState, Session};
+use crate::{AgentState, Session, Timestamp};
 
 /// The label that ties a core terminal to its session: the session id.
 pub const SESSION_LABEL: &str = "ktrlr.session";
@@ -106,6 +106,9 @@ pub struct SessionAgent {
     /// blocked, done, working or idle, as for a terminal: from the agent's terminal, or from its conversation in the conversation view. None for an agent that does not run and one that has not reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// When the agent last changed (opened, closed, stopped, started): a click on a session with several agents opens the one with the newest. None for a running agent terminal that has no row yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -221,7 +224,7 @@ impl SessionView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{State, Timestamp};
+    use crate::State;
 
     fn term(name: &str, role: Role, status: Option<&str>) -> SessionTerminal {
         SessionTerminal {
@@ -297,6 +300,7 @@ mod tests {
             conversation: None,
             terminal: None,
             status: status.map(str::to_owned),
+            active_at: None,
         };
         let view = SessionView::new(session(), None, vec![term("claude", Role::Agent, Some("working"))]);
         assert_eq!(view.status.as_deref(), Some("working"));

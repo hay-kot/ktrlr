@@ -134,3 +134,14 @@ test("a release note's CLI only or Backend only marker is a neutral label, not t
   expect(marker).toContain('tone: "neutral"');
   expect(marker).not.toContain("outline");
 });
+
+test("agentOf names the focused pane's agent when it is of the session, else the one that changed last", async () => {
+  const panes = [{ pane: "p1", space: "s-1", agent: "claude" }, { pane: "p2", space: "s-1", agent: "pi" }, { pane: "p3", space: "s-2", agent: "codex" }];
+  const spaces = [{ id: "s-1", agent: "pi" }, { id: "s-2", agent: "codex" }, { id: "s-3", agent: null }];
+  const agentOf = async (focused: unknown) => (await loadUi({ focused: () => focused, panes: () => panes, spaces: () => spaces })).agentOf;
+  expect((await agentOf({ space: "s-1", pane: "p1" }))("s-1")).toBe("claude");
+  expect((await agentOf({ space: "s-2", pane: "p3" }))("s-1")).toBe("pi");
+  expect((await agentOf(null))("s-2")).toBe("codex");
+  expect((await agentOf({ space: "s-3", pane: null }))("s-3")).toBeUndefined();
+  expect((await agentOf(null))("s-9")).toBeUndefined();
+});

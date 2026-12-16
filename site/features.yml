@@ -33,6 +33,7 @@ features:
   - { id: agent-drivers, area: Sessions, title: Custom agent drivers and variants, page: guides/agents.md#define-a-custom-driver, status: page, media: none, since: 0.1.309 }
   - { id: agent-wrappers, area: Sessions, title: Sandbox wrappers for agents (srt, containers), page: guides/agents.md#run-an-agent-inside-a-sandbox-wrapper, status: page, media: none, since: 0.1.309 }
   - { id: agent-restore, area: Sessions, title: Agents come back after herdr-core or the computer goes down, page: guides/sessions.md#get-agents-back-after-a-crash-or-restart, status: page, media: none, since: 0.1.261 }
+  - { id: agent-end, area: Sessions, title: End one agent with the x on its row, page: guides/sessions.md#stop-and-start-a-session, status: page, media: none, since: 0.1.312 }
   - { id: agent-switch, area: Sessions, title: Switch a session's agent, page: guides/agents.md#switch-a-sessions-agent, status: page, media: shot, since: 0.1.210 }
   - { id: conversation-view, area: Sessions, title: Conversation View, page: guides/conversation-view.md, status: page, media: shot, since: 0.1.124 }
   - { id: conversation-acp, area: Sessions, title: Conversation View for gemini, copilot and opencode (ACP), page: guides/conversation-view.md#use-gemini-copilot-or-opencode, status: page, media: none, since: 0.1.197 }

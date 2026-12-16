@@ -1902,18 +1902,22 @@ impl DiffView {
         if self.sending {
             return Err("a send is already running".into());
         }
-        let elsewhere = request.to.is_some() || request.terminal.is_some();
+        let mut request = request;
+        let elsewhere = request.to.is_some() || request.agent.is_some();
         let targets = self.source.send_targets(&self.session);
+        if !elsewhere {
+            request.agent = targets.agent.clone();
+        }
         if self.send_count() == 0 {
             return Err("nothing to send: write a comment, or wait for an agent's review".into());
         }
         if targets.blocked && !elsewhere {
             return Err("the agent waits on a prompt: answer it first, or send to another place".into());
         }
-        let destination = match targets.others.iter().find(|t| t.to == request.to && t.terminal == request.terminal) {
+        let destination = match targets.others.iter().find(|t| t.to == request.to && t.agent == request.agent) {
             _ if !elsewhere => "the agent".to_owned(),
             Some(target) => target.label.clone(),
-            None => request.to.clone().or_else(|| request.terminal.clone()).unwrap_or_default(),
+            None => request.to.clone().or_else(|| request.agent.clone()).unwrap_or_default(),
         };
         self.sending = true;
         self.send_menu = false;
@@ -1978,8 +1982,8 @@ impl DiffView {
             return self.open_note(window, cx);
         } else if let Some(to) = id.strip_prefix("to:") {
             SendRequest { to: Some(to.to_owned()), ..SendRequest::default() }
-        } else if let Some(terminal) = id.strip_prefix("terminal:") {
-            SendRequest { terminal: Some(terminal.to_owned()), ..SendRequest::default() }
+        } else if let Some(agent) = id.strip_prefix("agent:") {
+            SendRequest { agent: Some(agent.to_owned()), ..SendRequest::default() }
         } else if id == "github" {
             if let Err(e) = self.open_publish(window, cx) {
                 self.review_error = Some(format!("Couldn't post: {e}"));
@@ -1994,7 +1998,7 @@ impl DiffView {
         cx.notify();
     }
 
-    /// `diff.send`: the default target, or the `to` session or `terminal` the args name, with an optional `note`.
+    /// `diff.send`: the default target, or the `to` session or `agent` the args name, with an optional `note`.
     fn send_from(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         match args["open"].as_str() {
             Some("menu") => {
@@ -2015,7 +2019,7 @@ impl DiffView {
             None => {}
         }
         let text = |key: &str| args[key].as_str().filter(|v| !v.trim().is_empty()).map(str::to_owned);
-        self.send(SendRequest { note: text("note"), to: text("to"), terminal: text("terminal") }, window, cx)
+        self.send(SendRequest { note: text("note"), to: text("to"), agent: text("agent") }, window, cx)
     }
 
     /// Opens or closes the Overview page. A file row or a comment picked on it closes it again.
@@ -2928,10 +2932,10 @@ impl DiffView {
         if !targets.others.is_empty() {
             entries.push(ui::MenuEntry::Separator);
         }
-        for SendTarget { label, to, terminal } in &targets.others {
-            let (id, icon) = match (to, terminal) {
+        for SendTarget { label, to, agent } in &targets.others {
+            let (id, icon) = match (to, agent) {
                 (Some(to), _) => (format!("to:{to}"), Icon::Chat),
-                (_, Some(terminal)) => (format!("terminal:{terminal}"), Icon::Terminal),
+                (_, Some(agent)) => (format!("agent:{agent}"), Icon::Terminal),
                 _ => continue,
             };
             entries.push(ui::MenuEntry::item(id, format!("Send to {label}"), Some(icon), false));
@@ -3717,7 +3721,7 @@ mod tests {
             Ok(Sent { address: "t4".into(), sent: sent as u32, text: "# Code Review Feedback".into() })
         }
         fn send_targets(&self, _: &str) -> SendTargets {
-            SendTargets { blocked: self.blocked, others: self.others.clone() }
+            SendTargets { agent: None, blocked: self.blocked, others: self.others.clone() }
         }
         fn pull(&self, _: &str) -> Option<SessionPull> {
             self.pull.map(|number| SessionPull { number })
@@ -5147,7 +5151,7 @@ mod tests {
         let started = act(&view, cx, "diff.send", json!({ "note": "mind the tests" }));
         assert_eq!(started["sending"], true);
         cx.read(|cx| assert_eq!(view.read(cx).last_sent, Some(4)));
-        assert_eq!(*spare.sends.lock().unwrap(), [SendRequest { note: Some("mind the tests".into()), to: None, terminal: None }]);
+        assert_eq!(*spare.sends.lock().unwrap(), [SendRequest { note: Some("mind the tests".into()), to: None, agent: None }]);
         let toast = seen.lock().unwrap()[0].clone();
         assert_eq!((toast["title"].as_str(), toast["level"].as_str()), (Some("Sent 4 comments to the agent"), Some("info")));
         assert_eq!(*revealed.lock().unwrap(), ["t4"], "the send takes the person to the terminal it went to");
@@ -5225,33 +5229,33 @@ mod tests {
             changes: changed(1),
             reviews: Arc::new(Mutex::new(reviewed(false))),
             blocked: true,
-            others: vec![SendTarget { label: "notes".into(), to: Some("s-chat".into()), terminal: None }],
+            others: vec![SendTarget { label: "notes".into(), to: Some("s-chat".into()), agent: None }],
             ..Fake::default()
         };
         let spare = fake.spare();
         let (view, cx) = open(cx, fake);
         assert!(cx.debug_bounds("diff-send").is_some() && cx.debug_bounds("diff-send-more").is_some(), "the control fades, it is never hidden");
-        let targets = SendTargets { blocked: true, others: Vec::new() };
+        let targets = SendTargets { blocked: true, ..SendTargets::default() };
         cx.read(|cx| assert!(view.read(cx).send_blocker(&targets).is_some_and(|why| why.contains("prompt"))));
         let err = view.update_in(cx, |v, window, cx| v.act("diff.send", &json!({}), window, cx)).unwrap_err();
         assert!(err.contains("prompt"), "{err}");
         assert!(spare.sends.lock().unwrap().is_empty());
         act(&view, cx, "diff.send", json!({ "to": "s-chat" }));
-        assert_eq!(*spare.sends.lock().unwrap(), [SendRequest { note: None, to: Some("s-chat".into()), terminal: None }]);
+        assert_eq!(*spare.sends.lock().unwrap(), [SendRequest { note: None, to: Some("s-chat".into()), agent: None }]);
     }
 
     #[gpui::test]
     fn the_send_menu_lists_the_note_and_the_other_places(cx: &mut TestAppContext) {
-        let others = vec![SendTarget { label: "codex".into(), to: None, terminal: Some("codex".into()) }, SendTarget { label: "notes".into(), to: Some("s-chat".into()), terminal: None }];
+        let others = vec![SendTarget { label: "codex".into(), to: None, agent: Some("codex".into()) }, SendTarget { label: "notes".into(), to: Some("s-chat".into()), agent: None }];
         let fake = Fake { changes: changed(1), reviews: Arc::new(Mutex::new(reviewed(false))), others: others.clone(), ..Fake::default() };
         let spare = fake.spare();
         let (view, cx) = open(cx, fake);
-        let entries = cx.read(|cx| view.read(cx).send_menu_entries(&SendTargets { blocked: false, others }));
+        let entries = cx.read(|cx| view.read(cx).send_menu_entries(&SendTargets { others, ..SendTargets::default() }));
         let ids: Vec<String> = entries.iter().filter_map(|e| if let crate::ui::MenuEntry::Item { id, .. } = e { Some(id.to_string()) } else { None }).collect();
-        assert_eq!(ids, ["note", "terminal:codex", "to:s-chat"]);
-        view.update_in(cx, |v, window, cx| v.pick_send("terminal:codex", window, cx));
+        assert_eq!(ids, ["note", "agent:codex", "to:s-chat"]);
+        view.update_in(cx, |v, window, cx| v.pick_send("agent:codex", window, cx));
         cx.run_until_parked();
-        assert_eq!(spare.sends.lock().unwrap()[0].terminal.as_deref(), Some("codex"));
+        assert_eq!(spare.sends.lock().unwrap()[0].agent.as_deref(), Some("codex"));
     }
 
     #[gpui::test]

@@ -4769,7 +4769,10 @@ mod tests {
     }
 
     fn agent(id: &str, name: &str, machine: &str, workspace: &str, status: &str) -> (String, serde_json::Value) {
-        (id.to_owned(), json!({ "id": id, "name": name, "machine": machine, "state": "active", "workspace": workspace, "terminals": [{ "role": "agent", "status": status }] }))
+        (
+            id.to_owned(),
+            json!({ "id": id, "name": name, "machine": machine, "state": "active", "workspace": workspace, "agents": [{ "name": "claude", "state": "running", "view": "terminal", "status": status }] }),
+        )
     }
 
     fn running(view: &gpui::Entity<DriveView>, agents: Vec<(String, serde_json::Value)>, many: bool, cx: &mut gpui::VisualTestContext) {

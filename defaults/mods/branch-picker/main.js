@@ -1,6 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { daemonCall, closeOverlay, openOverlay, notify, props, spaces, theme, shell, settings } from "ktrlr";
+import { agentOf } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -263,7 +264,7 @@ export default class BranchPicker extends View {
     cx.spawn(async (cx) => {
       let failure = null;
       try {
-        const reply = await daemonCall("session.send", { session: id, text: AGENT_COMMIT_REQUEST });
+        const reply = await daemonCall("session.send", { session: id, agent: agentOf(id), text: AGENT_COMMIT_REQUEST });
         if (!reply.ok) failure = reply.error.hint ? `${reply.error.message}: ${reply.error.hint}` : reply.error.message;
       } catch (e) { failure = String(e?.message ?? e); }
       this.asking = false;

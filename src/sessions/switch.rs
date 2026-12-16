@@ -43,13 +43,13 @@ pub fn targets(startable: &[Value], detected: &Value) -> Vec<Target> {
         .collect()
 }
 
-/// The sidebar menu's `items` rows for the picker: one per target, each running `session.switch`.
-pub fn picker_rows(session: &str, targets: &[Target]) -> Vec<Value> {
+/// The sidebar menu's `items` rows for the picker: one per target, each running `session.switch` on `agent`, the session's agent it was opened for.
+pub fn picker_rows(session: &str, agent: &str, targets: &[Target]) -> Vec<Value> {
     targets
         .iter()
         .map(|t| {
             let picture = t.icon.as_ref().map(|(path, tint)| json!({ "path": path, "tint": tint }));
-            json!({ "label": t.name, "icon": "terminal", "picture": picture, "hint": t.hint(), "command": "session.switch", "args": { "session": session, "to": t.command } })
+            json!({ "label": t.name, "icon": "terminal", "picture": picture, "hint": t.hint(), "command": "session.switch", "args": { "session": session, "agent": agent, "to": t.command } })
         })
         .collect()
 }
@@ -120,8 +120,8 @@ mod tests {
         assert_eq!(found.iter().map(|t| (t.name.as_str(), t.command.as_str(), t.hint())).collect::<Vec<_>>(), [("Codex", "codex", "keeps the conversation"), ("Gemini", "gemini", "sends a summary")]);
         assert_eq!(found[0].icon, Some(("icons/codex.svg".to_owned(), true)));
         assert_eq!(found[1].icon, None, "an empty icon is none");
-        let rows = picker_rows("box/s-1", &found);
-        assert_eq!(rows[1]["args"], json!({ "session": "box/s-1", "to": "gemini" }));
+        let rows = picker_rows("box/s-1", "claude", &found);
+        assert_eq!(rows[1]["args"], json!({ "session": "box/s-1", "agent": "claude", "to": "gemini" }));
         assert_eq!((rows[1]["command"].as_str(), rows[1]["hint"].as_str()), (Some("session.switch"), Some("sends a summary")));
     }
 

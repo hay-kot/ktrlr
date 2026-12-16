@@ -25,18 +25,16 @@ pub enum Loaded {
     Failed,
 }
 
-/// Reads image `image` of a conversation (`session`, and `terminal` for an extra agent) through the daemon and decodes
+/// Reads image `image` of a conversation (`session`, by its agent's name) through the daemon and decodes
 /// it, off the main thread. The view
 /// that asked redraws itself with the result: gpui's asset cache notifies whichever view drew the image first, and a
 /// cached conversation pane drawn inside a list can miss that and keep an empty box.
-pub fn load(session: &str, terminal: Option<&str>, image: &str) -> Result<Arc<RenderImage>, String> {
+pub fn load(session: &str, agent: &str, image: &str) -> Result<Arc<RenderImage>, String> {
     if cfg!(test) {
         return Err("no daemon under test".to_owned());
     }
     let mut params = json!({ "session": session, "image": image });
-    if let Some(terminal) = terminal {
-        params["terminal"] = json!(terminal);
-    }
+    crate::daemon::name_conversation_agent(&mut params, session, agent);
     let result = crate::daemon::call("conversation.image", params).map_err(|e| e.message).and_then(|reply| decode(&reply));
     if let Err(e) = &result {
         tracing::warn!(session, image, "cannot show a conversation image: {}", ktrlr_proto::log::redact(e));
@@ -69,8 +67,8 @@ pub fn element(loaded: &Loaded, fit: ObjectFit) -> AnyElement {
 }
 
 /// What a thumbnail hands the window to open full size: the overlay view's props.
-pub fn props(session: &str, terminal: Option<&str>, image: &Value) -> Value {
-    json!({ "session": session, "terminal": terminal, "image": image["id"], "name": image["name"], "path": image["path"] })
+pub fn props(session: &str, agent: &str, image: &Value) -> Value {
+    json!({ "session": session, "agent": agent, "image": image["id"], "name": image["name"], "path": image["path"] })
 }
 
 /// What the view asks the window to do: the window owns the overlay.
@@ -83,7 +81,7 @@ impl EventEmitter<ImageViewEvent> for ImageView {}
 /// One image full size: fitted to the overlay, never larger than its own pixels.
 pub struct ImageView {
     session: String,
-    terminal: Option<String>,
+    agent: String,
     image: String,
     name: String,
     path: Option<String>,
@@ -93,11 +91,10 @@ pub struct ImageView {
 impl ImageView {
     pub fn from_props(props: &Value, cx: &mut Context<Self>) -> Self {
         let text = |key: &str| props[key].as_str().unwrap_or_default().to_owned();
-        let terminal = props["terminal"].as_str().map(str::to_owned);
-        let view = ImageView { session: text("session"), terminal, image: text("image"), name: text("name"), path: props["path"].as_str().map(str::to_owned), loaded: Loaded::Loading };
-        let (session, terminal, image) = (view.session.clone(), view.terminal.clone(), view.image.clone());
+        let view = ImageView { session: text("session"), agent: text("agent"), image: text("image"), name: text("name"), path: props["path"].as_str().map(str::to_owned), loaded: Loaded::Loading };
+        let (session, agent, image) = (view.session.clone(), view.agent.clone(), view.image.clone());
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { load(&session, terminal.as_deref(), &image) }).await;
+            let result = cx.background_executor().spawn(async move { load(&session, &agent, &image) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.loaded = result.map_or(Loaded::Failed, Loaded::Ready);
                 cx.notify();
@@ -170,9 +167,9 @@ mod tests {
 
     #[test]
     fn props_carry_what_the_overlay_shows() {
-        let props = props("local/s-1", Some("claude-2"), &json!({ "id": "img-1", "name": "shot.png", "path": "/tmp/shot.png", "available": true }));
+        let props = props("local/s-1", "claude-2", &json!({ "id": "img-1", "name": "shot.png", "path": "/tmp/shot.png", "available": true }));
         assert_eq!(
-            (props["session"].as_str(), props["terminal"].as_str(), props["image"].as_str(), props["name"].as_str(), props["path"].as_str()),
+            (props["session"].as_str(), props["agent"].as_str(), props["image"].as_str(), props["name"].as_str(), props["path"].as_str()),
             (Some("local/s-1"), Some("claude-2"), Some("img-1"), Some("shot.png"), Some("/tmp/shot.png"))
         );
     }

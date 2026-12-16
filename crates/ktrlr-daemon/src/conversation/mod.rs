@@ -916,6 +916,7 @@ fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord,
         session: session.id.clone(),
         machine: session.machine.clone(),
         terminal: legacy_terminal(state, key),
+        agent_name: Some(key.agent.clone()),
         view: agent_rows::view_of(row),
         status: conversation.map(|c| c.status).unwrap_or_default(),
         agent: agent.to_owned(),
@@ -969,7 +970,7 @@ fn publish_restarted(state: &mut State, key: &ConvKey) {
 }
 
 fn publish_item(state: &mut State, key: &ConvKey, item: &Item) {
-    let mut data = json!({ "session": key.session, "machine": sessions::LOCAL_MACHINE, "item": item });
+    let mut data = json!({ "session": key.session, "machine": sessions::LOCAL_MACHINE, "agent_name": key.agent, "item": item });
     if let Some(name) = legacy_terminal(state, key) {
         data["terminal"] = Value::String(name);
     }

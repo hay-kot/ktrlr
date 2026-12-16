@@ -48,7 +48,7 @@ ktrl session create disk-check --workspace <workspace> --prompt "How full is the
 
 A chat takes no `--remote`, `--path`, `--branch` or `--terminal`. `--agent <name>` picks the chat's agent. Without it the chat runs the machine's default agent (see [Agents](agents.md)). `ktrl session stop`, `start` and `delete` work on a chat. Deleting a chat never touches the workspace folder.
 
-A claude, codex or pi chat can show as a conversation (see [Conversation View](conversation-view.md)). A chat cannot switch agent yet.
+A claude, codex or pi chat can show as a conversation (see [Conversation View](conversation-view.md)). A chat can hold several agents, and each one has **Switch agent...** (see [Agents](agents.md#switch-a-sessions-agent)).
 
 ## Edit a workspace
 

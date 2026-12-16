@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
+import { loadUi } from "./ktrlr-ui";
 
 // Renders the shipped branch popup without a window, against a fake daemon.
 class Element {
@@ -83,6 +84,7 @@ async function picker(list: Record<string, unknown>, switched: Reply = { ok: tru
     spaces: () => [{ id: "local/s-9", session: true, active: false }, { id: "local/s-2", session: true, active: true },
       { id: "box/s-1", session: true, active: false, folder: "/work/app", machine: "box", branch: "feat/x", git, ...extra }],
     theme: () => ({}), shell: () => shellStub(), settings: () => ({}),
+    agentOf: (await loadUi({ focused: () => null, panes: () => [], spaces: () => [{ id: "box/s-1", agent: given.agent }] })).agentOf,
   };
   const Picker = new Function(...Object.keys(values), source)(...Object.values(values));
   const view = new Picker();
@@ -310,6 +312,10 @@ test("the Agent button is faded with a reason without a session or without chang
   click(rowOf(p, "commit-agent"), p.cx);
   await p.settle();
   expect(p.calls.at(-1)).toEqual(["session.send", { session: "box/s-1", text: expect.stringContaining("Commit the current changes") }]);
+  const named = await picker({}, undefined, { session: "box/s-1", agent: "pi" }, { ...GIT, dirty: 2, next: "commit" });
+  click(rowOf(named, "commit-agent"), named.cx);
+  await named.settle();
+  expect(named.calls.at(-1)).toEqual(["session.send", { session: "box/s-1", agent: "pi", text: expect.stringContaining("Commit the current changes") }]);
   const failed = await picker({}, undefined, { session: "box/s-1" }, { ...GIT, dirty: 2, next: "commit" }, { "session.send": { ok: false, error: { kind: "busy", message: "busy", hint: "try later", reason: null } } });
   click(rowOf(failed, "commit-agent"), failed.cx);
   await failed.settle();

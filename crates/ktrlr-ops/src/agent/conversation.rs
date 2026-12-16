@@ -409,9 +409,13 @@ pub struct ModeInfo {
 pub struct ConversationView {
     pub session: String,
     pub machine: String,
-    /// The agent terminal this conversation belongs to; absent for the session's main agent.
+    /// The agent terminal this conversation belongs to; absent for the session's oldest agent that is not closed. The phone reads this one
+    /// as "the session's agent" until it picks an agent by name; every other client reads `agent_name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
+    /// The name of the agent this conversation belongs to, as every op takes it in `agent`. Absent from a daemon older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
     pub view: AgentView,
     pub status: ConversationStatus,
     /// The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.

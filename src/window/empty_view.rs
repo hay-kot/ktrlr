@@ -46,10 +46,10 @@ impl AppWindow {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(reply) => {
                     match reply.get("conversation").filter(|c| !c.is_null()) {
-                        Some(conversation) => {
-                            let terminal = conversation["terminal"].as_str();
+                        Some(_) => {
                             let folder = reply.pointer("/session/path").and_then(Value::as_str).map(str::to_owned);
-                            match this.open_conversation_tab(&id, terminal, folder, true) {
+                            let opened = crate::sessions::agents::opened(&reply).ok_or("session.open answered no agent for the conversation".to_owned());
+                            match opened.and_then(|agent| this.open_conversation_tab(&id, &agent, folder, true)) {
                                 Ok(_) => {
                                     this.sync_pane_views(window, cx);
                                     this.sync(window, cx);
@@ -79,13 +79,11 @@ impl AppWindow {
         let stopped = item["state"] == "stopped";
         let session = id.to_owned();
         let button = |key: &str, label: &str, kind: ButtonKind| Button::new(SharedString::from(format!("empty-session-{key}")), label.to_owned(), kind);
-        // A chat's agent is its workspace's command, which only session.start starts.
         let offers = |command: &str| Self::kind_refusal(id, command).is_none();
-        let (primary, label, args) =
-            if offers("session.open:agent") { ("session.open", "Start agent", json!({ "id": session, "terminal": "agent" })) } else { ("session.start", "Start", json!({ "id": session })) };
+        let args = json!({ "id": session, "terminal": "agent" });
         let start = {
             let args = args.clone();
-            button("agent", label, ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(move |this, _, window, cx| this.run(primary, args.clone(), window, cx)))
+            button("agent", "Start agent", ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(move |this, _, window, cx| this.run("session.open", args.clone(), window, cx)))
         };
         let terminal = {
             let session = session.clone();
@@ -104,7 +102,7 @@ impl AppWindow {
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "enter" && !ev.keystroke.modifiers.modified() {
                     cx.stop_propagation();
-                    this.run(primary, args.clone(), window, cx);
+                    this.run("session.open", args.clone(), window, cx);
                 }
             }))
             .w_full()

@@ -205,37 +205,50 @@ Open a coding session's diff as a tab (default: the shown space's session): ever
 
 ## `conversation.switch`
 
-Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else a session, else the shown space's. With view terminal, send is text the agent's terminal gets once it is ready, such as a terminal-only command (/login). A working agent, or one waiting on a claude Stop hook, is refused unless force is true, which stops its turn or ends the hook; from the pane's Terminal View button the app asks first.
+Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else the pane of a session's agent (`agent`, else its last-active one), else the shown space's. With view terminal, send is text the agent's terminal gets once it is ready, such as a terminal-only command (/login). A working agent, or one waiting on a claude Stop hook, is refused unless force is true, which stops its turn or ends the hook; from the pane's Terminal View button the app asks first.
 
 | Argument | Required |
 |---|---|
 | `pane` | no |
 | `session` | no |
+| `agent` | no |
 | `view` | no |
 | `force` | no |
 | `send` | no |
 
 ## `conversation.new`
 
-Experimental (feature conversation). The agent a pane shows (else a session's main agent, else the shown space's) starts a new conversation in the same pane and view, on a new id (the daemon's conversation.new). The old conversation stays in the agent's own records. A working agent, or one waiting on a claude Stop hook, is refused unless force is true; from the pane menu the app asks first.
+Experimental (feature conversation). The agent a pane shows (else a session's `agent`, else its last-active one, in the shown space's session by default) starts a new conversation in the same pane and view, on a new id (the daemon's conversation.new). The old conversation stays in the agent's own records. A working agent, or one waiting on a claude Stop hook, is refused unless force is true; from the pane menu the app asks first.
 
 | Argument | Required |
 |---|---|
 | `pane` | no |
 | `session` | no |
+| `agent` | no |
 | `force` | no |
 
 ## `session.switch`
 
-Move a coding session's own agent to another agent and keep its conversation (the daemon's session.switch), for the session named, the one a conversation pane shows, or the shown space's. to is the agent's command line (codex, pi, claude --model opus). Without to a person gets a menu of the agents installed on the session's machine that it can switch to, each marked with how the conversation moves: it is kept as the new agent's own transcript (claude, codex, pi), or the new agent gets a summary. how is transcript or handoff, default as the daemon chooses. A working agent is refused unless force is true, which stops its turn; a person is asked first. A busy toast shows while it runs, and a notice says how the conversation moved. A chat, a stopped session and an agent that runs beside the session's own are refused.
+Move one agent of a session or chat to another agent and keep its conversation (the daemon's session.switch): the agent a pane shows, else the named session's `agent` (default its last-active one; the shown space's session by default). to is the agent's command line (codex, pi, claude --model opus). Without to a person gets a menu of the agents installed on the session's machine that it can switch to, each marked with how the conversation moves: it is kept as the new agent's own transcript (claude, codex, pi), or the new agent gets a summary. how is transcript or handoff, default as the daemon chooses. A working agent is refused unless force is true, which stops its turn; a person is asked first. A busy toast shows while it runs, and a notice says how the conversation moved. A stopped session is refused.
 
 | Argument | Required |
 |---|---|
 | `session` | no |
 | `pane` | no |
+| `agent` | no |
 | `to` | no |
 | `how` | no |
 | `force` | no |
+
+## `conversation.close`
+
+End one agent of a session or chat, as the x on its row does (the daemon's conversation.close): its process and terminal end and its other agents keep running. Its record stays, so opening its program again resumes its conversation. A chat stops when its last agent ends. Names the agent a pane shows, else a session and its `agent`.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `session` | no |
+| `agent` | no |
 
 ## `conversation.add_files`
 
@@ -488,13 +501,13 @@ In a diff pane, open a reply box under an open agent comment (default: the walk'
 
 ## `diff.send`
 
-In a diff pane, type your draft comments and every open agent comment (with your replies under them) into the session's agent as a `# Code Review Feedback` text. note leads it as a comment on the changes (not stored); to is another session on the same machine (a chat), terminal another terminal of this session. It is refused with nothing to send, and to the agent while the agent waits on a prompt. It answers `sending`; `sent` is the number of comments the last send typed. A failed send raises a toast that can copy the text. open menu shows the Send menu (the other places to send to), open note the box for a note and open github the Post to GitHub dialog (refused without an open GitHub pull request or a comment to post), as their clicks do, instead of sending.
+In a diff pane, type your draft comments and every open agent comment (with your replies under them) into the session's agent (the one that changed last) as a `# Code Review Feedback` text. note leads it as a comment on the changes (not stored); to is another session on the same machine (a chat), agent another agent of this session, by its name. It is refused with nothing to send, and to the agent while the agent waits on a prompt. It answers `sending`; `sent` is the number of comments the last send typed. A failed send raises a toast that can copy the text. open menu shows the Send menu (the other places to send to), open note the box for a note and open github the Post to GitHub dialog (refused without an open GitHub pull request or a comment to post), as their clicks do, instead of sending.
 
 | Argument | Required |
 |---|---|
 | `note` | no |
 | `to` | no |
-| `terminal` | no |
+| `agent` | no |
 | `open` | no |
 | `pane` | no |
 
@@ -1137,11 +1150,13 @@ Cancel a run that has not ended: its process is stopped. A creating session whos
 
 ## `agent.notify`
 
-Set how one agent notifies you, by terminal address: default (its session's mode), always or mute. It wins over its session's mode.
+Set how one agent notifies you: default (its session's mode), always or mute. It wins over its session's mode. The agent is named by session and agent, or by its terminal's address.
 
 | Argument | Required |
 |---|---|
-| `terminal` | yes |
+| `session` | no |
+| `agent` | no |
+| `terminal` | no |
 | `mode` | yes |
 
 ## `space.rename`
@@ -1617,11 +1632,12 @@ Show an agent (sub-agents too).
 
 ## `nav.go`
 
-Go to a session or chat (session: an id, `box/s-1a2b` on another machine), an agent or terminal (terminal: its address), a session's tab or a pane: exactly one of them, except that a terminal may come with its session, which it goes to once the terminal is gone. It picks the page tab first: the one that shows it or showed it last, if its filter still lists it; else the open tab whose filter lists it and is the narrowest (ties: the shown tab, then the one shown last); else a new Code tab with no filter. Then it shows the space, tab and pane, with the keyboard on it. A session with no open tab shows as its sidebar row would open it. The palette, notifications, the bell and session chips go here; space.select, tab.select and pane.focus stay in the shown page tab.
+Go to a session or chat (session: an id, `box/s-1a2b` on another machine), an agent or terminal (terminal: its address), a session's tab or a pane: exactly one of them, except that a terminal may come with its session, which it goes to once the terminal is gone, and that `agent` (an agent's name) comes with its session and opens that agent's pane, in the conversation view too. It picks the page tab first: the one that shows it or showed it last, if its filter still lists it; else the open tab whose filter lists it and is the narrowest (ties: the shown tab, then the one shown last); else a new Code tab with no filter. Then it shows the space, tab and pane, with the keyboard on it. A session with no open tab shows as its sidebar row would open it. The palette, notifications, the bell and session chips go here; space.select, tab.select and pane.focus stay in the shown page tab.
 
 | Argument | Required |
 |---|---|
 | `session` | no |
+| `agent` | no |
 | `terminal` | no |
 | `tab` | no |
 | `pane` | no |

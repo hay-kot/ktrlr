@@ -366,10 +366,11 @@ pub fn session_machine(items: &BTreeMap<String, Value>, id: &str) -> String {
     }
 }
 
-/// The agent terminal's status that matters most to a sender: a prompt it waits on, then work, then rest.
+/// The status of the session's agents that matters most to a sender: a prompt one waits on, then work, then rest. An agent in the
+/// conversation view counts as one in a terminal.
 fn agent_status(item: &Value) -> Option<&'static str> {
     let rank = |s: &str| ["blocked", "working", "idle", "done"].iter().position(|w| *w == s);
-    item["terminals"].as_array().into_iter().flatten().filter(|t| t["role"] == "agent").filter_map(|t| crate::sessions::static_status(t["status"].as_str())).min_by_key(|s| rank(s))
+    crate::sessions::agents::of(item).iter().filter(|a| crate::sessions::agents::is_running(a)).filter_map(|a| crate::sessions::static_status(a["status"].as_str())).min_by_key(|s| rank(s))
 }
 
 /// The rows of Send to agent: the active sessions and chats of every machine, sessions first. A path means
@@ -649,7 +650,7 @@ mod tests {
     }
 
     fn session(id: &str, name: &str, machine: &str, state: &str, workspace: &str, status: &str) -> (String, Value) {
-        let item = serde_json::json!({ "id": id, "name": name, "machine": machine, "state": state, "workspace": workspace, "terminals": [{ "role": "shell", "status": "blocked" }, { "role": "agent", "status": status }] });
+        let item = serde_json::json!({ "id": id, "name": name, "machine": machine, "state": state, "workspace": workspace, "terminals": [{ "role": "shell", "status": "blocked" }], "agents": [{ "name": "claude", "state": "running", "view": "terminal", "status": status }] });
         (id.to_owned(), item)
     }
 

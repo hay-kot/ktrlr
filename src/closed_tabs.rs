@@ -5,7 +5,7 @@
 //! terminal by its name, a plain shell by its folder. Every entry keeps its space's id and machine, so a remote
 //! session's tab reopens on its machine.
 
-use crate::layout::{Content, Node};
+use crate::layout::Node;
 use crate::pages::PageTab;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -38,6 +38,9 @@ pub struct ClosedTab {
     pub root: Node,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub terminals: BTreeMap<String, Respawn>,
+    /// How to start each agent whose conversation pane the tab holds, by the agent's name: a conversation pane has no terminal to key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agents: BTreeMap<String, Respawn>,
 }
 
 /// The space a closed tab goes back to, with what makes it again when it closed with the tab.
@@ -63,6 +66,10 @@ pub enum Respawn {
         terminal: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resume: Option<String>,
+        /// The agent program an agent starts as (`pi`): the daemon reopens that program's closed agent of the session, so a session with
+        /// several agents brings back the one that closed. None: the session's default agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     /// A plain terminal: a fresh shell in the folder it was in. An agent started there is not run again: its first
     /// message would go out a second time.
@@ -70,23 +77,24 @@ pub enum Respawn {
 }
 
 impl Respawn {
-    /// What starts a session terminal again, from its core labels: its role, its name in the session and the agent's
-    /// conversation id. A shell's name (`shell`, `shell-2`) asks for a new shell; any other name is a launch terminal's.
-    pub fn of_session_terminal(role: Option<&str>, name: Option<&str>, resume: Option<&str>) -> Respawn {
+    /// What starts a session terminal again: its role, its name in the session, and for an agent its conversation id and program. A
+    /// shell's name (`shell`, `shell-2`) asks for a new shell; any other name is a launch terminal's.
+    pub fn of_session_terminal(role: Option<&str>, name: Option<&str>, resume: Option<&str>, agent: Option<&str>) -> Respawn {
         let terminal = match (role, name) {
             (Some("agent"), _) => "agent".to_owned(),
             (_, Some(name)) if !is_shell_name(name) => name.to_owned(),
             _ => "shell".to_owned(),
         };
         let resume = resume.filter(|_| terminal == "agent").filter(|id| !id.is_empty()).map(str::to_owned);
-        Respawn::Session { terminal, resume }
+        let agent = agent.filter(|_| terminal == "agent").filter(|program| !program.is_empty()).map(str::to_owned);
+        Respawn::Session { terminal, resume, agent }
     }
 
     /// The same start with no conversation to continue, for a copy of a tab whose agent still runs: two agents on one
     /// conversation would write over each other's transcript.
     pub fn fresh(self) -> Respawn {
         match self {
-            Respawn::Session { terminal, .. } => Respawn::Session { terminal, resume: None },
+            Respawn::Session { terminal, agent, .. } => Respawn::Session { terminal, resume: None, agent },
             shell => shell,
         }
     }
@@ -101,17 +109,6 @@ fn is_shell_name(name: &str) -> bool {
 pub fn push(list: &mut Vec<Closed>, entry: Closed) {
     list.insert(0, entry);
     list.truncate(KEEP);
-}
-
-/// The pane leaves a reopened tab can show again: an extra agent's conversation pane ended with the tab
-/// (`conversation.close`), so it has nothing to show. None when no pane is left.
-pub fn reopenable(root: &Node, ended: impl Fn(&Content) -> bool) -> Option<Node> {
-    let mut root = root.clone();
-    let gone: Vec<String> = root.panes().into_iter().filter(|n| n.content().is_some_and(&ended)).map(|n| n.id.clone()).collect();
-    for id in gone {
-        root.remove(&id);
-    }
-    (!root.panes().is_empty()).then_some(root)
 }
 
 /// Gives every node of a reopened tree a new id, so it never meets the closed one's in a document that still has it
@@ -132,14 +129,10 @@ pub fn renumber(root: &mut Node, root_id: &str, fresh: &mut impl FnMut(&Node) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::Axis;
+    use crate::layout::{Axis, Content};
 
     fn term(id: &str, addr: &str) -> Node {
         Node::block(id, Content::Terminal { terminal: addr.into() })
-    }
-
-    fn view(id: &str, props: serde_json::Value) -> Node {
-        Node::block(id, Content::View { view: "conversation".into(), props })
     }
 
     #[test]
@@ -155,27 +148,18 @@ mod tests {
 
     #[test]
     fn a_session_terminal_starts_again_by_its_role_and_name() {
-        let again = |role, name, resume| Respawn::of_session_terminal(role, name, resume);
-        assert_eq!(again(Some("agent"), Some("claude"), Some("c-1")), Respawn::Session { terminal: "agent".into(), resume: Some("c-1".into()) });
-        assert_eq!(again(Some("agent"), Some("claude"), Some("")), Respawn::Session { terminal: "agent".into(), resume: None });
-        assert_eq!(again(Some("shell"), Some("shell-3"), None), Respawn::Session { terminal: "shell".into(), resume: None });
-        assert_eq!(again(Some("shell"), Some("server"), Some("x")), Respawn::Session { terminal: "server".into(), resume: None }, "only an agent resumes");
-        assert_eq!(again(None, None, None), Respawn::Session { terminal: "shell".into(), resume: None });
-        assert_eq!(again(Some("agent"), Some("claude"), Some("c-1")).fresh(), Respawn::Session { terminal: "agent".into(), resume: None }, "a copy starts its own conversation");
+        let again = |role, name, resume, agent| Respawn::of_session_terminal(role, name, resume, agent);
+        let session = |terminal: &str, resume: Option<&str>, agent: Option<&str>| Respawn::Session { terminal: terminal.into(), resume: resume.map(Into::into), agent: agent.map(Into::into) };
+        assert_eq!(again(Some("agent"), Some("claude"), Some("c-1"), Some("claude")), session("agent", Some("c-1"), Some("claude")));
+        assert_eq!(again(Some("agent"), Some("pi-2"), Some(""), Some("pi")), session("agent", None, Some("pi")));
+        assert_eq!(again(Some("shell"), Some("shell-3"), None, None), session("shell", None, None));
+        assert_eq!(again(Some("shell"), Some("server"), Some("x"), Some("pi")), session("server", None, None), "only an agent resumes and names a program");
+        assert_eq!(again(None, None, None, None), session("shell", None, None));
+        assert_eq!(again(Some("agent"), Some("claude"), Some("c-1"), Some("claude")).fresh(), session("agent", None, Some("claude")), "a copy starts its own conversation");
         let shell = Respawn::Shell { folder: "/w".into() };
         assert_eq!(shell.clone().fresh(), shell);
         assert!(!is_shell_name("shell-"));
         assert!(!is_shell_name("shellfish"));
-    }
-
-    #[test]
-    fn an_ended_conversation_pane_drops_out_and_a_tab_of_only_those_has_nothing_to_reopen() {
-        let extra = |c: &Content| matches!(c, Content::View { props, .. } if props.get("terminal").is_some());
-        let root = Node::container("tb", Axis::Row, vec![term("p1", "t1"), view("p2", serde_json::json!({ "session": "s", "terminal": "claude-2" }))]);
-        let kept = reopenable(&root, extra).unwrap();
-        assert_eq!(kept.panes().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["p1"]);
-        let only = Node::container("tb", Axis::Row, vec![view("p2", serde_json::json!({ "session": "s", "terminal": "claude-2" }))]);
-        assert!(reopenable(&only, extra).is_none());
     }
 
     #[test]
@@ -199,7 +183,8 @@ mod tests {
             at: 2,
             name: "review".into(),
             root: Node::container("tb", Axis::Row, vec![term("p1", "box/t1")]),
-            terminals: BTreeMap::from([("box/t1".to_owned(), Respawn::Session { terminal: "agent".into(), resume: Some("c-9".into()) })]),
+            terminals: BTreeMap::from([("box/t1".to_owned(), Respawn::Session { terminal: "agent".into(), resume: Some("c-9".into()), agent: Some("pi".into()) })]),
+            agents: BTreeMap::from([("claude".to_owned(), Respawn::Session { terminal: "agent".into(), resume: None, agent: Some("claude".into()) })]),
         });
         let page = Closed::Page { tab: PageTab { id: "tasks-2".into(), kind: "tasks".into(), ..PageTab::default() }, at: 1, state: Some("{}".into()) };
         let list = vec![tab, page, Closed::Session { id: "box/c-1".into() }];

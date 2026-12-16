@@ -13,8 +13,14 @@ pub const SESSION_PROP: &str = "ktrlr.notify";
 /// Shared state for a plain space (no daemon session): space id -> mode.
 pub const SESSION_FLAGS: &str = "session.notify";
 
-/// Shared state for one agent: terminal address -> mode.
+/// Shared state for one agent: `agent_key` -> mode.
 pub const AGENT_FLAGS: &str = "agent.notify";
+
+/// The key of an agent in `AGENT_FLAGS`: its session and its name in the session, so the flag outlives the agent's terminal (a switch to the
+/// conversation view and back) and two sessions' agents of one name stay apart.
+pub fn agent_key(session: &str, agent: &str) -> String {
+    format!("{session}/{agent}")
+}
 
 /// What one session or agent asks for, on top of the settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,8 +75,8 @@ pub fn session_mode(daemon_props: Option<&Value>, shared_flags: Option<&Value>, 
 }
 
 /// An agent's own mode wins over its session's; the default defers to the session.
-pub fn agent_mode(agent_flags: Option<&Value>, address: &str, session: Mode) -> Mode {
-    match agent_flags.map_or(Mode::Default, |f| Mode::from_stored(&f[address])) {
+pub fn agent_mode(agent_flags: Option<&Value>, key: &str, session: Mode) -> Mode {
+    match agent_flags.map_or(Mode::Default, |f| Mode::from_stored(&f[key])) {
         Mode::Default => session,
         own => own,
     }
@@ -371,11 +377,13 @@ mod tests {
 
     #[test]
     fn an_agents_own_mode_wins_over_its_sessions() {
-        let flags = json!({ "t1": "mute", "t2": "always", "t3": "default" });
-        assert_eq!(agent_mode(Some(&flags), "t1", Mode::Always), Mode::Mute);
-        assert_eq!(agent_mode(Some(&flags), "t2", Mode::Mute), Mode::Always);
-        assert_eq!(agent_mode(Some(&flags), "t3", Mode::Mute), Mode::Mute);
-        assert_eq!(agent_mode(None, "t1", Mode::Always), Mode::Always);
+        let flags = json!({ "s-1/claude": "mute", "s-1/pi": "always", "s-1/codex": "default" });
+        let key = |agent| agent_key("s-1", agent);
+        assert_eq!(agent_mode(Some(&flags), &key("claude"), Mode::Always), Mode::Mute);
+        assert_eq!(agent_mode(Some(&flags), &key("pi"), Mode::Mute), Mode::Always);
+        assert_eq!(agent_mode(Some(&flags), &key("codex"), Mode::Mute), Mode::Mute);
+        assert_eq!(agent_mode(Some(&flags), &agent_key("s-2", "claude"), Mode::Always), Mode::Always, "another session's agent of the same name is another agent");
+        assert_eq!(agent_mode(None, &key("claude"), Mode::Always), Mode::Always);
     }
 
     #[test]

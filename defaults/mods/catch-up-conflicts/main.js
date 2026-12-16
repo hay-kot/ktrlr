@@ -6,6 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { daemonCall, theme, props, closeOverlay, shell, settings } from "ktrlr";
+import { agentOf } from "ktrlr-ui";
 
 const TEXT = shell().text;
 const RADIUS = shell().radius;
@@ -32,7 +33,7 @@ export default class CatchUpConflicts extends View {
     this.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
-      const reply = await daemonCall("session.send", { session, text: message });
+      const reply = await daemonCall("session.send", { session, agent: agentOf(session), text: message });
       this.sending = false;
       if (reply.ok) return this.close();
       this.error = reply.error.hint ? `${reply.error.message}: ${reply.error.hint}` : reply.error.message;

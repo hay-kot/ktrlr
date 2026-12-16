@@ -6,6 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Switch } from "gpui-base";
 import { daemonCall, theme, props, closeOverlay, spaces, notify, SwitchFace, shell } from "ktrlr";
+import { agentOf } from "ktrlr-ui";
 
 const TEXT = shell().text;
 const RADIUS = shell().radius;
@@ -78,7 +79,7 @@ export default class OpenPr extends View {
     this.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
-      const reply = await daemonCall("session.send", { session: sessionId(), text: draftRequest(sessionId()) });
+      const reply = await daemonCall("session.send", { session: sessionId(), agent: agentOf(sessionId()), text: draftRequest(sessionId()) });
       this.asking = false;
       if (reply.ok) this.asked = true;
       else this.error = reply.error.hint ? `${reply.error.message}: ${reply.error.hint}` : reply.error.message;

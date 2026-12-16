@@ -170,7 +170,7 @@ pub(super) struct Shells {
 
 impl ConversationView {
     fn listed_shells(&self) -> Vec<Shell> {
-        daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| shells(&c.items, super::session_info::stopped(&c.view), &self.shells.dismissed))).unwrap_or_default()
+        daemon::with_conversation(&self.session, &self.agent, |c| c.map(|c| shells(&c.items, super::session_info::stopped(&c.view), &self.shells.dismissed))).unwrap_or_default()
     }
 
     /// The context line's shells chip, while the conversation has any.

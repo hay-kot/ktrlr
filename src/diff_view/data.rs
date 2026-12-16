@@ -561,18 +561,19 @@ impl CommentWrite {
     }
 }
 
-/// Where a send goes besides the session's own agent: `to` names another session (a chat), `terminal` another terminal of this one.
+/// Where a send goes: `to` names another session (a chat), `agent` an agent of this one. With neither, the send goes to the agent that
+/// changed last (`SendTargets::agent`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SendRequest {
     pub note: Option<String>,
     pub to: Option<String>,
-    pub terminal: Option<String>,
+    pub agent: Option<String>,
 }
 
 impl SendRequest {
     fn params(&self, session: &str) -> Value {
         let mut params = json!({ "session": session });
-        for (key, value) in [("note", &self.note), ("to", &self.to), ("terminal", &self.terminal)] {
+        for (key, value) in [("note", &self.note), ("to", &self.to), ("agent", &self.agent)] {
             if let Some(value) = value.as_ref().filter(|v| !v.trim().is_empty()) {
                 params[key] = json!(value);
             }
@@ -611,30 +612,38 @@ pub struct SendTarget {
     pub label: String,
     /// Set for another session on the same machine, such as a chat.
     pub to: Option<String>,
-    /// Set for another terminal of this session.
-    pub terminal: Option<String>,
+    /// Set for another agent of this session, by its name.
+    pub agent: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SendTargets {
-    /// The session's agent waits on a prompt: an Enter typed now would answer it.
+    /// The agent a send with no other place goes to: the one that changed last. None when the session has no agent running.
+    pub agent: Option<String>,
+    /// That agent waits on a prompt: an Enter typed now would answer it.
     pub blocked: bool,
     pub others: Vec<SendTarget>,
 }
 
 impl SendTargets {
-    /// Reads them from the session rows the app holds: the other agent terminals of this session, then the chats on its machine.
+    /// Reads them from the session rows the app holds: the session's other running agents, then the chats on its machine.
     pub fn of(session: &str, rows: &std::collections::BTreeMap<String, Value>) -> SendTargets {
         let Some(row) = rows.get(session) else { return SendTargets::default() };
         let machine = row["machine"].as_str().unwrap_or("local");
-        let agents: Vec<&Value> = row["terminals"].as_array().map_or_else(Vec::new, |t| t.iter().filter(|t| t["role"] == "agent").collect());
-        let blocked = agents.first().is_some_and(|t| t["status"] == "blocked");
-        let terminals = agents.iter().skip(1).filter_map(|t| t["name"].as_str()).map(|name| SendTarget { label: name.to_owned(), to: None, terminal: Some(name.to_owned()) });
+        let agent = crate::sessions::agents::last_active(row);
+        let blocked = agent.as_deref().and_then(|name| crate::sessions::agents::named(row, name)?["status"].as_str()) == Some("blocked");
+        let agents = crate::sessions::agents::of(row)
+            .iter()
+            .filter(|a| crate::sessions::agents::is_running(a))
+            .filter_map(|a| a["name"].as_str())
+            .filter(|name| Some(*name) != agent.as_deref())
+            .map(|name| SendTarget { label: name.to_owned(), to: None, agent: Some(name.to_owned()) });
         let chats = rows
             .iter()
             .filter(|(id, other)| id.as_str() != session && other["kind"] == "chat" && other["machine"].as_str().unwrap_or("local") == machine && other["state"] == "active")
-            .map(|(id, other)| SendTarget { label: other["name"].as_str().unwrap_or(id).to_owned(), to: Some(id.clone()), terminal: None });
-        SendTargets { blocked, others: terminals.chain(chats).collect() }
+            .map(|(id, other)| SendTarget { label: other["name"].as_str().unwrap_or(id).to_owned(), to: Some(id.clone()), agent: None });
+        let others = agents.chain(chats).collect();
+        SendTargets { agent, blocked, others }
     }
 }
 
@@ -1035,8 +1044,8 @@ mod tests {
             "a reply takes its place from the comment, not a target"
         );
         assert_eq!(CommentWrite::Edit { id: "rc-1".into(), text: "t".into() }.params("s-1", &target), json!({ "session": "s-1", "id": "rc-1", "text": "t" }));
-        let send = SendRequest { note: Some("n".into()), to: Some(" ".into()), terminal: Some("codex".into()) };
-        assert_eq!(send.params("s-1"), json!({ "session": "s-1", "note": "n", "terminal": "codex" }), "an empty place is left out");
+        let send = SendRequest { note: Some("n".into()), to: Some(" ".into()), agent: Some("codex".into()) };
+        assert_eq!(send.params("s-1"), json!({ "session": "s-1", "note": "n", "agent": "codex" }), "an empty place is left out");
     }
 
     #[test]
@@ -1044,8 +1053,10 @@ mod tests {
         let rows: std::collections::BTreeMap<String, Value> = [
             (
                 "s-1",
-                json!({ "kind": "code", "machine": "local", "state": "active", "terminals": [
-                { "name": "claude", "role": "agent", "status": "blocked" }, { "name": "codex", "role": "agent", "status": "idle" }, { "name": "shell", "role": "shell", "status": null } ] }),
+                json!({ "kind": "code", "machine": "local", "state": "active", "agents": [
+                { "name": "codex", "state": "running", "view": "terminal", "status": "idle", "active_at": "2026-12-16T10:00:00.000000000Z" },
+                { "name": "claude", "state": "running", "view": "conversation", "status": "blocked", "active_at": "2026-12-16T11:00:00.000000000Z" },
+                { "name": "pi", "state": "closed", "view": "terminal", "active_at": "2026-12-16T12:00:00.000000000Z" } ] }),
             ),
             ("s-2", json!({ "kind": "chat", "machine": "local", "state": "active", "name": "notes" })),
             ("s-3", json!({ "kind": "chat", "machine": "local", "state": "stopped", "name": "asleep" })),
@@ -1056,9 +1067,10 @@ mod tests {
         .map(|(id, row)| (id.to_owned(), row))
         .collect();
         let targets = SendTargets::of("s-1", &rows);
-        assert!(targets.blocked, "the agent terminal's status is the session's blocked");
-        let places: Vec<(&str, Option<&str>, Option<&str>)> = targets.others.iter().map(|t| (t.label.as_str(), t.to.as_deref(), t.terminal.as_deref())).collect();
-        assert_eq!(places, [("codex", None, Some("codex")), ("notes", Some("s-2"), None)], "another agent terminal and the active chats of the same machine");
+        assert_eq!(targets.agent.as_deref(), Some("claude"), "the agent that changed last, in the conversation view too");
+        assert!(targets.blocked, "that agent's status is the send's blocked");
+        let places: Vec<(&str, Option<&str>, Option<&str>)> = targets.others.iter().map(|t| (t.label.as_str(), t.to.as_deref(), t.agent.as_deref())).collect();
+        assert_eq!(places, [("codex", None, Some("codex")), ("notes", Some("s-2"), None)], "another running agent (not a closed one) and the active chats of the same machine");
         assert_eq!(SendTargets::of("s-9", &rows), SendTargets::default());
     }
 
