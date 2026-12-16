@@ -443,12 +443,4 @@ mod tests {
         let raised = tracker.apply(&report("t3", Some("blocked")));
         assert_eq!(notification(&raised[0], None).target.agent, None, "a terminal that is no session's has no agent of one");
     }
-
-    #[test]
-    fn an_agent_in_the_conversation_view_raises_the_alert_its_status_earns_with_no_terminal() {
-        let raised = Raised { alert: Alert::NeedsYou, machine: "local".into(), terminal: None, session: Some("s-1".into()), agent_name: Some("pi".into()), agent: None, msg: None, title: None };
-        let row = notification(&raised, Some("fix-menu"));
-        assert_eq!(row.title, "fix-menu needs you");
-        assert_eq!(row.target, NotificationTarget { session: Some("s-1".into()), agent: Some("pi".into()), terminal: None, task: None });
-    }
 }

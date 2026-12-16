@@ -529,31 +529,22 @@ new file mode 100644
     const L: Side = Side::Deletions;
 
     #[test]
-    fn one_row_is_an_inline_comment_without_a_start() {
-        let plan = Plan::of(&diff(), &[lines("rc-1", "keep.txt", (R, 2), (R, 2), "+TWO")]);
-        assert_eq!(plan.inline, vec![(PublishInline { comment: "rc-1".into(), path: "keep.txt".into(), line: 2, side: DiffSide::Right, start_line: None, start_side: None }, "note".to_owned())]);
-        assert!(plan.outside.is_empty() && plan.skipped.is_empty());
-    }
-
-    #[test]
-    fn a_run_of_rows_keeps_its_first_line_and_side() {
-        let plan = Plan::of(&diff(), &[lines("rc-1", "keep.txt", (R, 1), (R, 3), " one\n-two\n+TWO\n three")]);
-        let (inline, _) = &plan.inline[0];
-        assert_eq!((inline.start_line, inline.start_side, inline.line, inline.side), (Some(1), Some(DiffSide::Right), 3, DiffSide::Right));
-    }
-
-    #[test]
-    fn a_run_from_a_removed_row_to_an_added_one_goes_left_to_right() {
-        let plan = Plan::of(&diff(), &[lines("rc-1", "keep.txt", (L, 2), (R, 2), "-two\n+TWO")]);
-        let (inline, _) = &plan.inline[0];
-        assert_eq!((inline.start_line, inline.start_side, inline.line, inline.side), (Some(2), Some(DiffSide::Left), 2, DiffSide::Right));
-    }
-
-    #[test]
-    fn a_removed_row_is_on_the_left() {
-        let plan = Plan::of(&diff(), &[lines("rc-1", "keep.txt", (L, 2), (L, 2), "-two")]);
-        let (inline, _) = &plan.inline[0];
-        assert_eq!((inline.line, inline.side, inline.start_line), (2, DiffSide::Left, None));
+    fn lines_in_the_diff_are_inline_on_their_side_and_a_run_keeps_where_it_starts() {
+        let right = DiffSide::Right;
+        let left = DiffSide::Left;
+        // Name, the comment's rows and their text, then the line and side it goes on and where its run starts.
+        let cases = [
+            ("one added row", (R, 2), (R, 2), "+TWO", (2, right), None),
+            ("a run of rows", (R, 1), (R, 3), " one\n-two\n+TWO\n three", (3, right), Some((1, right))),
+            ("a run from a removed row to an added one", (L, 2), (R, 2), "-two\n+TWO", (2, right), Some((2, left))),
+            ("one removed row", (L, 2), (L, 2), "-two", (2, left), None),
+        ];
+        for (name, start, end, quote, (line, side), run) in cases {
+            let plan = Plan::of(&diff(), &[lines("rc-1", "keep.txt", start, end, quote)]);
+            let want = PublishInline { comment: "rc-1".into(), path: "keep.txt".into(), line, side, start_line: run.map(|(line, _)| line), start_side: run.map(|(_, side)| side) };
+            assert_eq!(plan.inline, vec![(want, "note".to_owned())], "{name}");
+            assert!(plan.outside.is_empty() && plan.skipped.is_empty(), "{name}");
+        }
     }
 
     #[test]
@@ -573,41 +564,25 @@ new file mode 100644
     }
 
     #[test]
-    fn lines_the_pull_request_does_not_show_go_outside_as_not_in_diff() {
-        let plan = Plan::of(&diff(), &[lines("rc-1", "keep.txt", (R, 40), (R, 40), "+far"), lines("rc-2", "keep.txt", (R, 2), (L, 2), "+TWO\n-two")]);
-        assert_eq!(
-            plan.outside.iter().map(|(o, _)| (o.comment.as_str(), o.reason)).collect::<Vec<_>>(),
-            vec![("rc-1", OutsideReason::NotInDiff), ("rc-2", OutsideReason::NotInDiff)],
-            "a run backwards is no run"
-        );
-    }
-
-    #[test]
-    fn rows_that_read_differently_go_outside_as_changed() {
-        let plan = Plan::of(&diff(), &[lines("rc-1", "keep.txt", (R, 2), (R, 2), "+two again")]);
-        assert_eq!(plan.outside[0].0.reason, OutsideReason::Changed);
-    }
-
-    #[test]
-    fn a_run_across_two_hunks_is_not_inline() {
-        let split = PrDiff { files: parse_files("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n+b\n@@ -10,2 +10,2 @@\n c\n+d\n") };
-        let plan = Plan::of(&split, &[lines("rc-1", "f", (R, 2), (R, 11), "+b\n c\n+d")]);
-        assert_eq!(plan.outside[0].0.reason, OutsideReason::NotInDiff);
-    }
-
-    #[test]
-    fn a_file_the_pull_request_does_not_change_goes_outside_for_lines_and_for_the_whole_file() {
-        let whole = mine(comment("rc-2", CommentKind::File, Some("other.txt"), ((R, 0), (R, 0)), "", "why here"));
-        let plan = Plan::of(&diff(), &[lines("rc-1", "other.txt", (R, 1), (R, 1), "+x"), whole]);
-        assert_eq!(plan.outside.iter().map(|(o, _)| o.reason).collect::<Vec<_>>(), vec![OutsideReason::FileNotInDiff, OutsideReason::FileNotInDiff]);
-    }
-
-    #[test]
-    fn a_comment_with_no_lines_to_place_goes_outside_as_not_a_line() {
-        let region = mine(comment("rc-1", CommentKind::Region, Some("a.png"), ((R, 0), (R, 0)), "", "this corner"));
-        assert_eq!(Plan::of(&diff(), &[region]).outside[0].0.reason, OutsideReason::NotALine);
-        let pathless = mine(comment("rc-2", CommentKind::Lines, None, ((R, 1), (R, 1)), "+x", "where"));
-        assert_eq!(Plan::of(&diff(), &[pathless]).outside[0].0.reason, OutsideReason::NotALine);
+    fn what_cannot_go_on_a_line_goes_outside_with_the_reason() {
+        use OutsideReason::{Changed, FileNotInDiff, NotALine, NotInDiff};
+        let two_hunks = PrDiff { files: parse_files("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n+b\n@@ -10,2 +10,2 @@\n c\n+d\n") };
+        let no_lines = ((R, 0), (R, 0));
+        let cases = [
+            ("lines the pull request does not show", diff(), lines("rc-1", "keep.txt", (R, 40), (R, 40), "+far"), NotInDiff),
+            ("a run backwards", diff(), lines("rc-1", "keep.txt", (R, 2), (L, 2), "+TWO\n-two"), NotInDiff),
+            ("a run across two hunks", two_hunks, lines("rc-1", "f", (R, 2), (R, 11), "+b\n c\n+d"), NotInDiff),
+            ("rows that read differently", diff(), lines("rc-1", "keep.txt", (R, 2), (R, 2), "+two again"), Changed),
+            ("lines of a file the pull request does not change", diff(), lines("rc-1", "other.txt", (R, 1), (R, 1), "+x"), FileNotInDiff),
+            ("the whole of such a file", diff(), mine(comment("rc-1", CommentKind::File, Some("other.txt"), no_lines, "", "why here")), FileNotInDiff),
+            ("a region of an image", diff(), mine(comment("rc-1", CommentKind::Region, Some("a.png"), no_lines, "", "this corner")), NotALine),
+            ("lines with no path", diff(), mine(comment("rc-1", CommentKind::Lines, None, ((R, 1), (R, 1)), "+x", "where")), NotALine),
+        ];
+        for (name, diff, comment, want) in cases {
+            let plan = Plan::of(&diff, &[comment]);
+            assert_eq!(plan.outside.iter().map(|(o, _)| (o.comment.as_str(), o.reason)).collect::<Vec<_>>(), [("rc-1", want)], "{name}");
+            assert!(plan.inline.is_empty(), "{name}");
+        }
     }
 
     #[test]

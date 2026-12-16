@@ -3213,8 +3213,7 @@ fn a_chat_resumes_a_past_conversation_as_an_extra_agent_tab() {
     let mut conn = h.conn();
     let id = create_chat(&mut conn);
     let folder = chat_folder(&h);
-    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
-    std::fs::create_dir_all(&project).unwrap();
+    let project = claude_project(&h, &folder);
     std::fs::write(project.join("c-past.jsonl"), format!("{}\n", json!({"type": "user", "message": {"content": "Plan the trip"}}))).unwrap();
 
     let listed = conn.call("conversation.history", json!({"session": &id})).unwrap();
@@ -10015,8 +10014,7 @@ fn an_agent_tab_started_from_a_callers_argv_gives_its_own_conversation_id_back()
     let tab = live_agents(&h, "helper").pop().expect("the tab runs");
     assert!(!tab.labels.contains_key("ktrlr.agent_session"), "ktrlr gave it no id: {:?}", tab.labels);
 
-    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
-    std::fs::create_dir_all(&project).unwrap();
+    let project = claude_project(&h, &folder);
     std::fs::write(project.join("c-own.jsonl"), "").unwrap();
     conn.call("conversation.switch", json!({"session": id, "terminal": "helper", "view": "conversation"})).unwrap();
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
@@ -10446,11 +10444,21 @@ done
 #[cfg(unix)]
 #[test]
 fn a_codex_conversation_agent_survives_a_daemon_restart_mid_turn_and_an_answered_approval_stays_answered() {
+    survives_a_restart_mid_turn("codex", PAUSING_CODEX, |conn, id, _| {
+        let error = conn.call("conversation.answer", json!({"session": id, "request": "102", "allow": true})).unwrap_err();
+        assert_eq!(kind(&error), "not_found", "nothing waits on the answered request");
+    });
+}
+
+/// Restarts the daemon in the middle of a PAUSING stub's second turn: the turn goes on, every message and tool call shows once, the agent's
+/// process is the same one, and it takes a third turn. `resumed` checks what the next daemon reads of the open turn.
+#[cfg(unix)]
+fn survives_a_restart_mid_turn(program: &str, stub: &str, resumed: impl Fn(&mut Conn, &str, &Value)) {
     let mut h = Harness::start();
     let mut conn = h.conn();
-    let codex = executable(&h.dir.path().join("bin/codex"), PAUSING_CODEX);
-    let go = |n: u32| std::fs::write(format!("{}.go{n}", codex.display()), "").unwrap();
-    let id = create_id(&mut conn, json!({"name": "cx-survive", "path": h.folder("cx-survive"), "agent": codex.to_string_lossy()}));
+    let agent = executable(&h.dir.path().join("bin").join(program), stub);
+    let go = |n: u32| std::fs::write(format!("{}.go{n}", agent.display()), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "survive", "path": h.folder("survive"), "agent": agent.to_string_lossy()}));
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     let said = |v: &Value| texts(v).into_iter().filter(|t| t.starts_with("user: ") || t.starts_with("assistant: ")).collect::<Vec<_>>();
     let replied = |n: u32| move |v: &Value| v["status"] == "idle" && texts(v).contains(&format!("assistant: second {n}"));
@@ -10466,26 +10474,25 @@ fn a_codex_conversation_agent_survives_a_daemon_restart_mid_turn_and_an_answered
 
     h.restart();
     let mut conn = h.conn();
-    let resumed = conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: first 2".to_owned()));
-    assert_eq!(resumed["status"], "working", "the turn still runs and the answered approval is not open again: {resumed}");
-    let error = conn.call("conversation.answer", json!({"session": id, "request": "102", "allow": true})).unwrap_err();
-    assert_eq!(kind(&error), "not_found", "nothing waits on the answered request");
+    let open = conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: first 2".to_owned()));
+    assert_eq!(open["status"], "working", "the turn still runs and the answered request is not open again: {open}");
+    resumed(&mut conn, &id, &open);
     go(2);
     let done = conversation_until(&mut conn, &id, replied(2));
     assert_eq!(said(&done), ["user: one", "assistant: first 1", "assistant: second 1", "user: two", "assistant: first 2", "assistant: second 2"], "every message once: {done}");
     let tools: Vec<_> = done["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "tool").map(|i| i["tool"]["status"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(tools, ["done", "done"], "each command once, finished: {done}");
-    let started = std::fs::read_to_string(format!("{}.args", codex.display())).unwrap();
-    assert_eq!(started.lines().count(), 1, "one codex process across the restart: {started}");
+    assert_eq!(tools, ["done", "done"], "each call once, finished: {done}");
+    let started = std::fs::read_to_string(format!("{}.args", agent.display())).unwrap();
+    assert_eq!(started.lines().count(), 1, "one agent process across the restart: {started}");
 
     go(3);
     conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
     conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
     conn.call("conversation.answer", json!({"session": id, "request": "103", "allow": true})).unwrap();
     let after = conversation_until(&mut conn, &id, replied(3));
-    assert_eq!(said(&after).len(), 9, "the taken-over codex takes new turns: {after}");
+    assert_eq!(said(&after).len(), 9, "the taken-over agent takes new turns: {after}");
     conn.call("session.stop", json!({"session": id})).unwrap();
-    wait_until("the codex host to end", || conversation_hosts(&h, bare(&id)).is_empty());
+    wait_until("the agent's host to end", || conversation_hosts(&h, bare(&id)).is_empty());
 }
 
 /// An ACP agent whose turn n says "first n" and asks permission for tool call `c<n>` (its request id 100 + n). Once
@@ -10524,45 +10531,7 @@ done
 #[cfg(unix)]
 #[test]
 fn an_acp_conversation_agent_survives_a_daemon_restart_mid_turn_and_an_answered_permission_stays_answered() {
-    let mut h = Harness::start();
-    let mut conn = h.conn();
-    let gemini = executable(&h.dir.path().join("bin/gemini"), PAUSING_ACP);
-    let go = |n: u32| std::fs::write(format!("{}.go{n}", gemini.display()), "").unwrap();
-    let id = create_id(&mut conn, json!({"name": "acp-survive", "path": h.folder("acp-survive"), "agent": gemini.to_string_lossy()}));
-    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
-    let said = |v: &Value| texts(v).into_iter().filter(|t| t.starts_with("user: ") || t.starts_with("assistant: ")).collect::<Vec<_>>();
-    let replied = |n: u32| move |v: &Value| v["status"] == "idle" && texts(v).contains(&format!("assistant: second {n}"));
-    go(1);
-    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
-    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
-    conn.call("conversation.answer", json!({"session": id, "request": "101", "allow": true})).unwrap();
-    conversation_until(&mut conn, &id, replied(1));
-    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
-    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
-    conn.call("conversation.answer", json!({"session": id, "request": "102", "allow": true})).unwrap();
-    conversation_until(&mut conn, &id, |v| v["status"] == "working");
-
-    h.restart();
-    let mut conn = h.conn();
-    let resumed = conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: first 2".to_owned()));
-    assert_eq!(resumed["status"], "working", "the turn still runs and the answered permission is not open again: {resumed}");
-    assert_eq!(resumed["agent_session_id"], "acp-p", "{resumed}");
-    go(2);
-    let done = conversation_until(&mut conn, &id, replied(2));
-    assert_eq!(said(&done), ["user: one", "assistant: first 1", "assistant: second 1", "user: two", "assistant: first 2", "assistant: second 2"], "every message once: {done}");
-    let tools: Vec<_> = done["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "tool").map(|i| i["tool"]["status"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(tools, ["done", "done"], "each call once, finished: {done}");
-    let started = std::fs::read_to_string(format!("{}.args", gemini.display())).unwrap();
-    assert_eq!(started.lines().count(), 1, "one agent process across the restart: {started}");
-
-    go(3);
-    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
-    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
-    conn.call("conversation.answer", json!({"session": id, "request": "103", "allow": true})).unwrap();
-    let after = conversation_until(&mut conn, &id, replied(3));
-    assert_eq!(said(&after).len(), 9, "the taken-over agent takes new prompts: {after}");
-    conn.call("session.stop", json!({"session": id})).unwrap();
-    wait_until("the agent's host to end", || conversation_hosts(&h, bare(&id)).is_empty());
+    survives_a_restart_mid_turn("gemini", PAUSING_ACP, |_, _, open| assert_eq!(open["agent_session_id"], "acp-p", "{open}"));
 }
 
 /// A `claude` that keeps every line it reads in `$0.lines` and answers its turn n with "reply n".
@@ -10644,8 +10613,7 @@ fn a_restart_after_a_moved_replay_start_reads_the_earlier_turns_from_the_transcr
     conversation_until(&mut conn, &id, replied(1));
     // claude keeps the turn in its transcript, as it does before it answers the next message.
     let conv = held_conversation(&mut conn, &id);
-    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
-    std::fs::create_dir_all(&project).unwrap();
+    let project = claude_project(&h, &folder);
     let turn = [
         json!({"type":"user","uuid":"u1","timestamp":"2030-01-01T00:00:00.000Z","message":{"role":"user","content":"one"}}),
         json!({"type":"assistant","uuid":"a1","timestamp":"2030-01-01T00:00:01.000Z","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"reply 1"}]}}),
@@ -10732,8 +10700,7 @@ fn the_persons_messages_show_in_order_across_a_clear_a_daemon_restart_and_a_resu
     assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len(), "no two items share an id: {ids:?}");
     assert_eq!(after["agent_session_id"], "c2", "{after}");
 
-    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
-    std::fs::create_dir_all(&project).unwrap();
+    let project = claude_project(&h, &folder);
     std::fs::write(project.join("c2.jsonl"), "").unwrap();
     let launches = || std::fs::read_to_string(bin.join("claude.args")).unwrap().lines().map(str::to_owned).collect::<Vec<_>>();
     let before = launches().len();
@@ -10995,8 +10962,7 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
     assert!(args.contains(&format!("--session-id {agent_session_id} -p --input-format stream-json")), "{args}");
 
     // claude wrote its transcript under the folder's project name; the terminal resumes that conversation.
-    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
-    std::fs::create_dir_all(&project).unwrap();
+    let project = claude_project(&h, &folder);
     std::fs::write(project.join(format!("{agent_session_id}.jsonl")), "").unwrap();
     let back = conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
     assert_eq!((back["view"].as_str(), back["status"].as_str()), (Some("terminal"), Some("stopped")));
@@ -11077,8 +11043,7 @@ fn an_agent_opened_with_resume_continues_its_conversation_when_no_running_agent_
     let bin = h.dir.path().join("bin");
     let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let id = create_id(&mut conn, json!({"name": "again", "path": folder, "agent": claude.to_string_lossy()}));
-    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
-    std::fs::create_dir_all(&project).unwrap();
+    let project = claude_project(&h, &folder);
     std::fs::write(project.join("c-old.jsonl"), "").unwrap();
     let opened = |conn: &mut Conn, params: Value| {
         let address = conn.call("session.open", params).unwrap()["terminal"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
@@ -11129,8 +11094,7 @@ fn a_conversation_of_another_checkout_resumes_here_on_a_copy() {
 
 /// Files a claude conversation of `folder` whose person said `text`, and answers its file.
 fn claude_record(h: &Harness, folder: &str, id: &str, text: &str) -> PathBuf {
-    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
-    std::fs::create_dir_all(&project).unwrap();
+    let project = claude_project(h, folder);
     let file = project.join(format!("{id}.jsonl"));
     std::fs::write(&file, format!("{}\n", json!({"type": "user", "cwd": folder, "message": {"role": "user", "content": text}}))).unwrap();
     file
@@ -11299,8 +11263,7 @@ fn a_terminal_agent_keeps_its_conversation_id_and_start_and_start_agent_continue
     let line = main(&h).argv.join(" ");
     assert!(line.contains(&format!("--session-id {held}")) && !line.contains("--resume"), "the agent wrote nothing yet, so it starts anew on the same id: {line}");
 
-    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
-    std::fs::create_dir_all(&project).unwrap();
+    let project = claude_project(&h, &folder);
     std::fs::write(project.join(format!("{held}.jsonl")), "").unwrap();
     conn.call("session.stop", json!({"session": id})).unwrap();
     conn.call("session.start", json!({"session": id})).unwrap();
@@ -11725,8 +11688,7 @@ fn the_permission_mode_survives_switches_both_ways_and_the_conversation_changes_
     let id = view["id"].as_str().unwrap().to_owned();
 
     // In its terminal the person moved claude to plan mode (Shift+Tab); claude wrote that into its transcript.
-    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
-    std::fs::create_dir_all(&project).unwrap();
+    let project = claude_project(&h, &folder);
     let conversation = held_conversation(&mut conn, &id);
     let transcript = |mode: &str| {
         [json!({"type": "permission-mode", "permissionMode": "bypassPermissions"}), json!({"type": "user", "permissionMode": mode, "message": {"role": "user", "content": "hi"}})]
@@ -11875,8 +11837,7 @@ fn the_model_and_effort_survive_switches_both_ways_and_the_conversation_changes_
     let id = view["id"].as_str().unwrap().to_owned();
 
     // In its terminal the person ran /model; claude wrote the model it answered with into its transcript.
-    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
-    std::fs::create_dir_all(&project).unwrap();
+    let project = claude_project(&h, &folder);
     let conversation = held_conversation(&mut conn, &id);
     let transcript =
         [json!({"type": "user", "message": {"role": "user", "content": "hi"}}), json!({"type": "assistant", "message": {"model": "claude-opus-4-8", "content": []}})].map(|r| r.to_string()).join("\n");
@@ -12888,8 +12849,7 @@ fn a_stopped_session_starts_its_conversation_view_agent_again_resuming_its_conve
     conn.call("conversation.answer", json!({"session": id, "request": "r1", "allow": true})).unwrap();
     let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
     let agent_session_id = done["agent_session_id"].as_str().unwrap().to_owned();
-    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
-    std::fs::create_dir_all(&project).unwrap();
+    let project = claude_project(&h, &folder);
     std::fs::write(project.join(format!("{agent_session_id}.jsonl")), "").unwrap();
     let launches = || std::fs::read_to_string(bin.join("claude.args")).unwrap().lines().map(str::to_owned).collect::<Vec<_>>();
     let before = launches().len();
@@ -15410,22 +15370,12 @@ fn starting_a_stopped_chat_brings_back_every_agent_that_ran_at_the_stop() {
 #[cfg(unix)]
 #[test]
 fn a_chat_with_claude_and_pi_in_conversation_views_brings_both_back_on_start() {
-    let h = Harness::start_seeded(|paths, _| {
-        let (claude, pi) = (executable(&paths.config_home.join("bin/claude"), STUB_CLAUDE), executable(&paths.config_home.join("bin/pi"), STUB_PI));
-        let dir = paths.config_home.join("workspaces/cv");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("agent-workspace.yaml"), "version: 7\nname: Cv\n").unwrap();
-        let agents = json!({"profiles": {"claude": {"command": claude.to_string_lossy()}, "pi": {"command": pi.to_string_lossy()}}, "open_in": {"claude": "conversation", "pi": "conversation"}});
-        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": agents}).to_string()).unwrap();
-    });
+    let (h, id) = chat_with_claude_and_pi_in_views();
     let mut conn = h.conn();
     let bin = h.paths.config_home.join("bin");
-    let created = conn.call("session.create", json!({"name": "Two views", "workspace": "local/workspace/personal:cv"})).unwrap();
-    let id = bare(created["id"].as_str().unwrap()).to_owned();
-    let claude_id = held_in(&created).as_str().expect("claude holds an id").to_owned();
-    let opened = conn.call("session.open", json!({"session": &id, "terminal": "agent", "agent": "pi"})).unwrap();
-    assert!(opened["terminal"].is_null() && opened["agent"] == "pi", "{opened}");
-    let pi_id = conn.call("session.show", json!({"session": &id})).unwrap()["agents"][1]["conversation"].as_str().expect("pi holds an id").to_owned();
+    let shown = conn.call("session.show", json!({"session": &id})).unwrap();
+    let held = |i: usize| shown["agents"][i]["conversation"].as_str().expect("each agent holds an id").to_owned();
+    let (claude_id, pi_id) = (held(0), held(1));
     args_until(&bin.join("claude.args"), |a| a.contains(&claude_id));
     args_until(&bin.join("pi.args"), |a| a.contains(&pi_id));
 
