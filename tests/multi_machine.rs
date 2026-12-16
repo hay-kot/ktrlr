@@ -359,6 +359,8 @@ fn the_app_and_shipped_mods_run_git_only_where_listed() {
 /// App files that may use std::fs or spawn processes, and why.
 const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/app_log.rs", "home-only: the app's own log, app.log in this computer's data home"),
+    ("src/diagnostics.rs", "home-only: reads app.log and writes the diagnostics report to a file the person names, or to the working directory"),
+    ("src/ui_watch.rs", "home-only: runs the macOS sample tool on this app and keeps its report in the app's data home"),
     ("src/bench.rs", "app state: bench log"),
     ("src/control.rs", "app state: the app's control socket"),
     ("src/core_bin.rs", "home-only: installs the local core binary"),
