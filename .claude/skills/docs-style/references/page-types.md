@@ -44,7 +44,7 @@ Agents use the `ktrl memory` commands, also as MCP tools:
 
 ~~~sh
 ktrl memory recall
-ktrl memory add "Run cargo through just" --scope repo/acme/api --kind convention
+ktrl memory add "Run cargo through mise" --scope repo/acme/api --kind convention
 ~~~
 
 The op reference: [memory ops](../docs/ktrl-protocol.md#memory).

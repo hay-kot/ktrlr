@@ -111,8 +111,8 @@ Keys (APG menu; `list_nav::step` with `Edge::Wrap`):
 | Up, Down | previous or next item, wrapping, skipping headers and dividers |
 | Home, End | first or last item |
 | a letter | the next item that starts with it, wrapping |
-| Enter | picks the item under the cursor; on a submenu row, opens or folds it |
-| Right, Left | opens the submenu under the cursor; folds it from its row or one of its items |
+| Enter | picks the item under the cursor; on a submenu row (mod menus only), opens or folds it |
+| Right, Left | mod menus only: opens the submenu under the cursor; folds it from its row or one of its items |
 | Esc | closes |
 | a modified key | left to the owner |
 

@@ -24,7 +24,7 @@ Run each command on the page, in order, in the sandbox: a scratch daemon on a de
 S=.claude/skills/docs-verify/scripts/sandbox
 $S ktrl task create "Write the install page"
 $S ktrl task list
-$S sh 'ktrl memory add "Run cargo through just" --scope global --kind convention'
+$S sh 'ktrl memory add "Run cargo through mise" --scope global --kind convention'
 $S down
 ```
 
