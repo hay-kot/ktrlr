@@ -4,7 +4,8 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const SLOW: Duration = Duration::from_millis(250);
@@ -80,9 +81,11 @@ impl Trace {
 
     pub(crate) fn rendered(&mut self, at: Instant) -> Done {
         let Some(total) = at.checked_duration_since(self.started) else { return Done::Pending };
-        let Some(applied) = self.stamps[Phase::Applied as usize] else {
-            return if total > EXPIRY { Done::Quiet } else { Done::Pending };
-        };
+        // Output after the expiry belongs to some other change, not to this input.
+        if total > EXPIRY {
+            return Done::Quiet;
+        }
+        let Some(applied) = self.stamps[Phase::Applied as usize] else { return Done::Pending };
         if applied > at {
             return Done::Pending;
         }
@@ -112,8 +115,6 @@ impl Reporter {
         Some(std::mem::take(&mut self.suppressed))
     }
 }
-
-static REPORTER: Mutex<Reporter> = Mutex::new(Reporter { last: None, suppressed: 0 });
 
 /// Records `phase` on the input waiting in `slot`, if any.
 pub(crate) fn mark(slot: &Cell<Option<Trace>>, phase: Phase) {
@@ -146,10 +147,29 @@ pub(crate) fn pause(blocked: Duration) {
     tracing::warn!(blocked_ms = blocked.as_millis() as u64, load_1m = env.load_1m, memory_pressure = env.memory_pressure, busy_terminals = env.busy_terminals, suppressed, "the UI thread paused");
 }
 
-/// Logs one slow key. Only the UI thread calls this, so the lock is never contended.
+/// Hands one slow key to the logger thread. The UI thread never writes the log itself: app.log is a file.
 pub(crate) fn report(key: &SlowKey) {
-    let Ok(mut reporter) = REPORTER.lock() else { return };
-    let Some(suppressed) = reporter.admit(Instant::now()) else { return };
+    let _ = logger().send(*key);
+}
+
+fn logger() -> &'static Sender<SlowKey> {
+    static LOGGER: OnceLock<Sender<SlowKey>> = OnceLock::new();
+    LOGGER.get_or_init(|| {
+        let (sender, keys) = mpsc::channel::<SlowKey>();
+        // Without the thread, the sends fail and nothing is logged; the app still runs.
+        let _ = std::thread::Builder::new().name("input-latency".into()).spawn(move || {
+            let mut reporter = Reporter::default();
+            for key in keys {
+                if let Some(suppressed) = reporter.admit(Instant::now()) {
+                    log_slow(&key, suppressed);
+                }
+            }
+        });
+        sender
+    })
+}
+
+fn log_slow(key: &SlowKey, suppressed: u32) {
     let ms = |phase: Phase| key.elapsed[phase as usize].map(|d| d.as_millis() as u64);
     let env = Environment::now();
     tracing::warn!(
@@ -292,6 +312,14 @@ mod tests {
         assert_eq!(busy_in(&outputs, after(start, 1_600)), 2);
         assert_eq!(busy_in(&outputs, after(start, 2_500)), 1);
         assert_eq!(busy_in(&outputs, after(start, 3_500)), 0);
+    }
+
+    #[test]
+    fn output_long_after_the_input_does_not_blame_the_input() {
+        let start = Instant::now();
+        let mut trace = Trace::new(Surface::Terminal, start);
+        trace.mark(Phase::Applied, after(start, 4_000));
+        assert_eq!(trace.rendered(after(start, 6_000)), Done::Quiet);
     }
 
     #[test]

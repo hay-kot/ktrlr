@@ -21,6 +21,8 @@ const STALLED: Duration = Duration::from_secs(5);
 /// The sample covers the start of a stall; `sample` writes its report after this long.
 const SAMPLE_SECONDS: u32 = 3;
 const KEEP_SAMPLES: usize = 5;
+/// `sample` ends by itself after SAMPLE_SECONDS; past this it is stuck, and the watch must go on.
+const SAMPLE_LIMIT: Duration = Duration::from_secs(20);
 
 static UI_THREAD: OnceLock<ThreadId> = OnceLock::new();
 static BEATS: AtomicU64 = AtomicU64::new(0);
@@ -107,7 +109,20 @@ fn sample_stall(folder: &Path) -> io::Result<()> {
     app_log::create_private_dir(folder)?;
     let pid = std::process::id();
     let file = folder.join(format!("{}-ui-stall-{pid}.txt", unix_seconds()));
-    let status = Command::new("sample").arg(pid.to_string()).arg(SAMPLE_SECONDS.to_string()).args(["-mayDie", "-file"]).arg(&file).status()?;
+    let mut child = Command::new("sample").arg(pid.to_string()).arg(SAMPLE_SECONDS.to_string()).args(["-mayDie", "-file"]).arg(&file).spawn()?;
+    let deadline = Instant::now() + SAMPLE_LIMIT;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(&file);
+            return Err(io::Error::other("sample did not end"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
     if !status.success() {
         return Err(io::Error::other(format!("sample exited with {status}")));
     }
