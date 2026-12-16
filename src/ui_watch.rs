@@ -1,19 +1,26 @@
 //! Notices when the UI thread stops answering. A timer on the UI thread beats; a thread of its own checks the beat.
 //! A pause of `PAUSE` or more is logged when the UI thread answers again. A stall of `STALLED` is logged once, while it lasts.
 
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::ThreadId;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::App;
 
-use crate::input_latency;
+use crate::{app_log, input_latency};
 
 /// The beat is also the look's resolution: a pause is measured to within one beat.
 const BEAT: Duration = Duration::from_millis(100);
 const PAUSE: Duration = Duration::from_millis(250);
 const STALLED: Duration = Duration::from_secs(5);
+/// The sample covers the start of a stall; `sample` writes its report after this long.
+const SAMPLE_SECONDS: u32 = 3;
+const KEEP_SAMPLES: usize = 5;
 
 static UI_THREAD: OnceLock<ThreadId> = OnceLock::new();
 static BEATS: AtomicU64 = AtomicU64::new(0);
@@ -63,6 +70,7 @@ pub fn start(cx: &mut App) {
     if UI_THREAD.set(std::thread::current().id()).is_err() {
         return;
     }
+    let folder = crate::mods::daemon_paths().data_home.join("diagnostics");
     cx.spawn(async move |cx| {
         loop {
             BEATS.fetch_add(1, Ordering::Relaxed);
@@ -70,13 +78,19 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
-    let started = std::thread::Builder::new().name("ui-watch".into()).spawn(|| {
+    let started = std::thread::Builder::new().name("ui-watch".into()).spawn(move || {
         let mut detector = Detector::new(Instant::now());
         loop {
             std::thread::sleep(BEAT);
             match detector.look(Instant::now(), BEATS.load(Ordering::Relaxed)) {
                 Some(News::Paused(blocked)) => input_latency::pause(blocked),
-                Some(News::Stalled(blocked)) => tracing::warn!(blocked_ms = blocked.as_millis() as u64, "the UI thread does not answer"),
+                Some(News::Stalled(blocked)) => {
+                    tracing::warn!(blocked_ms = blocked.as_millis() as u64, "the UI thread does not answer");
+                    match sample_stall(&folder) {
+                        Ok(()) => tracing::warn!("saved a sample of the UI thread"),
+                        Err(error) => tracing::warn!(%error, "cannot sample the UI thread"),
+                    }
+                }
                 Some(News::Back(blocked)) => tracing::warn!(blocked_ms = blocked.as_millis() as u64, "the UI thread answers again"),
                 None => {}
             }
@@ -84,6 +98,44 @@ pub fn start(cx: &mut App) {
     });
     if let Err(e) = started {
         tracing::warn!("cannot start the UI watch: {e}");
+    }
+}
+
+/// Samples the app while a stall lasts, into a private file that only this Mac keeps. The newest `KEEP_SAMPLES` stay.
+#[cfg(target_os = "macos")]
+fn sample_stall(folder: &Path) -> io::Result<()> {
+    app_log::create_private_dir(folder)?;
+    let pid = std::process::id();
+    let file = folder.join(format!("{}-ui-stall-{pid}.txt", unix_seconds()));
+    let status = Command::new("sample").arg(pid.to_string()).arg(SAMPLE_SECONDS.to_string()).args(["-mayDie", "-file"]).arg(&file).status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("sample exited with {status}")));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+    }
+    prune(folder, KEEP_SAMPLES);
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sample_stall(_folder: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Removes the oldest samples. Names start with the time, so the newest sort last.
+fn prune(folder: &Path, keep: usize) {
+    let mut files: Vec<PathBuf> = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "txt")).collect();
+    files.sort();
+    let extra = files.len().saturating_sub(keep);
+    for old in &files[..extra] {
+        let _ = fs::remove_file(old);
     }
 }
 
@@ -133,6 +185,19 @@ mod tests {
         assert_eq!(news, [News::Stalled(STALLED)]);
         assert_eq!(detector.look(at(start, 6_100), 2), Some(News::Back(Duration::from_millis(6_000))));
         assert_eq!(detector.look(at(start, 6_200), 3), None);
+    }
+
+    #[test]
+    fn prune_keeps_the_newest_samples() {
+        let dir = crate::test_scratch("ui-stall-prune");
+        for name in ["100-ui-stall-1.txt", "200-ui-stall-1.txt", "300-ui-stall-1.txt", "notes.md"] {
+            fs::write(dir.join(name), "").unwrap();
+        }
+        prune(&dir, 2);
+        let mut left: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["200-ui-stall-1.txt", "300-ui-stall-1.txt", "notes.md"]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

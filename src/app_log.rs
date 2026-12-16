@@ -36,7 +36,7 @@ pub fn open(data_home: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn create_private_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
