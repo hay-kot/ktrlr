@@ -1,6 +1,6 @@
 //! `skills.yml` (skill packages) and the shared skills directory.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -159,31 +159,6 @@ pub fn skill_names(shipped: &[RenderedSkill], shared: &[SharedSkill]) -> Vec<Ski
     names.into_iter().map(|(slug, shipped)| SkillName { slug: slug.to_owned(), shipped }).collect()
 }
 
-/// The union of the enabled packages' members sorted by slug, and the
-/// enabled names `skills.yml` does not define, sorted. A name selected by
-/// two packages appears once: the identity is the skill, and the same skill
-/// from two packages is the same file either way, which is why packages need
-/// no collision rule of their own.
-pub fn select_skills(library: &SkillLibrary, enabled: &[String], names: &[SkillName]) -> (Vec<SkillName>, Vec<String>) {
-    let mut seen = BTreeSet::new();
-    let mut selected = Vec::new();
-    let mut missing = Vec::new();
-    for id in enabled {
-        let Some(package) = library.packages.get(id) else {
-            missing.push(id.clone());
-            continue;
-        };
-        for member in package.members(names) {
-            if seen.insert(member.slug.clone()) {
-                selected.push(member);
-            }
-        }
-    }
-    selected.sort_by(|a, b| a.slug.cmp(&b.slug));
-    missing.sort();
-    (selected, missing)
-}
-
 pub fn shared_skills_dir(root: &Path) -> PathBuf {
     root.join(SHARED_DIR).join(SKILLS_DIR)
 }
@@ -295,43 +270,14 @@ mod tests {
         SkillLibrary { version: 1, packages: packages.iter().map(|(id, pkg)| ((*id).to_owned(), pkg.clone())).collect() }
     }
 
-    fn strings(values: &[&str]) -> Vec<String> {
-        values.iter().map(|s| (*s).to_owned()).collect()
-    }
-
     fn slugs(names: &[SkillName]) -> Vec<&str> {
         names.iter().map(|name| name.slug.as_str()).collect()
-    }
-
-    #[test]
-    fn select_skills_unions_packages() {
-        let lib = library(&[
-            ("ship", package(&["ship-*"], &[])),
-            ("infra", package(&["terraform-*", "runbook"], &[])),
-            // Overlaps infra deliberately: a skill two packages select is
-            // still one skill.
-            ("terraform", package(&["terraform-*"], &[])),
-        ]);
-        let (selected, missing) = select_skills(&lib, &strings(&["infra", "terraform", "ghost"]), &test_names());
-        assert_eq!(slugs(&selected), ["runbook", "terraform-apply", "terraform-plan"]);
-        assert_eq!(missing, ["ghost"]);
     }
 
     #[test]
     fn package_members_respect_exclude() {
         let pkg = package(&["ship-*"], &["ship-settings"]);
         assert_eq!(slugs(&pkg.members(&test_names())), ["ship-flows", "ship-mcp"]);
-    }
-
-    #[test]
-    fn select_skills_carries_provenance() {
-        let lib = library(&[("everything", package(&["*"], &[]))]);
-        let (selected, missing) = select_skills(&lib, &strings(&["everything"]), &test_names());
-        assert_eq!(selected.len(), 6);
-        assert!(missing.is_empty());
-        let by_slug: BTreeMap<&str, bool> = selected.iter().map(|n| (n.slug.as_str(), n.shipped)).collect();
-        assert!(by_slug["ship-mcp"]);
-        assert!(!by_slug["runbook"]);
     }
 
     #[test]

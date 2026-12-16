@@ -36,7 +36,7 @@ mod examples {
     use crate::catalog::catalogue;
     use crate::library::parse_library;
     use crate::manifest::parse_workspace;
-    use crate::skills::{SharedSkill, SkillName, parse_skill_library, select_skills, skill_names};
+    use crate::skills::{SharedSkill, SkillName, parse_skill_library, skill_names};
 
     const WORKSPACE: &str = include_str!("../examples/agent-workspace.yaml");
     const MCPS: &str = include_str!("../examples/mcps.yaml");
@@ -60,8 +60,10 @@ mod examples {
         let shared = [SharedSkill { slug: "terraform-plan".into(), description: String::new(), body: Vec::new() }];
         let names: Vec<SkillName> = skill_names(&[], &shared);
 
-        let (selected, missing) = select_skills(&library, &workspace.skills, &names);
-        assert!(missing.is_empty(), "the example workspace enables a package skills.yml does not define");
-        assert!(!selected.is_empty(), "the example's enabled package selects nothing");
+        assert!(!workspace.skills.is_empty());
+        for id in &workspace.skills {
+            let package = library.packages.get(id).expect("the example workspace enables a package skills.yml does not define");
+            assert!(!package.members(&names).is_empty(), "the example's enabled package selects nothing");
+        }
     }
 }

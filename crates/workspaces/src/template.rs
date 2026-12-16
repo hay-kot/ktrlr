@@ -334,12 +334,6 @@ impl Template {
         let prompted = self.render(&Vars { prompt: PROBE, ..bare_vars });
         bare != prompted && prompted.contains(&shq(PROBE))
     }
-
-    /// Whether the template renders to something. An empty line would end in
-    /// a bare `&&` once the launcher prefixes its `cd`.
-    pub fn renders_empty(&self) -> bool {
-        self.render(&Self::probe_vars("probe-session")).is_empty()
-    }
 }
 
 fn agent_reopens_by_session_id(command: &str) -> bool {
@@ -654,11 +648,5 @@ mod tests {
         for src in ["{{ if .Resume }}x", "x{{ end }}", "{{ else }}", "{{ if .Resume }}a{{ else }}b{{ else }}c{{ end }}", "{{ .Dir", "{{ }}", "{{ .Resume | shq }}"] {
             assert!(parse(src).is_err(), "{src}");
         }
-    }
-
-    #[test]
-    fn an_empty_render_is_detected() {
-        assert!(parse("{{ if .Prompt }}x{{ end }}").unwrap().renders_empty());
-        assert!(!parse("claude").unwrap().renders_empty());
     }
 }

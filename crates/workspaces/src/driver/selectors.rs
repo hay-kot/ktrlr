@@ -142,12 +142,6 @@ impl Driver {
         let (words, drop) = self.selector_words(line);
         cut_words(line, &words, &drop)
     }
-
-    /// The selectors of `line`, as written.
-    pub fn selectors_in(&self, line: &str) -> Vec<String> {
-        let (words, drop) = self.selector_words(line);
-        words.iter().zip(&drop).filter(|(_, dropped)| **dropped).map(|(word, _)| line[word.clone()].to_owned()).collect()
-    }
 }
 
 #[cfg(test)]
@@ -163,16 +157,13 @@ mod tests {
         assert_eq!(claude.without_selectors("claude --resume=abc --session-id=1 --session-id 2 -r=x"), "claude -r=x");
         assert_eq!(claude.without_selectors("claude --model --continue -- --continue"), "claude --model --continue -- --continue", "a value and a prompt are no selectors");
         assert_eq!(claude.without_selectors("K='a b' claude  --add-dir 'x y'   --resume"), "K='a b' claude  --add-dir 'x y'", "the rest stays byte for byte");
-        assert_eq!(claude.selectors_in("claude -r abc --verbose"), ["-r", "abc"]);
     }
 
     #[test]
     fn pi_resume_takes_no_next_word_and_session_is_a_selector() {
         let pi = built_in("pi").unwrap();
         let line = "pi --model x --continue --session abc --session-id=1 --resume -p hi";
-        assert_eq!(pi.selectors_in(line), ["--continue", "--session", "abc", "--session-id=1", "--resume"]);
         assert_eq!(pi.without_selectors(line), "pi --model x -p hi");
-        assert_eq!(pi.selectors_in("pi --model --continue"), Vec::<String>::new());
     }
 
     #[test]
