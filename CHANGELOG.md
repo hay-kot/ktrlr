@@ -23,6 +23,12 @@
 
 - Drive links in a session or chat open beside it with the document’s project picked and the file selected in the tree.
 
+### Plugins
+
+#### Fixes
+
+- [Backend only] The move of old loose workspaces and workflows into a plugin no longer waits for an unrelated change when your plugins reload while it runs.
+
 ### Settings
 
 #### Fixes

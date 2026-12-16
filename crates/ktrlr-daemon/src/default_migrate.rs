@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
 
 use ktrlr_ops::agent::pieces::PieceKind;
 use ktrlr_ops::agent::plugins::{MigrationIn, MigrationMove, MigrationOut, MigrationSkip, PluginMigration, PluginNewIn};
@@ -49,14 +50,42 @@ const SKILL_FILE: &str = "SKILL.md";
 pub(crate) struct Runtime {
     /// Set once the daemon's start ran the migration, and cleared when it is done: while set, each plugin reload runs what is left.
     armed: AtomicBool,
-    /// A pass is running. Its own writes reload the plugins, and those reloads must not start another.
-    running: AtomicBool,
+    pass: Mutex<Pass>,
     /// The id map so far, as (kind, old id, new id), for the hint on an old bare id. Its own lock, held for no other, so a not-found
     /// error can read it under any other lock.
     moved: Mutex<Vec<(String, String, String)>>,
     /// The backup this daemon's first pass made. A later pass adds the files it moves to it instead of making another, so a move that
     /// keeps failing does not leave a backup per reload.
     backup: Mutex<Option<PathBuf>>,
+}
+
+/// The pass that runs now, and whether it needs another one after it.
+#[derive(Default)]
+struct Pass {
+    /// The thread that runs it. Its own writes reload the plugins on that thread, and those reloads must not ask for another pass: a
+    /// move that keeps failing would then never stop.
+    thread: Option<ThreadId>,
+    /// Another thread reloaded the plugins meanwhile. The pass may have read what the reload replaced, such as an index that had not
+    /// loaded yet, and no later reload is sure to come.
+    missed: bool,
+}
+
+impl Pass {
+    /// Whether the caller's pass may start. One that runs already takes the request instead, unless it made the request itself.
+    fn start(&mut self) -> bool {
+        let this = std::thread::current().id();
+        if let Some(runs) = self.thread {
+            self.missed |= runs != this;
+            return false;
+        }
+        *self = Pass { thread: Some(this), missed: false };
+        true
+    }
+
+    /// Ends the pass. True when another one is due.
+    fn end(&mut self) -> bool {
+        std::mem::take(self).missed
+    }
 }
 
 /// The old workspace root: `agent_workspaces.root` of `daemon.json`, else `workspaces` in the config home. Only migrations read it.
@@ -481,20 +510,24 @@ pub(crate) fn handlers(router: &mut Router) {
 /// or a chat that ends still gets its turn.
 fn run(inner: &Arc<Inner>) {
     let state = &inner.plugins.migration;
-    if !state.armed.load(Ordering::SeqCst) || state.running.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let outcome = apply(inner);
-    state.running.store(false, Ordering::SeqCst);
-    match outcome {
-        Ok(true) => {
-            crate::plugins::reload(inner);
-            crate::agent_workspaces::reload(inner);
-            crate::inbox::reread(inner);
-            crate::plugins::publish_changed(inner);
+    while state.armed.load(Ordering::SeqCst) && lock(&state.pass).start() {
+        let outcome = apply(inner);
+        let missed_a_reload = lock(&state.pass).end();
+        match outcome {
+            Ok(true) => {
+                // This reload sets off the next pass.
+                crate::plugins::reload(inner);
+                crate::agent_workspaces::reload(inner);
+                crate::inbox::reread(inner);
+                crate::plugins::publish_changed(inner);
+                return;
+            }
+            Ok(false) => {}
+            Err(e) => tracing::error!(error = %e.message, "the drop-default migration stopped; the next reload tries again"),
         }
-        Ok(false) => {}
-        Err(e) => tracing::error!(error = %e.message, "the drop-default migration stopped; the next reload tries again"),
+        if !missed_a_reload {
+            return;
+        }
     }
 }
 
@@ -587,7 +620,7 @@ fn remove_same_copies(file: &Path, key: &str, copies: &[(String, String)]) -> Re
 /// op's write guard reaches a reload through its job switches), so running it here could wait on itself.
 pub(crate) fn after_reload(inner: &Arc<Inner>) {
     let state = &inner.plugins.migration;
-    if !state.armed.load(Ordering::SeqCst) || state.running.load(Ordering::SeqCst) {
+    if !state.armed.load(Ordering::SeqCst) || lock(&state.pass).thread == Some(std::thread::current().id()) {
         return;
     }
     let inner = Arc::clone(inner);
@@ -1098,10 +1131,29 @@ mod tests {
         assert!(root.join("ktrlr").is_dir(), "the workspace waits for its chat");
 
         inner.state().sessions.save(&chat_in("ktrlr", State::Stopped)).unwrap();
-        assert!(apply(inner).unwrap());
+        // As in a daemon: a reload sets off the pass. The folder watch may have set one off already, so a pass called from here could
+        // find the work done.
+        crate::plugins::reload(inner);
+        let started = std::time::Instant::now();
+        while done(inner).is_none() && started.elapsed() < std::time::Duration::from_secs(60) {
+            std::thread::yield_now();
+        }
         let out = done(inner).expect("the run finishes once the chat ends");
         assert!(out.loose.iter().any(|m| m.kind == "workspace" && m.from == "ktrlr"), "{out:?}");
         assert_eq!(read().0, first.0, "finishing adds no package");
+    }
+
+    #[test]
+    fn a_reload_during_a_pass_asks_for_another_unless_the_pass_made_it() {
+        let pass = Mutex::new(Pass::default());
+        assert!(lock(&pass).start());
+        assert!(!lock(&pass).start(), "one pass at a time");
+        assert!(!lock(&pass).end(), "its own reload asks for none");
+        assert!(lock(&pass).start());
+        std::thread::scope(|scope| scope.spawn(|| assert!(!lock(&pass).start())).join().unwrap());
+        assert!(lock(&pass).end(), "another thread's reload is not lost");
+        assert!(lock(&pass).start());
+        assert!(!lock(&pass).end(), "the next pass starts clean");
     }
 
     /// What v0.1.183 left on a machine whose run a chat held open: the same package and server copied under `-root-N` names.
