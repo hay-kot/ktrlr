@@ -251,9 +251,9 @@ pub struct DaemonOptions {
     /// (`<workspace>/<schedule>`), on the thread that runs it. Production: unset. Tests panic in it, to check that one job that fails
     /// leaves the others running and shows as its problem.
     pub before_job: Option<JobHook>,
-    /// Called on the conversation thread after each record of a replay (a hosted agent's log from before this daemon
-    /// started) is applied, and before the next one. Production: unset. Tests block in it to look at the conversation
-    /// between two records of the replay.
+    /// Called on the conversation thread after each record a hosted agent's log brings is applied, and before the next one:
+    /// the records of a replay (the log from before this daemon started) and the live ones. Production: unset. Tests block
+    /// in it to look at the conversation between two records, or to force the order of a send and a line.
     pub replay_hook: Option<ReplayHook>,
     /// Whether the daemon's watchers (config files, `file.watch`, Drive, inbox workflows, plugins, agent workspaces) also take the
     /// OS's file events (FSEvents, inotify). They see every change through their once-a-second look anyway; the events only make

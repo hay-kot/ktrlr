@@ -10,6 +10,7 @@
 //!
 //! Unix only: elsewhere an agent stays a child of the daemon and ends with it.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -174,11 +175,15 @@ impl Link {
     /// Keeps a record sent to the agent for a later daemon's replay, at the offset the fold had applied when it was
     /// made: a codex reply names its request only by id, so the replay needs the request to make sense of it.
     fn note_sent(&self, record: serde_json::Value) {
-        self.keep(Noted { at: self.applied(), item: None, sent: Some(record), wrote: false });
+        self.keep(Noted { at: self.noting_offset(), item: None, sent: Some(record), wrote: false });
     }
 
     fn note_wrote(&self) {
-        self.keep(Noted { at: self.applied(), item: None, sent: None, wrote: true });
+        self.keep(Noted { at: self.noting_offset(), item: None, sent: None, wrote: true });
+    }
+
+    fn noting_offset(&self) -> u64 {
+        REPLY_OFFSET.with(Cell::get).unwrap_or_else(|| self.applied())
     }
 
     fn keep(&self, noted: Noted) {
@@ -190,6 +195,20 @@ impl Link {
             tracing::warn!(dir = %self.dir.display(), "cannot keep the message for a replay: {e}");
         }
     }
+}
+
+thread_local! {
+    /// Set on the reader while it applies a line: a record the apply writes (a reply to the line) is noted at the offset
+    /// before the line, as the replay expects. The line's own offset is stored under the state lock, so a send that notes
+    /// its place there sees the line in the transcript; a reply made by the line must not see it as applied.
+    static REPLY_OFFSET: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+fn with_reply_offset<T>(at: u64, apply: impl FnOnce() -> T) -> T {
+    REPLY_OFFSET.with(|c| c.set(Some(at)));
+    let out = apply();
+    REPLY_OFFSET.with(|c| c.set(None));
+    out
 }
 
 /// Whether the last record a daemon began to send has no mark that it went into the FIFO whole: that daemon died
@@ -443,14 +462,15 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
                     catch_up(&mut noted, Some(applied));
                 }
                 let line: Vec<u8> = pending.drain(..=end).collect();
-                dropped += usize::from(!super::apply_line(inner, key, generation, &line));
-                if let (true, Some(hook)) = (replaying, &inner.options.replay_hook) {
+                let next = applied + line.len() as u64;
+                let applied_ok = with_reply_offset(applied, || super::apply_line(inner, key, generation, &line, || link.applied.store(next, Ordering::SeqCst)));
+                dropped += usize::from(!applied_ok);
+                if let Some(hook) = &inner.options.replay_hook {
                     if let Ok(record) = serde_json::from_slice::<serde_json::Value>(&line) {
                         hook(&record);
                     }
                 }
-                applied += line.len() as u64;
-                link.applied.store(applied, Ordering::SeqCst);
+                applied = next;
                 if replaying && applied >= replay_to {
                     catch_up(&mut noted, None);
                     replaying = false;

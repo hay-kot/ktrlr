@@ -2337,7 +2337,7 @@ fn read_stdout(inner: &Arc<Inner>, key: &ConvKey, generation: u64, stdout: impl 
     let mut dropped = 0usize;
     for line in BufReader::new(stdout).lines() {
         let Ok(line) = line else { break };
-        dropped += usize::from(!apply_line(inner, key, generation, line.as_bytes()));
+        dropped += usize::from(!apply_line(inner, key, generation, line.as_bytes(), || {}));
     }
     // By count only: a line the agent printed is the conversation's, and may quote the person's files.
     if dropped > 0 {
@@ -2354,13 +2354,18 @@ fn read_stdout(inner: &Arc<Inner>, key: &ConvKey, generation: u64, stdout: impl 
 }
 
 /// Applies one line of the agent's stdout. False for a line that is not a JSON record (blank lines aside).
-fn apply_line(inner: &Arc<Inner>, key: &ConvKey, generation: u64, line: &[u8]) -> bool {
+/// `committed` runs under the state lock, once the line's transcript change is made. A hosted agent's reader stores how far
+/// it has applied there, so a send that notes its place in the log under the same lock never sees the two out of step.
+fn apply_line(inner: &Arc<Inner>, key: &ConvKey, generation: u64, line: &[u8], committed: impl FnOnce()) -> bool {
     match serde_json::from_slice::<Value>(line) {
         Ok(record) => {
-            apply(inner, key, generation, &record);
+            apply(inner, key, generation, &record, committed);
             true
         }
-        Err(_) => line.trim_ascii().is_empty(),
+        Err(_) => {
+            committed();
+            line.trim_ascii().is_empty()
+        }
     }
 }
 
@@ -2441,11 +2446,17 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
     publish_changed(&mut state, key);
 }
 
-fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
+fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, committed: impl FnOnce()) {
     let session_id = key.session.as_str();
     let mut state = inner.state();
-    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
-    let Some(driver) = conversation.driver.as_mut() else { return };
+    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else {
+        committed();
+        return;
+    };
+    let Some(driver) = conversation.driver.as_mut() else {
+        committed();
+        return;
+    };
     let (mut changed, signal, replies) = driver.apply(&mut conversation.transcript, record);
     let restarted = std::mem::take(&mut conversation.transcript.restarted);
     let wall = if conversation.replaying { replayed_at(&mut conversation.replay_clock, record) } else { now_ms() };
@@ -2547,6 +2558,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
         }
     }
     let stale = adopted.filter(|id| agent_rows::row(&state, session_id, &key.agent).is_ok_and(|row| row.conversation.as_deref() != Some(id.as_str())));
+    committed();
     drop(state);
     if let Some(stdin) = stdin {
         for reply in &replies {

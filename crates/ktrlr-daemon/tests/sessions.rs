@@ -10646,6 +10646,63 @@ while IFS= read -r line; do
 done
 "#;
 
+/// t-drgexk7d: a line the agent wrote before a send, that the reader applies while the send runs, replays in the order the
+/// person saw live. The reader holds after it applies the agent's `tail` line, before it records how far it applied.
+#[cfg(unix)]
+const TAIL_ACP: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+send() { printf '%s\n' "$1"; }
+(
+  while [ ! -e "$0.tail" ]; do kill -0 $$ 2>/dev/null || exit 0; sleep 0.05; done
+  send '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-t","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"tail"}}}}'
+) &
+n=0
+prompt=""
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}}" ;;
+    *'"method":"session/new"'*) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"acp-t\"}}" ;;
+    *'"method":"session/prompt"'*)
+      n=$((n + 1))
+      prompt=$id
+      send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"acp-t\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"reply $n\"}}}}"
+      send "{\"jsonrpc\":\"2.0\",\"id\":$prompt,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+  esac
+done
+"#;
+
+#[cfg(unix)]
+#[test]
+fn an_acp_line_applied_during_a_send_replays_in_the_order_the_person_saw_it() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let agent = executable(&h.dir.path().join("bin/gemini"), TAIL_ACP);
+    let id = create_id(&mut conn, json!({"name": "tail", "path": h.folder("tail"), "agent": agent.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let said = |v: &Value| texts(v).into_iter().filter(|t| t.starts_with("user: ") || t.starts_with("assistant: ")).collect::<Vec<_>>();
+    let replied = |n: u32| move |v: &Value| v["status"] == "idle" && texts(v).contains(&format!("assistant: reply {n}"));
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, replied(1));
+
+    let (held, reached) = std::sync::mpsc::channel();
+    let (release, waiting) = std::sync::mpsc::channel();
+    *h.fake.replay_hold.lock().unwrap() = Some(ReplayHold { matches: Box::new(|r| r["params"]["update"]["content"]["text"] == "tail"), held, release: waiting });
+    std::fs::write(format!("{}.tail", agent.display()), "").unwrap();
+    reached.recv_timeout(TIMEOUT).expect("the reader reaches the tail line");
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    release.send(()).unwrap();
+    let live = conversation_until(&mut conn, &id, replied(2));
+    let shown = said(&live);
+    assert_eq!(shown, ["user: one", "assistant: reply 1", "assistant: tail", "user: two", "assistant: reply 2"], "{live}");
+
+    h.restart();
+    let mut conn = h.conn();
+    let replayed = conversation_until(&mut conn, &id, |v| texts(v).iter().any(|t| t.ends_with("reply 2")));
+    assert_eq!(said(&replayed), shown, "the replay shows the messages in the order the person saw them: {replayed}");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+}
+
 /// t-y4n2seir: an ACP Conversation View agent outlives a daemon restart. The next daemon replays the agent's log with
 /// the requests the earlier one sent, so the session it opened stays open (no `session/load` of its own), the turn goes
 /// on, the answered permission is not open again, and a new prompt gets an id the agent can answer.
