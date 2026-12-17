@@ -19,6 +19,7 @@ pub mod signer;
 pub mod ssh;
 pub mod terminal;
 pub mod terminal_question;
+pub mod transcript;
 pub mod transport;
 pub mod tree;
 

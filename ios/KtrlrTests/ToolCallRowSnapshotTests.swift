@@ -9,7 +9,8 @@ import XCTest
 @MainActor
 final class ToolCallRowSnapshotTests: XCTestCase {
     private func tool(_ name: String, kind: String, summary: String, badge: String = "") -> ChatTool {
-        ChatTool(name: name, kind: kind, summary: summary, badge: badge, state: .done, input: "", output: "", hiddenOutputLines: 0, diffs: [])
+        ChatTool(name: name, kind: kind, summary: summary, summaryIsCode: kind == "shell", badge: badge, state: .done, input: "", output: "", hiddenOutputLines: 0, diffs: [], plan: "",
+            inBackground: false)
     }
 
     func testLongSummariesStayOnOneLine() {

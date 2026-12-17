@@ -4,7 +4,7 @@ import XCTest
 @testable import Ktrlr
 
 /// A conversation that runs `onSend` inside `send`, so a test can change the screen while the message is on its way.
-private final class FakeConversation: ConversationProtocol, @unchecked Sendable {
+final class FakeConversation: ConversationProtocol, @unchecked Sendable {
     let shown: ChatView
     var sent: [String] = []
     var onSend: (() async -> Void)?
@@ -40,7 +40,7 @@ final class ChatStoreTests: XCTestCase {
 
     private func chatView(agent: String) -> ChatView {
         ChatView(
-            turns: [], earlier: 0, inChatView: true, agent: agent, model: nil, modelLabel: "", modelValue: nil, models: [], efforts: [], effort: nil, modeLabel: "", modeRisky: false, mode: nil,
+            rows: [], earlier: 0, inChatView: true, agent: agent, model: nil, modelLabel: "", modelValue: nil, models: [], efforts: [], effort: nil, modeLabel: "", modeRisky: false, mode: nil,
             modes: [], status: .idle, activity: nil, turnStartedMs: nil, error: nil, ask: nil, commands: [])
     }
 

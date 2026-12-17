@@ -205,7 +205,7 @@ async fn it_reads_the_conversation_and_pushes_the_first_view() {
     let mut rig = Rig::new().await;
     let (conversation, mut views) = rig.open(show(vec![user("u1", "add a retry"), assistant("a1", "Done.", false)], "idle")).await;
     let first = views.until(|_| true).await;
-    assert_eq!(first.turns.iter().map(|t| (t.role, t.text.as_str())).collect::<Vec<_>>(), [(ChatRole::User, "add a retry"), (ChatRole::Assistant, "Done.")]);
+    assert_eq!(first.turns().iter().map(|t| (t.role, t.text.as_str())).collect::<Vec<_>>(), [(ChatRole::User, "add a retry"), (ChatRole::Assistant, "Done.")]);
     assert!(first.in_chat_view && first.status == ChatStatus::Idle && first.agent == "claude");
     assert_eq!(conversation.view(), first);
 }
@@ -215,7 +215,7 @@ async fn a_session_in_the_terminal_view_has_no_chat_and_says_so() {
     let mut rig = Rig::new().await;
     let (_conversation, mut views) = rig.open(json!({"session": "s-1", "machine": "local", "view": "terminal", "status": "stopped", "agent": ""})).await;
     let view = views.until(|_| true).await;
-    assert!(!view.in_chat_view && view.turns.is_empty());
+    assert!(!view.in_chat_view && view.turns().is_empty());
 }
 
 #[tokio::test]
@@ -225,11 +225,11 @@ async fn items_arrive_live_and_a_streaming_answer_grows_in_place() {
     views.until(|_| true).await;
 
     rig.events.event("conversation.item", item_event(assistant("a1", "Hel", true))).await;
-    let view = views.until(|v| v.turns.len() == 2).await;
-    assert!(view.turns[1].streaming);
+    let view = views.until(|v| v.turns().len() == 2).await;
+    assert!(view.turns()[1].streaming);
     rig.events.event("conversation.item", item_event(assistant("a1", "Hello there", false))).await;
-    let view = views.until(|v| v.turns[1].text == "Hello there").await;
-    assert_eq!((view.turns.len(), view.turns[1].streaming), (2, false), "the same id replaced the turn");
+    let view = views.until(|v| v.turns()[1].text == "Hello there").await;
+    assert_eq!((view.turns().len(), view.turns()[1].streaming), (2, false), "the same id replaced the turn");
 
     rig.events
         .event(
@@ -238,7 +238,7 @@ async fn items_arrive_live_and_a_streaming_answer_grows_in_place() {
         )
         .await;
     let view = views.until(|v| v.status == ChatStatus::Working).await;
-    assert_eq!((view.activity.as_deref(), view.turn_started_ms, view.turns.len()), (Some("Running cargo test"), Some(5_000), 2), "a change without items keeps the turns");
+    assert_eq!((view.activity.as_deref(), view.turn_started_ms, view.turns().len()), (Some("Running cargo test"), Some(5_000), 2), "a change without items keeps the turns");
 }
 
 #[tokio::test]
@@ -253,7 +253,7 @@ async fn a_change_that_carries_items_replaces_them_and_other_conversations_are_i
     replaced["session"] = json!("local/s-1");
     rig.events.event("conversation.changed", replaced).await;
     let view = views.until(|_| true).await;
-    assert_eq!(view.turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["new one", "new two"], "the first push is the replacement: nothing else changed the turns");
+    assert_eq!(view.turns().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["new one", "new two"], "the first push is the replacement: nothing else changed the turns");
 }
 
 #[tokio::test]
@@ -271,8 +271,8 @@ async fn an_event_that_arrives_during_the_read_is_applied_after_it() {
     rig.calls.answer(&show_request, show(vec![user("u1", "hi")], "working")).await;
     let _conversation = opening.await.unwrap().unwrap();
     let mut views = Views(rx);
-    let view = views.until(|v| v.turns.len() == 2).await;
-    assert_eq!(view.turns[1].text, "arrived mid-read");
+    let view = views.until(|v| v.turns().len() == 2).await;
+    assert_eq!(view.turns()[1].text, "arrived mid-read");
 }
 
 #[tokio::test]
@@ -292,8 +292,8 @@ async fn send_posts_the_message_and_takes_the_status_from_the_answer() {
     views.until(|v| v.status == ChatStatus::Working).await;
 
     rig.events.event("conversation.item", item_event(user("u9", "run the tests"))).await;
-    let view = views.until(|v| v.turns.len() == 1).await;
-    assert_eq!(view.turns[0].text, "run the tests", "the message shows when the daemon's item arrives");
+    let view = views.until(|v| v.turns().len() == 1).await;
+    assert_eq!(view.turns()[0].text, "run the tests", "the message shows when the daemon's item arrives");
 }
 
 #[tokio::test]
@@ -406,9 +406,9 @@ async fn a_tool_that_asks_is_docked_and_a_tap_goes_to_conversation_answer() {
     let asking = json!({"id": "t1", "kind": "tool", "text": "", "tool": {"name": "Bash", "kind": "shell", "input": {"command": "rm -rf build"}, "status": "asking", "request": "r7"}});
     let (_conversation, mut views) = rig.open(show(vec![user("u1", "clean up"), asking], "blocked")).await;
     let view = views.until(|_| true).await;
-    let ask = view.ask.expect("the request is docked");
+    let ask = view.ask.clone().expect("the request is docked");
     assert_eq!((ask.request.as_str(), ask.question.as_str(), view.status), ("r7", "Allow Bash: rm -rf build", ChatStatus::Blocked));
-    assert_eq!(view.turns[1].tool.as_ref().unwrap().state, ToolState::Asking);
+    assert_eq!(view.turns()[1].tool.as_ref().unwrap().state, ToolState::Asking);
 
     let answer = ask.options[0].answer.clone().unwrap();
     assert_eq!(answer, Answer::Permission { session: "local/s-1".into(), agent: "claude".into(), request: "r7".into(), allow: true });
@@ -422,7 +422,7 @@ async fn a_tool_that_asks_is_docked_and_a_tap_goes_to_conversation_answer() {
     let mut allowed = json!({"id": "t1", "kind": "tool", "text": "", "tool": {"name": "Bash", "kind": "shell", "input": {"command": "rm -rf build"}, "status": "running", "request": "r7"}});
     rig.events.event("conversation.item", item_event(allowed.take())).await;
     let view = views.until(|v| v.ask.is_none()).await;
-    assert_eq!(view.turns[1].tool.as_ref().unwrap().state, ToolState::Running);
+    assert_eq!(view.turns()[1].tool.as_ref().unwrap().state, ToolState::Running);
 }
 
 #[tokio::test]
@@ -431,13 +431,13 @@ async fn earlier_turns_are_held_back_and_show_earlier_widens_the_window() {
     let items: Vec<Value> = (0..150).map(|n| user(&format!("m{n}"), &format!("turn {n}"))).collect();
     let (conversation, mut views) = rig.open(show(items, "idle")).await;
     let first = views.until(|_| true).await;
-    assert_eq!((first.turns.len(), first.earlier, first.turns[0].text.as_str()), (60, 90, "turn 90"));
+    assert_eq!((first.turns().len(), first.earlier, first.turns()[0].text.as_str()), (60, 90, "turn 90"));
     conversation.show_earlier();
     let wider = views.until(|_| true).await;
-    assert_eq!((wider.turns.len(), wider.earlier, wider.turns[0].text.as_str()), (120, 30, "turn 30"));
+    assert_eq!((wider.turns().len(), wider.earlier, wider.turns()[0].text.as_str()), (120, 30, "turn 30"));
     conversation.show_earlier();
     let all = views.until(|_| true).await;
-    assert_eq!((all.turns.len(), all.earlier), (150, 0));
+    assert_eq!((all.turns().len(), all.earlier), (150, 0));
 }
 
 #[tokio::test]
@@ -471,8 +471,8 @@ async fn a_new_link_and_a_lost_events_notice_read_the_conversation_again() {
             break;
         }
     }
-    let view = views.until(|v| v.turns.len() == 2).await;
-    assert_eq!(view.turns[1].text, "while you were away");
+    let view = views.until(|v| v.turns().len() == 2).await;
+    assert_eq!(view.turns()[1].text, "while you were away");
 
     drop(std::mem::replace(&mut rig.calls, connection(&rig.links)));
     drop(std::mem::replace(&mut rig.events, connection(&rig.links)));
@@ -481,7 +481,7 @@ async fn a_new_link_and_a_lost_events_notice_read_the_conversation_again() {
     let again = rig.calls.request().await;
     assert_eq!(again["method"], "conversation.show", "a new link reads the open conversation again");
     rig.calls.answer(&again, show(vec![user("u1", "first"), assistant("a1", "while you were away", false), assistant("a2", "after the drop", false)], "idle")).await;
-    views.until(|v| v.turns.len() == 3).await;
+    views.until(|v| v.turns().len() == 3).await;
 }
 
 #[tokio::test]
@@ -596,17 +596,17 @@ async fn two_agents_of_a_session_follow_only_their_own_events_and_every_call_nam
     pi_views.until(|_| true).await;
 
     rig.events.event("conversation.item", item_of("pi", assistant("p2", "pi says", false))).await;
-    pi_views.until(|v| v.turns.len() == 2).await;
+    pi_views.until(|v| v.turns().len() == 2).await;
     rig.events.event("conversation.item", item_of("claude", user("u2", "claude again"))).await;
-    let view = claude_views.until(|v| v.turns.len() == 2).await;
-    assert_eq!(view.turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["for claude", "claude again"]);
-    let texts = |c: &Conversation| c.view().turns.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    let view = claude_views.until(|v| v.turns().len() == 2).await;
+    assert_eq!(view.turns().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["for claude", "claude again"]);
+    let texts = |c: &Conversation| c.view().turns().iter().map(|t| t.text.clone()).collect::<Vec<_>>();
     assert_eq!(texts(&pi), ["for pi", "pi says"], "claude's item never reached pi's chat");
 
     // An event with no agent name is no one's while the daemon names its agents.
     rig.events.event("conversation.item", json!({"session": "s-1", "machine": "local", "item": user("x", "nobody's")})).await;
     rig.events.event("conversation.item", json!({"session": "s-1", "machine": "local", "terminal": "pi", "item": user("y", "pi by its old field")})).await;
-    pi_views.until(|v| v.turns.len() == 3).await;
+    pi_views.until(|v| v.turns().len() == 3).await;
     assert_eq!((texts(&claude), texts(&pi).len()), (vec!["for claude".to_owned(), "claude again".to_owned()], 3));
 
     let sending = {
@@ -670,9 +670,9 @@ async fn a_daemon_that_names_no_agent_in_its_events_is_followed_for_the_agent_it
     let (_conversation, mut views) = rig.open(older).await;
     views.until(|_| true).await;
     rig.events.event("conversation.item", json!({"session": "s-1", "machine": "local", "item": assistant("a1", "main agent", false)})).await;
-    views.until(|v| v.turns.len() == 2).await;
+    views.until(|v| v.turns().len() == 2).await;
     rig.events.event("conversation.item", json!({"session": "s-1", "machine": "local", "terminal": "pi-2", "item": user("y", "an extra agent")})).await;
     rig.events.event("conversation.item", json!({"session": "s-1", "machine": "local", "item": assistant("a2", "main again", false)})).await;
-    let view = views.until(|v| v.turns.len() == 3).await;
-    assert_eq!(view.turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["first", "main agent", "main again"]);
+    let view = views.until(|v| v.turns().len() == 3).await;
+    assert_eq!(view.turns().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["first", "main agent", "main again"]);
 }

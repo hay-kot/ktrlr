@@ -50,25 +50,23 @@ struct ChatTextScale: ViewModifier {
     }
 }
 
-/// The size controls in the header's menu while a chat is shown.
+/// The size controls in the header's menu while a chat is shown. The menu stays open on a step, so several need one visit.
 struct ChatTextSizeMenu: View {
     @AppStorage(ChatTextSize.key) private var step = 0
 
     var body: some View {
-        Menu {
-            Button("Larger", systemImage: "textformat.size.larger") { step = ChatTextSize.clamp(step + 1) }
-                .disabled(step >= ChatTextSize.range.upperBound)
-                .accessibilityIdentifier("chat-text-larger")
+        Section("Chat text size") {
             Button("Smaller", systemImage: "textformat.size.smaller") { step = ChatTextSize.clamp(step - 1) }
                 .disabled(step <= ChatTextSize.range.lowerBound)
                 .accessibilityIdentifier("chat-text-smaller")
+            Button("Larger", systemImage: "textformat.size.larger") { step = ChatTextSize.clamp(step + 1) }
+                .disabled(step >= ChatTextSize.range.upperBound)
+                .accessibilityIdentifier("chat-text-larger")
             Button("Default", systemImage: "arrow.counterclockwise") { step = 0 }
                 .disabled(step == 0)
                 .accessibilityIdentifier("chat-text-default")
-        } label: {
-            Label("Text size", systemImage: "textformat.size")
         }
-        .accessibilityIdentifier("chat-text-size")
+        .menuActionDismissBehavior(.disabled)
     }
 }
 

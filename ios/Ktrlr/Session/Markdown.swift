@@ -37,6 +37,8 @@ enum Markdown {
     }
 
     static let codeLineLimit = 40
+    /// What an opened tool call shows of a long output or diff before a tap on the rest.
+    static let foldedLines = 10
 }
 
 /// The parse of each reply text, kept so a redraw of the transcript does not parse again. A streaming reply has a new text for every
@@ -87,22 +89,53 @@ struct HorizontalCode<Content: View>: View {
 struct CodeBlock: View {
     @Environment(\.theme) private var theme
     let text: String
+    /// Lines the core cut from the end.
     var hidden: Int = 0
+    @State private var showAll = false
 
     var body: some View {
+        let cut = showAll ? (shown: text, hidden: 0) : Markdown.cut(text, limit: Markdown.foldedLines)
         VStack(alignment: .leading, spacing: 4) {
             HorizontalCode {
-                Text(text)
+                Text(cut.shown)
                     .font(.system(.footnote, design: .monospaced))
                     .lineSpacing(1)
                     .foregroundStyle(theme.color("code_foreground"))
             }
             .accessibilityIdentifier("chat-code-scroll")
-            if hidden > 0 {
-                Text("\(hidden) more lines").font(.caption).foregroundStyle(theme.color("dim"))
-            }
+            MoreLines(folded: cut.hidden, beyond: hidden) { showAll = true }
         }
         .padding(8)
         .background(theme.color("code"), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// The last line of a long output or diff: how many lines it leaves out. While some of them are here to show, a tap shows them.
+struct MoreLines: View {
+    @Environment(\.theme) private var theme
+    /// Lines a tap shows.
+    let folded: Int
+    /// Lines the core never sent.
+    let beyond: Int
+    let show: () -> Void
+    @Environment(\.transcriptReader) private var reader
+
+    var body: some View {
+        let count = folded + beyond
+        if count > 0 {
+            let words = Text(count == 1 ? "1 more line" : "\(count) more lines").font(.caption).foregroundStyle(theme.color("dim"))
+            if folded > 0 {
+                Button {
+                    reader?.opening = true
+                    show()
+                } label: {
+                    words.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat-more-lines")
+            } else {
+                words.padding(.vertical, 8)
+            }
+        }
     }
 }

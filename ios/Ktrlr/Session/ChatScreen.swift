@@ -1,7 +1,7 @@
 import KtrlrCore
 import SwiftUI
 
-/// A session's conversation: the transcript, the docked ask, the live line with Stop, and the composer. The core pushes the whole
+/// A session's conversation: the transcript with the live line at its end, the docked ask and the composer. The core pushes the whole
 /// view after each change; this draws it and keeps the scroll at the bottom while the person has not scrolled up.
 struct ChatScreen: View {
     @Environment(HubStore.self) private var store
@@ -32,7 +32,7 @@ struct ChatScreen: View {
                     if view.inChatView {
                         conversation(view)
                     } else {
-                        ContentUnavailableView("This session runs in its terminal", systemImage: "terminal", description: Text("Switch it to chat on your desktop to read it here."))
+                        ContentUnavailableView("\(view.agent.isEmpty ? "This agent" : view.agent) runs in its terminal", systemImage: "terminal", description: Text("Switch it to chat on your computer to read it here."))
                     }
                 }
             }
@@ -71,9 +71,6 @@ struct ChatScreen: View {
                         Task { await chat.answer(ask, option: option) }
                     }
                 }
-                if view.status == .working || view.status == .blocked || view.status == .starting {
-                    ActivityLine(view: view)
-                }
                 if store.canWrite, let menu = commandMenu(draft: draft, agent: view.agent, commands: view.commands) {
                     CommandMenuView(menu: menu, pick: pick)
                 }
@@ -89,7 +86,7 @@ struct ChatScreen: View {
             .padding(.top, 8)
             Composer(
                 text: $draft, enabled: store.canWrite, sending: chat.sending,
-                working: view.status == .working || view.status == .blocked || view.status == .starting,
+                working: view.turnRuns,
                 stopping: chat.stopping, agent: view.agent,
                 pickers: ComposerPickers(view: view), changing: chat.changing, tray: chat.tray,
                 pickModel: { model, effort in Task { await chat.setModel(model, effort: effort) } },
@@ -114,10 +111,34 @@ struct ChatScreen: View {
     }
 }
 
-/// What the scroll tracks to follow the end: the turns, and how much the last one has grown.
+extension ChatView {
+    /// A turn runs, so the live line shows.
+    fileprivate var turnRuns: Bool {
+        status == .working || status == .blocked || status == .starting
+    }
+}
+
+extension ChatRow {
+    fileprivate var id: String {
+        switch self {
+        case .turn(let turn): turn.id
+        case .run(let run): run.id
+        }
+    }
+
+    fileprivate var turns: [ChatTurn] {
+        switch self {
+        case .turn(let turn): [turn]
+        case .run(let run): run.turns
+        }
+    }
+}
+
+/// What the scroll tracks to follow the end: the turns, how much the last one has grown, and the live line under it.
 private struct Tail: Equatable {
     var count: Int
     var size: Int
+    var live: Bool
 }
 
 /// Where the transcript stands against its end.
@@ -136,6 +157,27 @@ struct ScrollEnd: Equatable {
     }
 }
 
+/// The rows and runs the person opened.
+struct OpenRows {
+    private var ids: Set<String> = []
+
+    static func runKey(_ id: String) -> String { "run:\(id)" }
+
+    func contains(_ id: String) -> Bool { ids.contains(id) }
+
+    /// Opens or closes a row and says whether it is open now. A row that stands `alone` becomes the first of a run when the next call
+    /// comes, and a run has its first call's id: what the person opened stays open then, and closing a call inside a run leaves the run.
+    mutating func toggle(_ id: String, alone: Bool) -> Bool {
+        let keys = alone ? [id, Self.runKey(id)] : [id]
+        if ids.contains(id) {
+            ids.subtract(keys)
+            return false
+        }
+        ids.formUnion(keys)
+        return true
+    }
+}
+
 /// What the person does to the transcript's height. A class, so a tap in a row redraws nothing by itself.
 final class TranscriptReader {
     /// The person opened a row or the rest of a long block, and the content has not grown by it yet.
@@ -150,7 +192,7 @@ private struct Transcript: View {
     @Environment(\.theme) private var theme
     let chat: ChatStore
     let view: ChatView
-    @State private var expanded: Set<String> = []
+    @State private var expanded = OpenRows()
     @State private var atBottom = true
     /// From a tap on the jump button until the end is in view or a finger takes the list again.
     @State private var jumping = false
@@ -163,8 +205,8 @@ private struct Transcript: View {
     @State private var pinchBase: Int?
 
     private var tail: Tail {
-        let last = view.turns.last
-        return Tail(count: view.turns.count, size: (last?.text.count ?? 0) + (last?.tool?.output.count ?? 0) + (last?.tool?.diffs.count ?? 0))
+        let last = view.rows.last?.turns.last
+        return Tail(count: view.rows.reduce(0) { $0 + $1.turns.count }, size: (last?.text.count ?? 0) + (last?.tool?.output.count ?? 0) + (last?.tool?.diffs.count ?? 0), live: view.turnRuns)
     }
 
     var body: some View {
@@ -175,18 +217,20 @@ private struct Transcript: View {
                 VStack(alignment: .leading, spacing: ChatTextSize.turnSpacing) {
                     if view.earlier > 0 {
                         Button("Show \(min(Int(view.earlier), 60)) earlier") {
-                            anchorAfterEarlier = view.turns.first?.id
+                            anchorAfterEarlier = view.rows.first?.id
                             chat.showEarlier()
                         }
                         .font(.footnote.weight(.medium))
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .accessibilityIdentifier("chat-earlier")
                     }
-                    ForEach(view.turns, id: \.id) { turn in
-                        row(turn).id(turn.id)
+                    ForEach(view.rows, id: \.id) { item in
+                        row(item).id(item.id)
                     }
-                    if view.turns.isEmpty {
-                        ContentUnavailableView("No messages yet", systemImage: "bubble.left", description: Text("Send one to start."))
+                    if view.turnRuns {
+                        ActivityLine(view: view)
+                    } else if view.rows.isEmpty {
+                        ContentUnavailableView("No messages yet", systemImage: "bubble.left", description: Text("Send one to start. Use / for commands."))
                             .accessibilityIdentifier("chat-empty")
                     }
                     Color.clear.frame(height: 0).id("chat-bottom")
@@ -283,7 +327,22 @@ private struct Transcript: View {
     }
 
     @ViewBuilder
-    private func row(_ turn: ChatTurn) -> some View {
+    private func row(_ row: ChatRow) -> some View {
+        switch row {
+        case .turn(let turn): self.turn(turn)
+        case .run(let run):
+            let key = OpenRows.runKey(run.id)
+            ToolRunRow(run: run, open: run.asks || expanded.contains(key), outlivesTurn: run.live && !view.turnRuns) {
+                // It stays open while a call in it asks.
+                if !run.asks { toggle(key) }
+            } calls: {
+                ForEach(run.turns, id: \.id) { self.turn($0) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func turn(_ turn: ChatTurn) -> some View {
         switch turn.role {
         case .user:
             HStack {
@@ -300,34 +359,37 @@ private struct Transcript: View {
                     }
             }
         case .assistant:
-            if turn.text.isEmpty {
-                ProgressView().controlSize(.small)
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    MarkdownText(text: turn.text)
-                        .foregroundStyle(theme.color("foreground"))
-                    CopyButton(text: turn.text, id: turn.id)
-                }
+            VStack(alignment: .leading, spacing: 0) {
+                MarkdownText(text: turn.text)
+                    .foregroundStyle(theme.color("foreground"))
+                CopyButton(text: turn.text, id: turn.id)
             }
         case .thinking:
             Button {
                 toggle(turn.id)
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label("Thinking", systemImage: expanded.contains(turn.id) ? "chevron.down" : "chevron.right")
-                        .font(.footnote)
-                        .foregroundStyle(theme.color("dim"))
+                    HStack(spacing: 8) {
+                        FoldChevron(open: expanded.contains(turn.id))
+                        Text(turn.streaming ? "Thinking" : "Thought").font(.footnote).runningLight(turn.streaming, rest: "muted")
+                    }
+                    .frame(minHeight: 44)
                     if expanded.contains(turn.id) {
                         Text(turn.text).font(.footnote).italic().foregroundStyle(theme.color("muted")).multilineTextAlignment(.leading)
+                            .padding(.leading, 18)
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         case .tool:
             if let tool = turn.tool {
-                ToolCallRow(id: turn.id, tool: tool, expanded: expanded.contains(turn.id)) { toggle(turn.id) }
+                // A plan that waits for an answer is there to be read first.
+                let reading = !tool.plan.isEmpty && tool.state == .asking
+                ToolCallRow(id: turn.id, tool: tool, expanded: reading || expanded.contains(turn.id)) {
+                    if !reading { toggle(turn.id) }
+                }
             }
         case .notice:
             Text(turn.text)
@@ -339,24 +401,22 @@ private struct Transcript: View {
     }
 
     private func toggle(_ id: String) {
-        if expanded.contains(id) {
-            expanded.remove(id)
-            return
-        }
-        expanded.insert(id)
-        reader.opening = true
+        let alone = view.rows.contains { if case .turn(let turn) = $0 { turn.id == id } else { false } }
+        if expanded.toggle(id, alone: alone) { reader.opening = true }
     }
 }
 
-/// What the agent does right now and its elapsed time. Stop is the composer's round button.
+/// The transcript's last line while a turn runs: what the agent does right now and for how long. Stop is the composer's round button.
 private struct ActivityLine: View {
     @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let view: ChatView
 
     var body: some View {
         HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text(words).font(.footnote).foregroundStyle(theme.color("muted")).lineLimit(1)
+            // The light on the words says it runs.
+            if reduceMotion && view.status != .blocked { ProgressView().controlSize(.small) }
+            Text(words).font(.footnote).lineLimit(1).runningLight(view.status != .blocked, rest: "muted")
             if let started = view.turnStartedMs {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     Text(elapsed(since: Date(timeIntervalSince1970: Double(started) / 1000), now: context.date))

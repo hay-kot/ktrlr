@@ -11,6 +11,7 @@ use crate::hub::{Hub, Inner};
 use crate::model::HubError;
 use crate::needs_you;
 use crate::rpc::Notice;
+use crate::transcript;
 use base64::Engine as _;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -78,8 +79,18 @@ impl State {
         self.dirty = true;
     }
 
+    fn turns(&self) -> Vec<&ChatTurn> {
+        self.items.iter().filter_map(|i| i.turn.as_ref()).collect()
+    }
+
+    /// A page more than what shows, which can be more than the window: it grows to the start of a run.
+    fn widen(&mut self) {
+        let turns = self.turns();
+        self.window = turns.len() - transcript::window_start(&turns, self.window) + PAGE_TURNS;
+    }
+
     fn view(&self, session: &str, agent: &str) -> ChatView {
-        let turns: Vec<&ChatTurn> = self.items.iter().filter_map(|i| i.turn.as_ref()).collect();
+        let turns = self.turns();
         let raws: Vec<Value> = self.items.iter().filter(|i| i.raw["tool"]["status"] == "asking").map(|i| i.raw.clone()).collect();
         chat::view_of(session, agent, &self.meta, &turns, self.window, &needs_you::decode_requests_in(&raws))
     }
@@ -386,7 +397,7 @@ impl Conversation {
     pub fn show_earlier(&self) {
         {
             let mut state = self.shared.state.lock().unwrap();
-            state.window += PAGE_TURNS;
+            state.widen();
             state.dirty = true;
         }
         self.shared.flush();

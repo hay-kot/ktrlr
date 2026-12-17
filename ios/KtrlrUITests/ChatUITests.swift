@@ -1,8 +1,7 @@
 import XCTest
 
-/// The chat against a scratch hub whose sessions run a made-up claude (see the comment on each variable): a transcript with an
-/// edit that has a long diff, a test run and a shell tool, a session that waits on a permission, one that works until stopped, and
-/// one in the terminal view. Needs TEST_RUNNER_KTRLR_POKE_DAEMON, _CORE, TEST_RUNNER_POKE_SHOT_DIR, TEST_RUNNER_POKE_CHAT_SESSION,
+/// The chat against a scratch hub that ios/KtrlrUITests/fixture/chat-hub.sh seeds with a made-up claude: a transcript with an edit that
+/// has a long diff and two commands, a session that waits on a permission, one that works until stopped, and one with only a terminal. Needs TEST_RUNNER_KTRLR_POKE_DAEMON, _CORE, TEST_RUNNER_POKE_SHOT_DIR, TEST_RUNNER_POKE_CHAT_SESSION,
 /// _ASK_SESSION, _SLOW_SESSION and _TERMINAL_SESSION (names); skipped without them. Every wait is on something the app shows.
 final class ChatUITests: XCTestCase {
     func testReadATranscriptSendAMessageAnswerAnAskStopATurnAndSwitchToTheTerminal() throws {
@@ -31,6 +30,13 @@ final class ChatUITests: XCTestCase {
         XCTAssertTrue(last.waitForExistence(timeout: 30), "the transcript ends on the agent's last answer")
         try save(app, shots, "chat.png")
 
+        // Neighbouring tool calls are one line that says what they did and how many failed.
+        let run = any(app, "chat-run-toolu_edit")
+        XCTAssertTrue(run.waitForExistence(timeout: 30), "the calls fold into one line")
+        XCTAssertTrue(run.label.hasPrefix("Edited alias.rs \u{b7} ran 2 commands") && run.label.hasSuffix("1 failed"), run.label)
+        XCTAssertFalse(any(app, "chat-tool-toolu_bash").exists, "it is folded")
+        run.tap()
+
         // A tool call is one line; a tap opens its output.
         let bash = any(app, "chat-tool-toolu_bash")
         XCTAssertTrue(bash.waitForExistence(timeout: 30), "the test run is a one-line row")
@@ -47,7 +53,15 @@ final class ChatUITests: XCTestCase {
         XCTAssertTrue(edit.waitForExistence(timeout: 30), "the long edit is a one-line row with its counts")
         edit.tap()
         XCTAssertTrue(any(app, "chat-diff-file").waitForExistence(timeout: 30), "the diff shows inline")
+        let rest = any(app, "chat-more-lines")
         var swipes = 0
+        while !rest.isHittable && swipes < 12 {
+            app.swipeUp()
+            swipes += 1
+        }
+        XCTAssertEqual(rest.label, "47 more lines", "a long diff shows its first lines")
+        rest.tap()
+        swipes = 0
         while !edit.isHittable && swipes < 12 {
             app.swipeDown()
             swipes += 1
@@ -105,6 +119,8 @@ final class ChatUITests: XCTestCase {
         slowRow.tap()
         let stop = any(app, "chat-stop")
         XCTAssertTrue(stop.waitForExistence(timeout: 60), "a working agent shows Stop")
+        XCTAssertTrue(any(app, "chat-activity").waitForExistence(timeout: 30), "the live line ends the transcript")
+        try save(app, shots, "chat-working.png")
         stop.tap()
         try waitFor(any(app, "chat-activity"), "exists == false", "the turn stops and the live line goes")
         app.goBack()

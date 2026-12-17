@@ -6,6 +6,7 @@
 //! claude's `Edit` and `MultiEdit` and pi's `edit` carry old and new text, codex's file change carries a unified diff per file.
 
 use crate::needs_you::{self, ConversationRequest, NeedsYouOption, NeedsYouSource};
+use crate::transcript::{self, ChatRow};
 use serde_json::Value;
 
 /// A diff shows this many lines; the rest is counted ("N more lines").
@@ -16,6 +17,8 @@ pub const BODY_LINES: usize = 40;
 pub const PAGE_TURNS: usize = 60;
 /// Unchanged lines kept around the changed ones of an old and new text pair.
 const CONTEXT_LINES: usize = 2;
+/// What the row of a command the person ran themselves calls it.
+pub(crate) const PERSON_SHELL: &str = "! Shell";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum ChatRole {
@@ -72,12 +75,14 @@ pub struct ChatDiff {
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ChatTool {
-    /// What the row calls the tool: `Shell`, `Read`, `Edit`, an MCP tool's own name.
+    /// What the row calls the tool: `Shell`, `Read`, `Edit`, `server: tool` for an MCP tool.
     pub name: String,
     /// The daemon's tool kind (`shell`, `edit`, ...), or the phone's guess from the name; empty for a tool that is neither.
     pub kind: String,
     /// The one line the collapsed row shows: the command, path or pattern.
     pub summary: String,
+    /// The summary is the command itself, which reads as code, and not words about it.
+    pub summary_is_code: bool,
     /// Dim words after it: `+3 -1` for an edit, a line range for a read.
     pub badge: String,
     pub state: ToolState,
@@ -87,6 +92,10 @@ pub struct ChatTool {
     pub output: String,
     pub hidden_output_lines: u32,
     pub diffs: Vec<ChatDiff>,
+    /// The plan an agent asks to leave plan mode with, in Markdown; empty for every other call.
+    pub plan: String,
+    /// The call ended and the shell it started still runs.
+    pub in_background: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -100,6 +109,7 @@ pub struct ChatTurn {
     pub streaming: bool,
     pub tool: Option<ChatTool>,
     pub at_ms: Option<i64>,
+    pub ended_ms: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -151,8 +161,8 @@ pub struct ChatMode {
 /// Everything the chat screen draws, pushed whole after each change.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ChatView {
-    /// The newest turns, oldest first.
-    pub turns: Vec<ChatTurn>,
+    /// The newest turns, oldest first, with neighbouring tool calls folded into runs.
+    pub rows: Vec<ChatRow>,
     /// Turns before the first one shown.
     pub earlier: u32,
     /// The session's agent view is the conversation. False in the terminal view: there is nothing to show and no message to send.
@@ -190,6 +200,12 @@ pub struct ChatView {
     pub commands: Vec<crate::commands::ChatCommand>,
 }
 
+impl ChatView {
+    pub fn turns(&self) -> Vec<&ChatTurn> {
+        self.rows.iter().flat_map(ChatRow::turns).collect()
+    }
+}
+
 /// One item as a turn. None for what the main transcript leaves out: a subagent's own records (they belong under its call) and an
 /// entry with nothing to say.
 pub fn turn_of(item: &Value) -> Option<ChatTurn> {
@@ -199,11 +215,11 @@ pub fn turn_of(item: &Value) -> Option<ChatTurn> {
     let id = item["id"].as_str()?.to_owned();
     let text = item["text"].as_str().unwrap_or_default();
     let streaming = item["streaming"] == true;
-    let at_ms = item["started_at"].as_i64();
-    let turn = |role, text: &str, tool| ChatTurn { id: id.clone(), role, text: text.to_owned(), streaming, tool, at_ms };
+    let turn = |role, text: &str, tool| ChatTurn { id: id.clone(), role, text: text.to_owned(), streaming, tool, at_ms: item["started_at"].as_i64(), ended_ms: item["ended_at"].as_i64() };
     match item["kind"].as_str()? {
         "user" => Some(turn(ChatRole::User, text.trim(), None)),
-        "assistant" => (!text.trim().is_empty() || streaming).then(|| turn(ChatRole::Assistant, text, None)),
+        // The live line says that an answer with no words yet is on its way.
+        "assistant" => (!text.trim().is_empty()).then(|| turn(ChatRole::Assistant, text, None)),
         "thinking" => (!text.trim().is_empty()).then(|| turn(ChatRole::Thinking, text.trim(), None)),
         "notice" => (!text.trim().is_empty()).then(|| turn(ChatRole::Notice, text.trim(), None)),
         "event" => {
@@ -282,6 +298,14 @@ fn kind_of(tool: &Value) -> Kind {
     })
 }
 
+/// An MCP tool by its server and its own name: claude calls them `mcp__<server>__<tool>`.
+fn tool_words(name: &str) -> String {
+    match name.strip_prefix("mcp__").and_then(|n| n.split_once("__")) {
+        Some((server, tool)) if !server.is_empty() && !tool.is_empty() => format!("{server}: {tool}"),
+        _ => name.to_owned(),
+    }
+}
+
 fn first_line(text: &str) -> &str {
     text.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim()
 }
@@ -311,13 +335,15 @@ pub fn tool_of(tool: &Value) -> ChatTool {
     let s = |key: &str| input[key].as_str().unwrap_or_default();
     let path = [s("file_path"), s("path")].into_iter().find(|p| !p.is_empty()).unwrap_or_default();
     let state = state_of(tool);
+    let plan = if raw_name == "ExitPlanMode" { s("plan").trim() } else { "" };
+    let summary_is_code = kind == Kind::Shell && s("description").trim().is_empty();
     let diffs = if matches!(kind, Kind::Edit | Kind::Write) { edit_diffs(kind == Kind::Write, input) } else { Vec::new() };
 
     let (name, summary, badge, body_input) = match kind {
         Kind::Shell => {
             let (command, description) = (s("command"), s("description").trim());
             let summary = short_home(if description.is_empty() { first_line(command) } else { description });
-            let name = if raw_name == "!" { "! Shell" } else { "Shell" };
+            let name = if raw_name == "!" { PERSON_SHELL } else { "Shell" };
             let full = if command.lines().count() > 1 || command != summary { command.trim().to_owned() } else { String::new() };
             (name.to_owned(), summary, String::new(), full)
         }
@@ -348,7 +374,8 @@ pub fn tool_of(tool: &Value) -> ChatTool {
         }
         Kind::Agent => ("Subagent".to_owned(), first_line(s("description")).to_owned(), s("subagent_type").to_owned(), String::new()),
         Kind::Skill => ("Skill".to_owned(), s("skill").to_owned(), String::new(), String::new()),
-        Kind::Other => (raw_name.to_owned(), summary_of(input), String::new(), String::new()),
+        Kind::Other if !plan.is_empty() => ("Plan".to_owned(), String::new(), String::new(), String::new()),
+        Kind::Other => (tool_words(raw_name), summary_of(input), String::new(), String::new()),
     };
 
     let body = match kind {
@@ -375,7 +402,20 @@ pub fn tool_of(tool: &Value) -> ChatTool {
     };
     let (output, hidden_output_lines) = clip(&body, BODY_LINES);
     let (input_text, _) = clip(&body_input, BODY_LINES);
-    ChatTool { name, kind: kind.word().to_owned(), summary, badge, state, input: input_text, output, hidden_output_lines, diffs }
+    ChatTool {
+        name,
+        kind: kind.word().to_owned(),
+        summary,
+        summary_is_code,
+        badge,
+        state,
+        input: input_text,
+        output,
+        hidden_output_lines,
+        diffs,
+        plan: plan.to_owned(),
+        in_background: tool["background"]["status"] == "running",
+    }
 }
 
 /// What a tool row says after the tool's name: the command, path or pattern it was given.
@@ -639,10 +679,10 @@ fn mode_info(meta: &Value, mode: &str) -> ChatMode {
 /// The screen's state: the `conversation.show` answer without its items (`meta`), the turns of every item, and the window of them
 /// to show (the last `window`).
 pub fn view_of(session: &str, agent: &str, meta: &Value, turns: &[&ChatTurn], window: usize, requests: &[ConversationRequest]) -> ChatView {
-    let from = turns.len().saturating_sub(window);
+    let from = transcript::window_start(turns, window);
     let text = |key: &str| meta[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     ChatView {
-        turns: turns[from..].iter().map(|t| (*t).clone()).collect(),
+        rows: transcript::rows_of(&turns[from..]),
         earlier: from as u32,
         in_chat_view: meta["view"] == "conversation",
         agent: text("agent").unwrap_or_default(),
@@ -706,9 +746,27 @@ mod tests {
     }
 
     #[test]
-    fn a_streaming_answer_with_no_text_yet_is_still_a_turn() {
-        let turn = turn_of(&json!({"id": "a", "kind": "assistant", "text": "", "streaming": true})).unwrap();
-        assert!(turn.streaming);
+    fn a_streaming_answer_is_a_turn_from_its_first_words() {
+        let answer = |text: &str| turn_of(&json!({"id": "a", "kind": "assistant", "text": text, "streaming": true}));
+        assert!(answer("").is_none());
+        assert!(answer("Su").unwrap().streaming);
+    }
+
+    #[test]
+    fn only_a_command_that_is_the_summary_reads_as_code() {
+        let code = |name: &str, input| the_tool(tool(name, None, input, "done", "")).summary_is_code;
+        assert!(code("Bash", json!({"command": "bun test"})));
+        assert!(code("Bash", json!({"command": "bun test", "description": "  "})));
+        assert!(code("!", json!({"command": "git status"})));
+        assert!(!code("Bash", json!({"command": "bun test", "description": "Run the tests"})));
+        assert!(!code("Read", json!({"file_path": "a.ts"})));
+    }
+
+    #[test]
+    fn a_plan_is_text_to_read() {
+        let t = the_tool(tool("ExitPlanMode", None, json!({"plan": "1. Add the table\n"}), "asking", ""));
+        assert_eq!((t.name.as_str(), t.summary.as_str(), t.plan.as_str()), ("Plan", "", "1. Add the table"));
+        assert!(the_tool(tool("Bash", None, json!({"command": "ls", "plan": "x"}), "done", "")).plan.is_empty());
     }
 
     #[test]
@@ -723,7 +781,7 @@ mod tests {
             (tool("Glob", None, json!({"pattern": "**/*.rs"}), "done", ""), ("Glob", "**/*.rs", "", ToolState::Done)),
             (tool("WebFetch", None, json!({"url": "https://example.test/a"}), "done", ""), ("WebFetch", "https://example.test/a", "", ToolState::Done)),
             (tool("Task", None, json!({"description": "Find the callers", "subagent_type": "explore"}), "running", ""), ("Subagent", "Find the callers", "explore", ToolState::Running)),
-            (tool("mcp__notes__search", None, json!({"query": "pasta"}), "denied", ""), ("mcp__notes__search", "pasta", "", ToolState::Denied)),
+            (tool("mcp__notes__search", None, json!({"query": "pasta"}), "denied", ""), ("notes: search", "pasta", "", ToolState::Denied)),
             (tool("Write", Some("write"), json!({"file_path": "a.txt", "content": "x"}), "asking", ""), ("Write", "a.txt", "", ToolState::Asking)),
             (tool("Bash", None, json!({"command": "sleep 9"}), "lost", ""), ("Shell", "sleep 9", "", ToolState::Lost)),
         ];
@@ -867,7 +925,7 @@ mod tests {
     fn the_view_windows_the_turns_and_counts_the_earlier_ones() {
         let items: Vec<Value> = (0..10).map(|n| json!({"id": format!("m{n}"), "kind": "user", "text": format!("hi {n}")})).collect();
         let v = view(items, json!({"view": "conversation", "status": "idle", "agent": "claude"}), 4);
-        assert_eq!((v.earlier, v.turns.len(), v.turns[0].text.as_str(), v.turns[3].text.as_str()), (6, 4, "hi 6", "hi 9"));
+        assert_eq!((v.earlier, v.turns().len(), v.turns()[0].text.as_str(), v.turns()[3].text.as_str()), (6, 4, "hi 6", "hi 9"));
         assert!(v.in_chat_view);
     }
 

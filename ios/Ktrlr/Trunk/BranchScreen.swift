@@ -188,8 +188,8 @@ struct BranchScreen: View {
         let showsText = chatAgentOnScreen != nil && chat.view?.inChatView == true
         let isEmpty = sessionActions(session: session).isEmpty && !showsText
         return Menu {
-            SessionActionButtons(session: session, lifecycle: lifecycle)
             if showsText { ChatTextSizeMenu() }
+            SessionActionButtons(session: session, lifecycle: lifecycle)
         } label: {
             Group {
                 if lifecycle.busy.contains(session.id) {

@@ -17,6 +17,13 @@
 
 ### Chats
 
+#### Improvements
+
+- Chats in the iPhone app fold tool calls into one line, as on the desktop. It says what the agent did, how long it took and how many calls failed, and a tap opens the calls.
+- A light moves through the words of what runs now in the iPhone app's chats, and what the agent does shows at the end of the conversation. With Reduce Motion a spinner shows instead.
+- Finished tool calls in the iPhone app have no check mark, so a failed one stands out. Long output and diffs show their first 10 lines, and a tap opens the rest.
+- The text size of a chat in the iPhone app is now in its ••• menu.
+
 #### Fixes
 
 - A chat in the iPhone app keeps following an answer when a large piece of it arrives at once. Before, it stopped there and you had to tap the arrow.
