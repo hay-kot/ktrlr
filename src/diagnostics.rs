@@ -6,7 +6,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{app_log, build_info};
 
@@ -17,7 +16,7 @@ const CORE_PIN: &str = include_str!("../distribution/core-pin");
 
 /// Writes the report to `args[0]`, or to a new file in the working directory. Returns the path written.
 pub fn run(args: &[String], data_home: &Path) -> io::Result<PathBuf> {
-    let out = args.first().map_or_else(|| PathBuf::from(format!("ktrlr-diagnostics-{}.txt", unix_seconds())), PathBuf::from);
+    let out = args.first().map_or_else(|| PathBuf::from(format!("ktrlr-diagnostics-{}.txt", crate::ui::time::now())), PathBuf::from);
     let log = fs::read(app_log::path(data_home)).unwrap_or_default();
     let found: Vec<String> = String::from_utf8_lossy(&log).lines().filter_map(keep).collect();
     fs::write(&out, report(&found))?;
@@ -32,7 +31,7 @@ fn report(found: &[String]) -> String {
     let _ = writeln!(text, "app: {} ({build})", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(text, "core: {}", CORE_PIN.trim());
     let _ = writeln!(text, "system: {} {}", std::env::consts::OS, std::env::consts::ARCH);
-    let _ = writeln!(text, "created: {}", unix_seconds());
+    let _ = writeln!(text, "created: {}", crate::ui::time::now());
     let _ = writeln!(text, "diagnostic lines: {} (newest {} shown)", found.len(), kept.len());
     let _ = writeln!(text, "Terminal output, prompts, file paths and other log text are not in this file.\n");
     for line in kept {
@@ -55,10 +54,6 @@ fn keep(line: &str) -> Option<String> {
 fn keep_field(token: &str) -> bool {
     let Some((key, value)) = token.split_once('=') else { return false };
     FIELDS.contains(&key) && !value.is_empty() && value.len() <= 40 && value.chars().all(|c| c.is_ascii_alphanumeric() || "._-()".contains(c))
-}
-
-fn unix_seconds() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]

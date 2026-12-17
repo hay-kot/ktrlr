@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::ThreadId;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use gpui::App;
 
@@ -110,7 +110,7 @@ pub fn start(cx: &mut App) {
 fn sample_stall(folder: &Path) -> io::Result<()> {
     app_log::create_private_dir(folder)?;
     let pid = std::process::id();
-    let file = folder.join(format!("{}-ui-stall-{pid}.txt", unix_seconds()));
+    let file = folder.join(format!("{}-ui-stall-{pid}.txt", crate::ui::time::now()));
     let mut child = Command::new("sample").arg(pid.to_string()).arg(SAMPLE_SECONDS.to_string()).args(["-mayDie", "-file"]).arg(&file).spawn()?;
     let deadline = Instant::now() + SAMPLE_LIMIT;
     let status = loop {
@@ -140,10 +140,6 @@ fn sample_stall(folder: &Path) -> io::Result<()> {
 #[cfg(not(target_os = "macos"))]
 fn sample_stall(_folder: &Path) -> io::Result<()> {
     Ok(())
-}
-
-fn unix_seconds() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Removes the oldest samples. Names start with the time, so the newest sort last.
