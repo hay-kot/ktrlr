@@ -11,13 +11,13 @@ use ktrlr_ops::core::notifications::{
     InputActive, InputActiveIn, InputActiveOut, NotificationList, NotificationListIn, NotificationListOut, NotificationRaise, NotificationRaiseIn, NotificationRead, NotificationReadIn,
     NotificationReadOut, ReadSelection,
 };
-use ktrlr_proto::{RpcError, Topic};
+use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::json;
 use sessions::{NewNotification, Notification, NotificationKind, ReadWhich};
 
 use crate::errors::store_error;
 use crate::{Caller, Ctx, Inner, Router, State};
-use ktrlr_ops::core::machines::LinkState;
+use ktrlr_ops::core::machines::{LOCAL, LinkState};
 
 fn publish(state: &mut State, machine: &str, op: &str, ids: &[i64]) {
     state.hub.publish(Topic::Notifications, "notification", json!({ "machine": machine, "op": op, "ids": ids }));
@@ -68,7 +68,7 @@ pub(crate) fn mark_read(state: &mut State, which: ReadWhich) -> Result<u64, RpcE
 
 /// The app with the newest input report, or None before any report.
 pub(crate) fn most_recent_app(state: &State) -> Option<String> {
-    state.active_apps.iter().max_by_key(|(_, at)| **at).map(|(app, _)| app.clone())
+    state.apps.most_recent()
 }
 
 /// How long the report to a linked machine may take. The person is not waiting on it.
@@ -80,7 +80,9 @@ const REPORT_PASS_ON: Duration = Duration::from_secs(5);
 fn input_active(inner: &Arc<Inner>, caller: Option<&Caller>, input: InputActiveIn) -> Result<InputActiveOut, RpcError> {
     let linked: Vec<String> = {
         let mut state = inner.state();
-        state.active_apps.insert(input.app.clone(), Timestamp::now());
+        if state.apps.report(&input.app, !input.no_input, input.sessions_on(LOCAL)) {
+            inner.check_git_soon();
+        }
         let from_another_machine = input.relayed || caller.is_some_and(|c| c.foreign_machine.is_some());
         if from_another_machine { Vec::new() } else { state.links.entries.iter().filter(|(_, entry)| entry.link == LinkState::Connected).map(|(name, _)| name.clone()).collect() }
     };
@@ -88,8 +90,20 @@ fn input_active(inner: &Arc<Inner>, caller: Option<&Caller>, input: InputActiveI
         let inner = Arc::clone(inner);
         std::thread::spawn(move || {
             for machine in linked {
-                let params = json!({ "app": input.app, "relayed": true });
-                if let Err(error) = crate::machines::forward(&inner, &machine, "input.active", params, REPORT_PASS_ON) {
+                // A ktrl that does not know `no_input` would take the report as input and send its notifications to this app.
+                if input.no_input && !inner.machines.conn(&machine).is_some_and(|conn| conn.takes("input.active", "no_input")) {
+                    continue;
+                }
+                let pass_on = |params| crate::machines::forward(&inner, &machine, "input.active", params, REPORT_PASS_ON);
+                let sent = match input.sessions_on(&machine) {
+                    None => pass_on(json!({ "app": input.app, "relayed": true })),
+                    Some(sessions) => match pass_on(json!({ "app": input.app, "relayed": true, "sessions": sessions, "no_input": input.no_input })) {
+                        // An older ktrl knows only about input. It checks every session often, so it needs no list.
+                        Err(error) if error.kind() == ErrorKind::Unsupported && !input.no_input => pass_on(json!({ "app": input.app, "relayed": true })),
+                        sent => sent,
+                    },
+                };
+                if let Err(error) = sent {
                     tracing::debug!(%machine, %error, "input report not passed on");
                 }
             }

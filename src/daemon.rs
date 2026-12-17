@@ -303,12 +303,15 @@ pub struct Machines {
     pub loaded: bool,
     pub seq: u64,
     pub items: BTreeMap<String, Value>,
+    /// Goes up when a daemon starts to answer, this computer's or a linked machine's: it knows nothing of what this app told the one before.
+    pub arrivals: u64,
 }
 
 impl Machines {
     fn replace(&mut self, seq: u64, items: Vec<Value>) {
         self.loaded = true;
         self.seq = seq;
+        self.arrivals += 1;
         self.items = items.into_iter().filter_map(|item| Some((item["name"].as_str()?.to_owned(), item))).collect();
     }
 
@@ -323,6 +326,9 @@ impl Machines {
                 let name = data["name"].as_str()?.to_owned();
                 let was_connected = self.items.get(&name).is_some_and(|m| m["link"] == "connected");
                 let left = was_connected && data["link"] != "connected";
+                if !was_connected && data["link"] == "connected" {
+                    self.arrivals += 1;
+                }
                 self.items.insert(name.clone(), data);
                 left.then_some(name)
             }
@@ -3469,6 +3475,7 @@ mod tests {
         machines.apply(5, "machine.updated", json!({"name": "box", "link": "connected"}));
         machines.apply(6, "machine.updated", json!({"name": "pi", "link": "needs_login"}));
         assert_eq!(machines.items["box"]["link"], "connected");
+        assert_eq!(machines.arrivals, 2, "the snapshot's daemon, then box");
         assert_eq!(machines.list().iter().map(|m| m["name"].as_str().unwrap()).collect::<Vec<_>>(), ["box", "pi", "vps"]);
         machines.apply(7, "machine.removed", json!({"name": "vps"}));
         assert!(!machines.items.contains_key("vps"));

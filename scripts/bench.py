@@ -555,7 +555,8 @@ def main():
             make_sessions(0, 1)
             rows.append(measure("idle-1-session", app.pid, a.seconds, a.sample, settle=20))
             make_sessions(1, 30)
-            rows.append(measure("idle-30-sessions", app.pid, a.seconds, a.sample, settle=20))
+            # Quiet sessions rest at one git check a minute only after 75 s.
+            rows.append(measure("idle-30-sessions", app.pid, a.seconds, a.sample, settle=90))
             return
         if a.set == "many":
             rows.extend(many(app.pid, a, agent, tui))

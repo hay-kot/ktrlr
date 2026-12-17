@@ -1,6 +1,7 @@
-//! Which app the person uses. Each running app has an id, reports its input to its daemon, and
-//! shows only the notifications that daemon addressed to it (`input.active`, `deliver_to`).
+//! Which app the person uses and which sessions it shows. Each running app has an id, reports its input and its shown sessions to its
+//! daemon, and shows only the notifications that daemon addressed to it (`input.active`, `deliver_to`).
 
+use std::collections::BTreeSet;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::sync::OnceLock;
@@ -10,6 +11,12 @@ use serde_json::Value;
 
 /// How often an app reports input at most.
 const REPORT_EVERY: Duration = Duration::from_secs(30);
+
+/// How often an app repeats the sessions it shows: well inside the 10 minutes its daemon trusts a report.
+pub const SHOWN_AGAIN: Duration = Duration::from_secs(5 * 60);
+
+/// A person who steps through the sessions with a key held reports the one they stop at.
+pub const SHOWN_SETTLES: Duration = Duration::from_millis(100);
 
 /// How old an inbox notification may be and still be shown. An older one came in late, for example after a link came back up.
 const INBOX_MAX_AGE_MS: i64 = 10 * 60 * 1000;
@@ -49,11 +56,21 @@ impl Reporter {
     }
 }
 
-/// Tells the daemon the person is using this app. Off the UI thread, and a failure only costs a notification showing elsewhere.
-pub fn report_input() {
+#[cfg(test)]
+thread_local! {
+    /// The reports a test's window made.
+    pub static REPORTS: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Tells the daemon which `sessions` this app shows and, with `input`, that the person is using it. Off the UI thread. A failure only costs
+/// a notification showing elsewhere or a session's git counts up to a minute late.
+pub fn report(sessions: &BTreeSet<String>, input: bool) {
+    let params = serde_json::json!({ "app": app_id(), "sessions": sessions, "no_input": !input });
+    #[cfg(test)]
+    REPORTS.with_borrow_mut(|reports| reports.push(params));
     #[cfg(not(test))]
-    std::thread::spawn(|| {
-        if let Err(e) = crate::daemon::call("input.active", serde_json::json!({ "app": app_id() })) {
+    std::thread::spawn(move || {
+        if let Err(e) = crate::daemon::call("input.active", params) {
             tracing::debug!("input.active: {}", ktrlr_proto::log::redact(&e.message));
         }
     });

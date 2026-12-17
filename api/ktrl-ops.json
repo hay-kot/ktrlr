@@ -23343,7 +23343,7 @@
     },
     {
       "effect": "write",
-      "guidance": "An app calls this when its window gets keyboard or mouse input, at most every 30 s. The daemon keeps the newest report of each app and passes it to the machines it links to. A notification a workflow raises names the app with the newest report, so only that app shows it. Answers an empty object.",
+      "guidance": "An app calls this when its window gets keyboard or mouse input, at most every 30 s, and with no_input when the sessions it shows change and every few minutes after. The daemon keeps the newest report of each app and passes it to the machines it links to. A notification a workflow raises names the app with the newest report, so only that app shows it. Answers an empty object.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -23351,9 +23351,23 @@
             "description": "The app the person just used: `app-` and 8 lowercase letters or digits, made once when the app starts.",
             "type": "string"
           },
+          "no_input": {
+            "description": "The person did not use the app just now: the report is only about `sessions`.",
+            "type": "boolean"
+          },
           "relayed": {
             "description": "Set by a daemon that passes the report on to a machine it links to. Callers leave it out.",
             "type": "boolean"
+          },
+          "sessions": {
+            "description": "The sessions the app shows now, on any machine. Their git status stays current to 5 s; a quiet session that no app shows\nis checked less often. Leave it out when you do not know: then every session counts as shown.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -54023,7 +54037,7 @@
                   }
                 ],
                 "default": null,
-                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it: every 5 s while an agent works or an app shows the session, up to 60 s late for a quiet one. None for a chat, a folder outside git, or before the first read."
               },
               "id": {
                 "type": "string"
@@ -54296,7 +54310,7 @@
                   }
                 ],
                 "default": null,
-                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it: every 5 s while an agent works or an app shows the session, up to 60 s late for a quiet one. None for a chat, a folder outside git, or before the first read."
               },
               "id": {
                 "type": "string"
@@ -55397,7 +55411,7 @@
                   }
                 ],
                 "default": null,
-                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it: every 5 s while an agent works or an app shows the session, up to 60 s late for a quiet one. None for a chat, a folder outside git, or before the first read."
               },
               "id": {
                 "type": "string"
@@ -56392,7 +56406,7 @@
                   }
                 ],
                 "default": null,
-                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it: every 5 s while an agent works or an app shows the session, up to 60 s late for a quiet one. None for a chat, a folder outside git, or before the first read."
               },
               "id": {
                 "type": "string"
@@ -57617,7 +57631,7 @@
               }
             ],
             "default": null,
-            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it: every 5 s while an agent works or an app shows the session, up to 60 s late for a quiet one. None for a chat, a folder outside git, or before the first read."
           },
           "id": {
             "type": "string"
@@ -58960,7 +58974,7 @@
               }
             ],
             "default": null,
-            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it: every 5 s while an agent works or an app shows the session, up to 60 s late for a quiet one. None for a chat, a folder outside git, or before the first read."
           },
           "id": {
             "type": "string"
@@ -59832,7 +59846,7 @@
               }
             ],
             "default": null,
-            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it: every 5 s while an agent works or an app shows the session, up to 60 s late for a quiet one. None for a chat, a folder outside git, or before the first read."
           },
           "id": {
             "type": "string"
@@ -60704,7 +60718,7 @@
               }
             ],
             "default": null,
-            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it: every 5 s while an agent works or an app shows the session, up to 60 s late for a quiet one. None for a chat, a folder outside git, or before the first read."
           },
           "id": {
             "type": "string"
@@ -61657,7 +61671,7 @@
               }
             ],
             "default": null,
-            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it: every 5 s while an agent works or an app shows the session, up to 60 s late for a quiet one. None for a chat, a folder outside git, or before the first read."
           },
           "how": {
             "$ref": "#/$defs/SwitchHow",
@@ -62581,7 +62595,7 @@
               }
             ],
             "default": null,
-            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it: every 5 s while an agent works or an app shows the session, up to 60 s late for a quiet one. None for a chat, a folder outside git, or before the first read."
           },
           "id": {
             "type": "string"
@@ -63366,7 +63380,7 @@
                   }
                 ],
                 "default": null,
-                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it: every 5 s while an agent works or an app shows the session, up to 60 s late for a quiet one. None for a chat, a folder outside git, or before the first read."
               },
               "id": {
                 "type": "string"

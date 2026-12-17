@@ -3815,7 +3815,8 @@ unavailable (exit 5) with the reason and both paths.
   `text`, without Claude Code's dim prompt suggestion or Codex's dim
   placeholder, `certain` false only when the screen could be read as plain
   text alone; each session also has `git`: `{dirty, ahead, behind, base, behind_base, ahead_base, unpushed, next}` for its checkout,
-  refreshed every 5 s on the session's own machine, null for a chat or a folder outside git,
+  read on the session's own machine every 5 s while an agent works or an app shows the session, and up to 60 s late for a quiet one,
+  null for a chat or a folder outside git,
   with ahead and behind null without an upstream; `behind_base` and `ahead_base` count against origin's copy of the default branch `base`
   as of the last fetch (the poll never fetches), `unpushed` counts the commits a push sends (none that a remote has, so not main merged in after a push, which `ahead` counts), and `next` is the one step to offer: commit, catch_up, push or up_to_date; and `pr`: `{number, url, state, draft, checks}`
   for the pull request of its branch, read every 60 s on the session's own machine (GitHub with `gh`, Gitea and Forgejo through the `tea` login there), null
@@ -4758,6 +4759,9 @@ wires:
   recently, on any machine. Each app tells its daemon about keyboard or mouse
   input (`ktrl input active --app <id>`, at most every 30 seconds; window focus
   alone is not input), and the daemon passes that to the machines it links to.
+  The same call carries the sessions the app shows (`--sessions`, with
+  `--no-input` when the person did not touch the app), which keeps their git
+  state current.
   The daemon that runs the workflow puts the app with the newest report in the
   row's `deliver_to`, and a hub keeps a row for a linked machine's notify node
   too. Every app that shows the history lists the row, and an app that is not

@@ -357,6 +357,26 @@ pub struct InputActiveIn {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[arg(long, hide = true)]
     pub relayed: bool,
+    /// The sessions the app shows now, on any machine. Their git status stays current to 5 s; a quiet session that no app shows
+    /// is checked less often. Leave it out when you do not know: then every session counts as shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_delimiter = ',')]
+    pub sessions: Option<Vec<String>>,
+    /// The person did not use the app just now: the report is only about `sessions`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[arg(long)]
+    pub no_input: bool,
+}
+
+impl InputActiveIn {
+    /// The bare ids of the shown sessions on `machine`. A bare id is this machine's. None when the app did not say.
+    pub fn sessions_on(&self, machine: &str) -> Option<std::collections::BTreeSet<String>> {
+        let on = |id: &String| {
+            let (its, bare) = id.split_once('/').unwrap_or((super::machines::LOCAL, id));
+            (its == machine).then(|| bare.to_owned())
+        };
+        self.sessions.as_ref().map(|ids| ids.iter().filter_map(on).collect())
+    }
 }
 
 impl Validate for InputActiveIn {
@@ -381,7 +401,7 @@ impl Op for InputActive {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Report the app the person is using",
-        guidance: "An app calls this when its window gets keyboard or mouse input, at most every 30 s. The daemon keeps the newest report of each app \
+        guidance: "An app calls this when its window gets keyboard or mouse input, at most every 30 s, and with no_input when the sessions it shows change and every few minutes after. The daemon keeps the newest report of each app \
                    and passes it to the machines it links to. A notification a workflow raises names the app with the newest report, so only that app shows it. Answers an empty object.",
     };
     type In = InputActiveIn;
@@ -394,6 +414,14 @@ mod tests {
 
     fn resolve(machine: &str, session: Option<&str>, terminal: Option<&str>) -> Result<(String, NotificationTarget), RpcError> {
         resolve_target(machine, &session.map(str::to_owned), &None, &terminal.map(str::to_owned), &None)
+    }
+
+    #[test]
+    fn a_report_gives_each_machine_the_bare_ids_of_its_own_sessions() {
+        let shown = |sessions: Option<&[&str]>| InputActiveIn { app: "app-a".into(), relayed: false, sessions: sessions.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect()), no_input: false };
+        let on = |machine: &str| shown(Some(&["s-1", "local/s-2", "box/s-3"])).sessions_on(machine).unwrap().into_iter().collect::<Vec<_>>();
+        assert_eq!((on("local"), on("box"), on("vps")), (vec!["s-1".to_owned(), "s-2".into()], vec!["s-3".to_owned()], vec![]));
+        assert_eq!(shown(None).sessions_on("local"), None, "not said is not the same as none shown");
     }
 
     #[test]

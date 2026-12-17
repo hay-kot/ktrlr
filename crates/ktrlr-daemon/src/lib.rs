@@ -14,6 +14,7 @@ mod agent_wiring;
 mod agent_workspaces;
 mod agent_wrappers;
 mod agents;
+mod apps;
 mod asks;
 mod bounded;
 mod built_in;
@@ -323,8 +324,8 @@ pub struct State {
     pub(crate) kv: kv::KvStore,
     /// The inboxes, the workflows with their sources, and the items. In memory until the daemon opens `inbox.db`.
     pub(crate) inbox: inbox::InboxState,
-    /// When each app last reported input, by app id, on this daemon's clock. Not kept across restarts: it is only about where the person sits now.
-    pub(crate) active_apps: std::collections::BTreeMap<String, ktrlr_kernel::Timestamp>,
+    /// The running apps' own reports. Not kept across restarts: they are only about where the person sits now and what they see.
+    pub(crate) apps: apps::Apps,
 }
 
 impl State {
@@ -348,7 +349,7 @@ impl State {
             pins_changed: Default::default(),
             kv: kv::KvStore::open_in_memory().expect("an in-memory database opens"),
             inbox: inbox::InboxState::in_memory(),
-            active_apps: Default::default(),
+            apps: Default::default(),
         }
     }
 }
@@ -404,6 +405,8 @@ struct Inner {
     stopping: AtomicBool,
     /// `stop` notifies it, so a loop that naps holds no `Arc<Inner>` past the stop.
     stop_wake: (Mutex<()>, Condvar),
+    /// Ends the git poll's nap: a session came on screen.
+    git_check_due: AtomicBool,
     /// Where `serve` listens, so `stop` can wake `accept` by connecting.
     socket: Mutex<Option<PathBuf>>,
     connections: Mutex<server::Connections>,
@@ -438,6 +441,19 @@ impl Inner {
         let (mutex, wake) = &self.stop_wake;
         let guard = lock(mutex);
         drop(wake.wait_timeout_while(guard, wait, |_| !self.stopping.load(Ordering::SeqCst)));
+    }
+
+    /// The git poll's nap: also ends when `check_git_soon` asks for a pass.
+    fn nap_until_git_check(&self, wait: Duration) {
+        let (mutex, wake) = &self.stop_wake;
+        let guard = lock(mutex);
+        drop(wake.wait_timeout_while(guard, wait, |_| !self.stopping.load(Ordering::SeqCst) && !self.git_check_due.swap(false, Ordering::SeqCst)));
+    }
+
+    /// Starts the git poll's next pass now. It reads only the checkouts that are due.
+    fn check_git_soon(&self) {
+        self.git_check_due.store(true, Ordering::SeqCst);
+        self.wake_nappers();
     }
 
     fn wake_nappers(&self) {
@@ -517,6 +533,7 @@ impl Daemon {
             started_at: Timestamp::now(),
             stopping: AtomicBool::new(false),
             stop_wake: Default::default(),
+            git_check_due: Default::default(),
             socket: Mutex::new(None),
             connections: Mutex::default(),
             debug_stats: debug_stats::Stats::default(),

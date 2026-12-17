@@ -67,6 +67,11 @@ impl Conn {
         Arc::new(Conn { machine: machine.to_owned(), relay, gate: Mutex::new(()), pending: Mutex::new(None), next_id: AtomicU64::new(FIRST_CALL_ID), closed: AtomicBool::new(false), surface, version })
     }
 
+    /// Whether the machine is known to take `field` in `method`. False for a daemon that predates surfaces: it drops a field it does not know.
+    pub(crate) fn takes(&self, method: &str, field: &str) -> bool {
+        takes(self.surface.as_deref(), method, field)
+    }
+
     /// Refuses a call the machine's surface lacks, before it is sent: an older daemon refuses an op it does not know,
     /// but its parser drops an input field it does not know without a word, and the call would run without it.
     fn supports(&self, method: &str, params: &Value) -> Result<(), RpcError> {
@@ -148,5 +153,22 @@ impl Conn {
                 Err(unanswered(format!("{} did not answer in {} s", self.machine, deadline.within.as_secs_f32()), deadline))
             }
         }
+    }
+}
+
+fn takes(surface: Option<&Surface>, method: &str, field: &str) -> bool {
+    surface.is_some_and(|surface| surface.missing(method, &json!({ field: true })).is_none())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ktrl_without_a_surface_is_not_known_to_take_a_field() {
+        let surface = |fields: &[&str]| -> Surface { serde_json::from_value(json!({ "ops": { "input.active": fields }, "capabilities": [] })).unwrap() };
+        assert!(!takes(None, "input.active", "no_input"), "it would drop the field and take the report as input");
+        assert!(!takes(Some(&surface(&["app", "relayed"])), "input.active", "no_input"));
+        assert!(takes(Some(&surface(&["app", "no_input", "relayed"])), "input.active", "no_input"));
     }
 }

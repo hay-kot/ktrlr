@@ -4336,14 +4336,25 @@ fn inbox_notifications(machines: &Machines) -> Vec<Value> {
 /// The hub reports an app, the machine learns it, and a notify node there raises a row on the hub that names the machine and the app.
 #[test]
 fn two_machines_input_active() {
+    box_learns_the_app(&[]);
+}
+
+/// A ktrl that knows only about input refuses the whole call when it names sessions, so the hub sends it the input alone.
+#[test]
+fn two_machines_input_active_reaches_a_ktrl_that_knows_no_sessions() {
+    box_learns_the_app(&[("KTRLR_TEST_VERSION", "0.0.1"), ("KTRLR_TEST_SURFACE_DROP", "input.active.sessions, input.active.no_input")]);
+}
+
+fn box_learns_the_app(box_env: &[(&str, &str)]) {
     let machines = Machines::new();
     seed_inbox(&machines.local, "Local PR");
     seed_inbox(&machines.remote, "Box PR");
     machines.remote.write_file("config/plugins/personal/personal/workflows/work.yaml", NOTIFY_WORKFLOW);
-    machines.link(json!({}));
+    machines.local.link_to(REMOTE, &machines.remote.stdio_argv_with(box_env), json!({ "list_ms": 15_000 }));
+    machines.local.wait_for_link(REMOTE, "connected");
     wait_for("box to poll once", || machines.remote.gh_calls() >= 1);
 
-    machines.local.json(&["input", "active", "--app", "app-aaaa"]);
+    machines.local.json(&["input", "active", "--app", "app-aaaa", "--sessions", "box/s-1,s-2"]);
     // The hub passes the report on in the background, so a raise right after it may not carry it yet. Each round adds one more pull request.
     let mut raised = Vec::new();
     for number in 8..28u32 {

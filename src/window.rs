@@ -992,6 +992,11 @@ pub struct AppWindow {
     pane_history: Vec<String>,
     window_active: bool,
     input_reporter: crate::active_app::Reporter,
+    /// The sessions the window shows, as the daemon was last told, and the task that tells it again.
+    shown_sessions: BTreeSet<String>,
+    /// `daemon::Machines::arrivals` at that time.
+    shown_to: u64,
+    shown_report: Option<Task<()>>,
     /// The system's appearance; a layout with a light and a dark theme follows it.
     system_dark: bool,
     /// The OS tells us when files change (`files.rs`); else the disk is polled.
@@ -1319,6 +1324,9 @@ impl AppWindow {
             pane_history: Vec::new(),
             window_active: true,
             input_reporter: Default::default(),
+            shown_sessions: Default::default(),
+            shown_to: 0,
+            shown_report: None,
             system_dark: is_dark(window.appearance()),
             file_events,
             polls: 0,
@@ -6489,8 +6497,42 @@ impl AppWindow {
     /// Tells the daemon the person is using this app, so a notification a workflow raises is shown here and not in an app they left.
     fn note_input(&mut self) {
         if self.input_reporter.due(Instant::now()) {
-            crate::active_app::report_input();
+            crate::active_app::report(&self.sessions_on_screen(), true);
         }
+    }
+
+    /// The sessions whose terminals, empty view or diff the window shows. On a page without them the session to go back to still counts.
+    fn sessions_on_screen(&self) -> BTreeSet<String> {
+        let panes = self.model.active_tab().into_iter().flat_map(|t| t.root.panes());
+        let in_overlays = self.overlays.iter().filter_map(|o| o.layout.as_ref()).flat_map(Node::visible_blocks);
+        let diffs = panes.chain(in_overlays).filter_map(|n| match n.content() {
+            Some(Content::View { view, props }) if view == crate::diff_view::VIEW => props["session"].as_str().map(str::to_owned),
+            _ => None,
+        });
+        let space = self.model.active.clone().filter(|id| self.session_item(id).is_some());
+        diffs.chain(space).chain(self.shown_empty_session()).collect()
+    }
+
+    /// Tells the daemon which sessions are on screen when that changes, when a daemon starts to answer, and again every few minutes: it checks the git state of
+    /// the others less often. Called once a frame, as every way of showing a session ends in one.
+    fn note_shown_sessions(&mut self, cx: &mut Context<Self>) {
+        let shown = self.sessions_on_screen();
+        let arrivals = crate::daemon::with_machines(|m| m.arrivals);
+        if self.shown_report.is_some() && shown == self.shown_sessions && arrivals == self.shown_to {
+            return;
+        }
+        self.shown_to = arrivals;
+        self.shown_sessions = shown.clone();
+        self.shown_report = Some(cx.background_spawn({
+            let executor = cx.background_executor().clone();
+            async move {
+                executor.timer(crate::active_app::SHOWN_SETTLES).await;
+                loop {
+                    crate::active_app::report(&shown, false);
+                    executor.timer(crate::active_app::SHOWN_AGAIN).await;
+                }
+            }
+        }));
     }
 
     fn deliver_notifications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -14613,6 +14655,7 @@ impl Render for AppWindow {
         crate::terminal::next_frame();
         window.set_rem_size(px(settings::ui_font_size()));
         self.note_location(cx);
+        self.note_shown_sessions(cx);
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self.terms.iter().find(|(_, t)| t.focus.is_focused(window)).map(|(id, _)| id.clone());
         if clicked.is_some() && self.focused_block.take().is_some() {
@@ -16772,6 +16815,55 @@ mod tests {
         let lost = do_and_wait(&view, cx, "launcher.open", json!({ "id": "lost" }));
         assert!(lost["error"].as_str().is_some_and(|e| e.contains("its cwd /no/such/folder is not a folder")), "{lost}");
         assert_eq!(runs.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_daemon_learns_which_sessions_are_on_screen() {
+        in_own_process("shown_sessions_reported");
+    }
+
+    #[gpui::test]
+    fn shown_sessions_reported(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("shown_sessions_reported") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let session = |id: &str| json!({"id": id, "name": id, "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []});
+        crate::daemon::set_sessions_for_test(vec![session("s-1"), session("s-2")]);
+        let reports = |cx: &mut gpui::VisualTestContext, wait: std::time::Duration| {
+            cx.run_until_parked();
+            cx.executor().advance_clock(wait);
+            cx.run_until_parked();
+            let made = crate::active_app::REPORTS.take();
+            made.into_iter().map(|r| (r["sessions"].clone(), r["no_input"].clone())).collect::<Vec<_>>()
+        };
+        let show = |cx: &mut gpui::VisualTestContext, id: &str| {
+            view.update_in(cx, |this, window, cx| this.run("space.select", json!({ "id": id }), window, cx));
+            cx.run_until_parked();
+        };
+        let settles = crate::active_app::SHOWN_SETTLES;
+        view.update(cx, |this, _| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.add_space("s-2", "", "/r/web", crate::model::Tab::new("b", "", "pb", "t2"));
+            this.model.add_space("terminals", "", "/r", crate::model::Tab::new("c", "", "pc", "t3"));
+        });
+        reports(cx, settles);
+
+        show(cx, "s-1");
+        show(cx, "s-2");
+        assert_eq!(reports(cx, settles), [(json!(["s-2"]), json!(true))], "only where the person stopped");
+        view.update(cx, |_, cx| cx.notify());
+        assert_eq!(reports(cx, settles), [], "a redraw alone says nothing");
+        assert_eq!(reports(cx, crate::active_app::SHOWN_AGAIN), [(json!(["s-2"]), json!(true))], "said again before the daemon forgets it");
+        view.update(cx, |this, _| this.note_input());
+        assert_eq!(reports(cx, settles), [(json!(["s-2"]), json!(false))], "a report of input carries it too");
+        crate::daemon::set_machines_for_test(vec![json!({ "name": "local", "link": "connected" })]);
+        view.update(cx, |_, cx| cx.notify());
+        assert_eq!(reports(cx, settles), [(json!(["s-2"]), json!(true))], "a daemon that just started is told too");
+        show(cx, "terminals");
+        assert_eq!(reports(cx, settles), [(json!([]), json!(true))], "plain terminals are no session");
     }
 
     #[test]

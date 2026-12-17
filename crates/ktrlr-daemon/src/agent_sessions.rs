@@ -68,6 +68,8 @@ pub struct LiveSessions {
     pub(crate) git: BTreeMap<String, git::GitStatus>,
     /// Each session's last status read by session id, so the next one can skip the git runs nothing changed for.
     pub(crate) git_reads: BTreeMap<String, git::StatusRead>,
+    /// How many checks in a row found a session's checkout as it was, by session id: the next check waits longer (`quiet_gap`).
+    pub(crate) git_quiet: BTreeMap<String, u32>,
     /// Each session's checkout fingerprint by session id, so `diff.changed` goes out only when it moves.
     pub(crate) diff: BTreeMap<String, String>,
     /// Each session's pull request by session id, as the pull request thread last read it.
@@ -213,6 +215,10 @@ pub(crate) fn session_agent_rows(inner: &Inner, session: &Session) -> Vec<Sessio
 /// Sends the session's view as `kind` when it differs from the last one sent.
 pub(crate) fn publish(state: &mut State, session: &Session, kind: &str) -> SessionView {
     let current = view(state, session);
+    // A turn can start and end between two checks, so a move of any agent makes the next check due soon.
+    if state.live.published.get(&session.id).is_some_and(|before| agents_at(before) != agents_at(&current)) {
+        state.live.git_quiet.remove(&session.id);
+    }
     if state.live.published.get(&session.id) != Some(&current) || kind == "session.created" {
         match serde_json::to_value(&current) {
             Ok(data) => state.hub.publish(Topic::Sessions, kind, data),
@@ -221,6 +227,12 @@ pub(crate) fn publish(state: &mut State, session: &Session, kind: &str) -> Sessi
         state.live.published.insert(session.id.clone(), current.clone());
     }
     current
+}
+
+/// Where each agent and terminal of a session is in its work.
+fn agents_at(view: &SessionView) -> Vec<(&str, Option<&str>, u64)> {
+    let terminals = view.terminals.iter().map(|t| (t.address.as_str(), t.status.as_deref(), t.turn));
+    terminals.chain(view.agents.iter().map(|a| (a.name.as_str(), a.status.as_deref(), 0))).collect()
 }
 
 /// The live agent terminal named `name` among `terminals`.
@@ -360,14 +372,37 @@ pub(crate) fn ensure_watching(inner: &Arc<Inner>) {
 }
 
 /// Git has no change feed, so the daemon polls. It polls only its own machine's folders; clients take the result from `session.updated` events and never poll.
+/// A session an agent works in or an app shows is checked this often; a quiet one waits longer (`quiet_gap`).
 const GIT_STATUS_INTERVAL: Duration = Duration::from_secs(5);
 /// A stopped session's checkout changes only when a person works in it by hand, so the poll checks it less often.
 const STOPPED_GIT_STATUS_INTERVAL: Duration = Duration::from_secs(60);
+/// The longest wait between two checks of a quiet session nobody looks at (Hayden, 2026-12-16: its counts may be a minute late).
+const QUIET_GIT_STATUS_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How long to wait after `unchanged` checks in a row that found nothing new: 5, 10, 20, 40, then 60 s.
+fn quiet_gap(unchanged: u32) -> Duration {
+    GIT_STATUS_INTERVAL.saturating_mul(1 << unchanged.min(6)).min(QUIET_GIT_STATUS_INTERVAL)
+}
+
+/// Whether a session's counts must stay current: an agent works in it, or an app shows it.
+fn watched_closely(state: &State, session: &str) -> bool {
+    state.apps.shows(session) || state.live.published.get(session).is_some_and(|view| agents_at(view).iter().any(|(_, status, _)| *status == Some("working")))
+}
+
+fn git_status_gap(state: &State, session: &Session) -> Duration {
+    if session.state == SessionState::Stopped {
+        STOPPED_GIT_STATUS_INTERVAL
+    } else if watched_closely(state, &session.id) {
+        GIT_STATUS_INTERVAL
+    } else {
+        quiet_gap(state.live.git_quiet.get(&session.id).copied().unwrap_or(0))
+    }
+}
 
 fn watch_git_status(inner: &Arc<Inner>) {
     while !inner.stopping.load(Ordering::SeqCst) {
-        read_git_status(inner, STOPPED_GIT_STATUS_INTERVAL);
-        inner.nap(GIT_STATUS_INTERVAL);
+        read_git_status(inner);
+        inner.nap_until_git_check(GIT_STATUS_INTERVAL);
     }
 }
 
@@ -395,7 +430,7 @@ fn sessions_for_pass(inner: &Inner, pass: &str) -> Option<Vec<Session>> {
 pub(crate) fn refresh_git_status(inner: &Arc<Inner>, id: &str) {
     let session = inner.state().sessions.get(id);
     match session {
-        Ok(session) if has_git_status(&session) => read_checkout(inner, &session, Duration::ZERO, false),
+        Ok(session) if has_git_status(&session) => read_checkout(inner, &session, Reading::Full),
         Ok(_) => {}
         Err(e) => tracing::warn!(session = id, error = %e, "cannot read the session; its git status waits for the next pass"),
     }
@@ -422,8 +457,8 @@ fn has_git_status(session: &Session) -> bool {
     matches!(session.state, SessionState::Active | SessionState::Stopped) && session.kind != Kind::Chat && Path::new(&session.path).is_dir()
 }
 
-/// Reads the status of every active session's checkout, and of each stopped one last checked `stopped_every` ago or more.
-fn read_git_status(inner: &Arc<Inner>, stopped_every: Duration) {
+/// Reads the status of every session's checkout that is due.
+fn read_git_status(inner: &Arc<Inner>) {
     let Some(listed) = sessions_for_pass(inner, "git status") else { return };
     let tracked: Vec<Session> = listed.into_iter().filter(has_git_status).collect();
     inner.checkout_turns.keep(&tracked);
@@ -432,42 +467,76 @@ fn read_git_status(inner: &Arc<Inner>, stopped_every: Duration) {
         let mut state = inner.state();
         state.live.git.retain(|id, _| ids.contains(id.as_str()));
         state.live.git_reads.retain(|id, _| ids.contains(id.as_str()));
+        state.live.git_quiet.retain(|id, _| ids.contains(id.as_str()));
         state.live.diff.retain(|id, _| ids.contains(id.as_str()));
     }
     for session in &tracked {
         if inner.stopping.load(Ordering::SeqCst) {
             return;
         }
-        read_checkout(inner, session, stopped_every, true);
+        read_checkout(inner, session, Reading::IfDue);
     }
 }
 
-/// Reads `listed`'s checkout and publishes what it found. `reuse` lets the read build on the last one; without it the read
-/// is a full one.
-fn read_checkout(inner: &Arc<Inner>, listed: &Session, stopped_every: Duration, reuse: bool) {
+#[derive(Clone, Copy, PartialEq)]
+enum Reading {
+    /// Only when the session's gap has passed, and built on the last read.
+    IfDue,
+    /// Now, and everything again.
+    Full,
+}
+
+/// Reads `listed`'s checkout and publishes what it found.
+fn read_checkout(inner: &Arc<Inner>, listed: &Session, reading: Reading) {
     let turn = inner.checkout_turns.of(Path::new(&listed.path));
     let _turn = lock(&turn);
-    let previous = inner.state().live.git_reads.get(&listed.id).cloned();
-    let due = listed.state != SessionState::Stopped || previous.as_ref().is_none_or(|read| read.checked_at.elapsed() >= stopped_every);
+    let (previous, due) = next_read(&inner.state(), listed);
+    let due = due || reading == Reading::Full;
     // Git runs with the state lock released: a slow repository must not stall the daemon's ops.
-    let read = if due { git::read_status(Path::new(&listed.path), previous.as_ref().filter(|_| reuse)) } else { previous };
+    let read = if due { git::read_status(Path::new(&listed.path), previous.as_ref().filter(|_| reading == Reading::IfDue)) } else { previous.clone() };
     let mut state = inner.state();
-    // Re-read under the lock: a delete or recycle while git ran must not bring the session back in an event.
+    if due {
+        count_quiet(&mut state, &listed.id, previous.as_ref(), read.as_ref());
+    }
+    record_read(&mut state, listed, read);
+}
+
+/// The last read of `listed`'s checkout, and whether the next one is due.
+fn next_read(state: &State, listed: &Session) -> (Option<git::StatusRead>, bool) {
+    let previous = state.live.git_reads.get(&listed.id).cloned();
+    let gap = git_status_gap(state, listed);
+    // Passes are a little more or less than their interval apart: half of one is close enough to count.
+    let due = previous.as_ref().is_none_or(|read| read.checked_at.elapsed() + GIT_STATUS_INTERVAL / 2 >= gap);
+    (previous, due)
+}
+
+fn count_quiet(state: &mut State, session: &str, previous: Option<&git::StatusRead>, read: Option<&git::StatusRead>) {
+    let unchanged = matches!((previous, read), (Some(before), Some(now)) if now.same_as(before));
+    if unchanged && !watched_closely(state, session) {
+        *state.live.git_quiet.entry(session.to_owned()).or_default() += 1;
+    } else {
+        state.live.git_quiet.remove(session);
+    }
+}
+
+fn record_read(state: &mut State, listed: &Session, read: Option<git::StatusRead>) {
+    // Re-read: a delete or recycle while git ran must not bring the session back in an event.
     let session = state.sessions.get(&listed.id).ok();
     match (read, &session) {
         (Some(read), Some(session)) if session.path == listed.path => {
             state.live.git.insert(session.id.clone(), read.status.clone());
-            diff_changed(&mut state, &session.id, read.fingerprint.clone());
+            diff_changed(state, &session.id, read.fingerprint.clone());
             state.live.git_reads.insert(session.id.clone(), read);
         }
         _ => {
             state.live.git.remove(&listed.id);
             state.live.git_reads.remove(&listed.id);
+            state.live.git_quiet.remove(&listed.id);
             state.live.diff.remove(&listed.id);
         }
     }
     if let Some(session) = session.filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped)) {
-        publish(&mut state, &session, "session.updated");
+        publish(state, &session, "session.updated");
     }
 }
 
@@ -1963,6 +2032,106 @@ mod tests {
         assert!(!one.inner.state().live.git.contains_key("s-slow"), "a refresh reads only its own session");
         one.stop();
         two.stop();
+    }
+
+    #[test]
+    fn a_quiet_checkouts_next_check_waits_longer_each_time_up_to_a_minute() {
+        let gaps: Vec<u64> = [0, 1, 2, 3, 4, 5, 500].map(|unchanged| quiet_gap(unchanged).as_secs()).into();
+        assert_eq!(gaps, [5, 10, 20, 40, 60, 60, 60]);
+    }
+
+    /// One session in a repository, whose last check a test can make as old as it likes. No daemon, so no thread polls beside the test.
+    struct Polled {
+        state: State,
+        session: Session,
+        checkout: tempfile::TempDir,
+    }
+
+    impl Polled {
+        fn new() -> Self {
+            let checkout = tempfile::tempdir().unwrap();
+            test_support::repo_with_commit(checkout.path());
+            let mut state = State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), runs::RunStore::open_in_memory().unwrap());
+            let session = sessions::new_session("s-1".into(), "one".into(), checkout.path().to_string_lossy().into_owned(), String::new(), false, Default::default(), Timestamp(1));
+            state.sessions.save(&session).unwrap();
+            let mut polled = Polled { state, session, checkout };
+            assert!(polled.pass(), "a session with no read yet is due");
+            polled
+        }
+
+        /// One pass of the poll. Whether it ran git.
+        fn pass(&mut self) -> bool {
+            let (previous, due) = next_read(&self.state, &self.session);
+            if due {
+                let read = git::read_status(self.checkout.path(), previous.as_ref());
+                count_quiet(&mut self.state, "s-1", previous.as_ref(), read.as_ref());
+                record_read(&mut self.state, &self.session, read);
+            }
+            due
+        }
+
+        /// Whether a pass `secs` after the last check runs git for the session.
+        fn checks_after(&mut self, secs: u64) -> bool {
+            self.state.live.git_reads.get_mut("s-1").unwrap().checked_at = Instant::now().checked_sub(Duration::from_secs(secs)).unwrap();
+            self.pass()
+        }
+
+        fn rest(&mut self) {
+            for secs in [5, 10, 20, 40] {
+                assert!(self.checks_after(secs), "{secs} s");
+            }
+            assert!(!self.checks_after(40), "a minute from now on");
+        }
+
+        fn dirty(&self) -> u32 {
+            self.state.live.git["s-1"].dirty
+        }
+    }
+
+    #[test]
+    fn a_quiet_session_is_checked_less_often_until_its_checkout_changes() {
+        let mut polled = Polled::new();
+        assert!(polled.checks_after(5));
+        assert!(!polled.checks_after(5), "one check found nothing new: 10 s now");
+        assert!(polled.checks_after(10) && polled.checks_after(20) && polled.checks_after(40));
+        std::fs::write(polled.checkout.path().join("new.txt"), "x").unwrap();
+        assert!(!polled.checks_after(40));
+        assert_eq!(polled.dirty(), 0, "late by at most a minute");
+        assert!(polled.checks_after(60));
+        assert_eq!(polled.dirty(), 1);
+        assert!(polled.checks_after(5), "a change brings the short gap back");
+    }
+
+    #[test]
+    fn a_session_on_screen_is_checked_at_once_and_stays_current() {
+        let mut polled = Polled::new();
+        polled.rest();
+        let shown = |ids: &[&str]| Some(ids.iter().map(|id| (*id).to_owned()).collect());
+        assert!(polled.state.apps.report("app-a", false, shown(&["s-1"])));
+        for _ in 0..4 {
+            assert!(polled.checks_after(5));
+        }
+        polled.state.apps.report("app-a", false, shown(&[]));
+        assert!(polled.checks_after(5) && !polled.checks_after(5), "off screen it rests again");
+    }
+
+    #[test]
+    fn a_working_agents_session_stays_current_and_the_end_of_its_turn_is_checked_soon() {
+        let mut polled = Polled::new();
+        let at = |polled: &mut Polled, status: &str, turn: u64| {
+            let mut agent = terminal("t1", &[(SESSION_LABEL, "s-1"), (ROLE_LABEL, "agent"), (TERMINAL_LABEL, "claude")]);
+            agent.status = serde_json::from_value(serde_json::json!({ "state": status })).unwrap();
+            agent.turn = turn;
+            set_live(&mut polled.state, [agent]);
+        };
+        at(&mut polled, "working", 1);
+        for _ in 0..4 {
+            assert!(polled.checks_after(5));
+        }
+        at(&mut polled, "idle", 2);
+        polled.rest();
+        at(&mut polled, "idle", 3);
+        assert!(polled.checks_after(5), "a turn that started and ended between two checks counts too");
     }
 
     #[test]

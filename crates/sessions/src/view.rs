@@ -57,7 +57,7 @@ pub struct SessionView {
     pub session: Session,
     /// The checkout's branch; None for a detached HEAD or a folder outside git.
     pub branch: Option<String>,
-    /// The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read.
+    /// The checkout's uncommitted file count and its place against its upstream, as the daemon last read it: every 5 s while an agent works or an app shows the session, up to 60 s late for a quiet one. None for a chat, a folder outside git, or before the first read.
     #[serde(default)]
     pub git: Option<crate::git::GitStatus>,
     /// The pull request of the checkout's branch, as its forge reported it on the session's machine (every 60 s). None without a branch, without a pull request, for a host with no forge in `forges` of daemon.json, when the forge's CLI is missing or logged out, and before the first read.

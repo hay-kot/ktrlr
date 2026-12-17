@@ -259,6 +259,13 @@ struct Places {
     common: PathBuf,
 }
 
+impl StatusRead {
+    /// Whether this read found what `before` found, and the next one has nothing left to catch up on.
+    pub fn same_as(&self, before: &StatusRead) -> bool {
+        !self.counts_stale && self.status == before.status && self.fingerprint == before.fingerprint
+    }
+}
+
 /// `status_with_fingerprint`, reusing `previous` when nothing it depends on moved. `git status` always runs: it is the
 /// only way to see an edit to a clean file. The default branch, merge base, line counts and base counts take six more
 /// git runs and a copy of the index, and run again only when the status output, a listed file, the index or a ref
