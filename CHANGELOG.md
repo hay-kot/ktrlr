@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Improvements
+
+- In the Conversation View a light moves through the words of what the agent does now. It replaces the extra spinners on tool calls, and stays off when your system asks for reduced motion.
+
 ## [0.1.321] - 2026-12-17
 
 ### Sessions

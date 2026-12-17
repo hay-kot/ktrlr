@@ -29,7 +29,7 @@ use crate::input_latency::{self, Phase, Surface, Trace};
 use crate::question_card::{Place, Question, QuestionCard, QuestionCardEvent, from_agent_tool, is_shift_tab};
 use crate::settings::{color as c, z};
 use crate::status::AgentStatus;
-use crate::ui::{self, Button, ButtonKind, Icon, mono, sidebar_icons, tokens};
+use crate::ui::{self, Button, ButtonKind, Icon, mono, running_light, sidebar_icons, tokens};
 
 pub const VIEW: &str = "conversation";
 
@@ -948,7 +948,7 @@ impl ConversationView {
     /// until the run opens.
     fn render_item_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if ix == self.seen_items.len() {
-            return self.tail_row(cx);
+            return self.tail_row(window, cx);
         }
         match before_clear(ix, self.facts.cleared, self.open.contains(BEFORE_CLEAR)) {
             BeforeClear::After => self.render_item_at_shown(ix, window, cx),
@@ -1026,14 +1026,17 @@ impl ConversationView {
             return div().pl(z(RUN_INSET * 2.0)).child(self.render_card(item, window, cx)).into_any_element();
         }
         let card = open.then(|| div().pl(z(RUN_INSET)).child(self.render_card(item, window, cx)));
-        let line = line.map(|line| self.run_line(line, text_owned(item, "id"), open, cx));
+        let line = line.map(|line| self.run_line(line, text_owned(item, "id"), open, window, cx));
         div().flex().flex_col().gap(z(space::TIGHT)).children(line).children(card).into_any_element()
     }
 
     /// The run as one dim line with a chevron, flush with the reply's text. A failed call tones the line, at its own
-    /// size, rather than adding a badge.
-    fn run_line(&self, line: RunLine, first_id: String, open: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// size, rather than adding a badge. While a turn runs, its activity line says so and moves; a run moves by itself
+    /// only when it outlives the turn (subagents in the background).
+    fn run_line(&self, line: RunLine, first_id: String, open: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let toggle_id = first_id.clone();
+        let outlives_turn = line.live && !self.seen_live;
+        let words = if outlives_turn { running_light(line.text, tokens::text::DETAIL, c("dim"), window, cx) } else { div().min_w_0().truncate().child(line.text).into_any_element() };
         div()
             .id(SharedString::from(format!("conversation-run-{first_id}")))
             .flex()
@@ -1046,8 +1049,8 @@ impl ConversationView {
             .hover(|s| s.text_color(c("foreground")))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_run(&toggle_id, cx)))
             .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
-            .when(line.live, |d| d.child(ui::status_mark(AgentStatus::Working, sidebar_icons::ROW_ICON)))
-            .child(div().min_w_0().truncate().child(line.text))
+            .when(outlives_turn, |d| d.child(ui::status_mark(AgentStatus::Working, sidebar_icons::ROW_ICON)))
+            .child(words)
             .when(line.failed, |d| d.child(div().flex_none().text_color(ui::danger()).child("\u{b7} failed")))
             .into_any_element()
     }
@@ -1815,7 +1818,7 @@ impl ConversationView {
         let id = text_owned(item, "id");
         let images = item["images"].as_array().cloned().unwrap_or_default();
         if item["kind"] == "thinking" {
-            return self.render_thought(&id, item, cx);
+            return self.render_thought(&id, item, window, cx);
         }
         let card = self.render_tool(&id, &item["tool"], window, cx);
         if images.is_empty() {
@@ -1825,7 +1828,7 @@ impl ConversationView {
         div().flex().flex_col().gap(z(space::STACK)).child(card).child(self.thumbnails(&id, &images, cx)).into_any_element()
     }
 
-    fn render_thought(&self, id: &str, item: &Value, cx: &mut Context<Self>) -> AnyElement {
+    fn render_thought(&self, id: &str, item: &Value, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let open = self.open.contains(id);
         let streaming = item["streaming"] == true;
         let title = match (streaming, duration_between([item])) {
@@ -1833,6 +1836,7 @@ impl ConversationView {
             (false, None) => "Thought".to_owned(),
             (true, _) => "Thinking".to_owned(),
         };
+        let title = if streaming { running_light(title, tokens::text::DETAIL, c("dim"), window, cx) } else { title.into_any_element() };
         let thought = text_owned(item, "text");
         let toggle_id = id.to_owned();
         div()
@@ -2031,13 +2035,6 @@ impl ConversationView {
         let status = tool["status"].as_str().unwrap_or_default();
         let open = self.open.contains(id);
         let failed = matches!(status, "failed" | "denied");
-        let mark: AnyElement = match status {
-            "running" => ui::status_mark(AgentStatus::Working, sidebar_icons::ROW_ICON),
-            "asking" => ui::status_mark(AgentStatus::Blocked, sidebar_icons::ROW_ICON),
-            "failed" | "denied" => ui::icon(Icon::Close, sidebar_icons::ROW_ICON, ui::danger()).into_any_element(),
-            "lost" => ui::status_mark::run_mark(crate::status::RunStatus::Cancelled, sidebar_icons::ROW_ICON),
-            _ => ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
-        };
         let (kind, mut title, mut hint) = tool_header(tool);
         if kind == ToolKind::Skill && hint.is_empty() {
             hint = self.skill_description(tool["input"]["skill"].as_str().unwrap_or_default()).unwrap_or_default();
@@ -2050,6 +2047,16 @@ impl ConversationView {
             path.to_owned()
         });
         let toggle_id = id.to_owned();
+        let mark: AnyElement = match status {
+            // The light on its title says it runs.
+            "running" if !ui::running_light::lights(&title, cx) => ui::status_mark(AgentStatus::Working, sidebar_icons::ROW_ICON),
+            "running" => div().into_any_element(),
+            "asking" => ui::status_mark(AgentStatus::Blocked, sidebar_icons::ROW_ICON),
+            "failed" | "denied" => ui::icon(Icon::Close, sidebar_icons::ROW_ICON, ui::danger()).into_any_element(),
+            "lost" => ui::status_mark::run_mark(crate::status::RunStatus::Cancelled, sidebar_icons::ROW_ICON),
+            _ => ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
+        };
+        let title = if status == "running" { running_light(title, tokens::text::DETAIL, c("muted"), window, cx) } else { title.into_any_element() };
         let header = div()
             .id(SharedString::from(format!("conversation-tool-{id}")))
             .flex()
@@ -2769,7 +2776,7 @@ impl ConversationView {
     /// The list's last row. While a turn runs it is the turn's activity line, so the line sits under the latest
     /// message and scrolls with the transcript; between turns it is the space under the last message. Nothing between
     /// the transcript and the composer keeps room for it (Hayden, t-ab80b7bk: a band there hid what scrolled under it).
-    fn tail_row(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn tail_row(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let view = daemon::with_conversation(&self.session, &self.agent, |c| c.map(|c| c.view.clone())).unwrap_or_default();
         let asks = (!self.asks.read(cx).is_empty()).then(|| div().px(self.lane_padding()).pt(z(space::BLOCK)).child(self.asks.clone()));
         if !live(&view) {
@@ -2777,6 +2784,7 @@ impl ConversationView {
         }
         let words = view["activity"].as_str().unwrap_or_default().to_owned();
         let mark = if view["status"] == "blocked" { AgentStatus::Blocked } else { AgentStatus::Working };
+        let words = if mark == AgentStatus::Working { running_light(words, tokens::text::DETAIL, c("muted"), window, cx) } else { div().min_w_0().truncate().child(words).into_any_element() };
         let line = div()
             .id("conversation-live")
             .debug_selector(|| "conversation-live".into())
@@ -2787,7 +2795,7 @@ impl ConversationView {
             .text_size(z(tokens::text::DETAIL))
             .text_color(c("muted"))
             .child(ui::status_mark(mark, sidebar_icons::ROW_ICON))
-            .child(div().min_w_0().truncate().child(words))
+            .child(words)
             .when_some(view["turn_started_at"].as_u64(), |d, start| d.child(turn_clock("conversation-live-clock", start)))
             .child(div().flex_1())
             .when(interruptible(&view), |d| {

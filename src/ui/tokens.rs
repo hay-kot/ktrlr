@@ -143,6 +143,10 @@ pub mod motion {
     pub const SHORT: Duration = Duration::from_millis(200);
     /// One turn of a working spinner.
     pub const SPIN: Duration = Duration::from_millis(900);
+    /// One pass of the light over the words of what runs now.
+    pub const LIGHT: Duration = Duration::from_millis(2000);
+    /// How often the light is drawn. `status_mark::spinner` has the same rate, so the light beside one adds no frames.
+    pub const SCENE_FPS: f32 = 30.0;
     /// How long a mark stays on what a link opened (a Settings section), before it fades out over `SHORT`.
     pub const FLASH: Duration = Duration::from_millis(1600);
 }
