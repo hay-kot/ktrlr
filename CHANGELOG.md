@@ -13,6 +13,7 @@
 - Rename in the iPhone app edits the name in its row. **Done** or a tap elsewhere saves it. In the list, a swipe that puts the keyboard away keeps the old name.
 - **New session** in the iPhone app asks for the prompt first, and its buttons stay at the bottom while you scroll. **New terminal** has the same buttons.
 - The iPhone app says what a stop, a close or a recycle ends before you confirm it. When the computer does not answer, it says that the action may still have happened, and **Try again** looks before it does it again.
+- Sections, sessions and tool calls in the iPhone app open and fold faster, and all at the same speed. With Reduce Motion they do not move.
 
 ## [0.1.324] - 2026-12-17
 

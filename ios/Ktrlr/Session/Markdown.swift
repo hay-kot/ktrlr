@@ -126,8 +126,7 @@ struct MoreLines: View {
             let words = Text(count == 1 ? "1 more line" : "\(count) more lines").font(.caption).foregroundStyle(theme.color("dim"))
             if folded > 0 {
                 Button {
-                    reader?.opening = true
-                    show()
+                    if let reader { reader.open(show) } else { withFold(show) }
                 } label: {
                     words.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                 }

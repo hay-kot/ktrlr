@@ -161,7 +161,7 @@ struct BranchScreen: View {
     }
 
     private func setOpen(_ open: Bool) {
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { isOpen = open }
+        withFold { isOpen = open }
     }
 
     private func neighbour(_ step: Int, of index: Int?, in parts: [TreePart]) -> String? {

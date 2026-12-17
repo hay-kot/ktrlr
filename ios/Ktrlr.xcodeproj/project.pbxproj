@@ -74,6 +74,7 @@
 		72E09E84DCB1F680691649E0 /* DeviceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA739EB4718FEB665C18E73A /* DeviceStore.swift */; };
 		73634CEF03C06EA6F0F66BB1 /* CodeScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4C13BB4F6E0C43CB69961AF /* CodeScanner.swift */; };
 		73AD4EFBA2BF33B491379465 /* AppLockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A13082F7213BBD2D5A708AC /* AppLockTests.swift */; };
+		767B5324F98772DB646E7566 /* Motion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 168F690D1C53FCAB9D1979B8 /* Motion.swift */; };
 		78EC26E237998D2C28B2492F /* NeedsYouRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFF02AA98AC448B777FE6197 /* NeedsYouRow.swift */; };
 		79F195FC74BEDFF4DCCCF73E /* ComposerActionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F34B47DDDE3F301B8D2638B /* ComposerActionTests.swift */; };
 		7CAA1E515E72B7B2E44C9ED9 /* ThemeTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00298D79104D2607E96E9319 /* ThemeTokens.swift */; };
@@ -184,6 +185,7 @@
 		0B1D050B308B590F26B82F61 /* TerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalView.swift; sourceTree = "<group>"; };
 		0B9E2A4A4301D6391E555C7A /* KexChip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KexChip.swift; sourceTree = "<group>"; };
 		15B186EFB2A68244099ABB44 /* AttachmentRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentRules.swift; sourceTree = "<group>"; };
+		168F690D1C53FCAB9D1979B8 /* Motion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Motion.swift; sourceTree = "<group>"; };
 		174A347D9E06C373E4957056 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		176832524B7E95E11D249E20 /* BannerCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BannerCenter.swift; sourceTree = "<group>"; };
 		189C9F06CB88DF59EBE4D3C8 /* PokeHub.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PokeHub.swift; sourceTree = "<group>"; };
@@ -529,6 +531,7 @@
 			isa = PBXGroup;
 			children = (
 				FA765D3ADF2D7923A7180BAE /* Appearance.swift */,
+				168F690D1C53FCAB9D1979B8 /* Motion.swift */,
 				FF2E0B7FE8AF87C1784477C6 /* StatusMark.swift */,
 				174A347D9E06C373E4957056 /* Theme.swift */,
 			);
@@ -900,6 +903,7 @@
 				A8AAE9FEAA76AE668C5BF978 /* MachinesScreen.swift in Sources */,
 				97D629E841FCBBD7BE6B4E42 /* Markdown.swift in Sources */,
 				F77531726E20F422E21522E9 /* MarkdownBlocks.swift in Sources */,
+				767B5324F98772DB646E7566 /* Motion.swift in Sources */,
 				78EC26E237998D2C28B2492F /* NeedsYouRow.swift in Sources */,
 				4D52C118368A503C906EBBEA /* NerdFont.swift in Sources */,
 				D89BCEFF20D851304A374B9D /* NetworkContext.swift in Sources */,

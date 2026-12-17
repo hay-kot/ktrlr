@@ -189,7 +189,7 @@ struct SectionBand: View {
     var toggle: (() -> Void)?
 
     var body: some View {
-        Button { withAnimation(.snappy(duration: 0.2)) { toggle?() } } label: {
+        Button { withFold { toggle?() } } label: {
             HStack(spacing: 10) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
@@ -245,7 +245,7 @@ struct StoppedRow: View {
     var toggle: (() -> Void)?
 
     var body: some View {
-        Button { withAnimation(.snappy(duration: 0.2)) { toggle?() } } label: {
+        Button { withFold { toggle?() } } label: {
             HStack(spacing: 10) {
                 if let place {
                     Text(place).lineLimit(1).truncationMode(.middle)

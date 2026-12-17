@@ -179,9 +179,28 @@ struct OpenRows {
 }
 
 /// What the person does to the transcript's height. A class, so a tap in a row redraws nothing by itself.
+@MainActor
 final class TranscriptReader {
     /// The person opened a row or the rest of a long block, and the content has not grown by it yet.
-    var opening = false
+    private(set) var opening = false
+    /// The content grows over several frames, and each of them is still the opening.
+    private var moving = false
+
+    /// Opens what `change` opens, with the fold's motion.
+    func open(_ change: () -> Void) {
+        opening = true
+        moving = foldMoves
+        withFold(change) { [self] in
+            guard moving else { return }
+            moving = false
+            opening = false
+        }
+    }
+
+    /// The content has grown. Without motion that is the whole opening.
+    func grew() {
+        if !moving { opening = false }
+    }
 }
 
 extension EnvironmentValues {
@@ -272,7 +291,7 @@ private struct Transcript: View {
                     unseen = 0
                 }
                 atBottom = new.follows(from: old, following: atBottom, opening: reader.opening) || jumping
-                if old.contentHeight != new.contentHeight { reader.opening = false }
+                if old.contentHeight != new.contentHeight { reader.grew() }
                 if atBottom && !new.nearBottom && !jumping { proxy.scrollTo("chat-bottom", anchor: .bottom) }
             }
             .onScrollPhaseChange { _, phase in
@@ -402,7 +421,11 @@ private struct Transcript: View {
 
     private func toggle(_ id: String) {
         let alone = view.rows.contains { if case .turn(let turn) = $0 { turn.id == id } else { false } }
-        if expanded.toggle(id, alone: alone) { reader.opening = true }
+        if expanded.contains(id) {
+            withFold { _ = expanded.toggle(id, alone: alone) }
+        } else {
+            reader.open { _ = expanded.toggle(id, alone: alone) }
+        }
     }
 }
 

@@ -260,7 +260,7 @@ private struct SessionBranch: View {
         .contextMenu {
             if parts.count > 1 {
                 Button(isOpen ? "Fold" : "Unfold", systemImage: isOpen ? "chevron.up" : "chevron.down") {
-                    withAnimation { memory.setFolded(isOpen, session.id) }
+                    withFold { memory.setFolded(isOpen, session.id) }
                 }
                 .accessibilityIdentifier("session-fold")
             }

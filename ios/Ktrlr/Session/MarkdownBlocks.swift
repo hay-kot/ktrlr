@@ -122,8 +122,7 @@ private struct MarkdownCode: View {
             .accessibilityIdentifier("chat-code-scroll")
             if cut.hidden > 0 {
                 Button("\(cut.hidden) more lines") {
-                    reader?.opening = true
-                    showAll = true
+                    if let reader { reader.open { showAll = true } } else { withFold { showAll = true } }
                 }
                     .font(.caption)
                     .foregroundStyle(theme.color("dim"))
