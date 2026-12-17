@@ -2520,7 +2520,7 @@ enum ThemeTokens {
             "alert_note": "#51a2ff",
             "alert_tip": "#0dbe4e",
             "alert_warning": "#fe9a00",
-            "ansi0": "#141415",
+            "ansi0": "#45454a",
             "ansi1": "#ff2e3f",
             "ansi10": "#0dbe4e",
             "ansi11": "#ffca00",
