@@ -558,15 +558,10 @@ fn watch_pr_status(inner: &Arc<Inner>) {
 
 /// The forge of a session's remote: the session's own remote, else `origin` of a `path` folder (its record has no remote).
 pub(crate) fn forge_of(session: &Session, forges: &BTreeMap<String, String>) -> Option<(Forge, String, String)> {
-    let remote = if session.remote.trim().is_empty() {
-        let (found, out, _) = crate::repo_info::git(&session.path, &["remote", "get-url", "origin"])?;
-        if !found {
-            return None;
-        }
-        out.trim().to_owned()
-    } else {
-        session.remote.clone()
-    };
+    forge_at(crate::ship::remote_of(session), forges)
+}
+
+fn forge_at(remote: String, forges: &BTreeMap<String, String>) -> Option<(Forge, String, String)> {
     let host = remote::host(&remote)?;
     Forge::for_host(&host, forges).map(|forge| (forge, host, remote))
 }
@@ -586,8 +581,11 @@ fn refresh_pr_status(inner: &Arc<Inner>) {
     // The forges run with the state lock released: a slow network must not stall the daemon's ops.
     let mut read: Vec<(Session, Option<Option<sessions::pr::PullRequest>>)> = Vec::new();
     let mut on_github: Vec<(usize, Option<String>, BranchRef)> = Vec::new();
+    let mut remotes: BTreeMap<String, String> = BTreeMap::new();
     for (s, branch) in tracked {
-        let found = match forge_of(&s, &forges) {
+        let remote = crate::ship::remote_of(&s);
+        remotes.insert(s.id.clone(), remote.clone());
+        let found = match forge_at(remote, &forges) {
             Some((Forge::GitHub, host, remote)) => match crate::forge::github_branch(&host, &remote, &branch) {
                 Some((host, branch)) => {
                     on_github.push((read.len(), host, branch));
@@ -600,7 +598,6 @@ fn refresh_pr_status(inner: &Arc<Inner>) {
         };
         read.push((s, found));
     }
-    let remotes: BTreeMap<String, String> = read.iter().map(|(s, _)| (s.id.clone(), crate::ship::remote_of(s))).collect();
     let config = lock(&inner.config).clone();
     let mut hosts: Vec<Option<String>> = Vec::new();
     for (_, host, _) in &on_github {
