@@ -11,6 +11,8 @@ const TEXT = shell().text;
 const RADIUS = shell().radius;
 
 const STATUS = shell().status.agent;
+const TAB = shell().tab;
+const SPIN = shell().motion.spin;
 
 const GAP = 2;
 
@@ -49,7 +51,7 @@ export default class SessionTabs extends View {
       // A tab that is one view pane (Tasks) goes by the view, as the new-tab menu names it.
       const name = c.view && !c.named ? c.view.title : c.label;
       return this.reorder.tab(h_flex().id(`stab-${c.id}`), c.id, plan)
-        .h(shell().tab.height).pl(10).pr(6).gap(7).flex_none().items_center().rounded(shell().tab.radius).text_size(TEXT.body)
+        .h(TAB.height).pl(10).pr(6).gap(7).flex_none().items_center().rounded(TAB.radius).text_size(TEXT.body)
         .text_color(ink).when(shown, el => el.bg(t.tab_selected))
         .when(!shown, el => el.hover(s => s.bg(t.tab_hover).text_color(t.foreground)))
         .on_hover(hover(c.id))
@@ -69,7 +71,7 @@ export default class SessionTabs extends View {
         .when(!c.view && Boolean(program?.icon), el => el.child(div().flex_none().opacity(shown ? 1 : 0.7)
           .child(program.tint ? svg(program.icon).size(13).text_color(ink) : image(program.icon).size(13))))
         .child(div().min_w(0).max_w(180).when(!editing, el => el.truncate()).child(editing ? this.rename.field(t) : name))
-        .when(c.status === "working", el => el.child(svg("icons/ui/spinner.svg").size(11).flex_none().text_color(t[STATUS.working.token]).spin(shell().motion.spin)))
+        .when(c.status === "working", el => el.child(svg("icons/ui/spinner.svg").size(11).flex_none().text_color(t[STATUS.working.token]).spin(SPIN)))
         .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[STATUS[c.status].token])))
         .when(c.unseen && !c.status, el => el.child(div().size(6).rounded(3).flex_none().bg(t[STATUS.done.token])))
         .child(close(`stab-close-${c.id}`, shown || this.hovered === c.id, "Close tab", "tab.close", { id: c.id }));

@@ -9,7 +9,8 @@ import { CHEVRON, ROW_BUTTON, ROW_ICON } from "./icons.js";
 const TEXT = shell().text;
 const RADIUS = shell().radius;
 
-/** The agents on the machines the shown Code tab is scoped to: every agent with no scope. */
+/** The agents on the machines the shown Code tab is scoped to: every agent with no scope.
+ *  Each call copies the whole list into the script, so a render reads it once and passes it on. */
 export function agents() {
   const scope = scopeOf();
   const list = allAgents();
@@ -19,6 +20,7 @@ export function agents() {
 
 // The app's one status table (src/status.rs): rank, words and colour for each agent status.
 const STATUS = shell().status.agent;
+const SPIN = shell().motion.spin;
 const urgency = status => STATUS[status]?.rank ?? 0;
 const sections = Object.fromEntries(Object.entries(STATUS).map(([status, s]) => [status, s.label]));
 export const groupedBySpace = () => shared("agents.sort") === "grouped";
@@ -78,7 +80,7 @@ export function mark(t, status, compact = false) {
   if (status === "blocked") return h_flex().h(18).px(compact ? 4 : 6).flex_none().items_center().justify_center().rounded(RADIUS.controlSm)
     .bg(tint(s.token, "fill")).text_color(t[s.token]).text_size(TEXT.caption).font_semibold().child(compact ? "!" : s.label);
   const slot = h_flex().w(ROW_ICON).flex_none().items_center().justify_center();
-  if (status === "working") return slot.child(svg("icons/ui/spinner.svg").size(ROW_ICON).text_color(t[s.token]).spin(shell().motion.spin));
+  if (status === "working") return slot.child(svg("icons/ui/spinner.svg").size(ROW_ICON).text_color(t[s.token]).spin(SPIN));
   const dot = div().size(7).rounded_full();
   if (status === "idle") return slot.child(dot.border(1.5).border_color(t[s.token]));
   return status === "done" ? slot.child(dot.bg(t[s.token])) : slot;
@@ -205,9 +207,8 @@ export class AgentList {
       .child(mark(t, status, byPriority));
   }
 
-  rows(t, rail) {
+  rows(t, rail, list = agents()) {
     const all = terminals();
-    const list = agents();
     const listed = new Map(list.map(a => [a.address, a.status]));
     const families = new Map();
     for (const k of all) {

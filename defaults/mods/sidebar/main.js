@@ -85,12 +85,11 @@ export default class SheetSide extends View {
 
   // "Agents 12": the window has no status row to count them. Grouped by session, no
   // "Needs you" group says how many need you, so the heading does.
-  agentCount() {
-    return this.agents.filter ? this.agents.count : agents().length;
+  agentCount(list) {
+    return this.agents.filter ? this.agents.count : list.length;
   }
 
-  agentsTitle(t) {
-    const list = agents();
+  agentsTitle(t, list) {
     const needs = groupedBySpace() ? list.filter(a => a.status === "blocked").length : 0;
     return h_flex().gap(6).items_center().child("Agents")
       .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`)));
@@ -165,7 +164,8 @@ export default class SheetSide extends View {
   }
 
   terminalList(t, narrow) {
-    const count = plainTerminals().length;
+    const items = plainTerminals();
+    const count = items.length;
     const title = "Terminals";
     return v_flex().size_full().min_h(0).text_size(TEXT.field)
       .child(v_flex().id("sidebar-terminals-head").flex_none().on_size_change(size => this.height.setHead(size))
@@ -176,7 +176,7 @@ export default class SheetSide extends View {
         .overflow_y_scrollbar().mode("hover")
         .on_window_mouse_move((e, cx) => this.terminals.move(e, cx))
         .on_window_mouse_up("left", (_e, cx) => this.terminals.up(cx))
-        .child(this.rowList("sidebar-terminals-rows", this.terminals.rows(t, narrow))));
+        .child(this.rowList("sidebar-terminals-rows", this.terminals.rows(t, narrow, items))));
   }
 
   // A section's rows, as the Rust sections lay theirs out (`rows_end` in src/window/section_size.rs):
@@ -192,11 +192,12 @@ export default class SheetSide extends View {
     const sort = this.headerButton(t, "sidebar-agent-sort", grouped ? "layers" : "clock",
       `Sort agents: ${grouped ? "Grouped by session" : "Priority"}`,
       () => openOverlay({ mod: "sidebar", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
-    const rows = this.agents.rows(t, narrow);
+    const list = agents();
+    const rows = this.agents.rows(t, narrow, list);
     return v_flex().size_full().min_h(0).text_size(TEXT.field)
       .child(v_flex().id("sidebar-agents-head").flex_none().on_size_change(size => this.height.setHead(size))
-        .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t), "sidebar-agents-heading", "agents", this.agentCount(), sort)))
-        .when(!narrow && !this.agents.filter && agents().length === 0, el => el.child(emptyHint(t, "sidebar-agents-empty", "Agents show up here once they report their status.")
+        .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t, list), "sidebar-agents-heading", "agents", this.agentCount(list), sort)))
+        .when(!narrow && !this.agents.filter && list.length === 0, el => el.child(emptyHint(t, "sidebar-agents-empty", "Agents show up here once they report their status.")
           .tooltip("Older versions and agents inside tmux may not report it."))))
       .child(v_flex().id("sidebar-agents").flex_1().min_h(0)
         .overflow_y_scrollbar().mode("hover")

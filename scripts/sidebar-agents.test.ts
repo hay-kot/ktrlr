@@ -267,3 +267,54 @@ for (const rail of [false, true]) test(`the focused agent's row is marked as sel
   walk(r.tree(), node => { if (node.id.startsWith("agent-t")) fills.set(node.id, node.bg); });
   expect([...fills]).toEqual([["agent-t1", undefined], ["agent-t2", "selected"]]);
 });
+
+// The whole sidebar mod with its own files, on stand-ins for the modules the app provides.
+async function sidebarSection(host: Record<string, unknown>) {
+  const dir = new URL("../defaults/mods/sidebar/", import.meta.url).pathname;
+  const files = [...new Bun.Glob("*.js").scanSync(dir)];
+  const names = new Map<string, Set<string>>();
+  for (const file of files) {
+    for (const [, list, from] of (await Bun.file(dir + file).text()).matchAll(/^import \{([^}]*)\} from "([^".][^"]*)";/gm)) {
+      const known = names.get(from) ?? new Set<string>();
+      for (const name of list.split(",")) known.add(name.trim().split(" as ")[0]);
+      names.set(from, known);
+    }
+  }
+  (globalThis as any).__sidebarHost = new Proxy(host, { get: (target, key) => key in target ? target[key as string] : () => null });
+  const built = await Bun.build({
+    entrypoints: [dir + "main.js"], target: "bun", define: { localStorage: "globalThis.__sidebarHost.localStorage" },
+    plugins: [{
+      name: "app-modules",
+      setup(build) {
+        build.onResolve({ filter: /^(gpui-|ktrlr)/ }, ({ path }) => ({ path, namespace: "app" }));
+        build.onLoad({ filter: /.*/, namespace: "app" }, ({ path }) => ({
+          loader: "js", contents: [...names.get(path)!].map(name => `export const ${name} = globalThis.__sidebarHost[${JSON.stringify(name)}];`).join("\n"),
+        }));
+      },
+    }],
+  });
+  const { default: Section } = await import(URL.createObjectURL(built.outputs[0]));
+  const section = new Section();
+  section.init({}, { timer: { every() {} } });
+  return section;
+}
+
+for (const part of ["agents", "terminals"]) test(`the ${part} section reads each list from the app once per render`, async () => {
+  const program = { name: "Claude", key: "claude", agent: true };
+  const reads: Record<string, number> = {};
+  const list = (name: string, rows: unknown[]) => () => { reads[name] = (reads[name] ?? 0) + 1; return structuredClone(rows); };
+  const section = await sidebarSection({
+    View: class {}, Rename: class { init() {} editing() { return false; } }, SIDEBAR: { id: "sidebar" }, DEFAULT_SIDEBAR_WIDTH: 268,
+    div: element, svg: element, image: element, h_flex: element, v_flex: element,
+    props: () => ({ part }), shell: () => shellStub(), theme: () => colors, expanded: () => true, checking: () => true,
+    layoutOptions: () => ({}), tint: () => "#000000", localStorage: { getItem: () => null, setItem() {} },
+    agents: list("agents", [{ address: "t1", tab: "c1", space: "s1", space_name: "Project", program, title: "Task", status: "working", seq: 1 }]),
+    terminals: list("terminals", [{ address: "t1", state: "live", status: "working", program }]),
+    panes: list("panes", [{ pane: "p1", tab: "c1", terminal: "t1", program, title: "Task", display: "build" }]),
+    spaces: list("spaces", [{ id: "s1", tabs: [{ id: "c1", name: "1" }] }]),
+  });
+  for (const name of Object.keys(reads)) delete reads[name];
+  const tree = section.render().node;
+  expect(textOf(tree)).toContain(part === "agents" ? "Project" : "build");
+  expect(reads).toEqual(part === "agents" ? { agents: 1, terminals: 1, panes: 1, spaces: 1 } : { panes: 1, spaces: 1 });
+});

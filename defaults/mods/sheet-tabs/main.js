@@ -9,6 +9,7 @@ const TEXT = shell().text;
 const RADIUS = shell().radius;
 
 const STATUS = shell().status.agent;
+const SPIN = shell().motion.spin;
 
 const TAB_HEIGHT = 35;
 
@@ -207,7 +208,7 @@ export default class Tabs extends View {
           .child(program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))))
         .child(div().min_w(0).max_w(170).truncate().child(name))
         .when(!squeeze && Boolean(c.zoomed), el => el.child(svg("icons/ui/unzoom.svg").size(12).flex_none().text_color(t.accent)))
-        .when(!squeeze && c.status === "working", el => el.child(svg("icons/ui/spinner.svg").size(12).flex_none().text_color(t[STATUS.working.token]).spin(shell().motion.spin)))
+        .when(!squeeze && c.status === "working", el => el.child(svg("icons/ui/spinner.svg").size(12).flex_none().text_color(t[STATUS.working.token]).spin(SPIN)))
         .when(!squeeze && (c.status === "blocked" || c.status === "done"), el => el.child(div().size(6).rounded(3).bg(t[STATUS[c.status].token])))
         .when(c.active && !squeeze, el => el.child(div().id(`close-${c.id}`).flex_none().text_color(closeInk ?? t.dim).hover(s => s.text_color(ink))
           .accessibility_label("Close tab").tooltip("Close tab")
