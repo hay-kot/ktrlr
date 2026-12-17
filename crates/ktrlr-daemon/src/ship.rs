@@ -336,7 +336,7 @@ pub(crate) fn pr_open(inner: &Arc<Inner>, input: &PrOpenIn) -> Result<PrOpenOut,
     let url = opened["html_url"].as_str().unwrap_or_default().to_owned();
     let mut state = inner.state();
     let pr = PullRequest { number, url: url.clone(), state: "open".to_owned(), draft, checks: None, title, additions: 0, deletions: 0, mergeable: None, head: String::new(), reviews: 0 };
-    state.live.pr.insert(session.id.clone(), pr);
+    crate::agent_sessions::write_pr(&mut state, &session.id, pr);
     if let Some(entry) = state.live.ship.get_mut(&session.id) {
         entry.draft_pr = None;
         entry.fix_rounds = 0;

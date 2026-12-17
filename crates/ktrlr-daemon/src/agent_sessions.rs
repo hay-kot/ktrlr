@@ -52,6 +52,10 @@ pub(crate) const DEFAULT_SHELL: &str = "shell";
 pub struct LiveSessions {
     /// By session id. Empty until the first core snapshot or listing.
     pub(crate) terminals: BTreeMap<String, Vec<Terminal>>,
+    /// Counts the pull request writes ops make (`write_pr`), and where each session's last one falls in that count. A
+    /// pull request poll that began before a write may have read GitHub before the write reached it, so it keeps out.
+    pub(crate) pr_writes: u64,
+    pub(crate) pr_written_at: BTreeMap<String, u64>,
     /// The last view sent for each session, so an unchanged one is not sent again.
     pub(crate) published: BTreeMap<String, SessionView>,
     /// Each agent terminal's context use by address, as its screen last showed it.
@@ -367,6 +371,13 @@ fn watch_git_status(inner: &Arc<Inner>) {
     }
 }
 
+/// Sets a session's pull request from an op, such as `pr.open`. A poll that began before this call does not overwrite it (t-1gi2ygv4).
+pub(crate) fn write_pr(state: &mut State, session: &str, pr: sessions::pr::PullRequest) {
+    state.live.pr_writes += 1;
+    state.live.pr_written_at.insert(session.to_owned(), state.live.pr_writes);
+    state.live.pr.insert(session.to_owned(), pr);
+}
+
 /// The stored sessions for a poller's pass. A store that cannot be read is not an empty one: the pass is skipped.
 fn sessions_for_pass(inner: &Inner, pass: &str) -> Option<Vec<Session>> {
     match inner.state().sessions.list() {
@@ -496,6 +507,7 @@ pub(crate) fn forge_of(session: &Session, forges: &BTreeMap<String, String>) -> 
 /// keeps the pull request it showed.
 fn refresh_pr_status(inner: &Arc<Inner>) {
     let Some(listed) = sessions_for_pass(inner, "pull request status") else { return };
+    let started = inner.state().live.pr_writes;
     let forges = lock(&inner.config).forges.clone();
     let tracked: Vec<(Session, String)> = listed
         .into_iter()
@@ -541,6 +553,7 @@ fn refresh_pr_status(inner: &Arc<Inner>) {
     }
     let mut state = inner.state();
     state.live.pr.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
+    state.live.pr_written_at.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
     crate::ship::retain(&mut state, |id| read.iter().any(|(s, _)| s.id == id));
     let mut due = Vec::new();
     for (listed, found) in read {
@@ -550,7 +563,9 @@ fn refresh_pr_status(inner: &Arc<Inner>) {
             continue;
         };
         let before = state.live.pr.get(&session.id).cloned();
+        let written_since = state.live.pr_written_at.get(&session.id).is_some_and(|at| *at > started);
         match found {
+            _ if written_since => {}
             Some(Some(pr)) if session.path == listed.path => {
                 state.live.pr.insert(session.id.clone(), pr);
             }

@@ -3,7 +3,7 @@
 #![cfg(unix)]
 
 use std::collections::BTreeMap;
-use std::io::BufRead;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -5884,12 +5884,14 @@ if [ "$*" = "api --hostname github.com --method POST --input - repos/o/r/pulls" 
 fi
 [ "$1 $2 $3" = "api -i graphql" ] || exit 1
 echo lookup >> "$d/gh-lookups.log"
+created=0; [ -f "$d/pr-created" ] && created=1
+if [ -f "$d/hold-lookup" ]; then echo held >> "$d/lookups-held.log"; read _ < "$d/release-lookup"; fi
 printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Limit: 5000\r\n\r\n{{"data":{{'
 sep=""
 for arg in "$@"; do
   case "$arg" in
     b[0-9]*=*) alias=${{arg%%=*}}; alias=p${{alias#b}}; value=${{arg#*=}}
-      if [ "$value" = feat ] && [ -f "$d/pr-created" ]; then nodes='[{node}]'; else nodes='[]'; fi
+      if [ "$value" = feat ] && [ "$created" = 1 ]; then nodes='[{node}]'; else nodes='[]'; fi
       printf '%s"%s":{{"pullRequests":{{"nodes":%s}}}}' "$sep" "$alias" "$nodes"; sep=",";;
   esac
 done
@@ -5897,6 +5899,36 @@ printf '}}}}\n'
 "#
     );
     executable(&h.paths.data_home.join("fake-gh"), &script);
+}
+
+/// t-1gi2ygv4: a pull request poll that read GitHub before `pr.open`'s POST and finished after it must not remove the pull
+/// request the open just set. The fake gh holds each lookup until the test releases it, so the test sees the session between
+/// the two polls: the first one held across the POST, the next one held after it.
+#[test]
+fn a_poll_that_read_before_pr_open_does_not_drop_the_pull_request_it_opened() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    fake_gh_for_open(&h);
+    let folder = pushed_feature_branch(&h, "w");
+    let home = h.paths.data_home.clone();
+    let release = home.join("release-lookup");
+    assert!(Command::new("mkfifo").arg(&release).status().unwrap().success());
+    std::fs::write(home.join("hold-lookup"), "").unwrap();
+    let held = || std::fs::read_to_string(home.join("lookups-held.log")).map_or(0, |log| log.lines().count());
+    let release_lookup = || std::fs::OpenOptions::new().write(true).open(&release).unwrap().write_all(b"\n").unwrap();
+    create_id(&mut conn, json!({"name": "s", "path": folder}));
+
+    wait_until("the first poll to hold its lookup", || held() == 1);
+    let opened = conn.call("pr.open", json!({"session": "s", "title": "Add the widget"})).unwrap();
+    assert_eq!(opened["number"], 12, "{opened}");
+    release_lookup();
+    wait_until("the next poll to hold its lookup", || held() == 2);
+    let shown = conn.call("session.show", json!({"session": "s"})).unwrap();
+    assert_eq!(shown["pr"]["number"], 12, "the poll that read before the open does not drop it: {shown}");
+
+    std::fs::remove_file(home.join("hold-lookup")).unwrap();
+    release_lookup();
+    wait_until("the poll to keep the pull request it finds", || conn.call("session.show", json!({"session": "s"})).unwrap()["pr"]["number"] == 12);
 }
 
 fn gh_open_calls(h: &Harness) -> usize {
