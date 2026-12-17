@@ -25,6 +25,7 @@ In the command palette, **Theme: <name>** sets the theme for the current mode.
 | Dark | Light |
 | --- | --- |
 | Hive, Graphite, Ink, Moss | Hive Light, Paper |
+| T3 Dark | |
 | Atom One Dark | |
 | Gruvbox Dark | Gruvbox Light |
 | Catppuccin Mocha | Catppuccin Latte |
@@ -37,7 +38,7 @@ In the command palette, **Theme: <name>** sets the theme for the current mode.
 
 ![The same Rust code block in a Drive document in eight dark themes: Gruvbox Dark, Catppuccin Mocha, Tokyo Night, Dracula, Nord, Rose Pine, Kanagawa and Solarized Dark.](../assets/shots/shot-themes-code.webp)
 
-The files from Atom One Dark down are in `themes/` in your config home. Their code colours follow each theme's Neovim version. ktrlr changes a colour only where it falls under a contrast floor: 4.5:1 for text, 3:1 for code colours, 2.5:1 for comments.
+The files from Atom One Dark down, and T3 Dark, are in `themes/` in your config home. Their code colours follow each theme's Neovim version. ktrlr changes a colour only where it falls under a contrast floor: 4.5:1 for text, 3:1 for code colours, 2.5:1 for comments.
 
 ## Change one colour
 

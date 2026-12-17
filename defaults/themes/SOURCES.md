@@ -13,6 +13,7 @@ Each theme takes its colours from the project's published palette. The terminal 
 | `rose-pine.json`, `rose-pine-dawn.json` | rose-pine/neovim | MIT |
 | `kanagawa.json` | rebelot/kanagawa.nvim (wave) | MIT |
 | `solarized-dark.json`, `solarized-light.json` | altercation/solarized | MIT |
+| `t3-dark.json` | pingdotgg/t3code at 2b1a47fb: `T3_CODE_DARK_THEME_COLORS` in `packages/shared/src/themePalettes.ts`, the dark ANSI colours from `apps/mobile/src/features/terminal/terminalTheme.ts` | MIT (T3 Tools Inc.) |
 
 Each licence above was read from the upstream repository's LICENSE file. Their texts are in `licenses/themes-*.txt` and in `THIRD-PARTY-NOTICES` (`licenses/inventory.json`).
 
@@ -30,3 +31,5 @@ Each licence above was read from the upstream repository's LICENSE file. Their t
 - Light themes and Gruvbox dark, Nord and Solarized dark set `group_tile` and `group_tile_foreground`, so the letter on a sidebar group tile reads at 3:1.
 - Rose Pine Dawn's sidebars use overlay, a step darker than its menus, so a sidebar section's header band reads lighter than its well.
 - Terminal black (`ansi[0]`) is a visible step off the background, as in Atom One Dark, where a theme's own black matched its background.
+- T3 Dark: `dim`, `idle`, `unknown` and the ANSI bright black derive or pick a step from T3's neutrals, because T3 Code has no token for them. `info` is T3's `updateForeground`. `syntax_*` takes T3's own ANSI palette (keyword and storage magenta, string green, function blue, escape and attribute cyan, numbers and constants amber, tags red, comments `#818181`), since T3 Code ships no code colours for the dark theme. ANSI colours 1 to 6 repeat in the bright slots 9 to 14, as in T3's mobile dark terminal. Bright black is `muted`, and bright white is `foreground`. `done` takes `muted`, as Hive does.
+- T3 Dark: `accent` is lifted from T3's `#346bf1` to `#507ff3` (a mix with white at 13.6%). Ktrlr draws the accent as text (a finished agent, the "What changed" link), and `#346bf1` reads at 4.06:1 on `raised`. `#507ff3` reads at 4.5:1 or more on every surface, `input` included. `accent_foreground` is `#0a0a0a`: white on the lifted accent reads at 3.7:1, and `#0a0a0a` reads at 5.3:1. `focus` and `ring` take the same blue.

@@ -26,6 +26,12 @@
 
 - Breaking for mod authors: `spaces()`, `panes()` and `agents()` now give every mod the same locked list, rows and nested values included. A mod that edits one in place, such as with `agents().sort(...)` or `space.label = ...`, gets a TypeError (`sort` only once a row has to move). Copy first: `[...agents()].sort(...)`, `{ ...space, label }`. In TypeScript the lists are now `readonly`.
 
+### Settings
+
+#### Features
+
+- Settings > Look has a new dark theme, T3 Dark. It takes its colours from T3 Code's default dark theme and is darker than Hive.
+
 ## [0.1.321] - 2026-12-17
 
 ### Sessions

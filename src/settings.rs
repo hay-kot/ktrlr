@@ -192,6 +192,7 @@ const THEMES: &[(&str, &str)] = &[
     ("kanagawa", include_str!("../defaults/themes/kanagawa.json")),
     ("solarized-dark", include_str!("../defaults/themes/solarized-dark.json")),
     ("solarized-light", include_str!("../defaults/themes/solarized-light.json")),
+    ("t3-dark", include_str!("../defaults/themes/t3-dark.json")),
 ];
 
 /// `themes/<name>.json`: a palette, plus `colors` overrides like settings.json's.

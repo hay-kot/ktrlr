@@ -44,7 +44,7 @@ Input-SHA256: 5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177 l
 Input-SHA256: 02450d36814f6a245712af0a5b0543a2d75d3c6992e155709af051d0a0ea3a9d licenses/cloud-web.txt
 Input-SHA256: d25e82e26acd42ca3ccc9993622631163425b869b9e16284226d534cff6470f2 licenses/highway-BSD3.txt
 Input-SHA256: 43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1 licenses/highway.txt
-Input-SHA256: cfd1be94cb37ef6f72b7bfeea043b035baa096c8f933468f524f7a209321da69 licenses/inventory.json
+Input-SHA256: 0cd9942cb6a2f872d298080cdc87385c5395fe321e6fb1f481e39d4ce0baac52 licenses/inventory.json
 Input-SHA256: f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af licenses/musl.txt
 Input-SHA256: 204bbed08ddeeecb362b4da36d3479a0167b7356a9d6024a24f9833affbe228a licenses/simdutf-TH.txt
 Input-SHA256: fc8dbc04e03ad4efc08a647ffe7f995b811a95bc04c0e85a56d5277c6593fa5f licenses/simdutf.txt
@@ -57,6 +57,7 @@ Input-SHA256: 25ac8188d670bd2ad2ce2f4f55ab88573010ee9f7a4502543cb1eea1e2274f8a l
 Input-SHA256: b4bdb28c670386f4fa093650b0bb8773714ce53171a2d1a9adb81756119200f1 licenses/themes-one-dark-pro.txt
 Input-SHA256: fb2535bcb42729f0547691eea7feee12d6870d184d704a7a929513973974d7bd licenses/themes-rose-pine.txt
 Input-SHA256: 494aefdabf86acce06bd63001ad8aedad4ee38da23509d3f917d95aa3368b9a6 licenses/themes-solarized.txt
+Input-SHA256: 935d8f2af0c703f9c39517ee57cc4930b19d02d533be930b63f0e82f93614b43 licenses/themes-t3-code.txt
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 licenses/themes-tokyonight-nvim.txt
 Input-SHA256: e3f5d0d772cda0f4f67405696f15a0f335460a2b3944eff40f00675aadacb31b licenses/themes-tokyonight-vscode.txt
 Input-SHA256: dc06918c1dc02115a43f6ffc66aee5fbd685e397bacbcc4f61c5a8d76fbff0cb licenses/two-face-syntaxes.txt
@@ -29308,6 +29309,34 @@ https://github.com/dracula/dracula-theme/blob/f7dd2bb6a8a3/LICENSE
 The MIT License (MIT)
 
 Copyright (c) 2023 Dracula Theme
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+----------------------------------------------------------------------
+T3 Code dark theme colours (defaults/themes/t3-dark.json)
+https://github.com/pingdotgg/t3code/blob/2b1a47fb649e/LICENSE
+
+--- licenses/themes-t3-code.txt ---
+MIT License
+
+Copyright (c) 2026 T3 Tools Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

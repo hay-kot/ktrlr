@@ -291,6 +291,13 @@
       ]
     },
     {
+      "name": "T3 Code dark theme colours (defaults/themes/t3-dark.json)",
+      "source": "https://github.com/pingdotgg/t3code/blob/2b1a47fb649e/LICENSE",
+      "files": [
+        "licenses/themes-t3-code.txt"
+      ]
+    },
+    {
       "name": "Nord theme colours (defaults/themes/nord.json)",
       "source": "https://github.com/nordtheme/nord/blob/1cef71605416/license",
       "files": [
