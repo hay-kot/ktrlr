@@ -98,7 +98,7 @@ A `/` command you type shows as a command row with its output, not as a chat bub
 | `/compact` | A **Compacted: earlier turns are a summary now** divider. |
 | A `/word` the agent has no command for | A note: "The agent has no /word command here, so it would read it as a message." Send it again to send it as text. |
 
-While a turn runs, **Stop** ends it. A light moves through the words of what runs now, unless your system asks for reduced motion. Tool calls fold into one line, such as "Worked for 20s". Click it to open one card per call. A tool that asks to run shows **Allow** and **Decline**. A Claude subagent is one card in its run.
+While a turn runs, **Stop** ends it. A light moves through the words of what runs now, unless your system asks for reduced motion. Tool calls fold into one line, such as "Explored 2 files · ran 1 command · 20s". Click it to open one card per call. A tool that asks to run shows **Allow** and **Decline**. A Claude subagent is one card in its run.
 
 ## Approve a plan
 

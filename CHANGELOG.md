@@ -7,6 +7,7 @@
 #### Improvements
 
 - In the Conversation View a light moves through the words of what the agent does now. It replaces the extra spinners on tool calls, and stays off when your system asks for reduced motion.
+- The line for a group of tool calls starts with what they did and ends with the time and the number that failed. Finished calls no longer show a check each, and MCP tools read as "server: tool".
 
 ## [0.1.321] - 2026-12-17
 

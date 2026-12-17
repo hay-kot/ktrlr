@@ -2306,11 +2306,11 @@ doesn't show.
   up, or with new output below, a round button jumps back to the latest (a dot
   marks new output). `conversation.scroll {pane?, pages? | to: "bottom"}`
   scrolls the transcript: negative pages go up, `to: "bottom"` jumps.
-- Consecutive tool calls and thoughts fold into one dim line ("Worked for
-  20s", or what the run did when the times are unknown) that opens into one
-  card per call: shell commands with their output, edits as a small diff,
-  todos as a checklist. A tool that asks keeps its run open. Hovering an
-  answer offers Copy (its Markdown) and Plain text.
+- Consecutive tool calls and thoughts fold into one dim line that says what
+  they did, how long they took and how many failed ("Explored 2 files · ran 1
+  command · 20s"), and opens into one card per call: shell commands with their
+  output, edits as a small diff, todos as a checklist. A tool that asks keeps
+  its run open. Hovering an answer offers Copy (its Markdown) and Plain text.
 - A question from the agent (claude's AskUserQuestion, codex's
   request_user_input) is a card where the turn stopped: options to pick, an
   Other field, Answer and Skip. `conversation.answer {session, request,

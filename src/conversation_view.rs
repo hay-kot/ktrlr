@@ -375,9 +375,17 @@ fn tool_header(tool: &Value) -> (ToolKind, String, String) {
         ToolKind::Todo => ("Todos".to_owned(), String::new()),
         ToolKind::Agent => (format!("Subagent  {}", first_line(s("description"))), s("subagent_type").to_owned()),
         ToolKind::Skill => (format!("Skill  {}", s("skill")), first_line(s("args")).to_owned()),
-        ToolKind::Other => (name.to_owned(), tool_summary(input)),
+        ToolKind::Other => (tool_words(name), tool_summary(input)),
     };
     (kind, title, hint)
+}
+
+/// An MCP tool by its server and its own name: claude calls them `mcp__<server>__<tool>`.
+fn tool_words(name: &str) -> String {
+    match name.strip_prefix("mcp__").and_then(|n| n.split_once("__")) {
+        Some((server, tool)) if !server.is_empty() && !tool.is_empty() => format!("{server}: {tool}"),
+        _ => name.to_owned(),
+    }
 }
 
 /// Each file an edit tool call changes, with its diff: claude's `Edit` and `MultiEdit` and pi's `edit` carry old and
@@ -499,7 +507,8 @@ struct Completion {
 #[derive(Debug, PartialEq)]
 struct RunLine {
     live: bool,
-    failed: bool,
+    /// How many of its calls failed.
+    failed: usize,
     text: String,
 }
 
@@ -507,9 +516,9 @@ fn summarize_run(items: &[Value]) -> RunLine {
     let items = &own_items(items)[..];
     let working = items.iter().filter(|i| tool_kind(&i["tool"]) == ToolKind::Agent && is_live(i)).count();
     if working > 0 {
-        return RunLine { live: true, failed: false, text: format!("Waiting on {}", plural(working, "subagent", "subagents")) };
+        return RunLine { live: true, failed: 0, text: format!("Waiting on {}", plural(working, "subagent", "subagents")) };
     }
-    let failed = items.iter().any(|i| i["tool"]["status"] == "failed");
+    let failed = items.iter().filter(|i| i["tool"]["status"] == "failed").count();
     // The status line under the feed names the live step; the run line says only what the run did so far.
     if items.iter().any(is_live) {
         let did = run_overview(items);
@@ -526,7 +535,7 @@ fn summarize_run(items: &[Value]) -> RunLine {
             // Transcripts read back from disk carry no times: then the line says only what the run did.
             match (took, did.is_empty()) {
                 (Some(took), true) => format!("Worked for {took}"),
-                (Some(took), false) => format!("Worked for {took} \u{b7} {did}"),
+                (Some(took), false) => format!("{did} \u{b7} {took}"),
                 (None, true) => "Worked".to_owned(),
                 (None, false) => did,
             }
@@ -548,7 +557,7 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// The line over an opened run: "Explored 2 files, 1 search · edited login.ts · ran 1 command".
+/// What a run did: "Explored 2 files, 1 search · edited login.ts · ran 1 command".
 fn run_overview(items: &[Value]) -> String {
     let items = &own_items(items)[..];
     let (mut files, mut searches, mut commands, mut agents) = (0, 0, 0, 0);
@@ -581,6 +590,9 @@ fn run_overview(items: &[Value]) -> String {
     }
     if agents > 0 {
         parts.push(plural(agents, "subagent", "subagents"));
+    }
+    if let Some(first) = parts.first_mut() {
+        first[..1].make_ascii_uppercase();
     }
     parts.join(" \u{b7} ")
 }
@@ -1051,7 +1063,7 @@ impl ConversationView {
             .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
             .when(outlives_turn, |d| d.child(ui::status_mark(AgentStatus::Working, sidebar_icons::ROW_ICON)))
             .child(words)
-            .when(line.failed, |d| d.child(div().flex_none().text_color(ui::danger()).child("\u{b7} failed")))
+            .when(line.failed > 0, |d| d.child(div().flex_none().text_color(ui::danger()).child(format!("{} failed", line.failed))))
             .into_any_element()
     }
 
@@ -2050,11 +2062,11 @@ impl ConversationView {
         let mark: AnyElement = match status {
             // The light on its title says it runs.
             "running" if !ui::running_light::lights(&title, cx) => ui::status_mark(AgentStatus::Working, sidebar_icons::ROW_ICON),
-            "running" => div().into_any_element(),
             "asking" => ui::status_mark(AgentStatus::Blocked, sidebar_icons::ROW_ICON),
             "failed" | "denied" => ui::icon(Icon::Close, sidebar_icons::ROW_ICON, ui::danger()).into_any_element(),
             "lost" => ui::status_mark::run_mark(crate::status::RunStatus::Cancelled, sidebar_icons::ROW_ICON),
-            _ => ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
+            // A finished call is the usual case, so only the others carry a mark. Its place stays.
+            _ => div().into_any_element(),
         };
         let title = if status == "running" { running_light(title, tokens::text::DETAIL, c("muted"), window, cx) } else { title.into_any_element() };
         let header = div()
@@ -2091,7 +2103,7 @@ impl ConversationView {
                     .child(ui::status_mark::run_mark(status, 12.0))
                     .child(words)
             }))
-            .child(div().flex_none().child(mark));
+            .child(div().flex_none().min_w(z(sidebar_icons::ROW_ICON)).child(mark));
         let asking = (status == "asking").then(|| tool["request"].as_str().map(str::to_owned)).flatten();
         if let Some(plan) = plan_of(tool) {
             return self.plan_card(id, plan, asking, tool, window, cx);
@@ -3792,7 +3804,7 @@ mod tests {
         let mut done = vec![tool("Bash", json!({}), "ok"), tool("Read", json!({}), "ok")];
         done[0]["started_at"] = json!(1_000);
         done[1]["ended_at"] = json!(21_000);
-        assert_eq!(summarize_run(&done), RunLine { live: false, failed: false, text: "Worked for 20s \u{b7} Explored 1 file \u{b7} ran 1 command".into() });
+        assert_eq!(summarize_run(&done), RunLine { live: false, failed: 0, text: "Explored 1 file \u{b7} ran 1 command \u{b7} 20s".into() });
         assert_eq!(summarize_run(&[tool("Bash", json!({}), "ok")]).text, run_overview(&[tool("Bash", json!({}), "ok")]));
         let mut thought = items(&["thinking"]);
         assert_eq!(summarize_run(&thought).text, "Thought");
@@ -3801,12 +3813,12 @@ mod tests {
         assert_eq!(summarize_run(&thought).text, "Thought 4s");
 
         let live = |name: &str, input| summarize_run(&[tool(name, input, "running")]);
-        assert_eq!(live("Bash", json!({"command": "bun test"})), RunLine { live: true, failed: false, text: "ran 1 command".into() }, "the status line, not the run line, names the step");
+        assert_eq!(live("Bash", json!({"command": "bun test"})), RunLine { live: true, failed: 0, text: "Ran 1 command".into() }, "the status line, not the run line, names the step");
         assert_eq!(live("mcp__x__y", json!({})).text, "Working");
         let mut streaming = items(&["thinking"]);
         streaming[0]["streaming"] = json!(true);
         assert_eq!(summarize_run(&streaming).text, "Working");
-        assert!(summarize_run(&[tool("Bash", json!({}), "failed")]).failed);
+        assert_eq!(summarize_run(&[tool("Bash", json!({}), "failed"), tool("Bash", json!({}), "ok"), tool("Bash", json!({}), "failed")]).failed, 2);
     }
 
     /// t-dujzhc1h: after the agent's process died inside a call, the daemon ends the call as lost and the turn as
@@ -3831,7 +3843,7 @@ mod tests {
         assert_eq!(header("Glob", json!({"pattern": "*.rs"})).1, "Glob  *.rs");
         assert_eq!(header("WebFetch", json!({"url": "https://x.dev"})).1, "WebFetch  https://x.dev");
         assert_eq!(header("TodoWrite", json!({})).1, "Todos");
-        assert_eq!(header("mcp__db__query", json!({"query": "select 1"})), (ToolKind::Other, "mcp__db__query".into(), "select 1".into()));
+        assert_eq!(header("mcp__db__query", json!({"query": "select 1"})), (ToolKind::Other, "db: query".into(), "select 1".into()));
         assert_eq!(header("Skill", json!({"skill": "review", "args": "PR 12\nmore"})), (ToolKind::Skill, "Skill  review".into(), "PR 12".into()));
     }
 
@@ -3841,7 +3853,7 @@ mod tests {
         assert_eq!(tool_header(&call), (ToolKind::Shell, "bun test".into(), String::new()));
         assert_eq!(tool_header(&json!({"name": "Bash", "kind": "read", "input": {"path": "a.ts"}})).0, ToolKind::Read);
         assert_eq!(tool_header(&json!({"name": "Bash", "kind": "telepathy", "input": {}})).0, ToolKind::Shell, "a kind this app does not know falls back to the name");
-        assert_eq!(run_overview(&[json!({"id": "x", "kind": "tool", "tool": {"name": "run_tests", "kind": "shell", "input": {}, "status": "ok"}})]), "ran 1 command");
+        assert_eq!(run_overview(&[json!({"id": "x", "kind": "tool", "tool": {"name": "run_tests", "kind": "shell", "input": {}, "status": "ok"}})]), "Ran 1 command");
     }
 
     #[test]
