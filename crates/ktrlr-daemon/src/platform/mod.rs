@@ -47,7 +47,7 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
     // lost the lock and exited.
     let listener = Listener::bind(&paths.socket)?;
     os::make_socket_private(&paths.socket)?;
-    let log = crate::init_logging(&crate::Config::default());
+    let log = crate::init_logging(&crate::Config::default(), paths.log());
     let mut options = DaemonOptions::new(paths.clone());
     options.on_config = Some(std::sync::Arc::new(move |config| log.apply(config)));
     options.machines = Some(std::sync::Arc::new(crate::HcMachines::pinned()));

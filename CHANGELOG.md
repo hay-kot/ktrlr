@@ -24,12 +24,23 @@
 #### Improvements
 
 - The sidebar no longer checks a repository again when only git's internal files changed, and Files and Changes ignore git's object store. ktrlr starts fewer git processes.
+- The window holds a limited amount of output from finished runs, so it needs less memory after many long ones. A run you open again reads its output from the daemon.
+
+#### Fixes
+
+- A run you open shows its output from the start. Before, it could show only the last part when the window connected while the run was going.
 
 ### Workflows
 
 #### Improvements
 
 - The daemon uses less CPU while your workflows wait for their next run.
+
+### CLI
+
+#### Improvements
+
+- `app.log` and `daemon.log` drop their oldest lines when they pass 10 MiB while ktrlr runs. Before, a log was cut only when its app or daemon started.
 
 ## [0.1.320] - 2026-12-17
 

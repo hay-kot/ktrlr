@@ -506,8 +506,8 @@ fn init_logging() {
     let data_home = mods::daemon_paths().data_home;
     let (file, file_error) = match app_log::open(&data_home) {
         Ok(file) => {
-            let file = std::sync::Arc::new(file);
-            (Some(tracing_subscriber::fmt::layer().with_ansi(false).with_writer(move || ktrlr_proto::log::OneLine(file.clone()))), None)
+            let (file, log): (&'static std::fs::File, &'static ktrlr_proto::log::Limited) = (Box::leak(Box::new(file)), Box::leak(Box::new(ktrlr_proto::log::Limited::new(app_log::path(&data_home)))));
+            (Some(tracing_subscriber::fmt::layer().with_ansi(false).with_writer(move || ktrlr_proto::log::OneLine(log.writer(file)))), None)
         }
         Err(e) => (None, Some(e)),
     };

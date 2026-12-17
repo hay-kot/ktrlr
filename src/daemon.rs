@@ -613,14 +613,50 @@ pub struct Runs {
     pub loaded: bool,
     seqs: HashMap<String, u64>,
     pub items: BTreeMap<String, Value>,
-    /// Log lines by run, then by line id: events and `run.logs` catch-ups merge here, so a line that arrives twice is held once.
-    pub lines: HashMap<String, BTreeMap<i64, Value>>,
+    lines: HashMap<String, RunLines>,
+    /// How many run views show each run.
+    viewed: HashMap<String, usize>,
 }
 
-/// Finished runs held at most: older ones go with their lines.
+/// A run's log lines by line id: events and `run.logs` catch-ups merge here, so a line that arrives twice is held once.
+#[derive(Debug, Default)]
+struct RunLines {
+    by_id: BTreeMap<i64, Value>,
+    bytes: usize,
+    /// A catch-up read every line up to this id.
+    read_to: i64,
+    /// A catch-up reached the end since the last snapshot, so the events bring what follows. Until then lines may be missing before the
+    /// ones held: the app connected during the run, or the run's lines were dropped and an event brought new ones.
+    caught_up: bool,
+}
+
+impl RunLines {
+    fn insert(&mut self, id: i64, line: Value) {
+        self.bytes += line_bytes(&line);
+        if let Some(before) = self.by_id.insert(id, line) {
+            self.bytes -= line_bytes(&before);
+        }
+        while self.by_id.len() > KEPT_LINES || (self.bytes > KEPT_LINE_BYTES && self.by_id.len() > 1) {
+            if let Some((_, oldest)) = self.by_id.pop_first() {
+                self.bytes -= line_bytes(&oldest);
+            }
+        }
+    }
+}
+
+/// About what a held line takes in memory: its text, and its JSON object of a few short fields.
+fn line_bytes(line: &Value) -> usize {
+    const FIELDS: usize = 512;
+    FIELDS + line["text"].as_str().map_or(0, str::len)
+}
+
+/// Finished runs held at most beside the ones a view shows: older ones go with their lines.
 const KEPT_RUNS: usize = 200;
-/// Lines held per run: the newest.
+/// Lines held per run: the newest, and no more than `KEPT_LINE_BYTES` of them.
 const KEPT_LINES: usize = 20_000;
+/// What the lines of all runs may take together (`line_bytes`). Over it, ended runs that no view shows lose their lines, oldest run
+/// first; the next view of one reads them from the daemon again.
+const KEPT_LINE_BYTES: usize = 32 << 20;
 
 impl Runs {
     /// Replaces one machine's runs with its snapshot. The runs of the other machines stay.
@@ -630,6 +666,10 @@ impl Runs {
         // A run that ended while the stream was away is not in the snapshot: keep what ended, drop what may be stale.
         self.items.retain(|_, d| machine_of(&d["run"]) != machine || is_final(&d["run"]["status"]));
         self.items.extend(items.into_iter().filter_map(|item| Some((item["run"]["id"].as_str()?.to_owned(), item))));
+        // The lines written while the stream was away came in no event.
+        for (_, lines) in self.lines.iter_mut().filter(|(run, _)| pin_key(run).0 == machine) {
+            lines.caught_up = false;
+        }
         self.prune();
     }
 
@@ -677,14 +717,38 @@ impl Runs {
                 held.insert(id, line);
             }
         }
-        while held.len() > KEPT_LINES {
-            held.pop_first();
+        self.drop_lines_over(KEPT_LINE_BYTES, run);
+    }
+
+    /// `newest` just got lines, so it keeps them.
+    fn drop_lines_over(&mut self, limit: usize, newest: &str) {
+        let mut held: usize = self.lines.values().map(|lines| lines.bytes).sum();
+        if held <= limit {
+            return;
+        }
+        let mut unused: Vec<(String, String)> = self
+            .lines
+            .keys()
+            .filter(|run| *run != newest && !self.viewed.contains_key(*run))
+            .filter(|run| self.run(run).is_none_or(|run| is_final(&run["status"])))
+            .map(|run| (self.run(run).and_then(|run| run["created_at"].as_str()).unwrap_or_default().to_owned(), run.clone()))
+            .collect();
+        unused.sort();
+        for (_, run) in unused {
+            if held <= limit {
+                return;
+            }
+            held -= self.lines.remove(&run).map_or(0, |lines| lines.bytes);
         }
     }
 
     fn prune(&mut self) {
-        let mut ended: Vec<(String, String)> =
-            self.items.iter().filter(|(_, d)| is_final(&d["run"]["status"])).map(|(id, d)| (d["run"]["created_at"].as_str().unwrap_or_default().to_owned(), id.clone())).collect();
+        let mut ended: Vec<(String, String)> = self
+            .items
+            .iter()
+            .filter(|(id, d)| is_final(&d["run"]["status"]) && !self.viewed.contains_key(*id))
+            .map(|(id, d)| (d["run"]["created_at"].as_str().unwrap_or_default().to_owned(), id.clone()))
+            .collect();
         if ended.len() > KEPT_RUNS {
             ended.sort();
             for (_, id) in ended.drain(..ended.len() - KEPT_RUNS) {
@@ -732,12 +796,27 @@ impl Runs {
 
     /// The lines held for a run, oldest first.
     pub fn lines_of(&self, id: &str) -> Vec<Value> {
-        self.lines.get(id).map(|l| l.values().cloned().collect()).unwrap_or_default()
+        self.lines.get(id).map(|l| l.by_id.values().cloned().collect()).unwrap_or_default()
     }
 
-    /// The last line id held, to ask `run.logs` for what follows.
-    pub fn last_line(&self, id: &str) -> Option<i64> {
-        self.lines.get(id).and_then(|l| l.keys().next_back().copied())
+    /// The line id a catch-up asks `run.logs` to start after: no line up to it is missing.
+    pub fn catch_up_after(&self, id: &str) -> i64 {
+        self.lines.get(id).map_or(0, |l| l.by_id.keys().next_back().copied().filter(|_| l.caught_up).unwrap_or(l.read_to))
+    }
+
+    /// Adds a `run.logs` answer to a call with `after`. Answers whether there is more to read. A short page is not the last one: the
+    /// daemon also limits a page by its size.
+    pub fn merge_page(&mut self, id: &str, after: i64, page: &Value) -> bool {
+        let lines = page["lines"].as_array().cloned().unwrap_or_default();
+        let last = lines.is_empty() || page["finished"] == true;
+        self.merge_lines(id, lines);
+        let held = self.lines.entry(id.to_owned()).or_default();
+        // The lines can go while a page is on its way, and a page from the middle then says nothing about the start.
+        if held.caught_up || after <= held.read_to {
+            held.read_to = held.read_to.max(page["next"].as_i64().unwrap_or(after));
+            held.caught_up |= last;
+        }
+        !(last && held.caught_up)
     }
 }
 
@@ -1838,6 +1917,26 @@ pub fn update_conversation_view(session: &str, agent: &str, view: Value) {
 /// Reads the run state under the lock.
 pub fn with_runs<T>(f: impl FnOnce(&Runs) -> T) -> T {
     f(&shared().runs)
+}
+
+/// Keeps the lines of a run in memory while it lives: a run view holds one, because it reads the lines only when it opens.
+pub struct ViewedRun(String);
+
+pub fn view_run(id: &str) -> ViewedRun {
+    *shared().runs.viewed.entry(id.to_owned()).or_default() += 1;
+    ViewedRun(id.to_owned())
+}
+
+impl Drop for ViewedRun {
+    fn drop(&mut self) {
+        let viewed = &mut shared().runs.viewed;
+        if let Some(views) = viewed.get_mut(&self.0) {
+            *views -= 1;
+            if *views == 0 {
+                viewed.remove(&self.0);
+            }
+        }
+    }
 }
 
 /// Holds the runs a `run.list` reply names.
@@ -3371,7 +3470,69 @@ mod tests {
         runs.apply(LOCAL_MACHINE, 7, "run.log", json!({"run_id": "r-1", "lines": [line(4), line(5)]}));
         let ids: Vec<i64> = runs.lines_of("r-1").iter().map(|l| l["id"].as_i64().unwrap()).collect();
         assert_eq!(ids, [1, 2, 3, 4, 5], "a catch-up and the events overlap without doubling or reordering");
-        assert_eq!(runs.last_line("r-1"), Some(5));
+        assert_eq!(runs.catch_up_after("r-1"), 0, "nothing says that the first line held is the run's first");
+        assert!(runs.merge_page("r-1", 0, &json!({"lines": [line(1), line(2)], "next": 2, "finished": false})), "a short page is not the end");
+        assert_eq!(runs.catch_up_after("r-1"), 2, "not the last line an event brought");
+        assert!(runs.merge_page("r-1", 2, &json!({"lines": [line(3), line(4), line(5)], "next": 5, "finished": false})));
+        assert!(!runs.merge_page("r-1", 5, &json!({"lines": [], "next": 5, "finished": false})));
+        runs.apply(LOCAL_MACHINE, 7, "run.log", json!({"run_id": "r-1", "lines": [line(6)]}));
+        assert_eq!(runs.catch_up_after("r-1"), 6);
+        runs.replace("box", 1, Vec::new());
+        assert_eq!(runs.catch_up_after("r-1"), 6);
+        runs.replace(LOCAL_MACHINE, 8, vec![detail("running", "Add worktree")]);
+        assert_eq!(runs.catch_up_after("r-1"), 5, "what was written while the stream was away came in no event");
+    }
+
+    #[test]
+    fn a_run_that_gets_a_late_line_after_its_lines_were_dropped_is_read_from_its_start() {
+        let mut runs = Runs::default();
+        let line = |id: i64| json!({"id": id, "text": format!("l{id}")});
+        runs.insert(json!({"run": {"id": "r-1", "status": "succeeded", "created_at": "2026-12-05T00:00:00Z"}}));
+        assert!(!runs.merge_page("r-1", 0, &json!({"lines": [line(1), line(2)], "next": 2, "finished": true})));
+        assert_eq!(runs.catch_up_after("r-1"), 2);
+        runs.drop_lines_over(0, "r-2");
+        runs.apply(LOCAL_MACHINE, 7, "run.log", json!({"run_id": "r-1", "lines": [line(3)]}));
+        assert_eq!((runs.lines_of("r-1").len(), runs.catch_up_after("r-1")), (1, 0));
+        assert!(runs.merge_page("r-1", 2, &json!({"lines": [], "next": 2, "finished": true})), "an answer from before the drop");
+        assert_eq!(runs.catch_up_after("r-1"), 0);
+    }
+
+    #[test]
+    fn one_run_holds_its_newest_lines_up_to_the_limit_for_all_runs() {
+        let mut runs = Runs::default();
+        let long = "x".repeat(KEPT_LINE_BYTES / 4);
+        runs.merge_lines("r-1", (1..=6).map(|id| json!({"id": id, "text": long})).collect());
+        let ids: Vec<i64> = runs.lines_of("r-1").iter().map(|l| l["id"].as_i64().unwrap()).collect();
+        assert_eq!(ids, [4, 5, 6]);
+        assert!(runs.lines["r-1"].bytes <= KEPT_LINE_BYTES);
+    }
+
+    #[test]
+    fn the_oldest_ended_runs_no_view_shows_lose_their_lines_once_all_lines_pass_the_limit() {
+        let mut runs = Runs::default();
+        for (id, day, status) in [("r-viewed", 1, "failed"), ("r-live", 2, "running"), ("r-old", 3, "succeeded"), ("r-later", 4, "succeeded"), ("r-new", 5, "succeeded")] {
+            runs.insert(json!({"run": {"id": id, "status": status, "created_at": format!("2026-12-0{day}T00:00:00Z")}}));
+            runs.merge_lines(id, vec![json!({"id": 1, "text": "x".repeat(1000)})]);
+        }
+        runs.viewed.insert("r-viewed".into(), 1);
+        let one = runs.lines["r-old"].bytes;
+        let held = |runs: &Runs| ["r-viewed", "r-live", "r-old", "r-later", "r-new"].map(|id| runs.lines.contains_key(id));
+
+        runs.drop_lines_over(one * 5, "r-new");
+        assert_eq!(held(&runs), [true; 5]);
+        runs.drop_lines_over(one * 4, "r-new");
+        assert_eq!(held(&runs), [true, true, false, true, true]);
+        runs.drop_lines_over(0, "r-new");
+        assert_eq!(held(&runs), [true, true, false, false, true], "a viewed run, a running one and the one that just got lines keep theirs");
+
+        for n in 0..KEPT_RUNS {
+            runs.insert(json!({"run": {"id": format!("r-more-{n}"), "status": "succeeded", "created_at": "2026-12-06T00:00:00Z"}}));
+        }
+        assert!(runs.run("r-viewed").is_some() && runs.run("r-old").is_none(), "more runs push out the old ones, but not one a view shows");
+        runs.insert(json!({"run": {"id": "r-new", "status": "succeeded", "created_at": "2026-12-07T00:00:00Z"}}));
+
+        runs.merge_lines("r-new", vec![json!({"id": 1, "text": "y"})]);
+        assert_eq!(runs.lines["r-new"].bytes, line_bytes(&json!({"text": "y"})), "a line that comes again counts once");
     }
 
     #[test]

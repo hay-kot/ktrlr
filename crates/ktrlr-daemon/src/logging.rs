@@ -1,8 +1,11 @@
+use std::path::PathBuf;
+
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Registry, reload};
 
 use crate::Config;
+use ktrlr_proto::log::{Limited, OneLine};
 
 /// Swaps the global log filter without reinstalling the subscriber.
 pub struct LogHandle {
@@ -25,14 +28,16 @@ impl LogHandle {
 }
 
 /// Installs the global subscriber: a stderr fmt layer behind a reloadable
-/// filter. Only `ktrl daemon run` calls this; `Daemon::open` must not, because
+/// filter, which keeps `log_file` near its size limit. Only `ktrl daemon run` calls this; `Daemon::open` must not, because
 /// tests open many daemons in one process and a global subscriber installs once.
-pub fn init_logging(config: &Config) -> LogHandle {
+pub fn init_logging(config: &Config, log_file: PathBuf) -> LogHandle {
     let filter = EnvFilter::try_new(&config.log).unwrap_or_else(|_| EnvFilter::new("info"));
     let (filter, handle) = reload::Layer::new(filter);
     // The client that starts the daemon points stderr at daemon.log: colour codes would land in the file.
     let ansi = std::io::IsTerminal::is_terminal(&std::io::stderr());
-    let _ = tracing_subscriber::registry().with(filter).with(tracing_subscriber::fmt::layer().with_writer(|| ktrlr_proto::log::OneLine(std::io::stderr())).with_ansi(ansi)).try_init();
+    // A daemon run in a terminal writes its lines there, and then this file does not grow.
+    let log: &'static Limited = Box::leak(Box::new(Limited::new(log_file)));
+    let _ = tracing_subscriber::registry().with(filter).with(tracing_subscriber::fmt::layer().with_writer(move || OneLine(log.writer(std::io::stderr()))).with_ansi(ansi)).try_init();
     log_panics();
     LogHandle { filter: handle }
 }

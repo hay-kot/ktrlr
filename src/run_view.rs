@@ -23,7 +23,7 @@ pub const VIEW: &str = "run";
 
 /// Lines drawn per step: the newest. Copy log still copies every line held.
 const SHOWN_LINES: usize = 1000;
-/// `run.logs` pages are this long; the catch-up asks again until one is short.
+/// `run.logs` pages have at most this many lines.
 const PAGE: usize = 1000;
 
 /// What the view asks the window to do: the window owns the daemon calls.
@@ -44,6 +44,7 @@ pub struct RunView {
     /// The run was not found, or the daemon did not answer.
     error: Option<String>,
     copied: bool,
+    _viewed: daemon::ViewedRun,
     _watch: Task<()>,
 }
 
@@ -91,7 +92,7 @@ impl RunView {
             }
             cx.notify();
         });
-        let mut view = RunView { run_id, opened: HashMap::new(), scroll: ScrollHandle::new(), follow: true, error: None, copied: false, _watch: watch };
+        let mut view = RunView { _viewed: daemon::view_run(&run_id), run_id, opened: HashMap::new(), scroll: ScrollHandle::new(), follow: true, error: None, copied: false, _watch: watch };
         view.catch_up(cx);
         view
     }
@@ -101,7 +102,7 @@ impl RunView {
     }
 
     /// Reads what the run wrote before this view opened: the run itself when
-    /// the stream never named it, then the lines after the last one held.
+    /// the stream never named it, then the lines after the last one held, or all of them when earlier ones may be missing.
     /// Events that arrive meanwhile merge by line id, so nothing doubles.
     fn catch_up(&mut self, cx: &mut Context<Self>) {
         // A window test seeds the state it wants, and there is no daemon to ask.
@@ -131,7 +132,7 @@ impl RunView {
                 }
             }
             loop {
-                let after = daemon::with_runs(|r| r.last_line(&id)).unwrap_or(0);
+                let after = daemon::with_runs(|r| r.catch_up_after(&id));
                 let page = cx
                     .background_executor()
                     .spawn({
@@ -149,10 +150,10 @@ impl RunView {
                         return;
                     }
                 };
-                let lines = page["lines"].as_array().cloned().unwrap_or_default();
-                let more = lines.len() >= PAGE;
-                daemon::update_runs(|r| r.merge_lines(&id, lines));
-                if !more {
+                let mut more = false;
+                daemon::update_runs(|r| more = r.merge_page(&id, after, &page));
+                // A closed view needs no more pages.
+                if !more || this.upgrade().is_none() {
                     let _ = this.update(cx, |this, cx| {
                         if this.error.take().is_some() {
                             cx.notify();

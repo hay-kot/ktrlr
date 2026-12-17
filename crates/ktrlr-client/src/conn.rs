@@ -16,7 +16,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// Long enough for any op, and four daemon heartbeats; short enough that a
 /// stuck daemon fails the call or the subscription.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
-const LOG_LIMIT: u64 = 10 << 20;
 
 fn unavailable(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Unavailable, message)
@@ -302,7 +301,7 @@ fn open_log(paths: &Paths) -> io::Result<File> {
     dir.create(&paths.data_home)?;
     let path = paths.log();
     let log = options.open(&path)?;
-    if log.metadata()?.len() > LOG_LIMIT {
+    if log.metadata()?.len() > ktrlr_proto::log::LIMIT {
         log.set_len(0)?;
     }
     Ok(log)

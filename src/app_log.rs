@@ -1,12 +1,12 @@
 //! `app.log` in the data home: the app's log as a file, so an app started from the Dock or a desktop menu, whose
 //! stderr goes nowhere, still leaves one. It sits beside `daemon.log`, is private like it, and starts over at an app
-//! start once it passed `LIMIT`, as `daemon.log` does at a daemon start; nothing rotates it while the app runs.
+//! start once it passed `LIMIT`, as `daemon.log` does at a daemon start. While the app runs, `log::Limited` cuts it to its newest lines.
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-const LIMIT: u64 = 10 << 20;
+use ktrlr_proto::log::LIMIT;
 
 pub fn path(data_home: &Path) -> PathBuf {
     data_home.join("app.log")
