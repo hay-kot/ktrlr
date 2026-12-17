@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.319] - 2026-12-17
+
 ### CLI
 
 #### Features
