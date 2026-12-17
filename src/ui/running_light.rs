@@ -26,15 +26,21 @@ pub fn lights(words: &str, cx: &App) -> bool {
     !words.is_empty() && !cx.reduce_motion() && c("surface").a >= 1.0
 }
 
-/// `words` in `rest`, with the light moving through them while it shows (`lights`). It sits on `surface`.
-pub fn running_light(words: impl Into<SharedString>, size: f32, rest: Hsla, window: &Window, cx: &App) -> AnyElement {
+/// `words` in `rest`, with the light moving through them while it shows (`lights`). It sits on `surface`. `family` is the
+/// words' font when it is not the window's: the light's path is as long as the words are in that font.
+pub fn running_light(words: impl Into<SharedString>, size: f32, family: Option<SharedString>, rest: Hsla, window: &Window, cx: &App) -> AnyElement {
     let words: SharedString = words.into();
     let (bright, behind) = (c("foreground"), c("surface"));
-    let line = div().min_w_0().truncate().text_size(z(size));
+    let mut font = window.text_style().font();
+    let mut line = div().min_w_0().truncate().text_size(z(size));
+    if let Some(family) = family {
+        font.family = family.clone();
+        line = line.font_family(family);
+    }
     if !lights(&words, cx) {
         return line.text_color(rest).child(words).into_any_element();
     }
-    let run = TextRun { len: words.len(), font: window.text_style().font(), color: bright, background_color: None, underline: None, strikethrough: None };
+    let run = TextRun { len: words.len(), font, color: bright, background_color: None, underline: None, strikethrough: None };
     // A title may hold a line break, which shaping one line refuses.
     let flat: SharedString = if words.contains('\n') { words.replace('\n', " ").into() } else { words };
     let width = f32::from(window.text_system().shape_line(flat.clone(), z(size), &[run], None).width());
@@ -142,7 +148,7 @@ mod tests {
     impl Render for Line {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             self.0.set(self.0.get() + 1);
-            div().w(px(300.0)).child(running_light("Running the tests", 12.0, c("muted"), window, cx))
+            div().w(px(300.0)).child(running_light("Running the tests", 12.0, None, c("muted"), window, cx))
         }
     }
 

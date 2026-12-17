@@ -353,7 +353,7 @@ fn tool_header(tool: &Value) -> (ToolKind, String, String) {
             // Without a description the command is the title already; repeating it as the hint is noise.
             if name == "!" {
                 (format!("! {command}"), String::new())
-            } else if description.is_empty() {
+            } else if is_titled_by_command(tool) {
                 (command.to_owned(), String::new())
             } else {
                 (description.to_owned(), command.to_owned())
@@ -383,6 +383,12 @@ fn tool_header(tool: &Value) -> (ToolKind, String, String) {
         ToolKind::Other => (tool_words(name), tool_summary(input)),
     };
     (kind, title, hint)
+}
+
+/// Whether a call's title is the command itself, which reads as code, and not words about it.
+fn is_titled_by_command(tool: &Value) -> bool {
+    let described = tool["input"]["description"].as_str().is_some_and(|d| !d.trim().is_empty());
+    tool_kind(tool) == ToolKind::Shell && (tool["name"] == "!" || !described)
 }
 
 /// An MCP tool by its server and its own name: claude calls them `mcp__<server>__<tool>`.
@@ -1067,7 +1073,7 @@ impl ConversationView {
     fn run_line(&self, line: RunLine, first_id: String, open: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let toggle_id = first_id.clone();
         let outlives_turn = line.live && !self.seen_live;
-        let words = if outlives_turn { running_light(line.text, tokens::text::DETAIL, c("dim"), window, cx) } else { div().min_w_0().truncate().child(line.text).into_any_element() };
+        let words = if outlives_turn { running_light(line.text, tokens::text::DETAIL, None, c("dim"), window, cx) } else { div().min_w_0().truncate().child(line.text).into_any_element() };
         div()
             .id(SharedString::from(format!("conversation-run-{first_id}")))
             .flex()
@@ -1877,7 +1883,7 @@ impl ConversationView {
             (false, None) => "Thought".to_owned(),
             (true, _) => "Thinking".to_owned(),
         };
-        let title = if streaming { running_light(title, tokens::text::DETAIL, c("dim"), window, cx) } else { title.into_any_element() };
+        let title = if streaming { running_light(title, tokens::text::DETAIL, None, c("dim"), window, cx) } else { title.into_any_element() };
         let thought = text_owned(item, "text");
         let toggle_id = id.to_owned();
         div()
@@ -2097,7 +2103,8 @@ impl ConversationView {
             // A finished call is the usual case, so only the others carry a mark. Its place stays.
             _ => div().into_any_element(),
         };
-        let title = if status == "running" { running_light(title, tokens::text::DETAIL, c("muted"), window, cx) } else { title.into_any_element() };
+        let family = is_titled_by_command(tool).then(mono);
+        let title = if status == "running" { running_light(title, tokens::text::DETAIL, family.clone(), c("muted"), window, cx) } else { title.into_any_element() };
         let header = div()
             .id(SharedString::from(format!("conversation-tool-{id}")))
             .flex()
@@ -2110,7 +2117,16 @@ impl ConversationView {
             .when_some(full_path, |d, path| d.tooltip(ui::tip(path)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, &toggle_id, cx)))
             .child(ui::icon(kind.icon(), sidebar_icons::ROW_ICON, if failed { ui::danger() } else { c("dim") }))
-            .child(div().flex_none().max_w(relative(0.6)).truncate().text_size(z(tokens::text::DETAIL)).when(failed, |d| d.text_color(ui::danger())).child(title))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(relative(0.6))
+                    .truncate()
+                    .text_size(z(tokens::text::DETAIL))
+                    .when_some(family, |d, family| d.font_family(family))
+                    .when(failed, |d| d.text_color(ui::danger()))
+                    .child(title),
+            )
             .child(div().flex_1().min_w_0().truncate().font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint))
             .children(shells::row_words(tool).map(|(words, status)| {
                 div()
@@ -2825,7 +2841,7 @@ impl ConversationView {
         }
         let words = view["activity"].as_str().unwrap_or_default().to_owned();
         let mark = if view["status"] == "blocked" { AgentStatus::Blocked } else { AgentStatus::Working };
-        let words = if mark == AgentStatus::Working { running_light(words, tokens::text::DETAIL, c("muted"), window, cx) } else { div().min_w_0().truncate().child(words).into_any_element() };
+        let words = if mark == AgentStatus::Working { running_light(words, tokens::text::DETAIL, None, c("muted"), window, cx) } else { div().min_w_0().truncate().child(words).into_any_element() };
         let line = div()
             .id("conversation-live")
             .debug_selector(|| "conversation-live".into())
@@ -3588,9 +3604,9 @@ pub(crate) fn long_chat_fixture() -> Value {
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{
-        ChipMenu, PlanAnswer, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, feed_scrollbar, gap_before, interrupts_on, is_backspace, is_paste, is_shift_tab, jumps_on,
-        known_mode_info, markdown_to_plain, menu_entries, mode_entries, mode_info, model_entries, model_label, next_mode, plan_answer, plan_of, run_bounds, run_overview, shell_command,
-        shell_hint_words, shorten_cd, skill_loaded, skill_text, summarize_run, tool_header, tool_summary, words_width, writable,
+        ChipMenu, PlanAnswer, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, feed_scrollbar, gap_before, interrupts_on, is_backspace, is_paste, is_shift_tab,
+        is_titled_by_command, jumps_on, known_mode_info, markdown_to_plain, menu_entries, mode_entries, mode_info, model_entries, model_label, next_mode, plan_answer, plan_of, run_bounds,
+        run_overview, shell_command, shell_hint_words, shorten_cd, skill_loaded, skill_text, summarize_run, tool_header, tool_summary, words_width, writable,
     };
     use gpui::Keystroke;
     use serde_json::json;
@@ -3896,6 +3912,17 @@ mod tests {
         assert_eq!(header("TodoWrite", json!({})).1, "Todos");
         assert_eq!(header("mcp__db__query", json!({"query": "select 1"})), (ToolKind::Other, "db: query".into(), "select 1".into()));
         assert_eq!(header("Skill", json!({"skill": "review", "args": "PR 12\nmore"})), (ToolKind::Skill, "Skill  review".into(), "PR 12".into()));
+    }
+
+    #[test]
+    fn only_a_command_that_is_the_title_reads_as_code() {
+        let by_command = |name: &str, input| is_titled_by_command(&json!({"name": name, "input": input}));
+        assert!(by_command("Bash", json!({"command": "bun test"})));
+        assert!(by_command("Bash", json!({"command": "bun test", "description": "  "})));
+        assert!(by_command("commandExecution", json!({"command": "bun test"})), "codex");
+        assert!(is_titled_by_command(&json!({"name": "!", "kind": "shell", "input": {"command": "git status"}})), "a command the person ran");
+        assert!(!by_command("Bash", json!({"command": "bun test", "description": "Run the tests"})));
+        assert!(!by_command("Read", json!({"file_path": "a.ts"})));
     }
 
     #[test]
