@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 pub use model::*;
 pub use patch::{PatchFile, parse_files, parse_patch, span_quote};
 use run::{DIFF_FLAGS, nul_fields, run_git, strs};
-pub use run::{GIT_ENV, Git, GitOutput};
+pub use run::{GIT_ENV, Git, GitOutput, SUBMODULE_COMMITS_ONLY};
 
 /// Changed lines (additions plus deletions) one file may have. Rendering is virtualized, so lines cost little.
 const MAX_CHANGED_LINES: u32 = 20_000;

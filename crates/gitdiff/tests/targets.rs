@@ -525,3 +525,22 @@ fn a_timeout_kills_the_read() {
     assert_eq!(diffs[0].state, FileState::Error);
     assert!(diffs[0].error.as_deref().unwrap().contains("timed out"));
 }
+
+#[test]
+fn a_submodule_is_a_change_when_its_commit_moves_and_not_for_an_edit_inside_it() {
+    let f = clone_of_origin();
+    let lib = f.dir.join("lib");
+    write(&lib, "f.txt", "one\n");
+    git(&lib, &["init", "-q"]);
+    git(&lib, &["add", "."]);
+    git(&lib, &["commit", "-qm", "f"]);
+    git(&f.dir, &["add", "lib"]);
+    git(&f.dir, &["commit", "-qm", "add lib"]);
+    write(&lib, "f.txt", "two\n");
+    assert_eq!(paths(&read(&f.dir, &target(Base::Uncommitted))), []);
+
+    git(&lib, &["commit", "-qam", "moved"]);
+    assert_eq!(paths(&read(&f.dir, &target(Base::Uncommitted))), [("lib", FileStatus::Modified)]);
+    git(&f.dir, &["add", "lib"]);
+    assert_eq!(read(&f.dir, &target(Base::Uncommitted)).files[0].staged, Some(StageState::All));
+}

@@ -137,7 +137,7 @@ pub fn recycle(runner: &dyn GitRunner, path: &Path) -> Result<(), SessionError> 
 /// A checkout's uncommitted work and its place against its upstream.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GitStatus {
-    /// Changed, staged and untracked entries.
+    /// Changed, staged and untracked entries. A submodule is one when its commit moved, not for edits inside it.
     pub dirty: u32,
     /// Commits the branch has that its upstream lacks; None without an upstream.
     pub ahead: Option<u32>,
@@ -269,7 +269,13 @@ pub fn read_status(path: &Path, previous: Option<&StatusRead>) -> Option<StatusR
 
 /// `read_status` with each git command it runs given up after `timeout`, and full reads at least `full_gap` apart.
 fn read_status_within(path: &Path, previous: Option<&StatusRead>, timeout: Duration, full_gap: Duration) -> Option<StatusRead> {
-    let out = Git::new().dir(path).env("GIT_OPTIONAL_LOCKS", "0").timeout(timeout).run(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=normal"]).ok()?;
+    let out = Git::new()
+        .dir(path)
+        .submodule_commits_only()
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .timeout(timeout)
+        .run(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=normal"])
+        .ok()?;
     let porcelain = out.success.then(|| String::from_utf8_lossy(&out.stdout).into_owned())?;
     let now = Instant::now();
     if let Some(previous) = previous
@@ -407,6 +413,7 @@ fn counts_and_base(path: &Path, repo: &gitdiff::Repo<'_>, branch: &str, index: O
     let shortstat = |index: &Path| {
         let out = Git::new()
             .dir(path)
+            .submodule_commits_only()
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_INDEX_FILE", index)
             .timeout(timeout)
@@ -523,7 +530,7 @@ const MAX_LISTED_BRANCHES: usize = 1000;
 /// The branches of the checkout at `path`. Never takes `index.lock`, as `status` does not.
 pub fn branches(path: &Path) -> Result<Branches, SessionError> {
     let read = |args: &[&str]| -> Result<String, SessionError> {
-        let out = Git::new().dir(path).env("GIT_OPTIONAL_LOCKS", "0").run(args).map_err(|e| SessionError::Git(e.to_string()))?;
+        let out = Git::new().dir(path).submodule_commits_only().env("GIT_OPTIONAL_LOCKS", "0").run(args).map_err(|e| SessionError::Git(e.to_string()))?;
         if !out.success {
             return Err(git_failure(args, &String::from_utf8_lossy(&out.stderr)));
         }
@@ -776,8 +783,8 @@ impl Risk {
     }
 }
 
-/// What a reset or delete of the checkout at `path` would lose. A folder that is
-/// not a git checkout, or one whose git fails, has no risk to report.
+/// What a reset or delete of the checkout at `path` would lose, edits inside a submodule too: `status` leaves those
+/// out. A folder that is not a git checkout, or one whose git fails, has no risk to report.
 pub fn risk(path: &Path) -> Risk {
     if is_valid_repo(path).is_err() {
         return Risk::default();
@@ -906,6 +913,44 @@ mod tests {
         assert!(risk(&checkout).is_empty(), "a pushed commit is not at risk");
         std::fs::write(checkout.join("a.txt"), "two").unwrap();
         assert_eq!(risk(&checkout).dirty, [" M a.txt"], "the leading space of the status column stays");
+    }
+
+    #[test]
+    fn a_submodule_counts_when_its_commit_moves_and_edits_inside_it_only_count_as_risk() {
+        let (_root, bare, checkout) = origin_and_clone();
+        let lib = checkout.join("lib");
+        std::fs::create_dir(&lib).unwrap();
+        test_support::repo_with_commit(&lib);
+        std::fs::write(lib.join("f.txt"), "one\n").unwrap();
+        run(&lib, &["add", "."]);
+        run(&lib, &["commit", "-qm", "f"]);
+        run(&checkout, &["add", "lib"]);
+        run(&checkout, &["commit", "-qm", "add lib"]);
+        run(&checkout, &["push", "-q", "origin", "main"]);
+        let read = || status(&checkout).unwrap();
+        assert_eq!((read().dirty, read().next), (0, Some(NextStep::UpToDate)));
+
+        std::fs::write(lib.join("f.txt"), "two\n").unwrap();
+        std::fs::write(lib.join("new.txt"), "x\n").unwrap();
+        assert_eq!((read().dirty, read().next), (0, Some(NextStep::UpToDate)), "a commit here could not take these edits");
+        assert!(!branches(&checkout).unwrap().changed);
+        assert_eq!(risk(&checkout).dirty, [" M lib"], "deleting the checkout would lose them");
+
+        let seed = bare.parent().unwrap().join("seed");
+        run(&seed, &["pull", "-q", &bare.to_string_lossy(), "main"]);
+        run(&seed, &["commit", "-q", "--allow-empty", "-m", "main moved"]);
+        run(&seed, &["push", "-q", &bare.to_string_lossy(), "main"]);
+        run(&checkout, &["fetch", "-q", "origin"]);
+        assert_eq!(read().next, Some(NextStep::CatchUp));
+        assert_eq!(sync(&checkout, None).unwrap().took, 1, "the step it offers works");
+        assert_eq!(std::fs::read_to_string(lib.join("f.txt")).unwrap(), "two\n");
+
+        run(&lib, &["add", "."]);
+        run(&lib, &["commit", "-qm", "moved"]);
+        assert_eq!((read().dirty, read().next), (1, Some(NextStep::Commit)), "a moved commit");
+        assert!(branches(&checkout).unwrap().changed);
+        run(&checkout, &["add", "lib"]);
+        assert_eq!((read().dirty, read().next), (1, Some(NextStep::Commit)), "a staged one");
     }
 
     #[test]

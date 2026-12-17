@@ -25,7 +25,9 @@ pub(crate) const COMMIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Reads write nothing under .git (no index refresh, no lock, no fsmonitor cookie): the
 /// folder watch of the app would see it, and every refresh would start the next one.
-pub(crate) const READ_FLAGS: [&str; 5] = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
+/// The submodule setting matches the session's git state, so both name the same changes.
+pub(crate) const READ_FLAGS: [&str; 7] =
+    ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", gitdiff::SUBMODULE_COMMITS_ONLY[0], gitdiff::SUBMODULE_COMMITS_ONLY[1]];
 
 fn read_git(root: &str, args: &[&str]) -> Result<String, RpcError> {
     read_git_capped(root, args, usize::MAX)
@@ -223,6 +225,26 @@ mod tests {
 
         let plain = ask_status(&root, false);
         assert!(plain.entries.iter().all(|e| e.add.is_none() && e.del.is_none() && !e.binary), "{:?}", plain.entries);
+    }
+
+    #[test]
+    fn a_submodule_is_listed_when_its_commit_moves_and_not_for_an_edit_inside_it() {
+        let (_temp, root) = repo();
+        let lib = root.join("lib");
+        std::fs::create_dir(&lib).unwrap();
+        test_support::repo_with_commit(&lib);
+        run(&root, &["add", "lib"]);
+        run(&root, &["commit", "-m", "base"]);
+        std::fs::write(lib.join("new.txt"), "x\n").unwrap();
+        assert_eq!(ask_status(&root, true).total, 0);
+
+        run(&lib, &["add", "."]);
+        run(&lib, &["commit", "-m", "moved"]);
+        assert_eq!(row(&ask_status(&root, true), "lib").xy, " M");
+        run(&root, &["add", "lib"]);
+        let staged = ask_status(&root, true);
+        assert_eq!((row(&staged, "lib").xy.as_str(), row(&staged, "lib").add), ("M ", Some(1)));
+        assert_eq!(ask_diff(&root, "lib", false, true).unwrap().kind, DiffKind::Text);
     }
 
     #[test]

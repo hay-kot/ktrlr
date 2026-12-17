@@ -53612,7 +53612,7 @@
                 "type": "integer"
               },
               "dirty": {
-                "description": "Changed, staged and untracked entries.",
+                "description": "Changed, staged and untracked entries. A submodule is one when its commit moved, not for edits inside it.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -54879,7 +54879,7 @@
                 "type": "integer"
               },
               "dirty": {
-                "description": "Changed, staged and untracked entries.",
+                "description": "Changed, staged and untracked entries. A submodule is one when its commit moved, not for edits inside it.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -55945,7 +55945,7 @@
                 "type": "integer"
               },
               "dirty": {
-                "description": "Changed, staged and untracked entries.",
+                "description": "Changed, staged and untracked entries. A submodule is one when its commit moved, not for edits inside it.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -57078,7 +57078,7 @@
                 "type": "integer"
               },
               "dirty": {
-                "description": "Changed, staged and untracked entries.",
+                "description": "Changed, staged and untracked entries. A submodule is one when its commit moved, not for edits inside it.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -58421,7 +58421,7 @@
                 "type": "integer"
               },
               "dirty": {
-                "description": "Changed, staged and untracked entries.",
+                "description": "Changed, staged and untracked entries. A submodule is one when its commit moved, not for edits inside it.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -59293,7 +59293,7 @@
                 "type": "integer"
               },
               "dirty": {
-                "description": "Changed, staged and untracked entries.",
+                "description": "Changed, staged and untracked entries. A submodule is one when its commit moved, not for edits inside it.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -60165,7 +60165,7 @@
                 "type": "integer"
               },
               "dirty": {
-                "description": "Changed, staged and untracked entries.",
+                "description": "Changed, staged and untracked entries. A submodule is one when its commit moved, not for edits inside it.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -61081,7 +61081,7 @@
                 "type": "integer"
               },
               "dirty": {
-                "description": "Changed, staged and untracked entries.",
+                "description": "Changed, staged and untracked entries. A submodule is one when its commit moved, not for edits inside it.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -62042,7 +62042,7 @@
                 "type": "integer"
               },
               "dirty": {
-                "description": "Changed, staged and untracked entries.",
+                "description": "Changed, staged and untracked entries. A submodule is one when its commit moved, not for edits inside it.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -62932,7 +62932,7 @@
                 "type": "integer"
               },
               "dirty": {
-                "description": "Changed, staged and untracked entries.",
+                "description": "Changed, staged and untracked entries. A submodule is one when its commit moved, not for edits inside it.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"

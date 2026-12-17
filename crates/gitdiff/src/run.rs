@@ -17,6 +17,9 @@ pub const GIT_ENV: [(&str, &str); 1] = [("GIT_TERMINAL_PROMPT", "0")];
 /// them every LFS file reads as changed. Paths are literal because a file can be named `[id].vue`.
 const READ_FLAGS: [&str; 6] = ["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"];
 
+/// As config, not `--ignore-submodules`: the flag would override a repository's own `submodule.<name>.ignore`.
+pub const SUBMODULE_COMMITS_ONLY: [&str; 2] = ["-c", "diff.ignoreSubmodules=dirty"];
+
 /// Config can set `color.ui=always`, other prefixes or another submodule format, which would break the parsers.
 pub(crate) const DIFF_FLAGS: [&str; 6] = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short"];
 
@@ -28,6 +31,7 @@ const ERROR_BYTES: usize = 500;
 pub struct Git {
     dir: Option<OsString>,
     read: bool,
+    submodule_commits_only: bool,
     env: Vec<(OsString, OsString)>,
     timeout: Option<Duration>,
     stdout_cap: Option<usize>,
@@ -58,6 +62,13 @@ impl Git {
     /// Adds this crate's read flags: no optional locks, no fsmonitor, literal pathspecs, unquoted paths.
     pub fn read(mut self) -> Git {
         self.read = true;
+        self
+    }
+
+    /// A submodule counts as changed when its commit moved or is staged, not for edits and new files inside it: to find
+    /// those, git runs a full status in every submodule. Not for a check that guards a delete, which would lose them.
+    pub fn submodule_commits_only(mut self) -> Git {
+        self.submodule_commits_only = true;
         self
     }
 
@@ -102,6 +113,9 @@ impl Git {
         }
         if self.read {
             command.args(READ_FLAGS);
+        }
+        if self.submodule_commits_only {
+            command.args(SUBMODULE_COMMITS_ONLY);
         }
         command.args(args).envs(GIT_ENV).envs(self.env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if self.timeout.is_some() {
@@ -180,6 +194,7 @@ pub(crate) fn run_git(dir: &Path, args: &[String], index: Option<&Path>, timeout
     let mut git = Git::new()
         .dir(dir)
         .read()
+        .submodule_commits_only()
         .env("GIT_OPTIONAL_LOCKS", "0")
         // Stable stderr text: `NotARepository` is told apart by it.
         .env("LC_ALL", "C")

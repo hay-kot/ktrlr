@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- Keeping a session's git state current takes less CPU in a repository with a large submodule. Edits inside a submodule no longer count as uncommitted changes of the session, because a commit there cannot take them. The submodule shows when its commit moves or is staged, and the warning before a delete still names such edits.
+
 ## [0.1.320] - 2026-12-17
 
 ### Sessions
