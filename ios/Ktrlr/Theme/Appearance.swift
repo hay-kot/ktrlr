@@ -99,11 +99,6 @@ extension View {
     func themedRows() -> some View {
         modifier(ThemedRows())
     }
-
-    /// A plain screen on the theme's ground.
-    func themedGround() -> some View {
-        modifier(ThemedGround())
-    }
 }
 
 private struct ThemedList: ViewModifier {
@@ -121,14 +116,6 @@ private struct ThemedRows: ViewModifier {
 
     func body(content: Content) -> some View {
         content.listRowBackground(theme.color("raised"))
-    }
-}
-
-private struct ThemedGround: ViewModifier {
-    @Environment(\.theme) private var theme
-
-    func body(content: Content) -> some View {
-        content.background(theme.color("background"))
     }
 }
 
