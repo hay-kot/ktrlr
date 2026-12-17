@@ -8,7 +8,7 @@
 //! other builds, so it is long enough that load alone never trips it.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -68,7 +68,7 @@ pub fn core_state_dir(name: &str) -> Option<PathBuf> {
 /// 2026-12-12). Refuses the names the app and other clients use, so a slip cannot delete a real session's state.
 pub fn end_core_session(hc: &Path, name: &str) {
     assert!(!name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.') && !["ktrlr", "ktrlr-dev", "default"].contains(&name), "{name:?} is not a test's own core session");
-    let _ = Command::new(hc).args(["server", "stop"]).env("HC_SESSION", name).output();
+    let _ = spawn::output(Command::new(hc).args(["server", "stop"]).env("HC_SESSION", name).stdin(Stdio::null()));
     if let Some(dir) = core_state_dir(name) {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -81,15 +81,16 @@ pub fn end_core_session(hc: &Path, name: &str) {
 /// is off and a new repository starts on `main`, so a fixture is built the same way on every machine.
 #[track_caller]
 pub fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "init.defaultBranch=main"])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", empty_git_config())
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .expect("run git");
+        .stdin(Stdio::null());
+    let out = spawn::output(&mut command).expect("run git");
     assert!(out.status.success(), "git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).into_owned()
 }

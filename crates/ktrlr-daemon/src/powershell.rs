@@ -168,7 +168,9 @@ mod tests {
         std::fs::write(&shim, "Write-Output ran-the-shim").unwrap();
         let argv = command_argv("powershell.exe", &format!("& {}", quote(&shim.to_string_lossy())));
         // Restricted for the user scope, as a fresh Windows has it, for this child only.
-        let restricted = |argv: &[String]| std::process::Command::new(&argv[0]).arg("-NoProfile").args(&argv[1..]).env("PSExecutionPolicyPreference", "Restricted").output().unwrap();
+        let restricted = |argv: &[String]| {
+            spawn::output(std::process::Command::new(&argv[0]).arg("-NoProfile").args(&argv[1..]).env("PSExecutionPolicyPreference", "Restricted").stdin(std::process::Stdio::null())).unwrap()
+        };
         let without_bypass: Vec<String> = argv.iter().filter(|a| *a != "-ExecutionPolicy" && *a != "Bypass").cloned().collect();
         let refused = restricted(&without_bypass);
         assert!(!String::from_utf8_lossy(&refused.stdout).contains("ran-the-shim"), "the policy must refuse the shim without Bypass, or this test checks nothing");
@@ -216,7 +218,7 @@ mod tests {
         let run = |commands: &[&str]| {
             let commands: Vec<String> = commands.iter().map(|c| (*c).to_owned()).collect();
             let argv = setup_argv("powershell.exe", &setup_script(&commands, "MARK "));
-            let out = std::process::Command::new(&argv[0]).arg("-NoProfile").args(&argv[1..]).output().unwrap();
+            let out = spawn::output(std::process::Command::new(&argv[0]).arg("-NoProfile").args(&argv[1..]).stdin(std::process::Stdio::null())).unwrap();
             (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
         };
         let (code, out) = run(&["$x = 'kept'", "echo $x", "cmd /c exit 0"]);
@@ -242,7 +244,7 @@ mod tests {
     #[test]
     fn an_agent_line_runs_with_its_environment_and_prompt() {
         let argv = command_argv("powershell.exe", &format!("K={} cmd /c echo %K%", word("a b")));
-        let out = std::process::Command::new(&argv[0]).arg("-NoProfile").args(&argv[1..]).output().unwrap();
+        let out = spawn::output(std::process::Command::new(&argv[0]).arg("-NoProfile").args(&argv[1..]).stdin(std::process::Stdio::null())).unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "a b");
     }
 }

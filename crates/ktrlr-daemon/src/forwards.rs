@@ -404,7 +404,7 @@ mod tests {
     fn kill_now_ends_every_ssh_without_the_live_lock() {
         let forwards = Forwards::default();
         // A long-running stand-in for ssh that every OS has.
-        let mut child = if cfg!(windows) { Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn() } else { Command::new("sleep").arg("60").spawn() }.unwrap();
+        let mut child = if cfg!(windows) { spawn::spawn(Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null())) } else { spawn::spawn(Command::new("sleep").arg("60")) }.unwrap();
         forwards.spawned(&child, 1);
         let _held = lock(&forwards.live);
         forwards.kill_now();

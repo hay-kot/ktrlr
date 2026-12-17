@@ -162,7 +162,7 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("ktrlr-proto", &[]),
     ("ktrlr-spawn", &[]),
     // Dev-dependency only: test helpers every crate may share.
-    ("ktrlr-test-support", &[]),
+    ("ktrlr-test-support", &["ktrlr-spawn"]),
     ("ktrlr-gitdiff", &["ktrlr-spawn"]),
     // Domain crates: the shared kernel below them, never the daemon, ops, client or shell.
     ("ktrlr-kernel", &[]),
@@ -401,7 +401,8 @@ fn daemon_core_modules_reach_the_agent_layer_only_where_listed() {
 }
 
 /// Starts of a child process that bypass `ktrlr-spawn`. On macOS a child started outside its
-/// lock can inherit another thread's pipe and hang the reader (9e111b6b).
+/// lock can inherit another thread's pipe and hang the reader (9e111b6b). Tests count too: they start real children of
+/// the daemon beside their own, and one plain call hung the daemon's whole test run (t-ah338krg).
 fn raw_spawns(text: &str) -> usize {
     text.matches(".spawn()").count() + text.matches(".output()").count()
 }
@@ -409,8 +410,10 @@ fn raw_spawns(text: &str) -> usize {
 #[test]
 fn the_daemon_starts_processes_only_through_ktrlr_spawn() {
     let mut sources = Vec::new();
-    files(&root().join("crates/ktrlr-daemon/src"), &["rs"], &mut sources);
-    let found: Vec<String> = sources.iter().filter(|p| !p.to_string_lossy().ends_with("tests.rs")).filter(|p| raw_spawns(&without_unit_tests(p)) > 0).map(|p| relative(p)).collect();
+    for dir in ["crates/ktrlr-daemon/src", "crates/ktrlr-daemon/tests", "crates/test-support/src"] {
+        files(&root().join(dir), &["rs"], &mut sources);
+    }
+    let found: Vec<String> = sources.iter().filter(|p| raw_spawns(&read(p)) > 0).map(|p| relative(p)).collect();
     assert!(found.is_empty(), "start the process with spawn::spawn, spawn::output or capture_command: {found:#?}");
 }
 

@@ -103,7 +103,7 @@ mod tests {
     #[test]
     fn a_process_that_exited_but_is_not_reaped_is_not_alive() {
         let _turn = crate::lock(&super::super::tests::FORKS);
-        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let mut child = spawn::spawn(&mut std::process::Command::new("true")).unwrap();
         let pid = child.id();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while alive(pid) {

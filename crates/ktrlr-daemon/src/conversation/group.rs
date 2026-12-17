@@ -78,7 +78,7 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command.arg("-c").arg(format!("sleep 300 & echo $! > '{}'; exit 0", pid_file.display())).stdin(Stdio::null());
         own_group(&mut command);
-        let mut agent = command.spawn().unwrap();
+        let mut agent = spawn::spawn(&mut command).unwrap();
         let leader = agent.id();
         agent.wait().unwrap();
         let child: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
@@ -98,7 +98,7 @@ mod tests {
     }
 
     fn ps_state(pid: u32) -> Option<String> {
-        let out = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().ok()?;
+        let out = spawn::output(Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()])).ok()?;
         let state = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         (!state.is_empty()).then_some(state)
     }

@@ -133,9 +133,9 @@ mod tests {
     /// A child that runs until killed, on any OS.
     fn long_child() -> std::process::Child {
         #[cfg(unix)]
-        let child = std::process::Command::new("sleep").arg("60").spawn();
+        let child = spawn::spawn(std::process::Command::new("sleep").arg("60"));
         #[cfg(windows)]
-        let child = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn();
+        let child = spawn::spawn(std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()));
         child.unwrap()
     }
 

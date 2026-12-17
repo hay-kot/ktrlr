@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn the_via_line_reaches_the_command_as_one_argument_with_home_unexpanded() {
         let mut argv = via_argv("printf '%s\\n'");
-        let out = Command::new(argv.remove(0)).args(argv).env("HOME", "/local-home").output().unwrap();
+        let out = spawn::output(Command::new(argv.remove(0)).args(argv).env("HOME", "/local-home")).unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{} daemon stdio\n", remote_ktrl()));
     }
 
@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn the_via_line_reaches_the_command_as_one_argument_through_cmd() {
         let argv = via_argv("echo");
-        let out = transport_command(&argv).unwrap().output().unwrap();
+        let out = spawn::output(&mut transport_command(&argv).unwrap()).unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), format!("\"{} daemon stdio\"", remote_ktrl()));
     }
 

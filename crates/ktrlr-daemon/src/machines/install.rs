@@ -607,7 +607,7 @@ mod tests {
             let mut sh = std::process::Command::new("sh");
             sh.args(["-c", args.last().unwrap()]).env("HOME", &self.home);
             sh.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-            let mut child = sh.spawn()?;
+            let mut child = spawn::spawn(&mut sh)?;
             let mut stdin = child.stdin.take().unwrap();
             stdin.write_all(input.unwrap_or_default())?;
             drop(stdin);
@@ -653,10 +653,10 @@ mod tests {
         }
         let idle = bin.join("ktrl-0.0.2");
         std::fs::write(&idle, b"").unwrap();
-        let mut sleeper = std::process::Command::new(&running).arg("30").spawn().unwrap();
+        let mut sleeper = spawn::spawn(std::process::Command::new(&running).arg("30")).unwrap();
         // Until the child has exec'd, ps shows it with the test's own command line.
         let shown = (0..200).any(|_| {
-            let ps = std::process::Command::new("ps").args(["-o", "args=", "-p", &sleeper.id().to_string()]).output().unwrap();
+            let ps = spawn::output(std::process::Command::new("ps").args(["-o", "args=", "-p", &sleeper.id().to_string()])).unwrap();
             String::from_utf8_lossy(&ps.stdout).contains(&*running.to_string_lossy()) || {
                 std::thread::sleep(Duration::from_millis(10));
                 false

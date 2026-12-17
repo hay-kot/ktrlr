@@ -13,4 +13,5 @@ name = "test_support"
 tokio = ["dep:tokio"]
 
 [dependencies]
+ktrlr-spawn = { path = "../spawn" }
 tokio = { version = "1", features = ["time"], optional = true }

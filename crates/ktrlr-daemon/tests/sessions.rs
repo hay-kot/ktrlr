@@ -10858,7 +10858,7 @@ fn plant_conversation_host(data_home: &Path, session: &str, name: &str) -> (Path
     std::fs::create_dir_all(&dir).unwrap();
     assert!(std::process::Command::new("mkfifo").arg(dir.join("in")).status().unwrap().success());
     std::fs::write(dir.join("out"), "").unwrap();
-    let child = std::process::Command::new("sleep").arg("300").process_group(0).spawn().unwrap();
+    let child = spawn::spawn(std::process::Command::new("sleep").arg("300").process_group(0)).unwrap();
     let meta = json!({"session": session, "terminal": null, "agent": "claude", "pid": child.id(), "history_id": null, "history_len": 0});
     std::fs::write(dir.join("meta.json"), meta.to_string()).unwrap();
     (dir, child)
@@ -12951,7 +12951,7 @@ fn agent_with_a_tool(bin: &Path, name: &str, stub: &str) -> PathBuf {
 
 /// Whether `pid` runs: a zombie waiting for its reaper has ended.
 fn runs(pid: &str) -> bool {
-    let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    let out = spawn::output(std::process::Command::new("ps").args(["-o", "stat=", "-p", pid])).unwrap();
     let state = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     !state.is_empty() && !state.starts_with('Z')
 }

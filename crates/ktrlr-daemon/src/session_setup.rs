@@ -168,11 +168,11 @@ mod tests {
     #[test]
     fn the_script_runs_in_sh_and_stops_on_a_failure() {
         let text = script(&["echo one".into(), "exit 3".into(), "echo never".into()]);
-        let out = std::process::Command::new("sh").arg("-c").arg(&text).output().unwrap();
+        let out = spawn::output(std::process::Command::new("sh").arg("-c").arg(&text)).unwrap();
         assert_eq!(out.status.code(), Some(3));
         let printed = String::from_utf8_lossy(&out.stdout);
         assert!(printed.contains("one") && !printed.contains("never"), "{printed}");
-        let failing = std::process::Command::new("sh").arg("-c").arg(script(&["echo a".into(), "false".into(), "echo b".into()])).output().unwrap();
+        let failing = spawn::output(std::process::Command::new("sh").arg("-c").arg(script(&["echo a".into(), "false".into(), "echo b".into()]))).unwrap();
         let printed = String::from_utf8_lossy(&failing.stdout);
         assert_eq!(failing.status.code(), Some(1));
         assert_eq!(failed_command(&printed), Some(2), "{printed}");
