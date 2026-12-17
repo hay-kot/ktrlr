@@ -1675,8 +1675,8 @@ pub fn queue_person_change(change: impl Fn(&mut Person) + Send + 'static) {
 }
 
 /// Makes the queued changes in settings.json, in order, on what the file holds now: an edit by hand or by another writer stays.
-/// Waits for a save that runs, so when it returns every change queued before is written. Answers with the last save; a file
-/// that does not parse stays as it is, and its changes are dropped.
+/// Waits for a save that runs, so when it returns every change queued before is written. Answers with the last save. A file
+/// that does not parse stays as it is, and its changes are dropped. After a failed write they wait for the next save.
 pub fn save_person_changes() -> std::io::Result<Option<SavedPerson>> {
     static LAST: Mutex<Option<SavedPerson>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1686,18 +1686,36 @@ pub fn save_person_changes() -> std::io::Result<Option<SavedPerson>> {
     }
     *last = None;
     let mut saved = None;
-    edit_person_file(&path(), |raw| {
+    let mut broken = false;
+    let written = edit_person_file(&path(), |raw| {
         let raw = raw.unwrap_or("{}");
-        let mut person = parse_person(raw).map_err(std::io::Error::other)?;
+        let mut person = parse_person(raw).map_err(|e| {
+            broken = true;
+            std::io::Error::other(e)
+        })?;
         for change in &changes {
             change(&mut person);
         }
         let text = person_text(&person, raw)?;
         saved = Some((parse_person(&text).map_err(std::io::Error::other)?, text.clone()));
         Ok(Some(text))
-    })?;
+    });
+    if let Err(e) = written {
+        if !broken {
+            PERSON_CHANGES.lock().unwrap().splice(0..0, changes);
+        }
+        return Err(e);
+    }
     *last = saved;
     Ok(last.clone())
+}
+
+/// `person` as read from the file, with the changes that still wait to be written to it.
+pub fn with_queued_changes(mut person: Person) -> Person {
+    for change in PERSON_CHANGES.lock().unwrap().iter() {
+        change(&mut person);
+    }
+    person
 }
 
 pub fn write_person(person: &Person) -> std::io::Result<()> {

@@ -4119,6 +4119,25 @@ mod tests {
         cx.run_until_parked();
         assert!(std::fs::read(&path).unwrap().starts_with(b"\x89PNG"));
         assert!(saving.is_closed());
+
+        // A message sent while an image is still being written waits for it, whatever else the app does meanwhile.
+        let (writing, saved) = async_channel::bounded(1);
+        let sent = std::path::PathBuf::from("/no-such-folder/still-written.png");
+        view.update_in(cx, |view, window, cx| {
+            view.saving.insert(sent.clone(), saved);
+            view.send_with_files("Look".into(), vec![sent.clone()], window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |view, _| view.error.clone()), None, "it did not look for the file yet");
+        drop(writing);
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            assert!(view.error.take().is_some() && view.files.holds(&sent), "then it sends, and a failure gives the files back");
+            assert_eq!(view.composer.read(cx).value().to_string(), "Look");
+            view.saving.remove(&sent);
+            view.forget_file(&sent, cx);
+            view.composer.update(cx, |s, cx| s.set_value("", window, cx));
+        });
         view.update(cx, |view, _| assert!(view.saving.is_empty() && view.files.holds(&path) && view.error.is_none()));
         let _ = std::fs::remove_file(&path);
 

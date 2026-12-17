@@ -62,9 +62,17 @@ pub fn prepare_dependencies(directory: &Path) {
 }
 
 pub(crate) fn prepare_with(store: impl FnOnce() -> Result<GitDependencyStore>, directory: &Path) {
-    let Ok(Some((root, manifest))) = declared_by(directory) else { return };
-    let made = store().and_then(|store| store.materialize_all(&manifest)).map_err(|error| format!("{error:#}"));
-    PREPARED.lock().unwrap().insert(root, Prepared { declared: manifest.dependencies().clone(), made });
+    let store = store().map_err(|error| format!("{error:#}"));
+    let mut declared = declared_by(directory);
+    while let Ok(Some((root, manifest))) = declared {
+        let made = store.as_ref().map_err(String::clone).and_then(|store| store.materialize_all(&manifest).map_err(|error| format!("{error:#}")));
+        // An edit during the fetch can declare others. What it fetched meanwhile must not be replaced by this older answer.
+        declared = declared_by(directory);
+        if declared.as_ref().is_ok_and(|now| now.as_ref().is_some_and(|(_, now)| now.dependencies() == manifest.dependencies())) {
+            PREPARED.lock().unwrap().insert(root, Prepared { declared: manifest.dependencies().clone(), made });
+            return;
+        }
+    }
 }
 
 /// What was prepared for `root`, when it still declares the same. A failure stays: several views of one application load

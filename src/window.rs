@@ -619,6 +619,13 @@ struct Copy {
     error: Option<String>,
 }
 
+impl Copy {
+    /// Its mod's Git packages are still being fetched (`AppWindow::prepare_mod`).
+    fn waits(&self, preparing: &BTreeSet<String>) -> bool {
+        self.root.is_none() && self.error.is_none() && preparing.contains(&self.inst.name)
+    }
+}
+
 /// A launcher popup's overlay id: this, then its terminal's address.
 const LAUNCHER_OVERLAY: &str = "launcher:";
 
@@ -2093,19 +2100,14 @@ impl AppWindow {
     }
 
     fn read_config(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
-        if std::mem::take(&mut self.person_saving) {
-            self.person_changes += 1;
-            if let Err(e) = settings::save_person_changes() {
-                tracing::warn!("cannot write settings.json: {e}");
-            }
-        }
-        let s_stamp = stamp(&settings::path());
-        let settings_changed = s_stamp.is_none() || s_stamp != self.watched.settings;
+        // The save that runs shows what the file holds once it wrote it.
+        let s_stamp = if self.person_saving { self.watched.settings.clone() } else { stamp(&settings::path()) };
+        let settings_changed = !self.person_saving && (s_stamp.is_none() || s_stamp != self.watched.settings);
         if settings_changed {
             let loaded = settings::load_person();
             match loaded {
                 Ok(p) => {
-                    self.set_person(p);
+                    self.set_person(settings::with_queued_changes(p));
                     let _ = std::fs::remove_file(file("settings.error"));
                 }
                 Err(e) => self.report("settings", &e),
@@ -11865,10 +11867,14 @@ impl AppWindow {
         let top = |p: &std::path::PathBuf| p.components().next().and_then(|c| c.as_os_str().to_str().map(str::to_owned)).unwrap_or_default();
         let config = changed.iter().any(|p| matches!(top(p).as_str(), "settings.json" | "keys.json" | "programs.json"));
         let layouts = changed.iter().any(|p| p == std::path::Path::new("layouts") || p.parent() == Some(std::path::Path::new("layouts")));
-        if changed.iter().any(|p| top(p) == "themes") {
+        // What names a theme waits for the read of the themes, also one that an earlier event started.
+        let themes = changed.iter().any(|p| top(p) == "themes");
+        if themes || self.theme_look.running {
             self.after_themes.0 |= config;
             self.after_themes.1 |= layouts;
-            self.check_themes(window, cx);
+            if themes {
+                self.check_themes(window, cx);
+            }
         } else {
             if config {
                 self.check_config(window, cx);
@@ -11929,7 +11935,9 @@ impl AppWindow {
         // saved code: reloading them too would start them twice.
         let loaded: BTreeSet<u64> = self.copies.values().filter(|c| c.root.is_some()).map(|c| c.id).collect();
         let count = self.copies.len();
-        self.copies.retain(|_, c| c.root.is_some() || !edited.contains(&c.inst.name));
+        // One that waits for its Git packages stays: `prepare_mod` loads it, also in a popup, which `sync` does not load again.
+        let preparing = &self.preparing_mods;
+        self.copies.retain(|_, c| c.root.is_some() || !edited.contains(&c.inst.name) || c.waits(preparing));
         let retry = self.copies.len() != count;
         self.sync_folders(window, cx);
         if retry {
@@ -12266,7 +12274,7 @@ impl AppWindow {
         }
 
         // Copies that failed get another try when their folder changes; loaded ones hot-reload.
-        let retry: Vec<String> = self.copies.iter().filter(|(_, c)| c.root.is_none() && (edited.contains(&c.inst.name) || added)).map(|(s, _)| s.clone()).collect();
+        let retry: Vec<String> = self.copies.iter().filter(|(_, c)| c.root.is_none() && !c.waits(&self.preparing_mods) && (edited.contains(&c.inst.name) || added)).map(|(s, _)| s.clone()).collect();
         for slot in &retry {
             self.copies.remove(slot);
         }
@@ -12875,7 +12883,7 @@ impl AppWindow {
                 // view that changed, so a spinner step would rebuild the mod).
                 .map(|d| if in_overlay { d.h_auto().min_h_0().flex().flex_col().child(root.clone()) } else { d.child(root.clone()) })
                 .into_any_element(),
-            Some(Copy { error: None, inst, .. }) if self.preparing_mods.contains(&inst.name) => div().size_full().p_2().child(crate::ui::empty_hint("Loading…")).into_any_element(),
+            Some(copy) if copy.waits(&self.preparing_mods) => div().size_full().p_2().child(crate::ui::empty_hint("Loading…")).into_any_element(),
             Some(Copy { error, inst, .. }) => div()
                 .id(SharedString::from(format!("err-{slot}")))
                 .size_full()
@@ -22563,6 +22571,30 @@ export default class Pill extends View {
         assert!((saved()["zoom"].as_f64().unwrap() - 1.0).abs() < 1e-5);
         cx.run_until_parked();
 
+        // A layout switch reads the config files while a change is still being written.
+        let before = text();
+        run(cx, "app.zoom_in");
+        view.update_in(cx, |this, window, cx| this.reload_config(window, cx));
+        assert_eq!(text(), before, "still nothing is written on this thread");
+        assert!((settings::zoom() - 1.1).abs() < 1e-5, "and the change stays on screen");
+        cx.run_until_parked();
+        assert!((saved()["zoom"].as_f64().unwrap() - 1.1).abs() < 1e-5);
+
+        // The disk refuses one write: a folder is in the file's place.
+        let good = text();
+        std::fs::remove_file(settings::path()).unwrap();
+        std::fs::create_dir(settings::path()).unwrap();
+        view.update_in(cx, |this, window, cx| this.write_person(|p| p.session_age_days = 9, window, cx));
+        cx.run_until_parked();
+        std::fs::remove_dir(settings::path()).unwrap();
+        std::fs::write(settings::path(), good).unwrap();
+        files_changed(cx, &["settings.json"]);
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |this, _| this.person.session_age_days), 9, "it still shows");
+        run(cx, "app.zoom_reset");
+        cx.run_until_parked();
+        assert_eq!(saved()["session_age_days"], json!(9), "the next save writes it too");
+
         std::fs::write(settings::path(), "{ broken").unwrap();
         run(cx, "app.zoom_in");
         cx.run_until_parked();
@@ -22573,7 +22605,8 @@ export default class Pill extends View {
         let theme = |background: &str| json!({"background": background, "foreground": "#808080", "selection": "#404040", "ansi": vec!["#000000"; 16]}).to_string();
         std::fs::write(home.join("themes/dusk.json"), theme("#000000")).unwrap();
         std::fs::write(settings::path(), r#"{"theme":"dusk"}"#).unwrap();
-        files_changed(cx, &["settings.json", "themes/dusk.json"]);
+        files_changed(cx, &["themes/dusk.json"]);
+        files_changed(cx, &["settings.json"]);
         assert!(!settings::theme_exists("dusk"), "no theme is read on this thread");
         cx.run_until_parked();
         assert_eq!(settings::get().theme, "dusk");
@@ -23972,11 +24005,17 @@ export default class TestSettings extends Settings {
         let fetched = copies(cx);
         assert!(!fetched[0].0 && fetched[0].1.as_ref().is_some_and(|e| e.contains("words")), "a failed fetch names its package: {fetched:?}");
 
+        // A popup of it opens, and an edit arrives while the popup waits for the package.
+        let popup = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.copies.iter().find(|(slot, _)| slot.starts_with("overlay:")).map(|(_, c)| c.root.is_some()));
+        view.update_in(cx, |this, window, cx| this.open_overlay("uses".into(), serde_json::json!({ "kind": "popup", "mod": "uses" }), window, cx));
+        assert_eq!(popup(cx), Some(false), "it waits");
         std::fs::remove_file(dir.join("gpui-shell.json")).unwrap();
         std::fs::write(dir.join("main.js"), source("")).unwrap();
-        cx.update(|window, cx| view.update(cx, |this, cx| this.files_changed(vec!["mods/uses/main.js".into()], window, cx)));
+        let edited = ("uses".to_owned(), crate::files::mod_stamp(&dir));
+        view.update_in(cx, |this, window, cx| this.apply_mod_edits(vec![edited], vec!["mods/uses/main.js".into()], window, cx));
+        assert_eq!(popup(cx), Some(false), "the edit leaves it waiting");
         cx.run_until_parked();
-        assert_eq!(copies(cx), [(true, None)], "an edit tries again");
+        assert_eq!(copies(cx), [(true, None), (true, None)], "an edit tries again, and the popup loads");
     }
 
     #[test]
