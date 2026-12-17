@@ -12,6 +12,12 @@
 - Sessions that nobody looks at and where no agent works cost much less CPU. Their git counts in the sidebar can be up to a minute late. They are current again when you open the session or an agent starts to work.
 - Keeping a session's git state current takes less CPU in a repository with a large submodule. Edits inside a submodule no longer count as uncommitted changes of the session, because a commit there cannot take them. The submodule shows when its commit moves or is staged, and the warning before a delete still names such edits.
 
+### Drive
+
+#### Improvements
+
+- The ktrl daemon uses less CPU while it watches a large Drive. Changes show as fast as before.
+
 ## [0.1.320] - 2026-12-17
 
 ### Sessions

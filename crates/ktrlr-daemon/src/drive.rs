@@ -211,9 +211,10 @@ fn start(root: &Path, inner: Weak<Inner>, file_events: bool) -> Option<RootWatch
         return None;
     }
     let (signals, received) = mpsc::channel::<Signal>();
-    let seen = scan_and_share(root, &inner);
+    let mut tree = TreeScan::default();
+    let seen = scan_and_share(root, &mut tree, &inner);
     let followed = root.to_owned();
-    if let Err(e) = std::thread::Builder::new().name("drive-watch".into()).spawn(move || follow(&followed, seen, &received, &inner)) {
+    if let Err(e) = std::thread::Builder::new().name("drive-watch".into()).spawn(move || follow(&followed, seen, tree, &received, &inner)) {
         tracing::warn!(error = %e, "cannot start the drive watcher");
         return None;
     }
@@ -253,7 +254,7 @@ fn file_watch(root: &Path, signals: mpsc::Sender<Signal>) -> Option<RecommendedW
     Some(watcher)
 }
 
-fn follow(root: &Path, mut seen: Arc<BTreeMap<PathBuf, Stamp>>, signals: &mpsc::Receiver<Signal>, inner: &Weak<Inner>) {
+fn follow(root: &Path, mut seen: Arc<BTreeMap<PathBuf, Stamp>>, mut tree: TreeScan, signals: &mpsc::Receiver<Signal>, inner: &Weak<Inner>) {
     // Events carry resolved paths, so a root behind a symlink (/tmp on macOS) is matched by both spellings.
     let roots: Vec<PathBuf> = [Some(root.to_owned()), dunce::canonicalize(root).ok()].into_iter().flatten().collect();
     let mut watcher: Option<RecommendedWatcher> = None;
@@ -277,10 +278,11 @@ fn follow(root: &Path, mut seen: Arc<BTreeMap<PathBuf, Stamp>>, signals: &mpsc::
                     Signal::Watching(live) => watcher = Some(live),
                 }
             }
+            tree.forget();
         }
         let started = std::time::Instant::now();
         // Stored before the changes are published: a client that reads on the event must see this scan.
-        let now = scan_and_share(root, inner);
+        let now = scan_and_share(root, &mut tree, inner);
         wait = (started.elapsed() * SCAN_SPACING).clamp(SCAN_EVERY, SCAN_AT_MOST);
         let changed: Vec<PathBuf> =
             seen.iter().filter(|(path, stamp)| now.get(*path) != Some(*stamp)).map(|(path, _)| path.clone()).chain(now.keys().filter(|path| !seen.contains_key(*path)).cloned()).collect();
@@ -301,9 +303,9 @@ fn follow(root: &Path, mut seen: Arc<BTreeMap<PathBuf, Stamp>>, signals: &mpsc::
 }
 
 /// Scans `root` and keeps the result for the handlers that would otherwise walk the tree.
-fn scan_and_share(root: &Path, inner: &Weak<Inner>) -> Arc<BTreeMap<PathBuf, Stamp>> {
+fn scan_and_share(root: &Path, tree: &mut TreeScan, inner: &Weak<Inner>) -> Arc<BTreeMap<PathBuf, Stamp>> {
     let writes = inner.upgrade().map_or(0, |inner| inner.drive_watch.writes.load(Ordering::Acquire));
-    let files = Arc::new(scan(root));
+    let files = Arc::new(tree.scan(root));
     if let Some(inner) = inner.upgrade() {
         *lock(&inner.drive_watch.scanned) = Some(Scanned { root: root.to_owned(), files: Arc::clone(&files), writes });
     }
@@ -351,30 +353,115 @@ fn scanned_files(files: &BTreeMap<PathBuf, Stamp>, root: &Path, project: &str) -
     Some(found)
 }
 
-/// Every shown file and folder under `dir`. A link is left out, as the walks leave it out.
-fn scan(dir: &Path) -> BTreeMap<PathBuf, Stamp> {
-    let mut found = BTreeMap::new();
-    let mut pending = vec![dir.to_owned()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if entry.file_name().to_str().is_none_or(ktrlr_drive::is_skipped) {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            // A folder counts by being there: its own time changes with every entry, which would report the folder instead
-            // of the document that changed.
-            if meta.is_dir() {
-                pending.push(entry.path());
-                found.insert(entry.path(), None);
-            } else {
-                found.insert(entry.path(), Some(stamp_of(&meta)));
-            }
+/// Scans the Drive again and again. Listing a folder is the larger part of a scan (a Drive of 5,000 entries in 750 folders
+/// took 25 ms of CPU every second, t-6i0axz8z), and a folder's modified time moves when an entry comes, goes or is renamed.
+/// So a folder whose time stands still is not listed again; every file is still looked at in every scan.
+struct TreeScan {
+    folders: BTreeMap<PathBuf, Listed>,
+    /// When the scans last began to list every folder.
+    listed_all: std::time::Instant,
+    settles: Duration,
+    /// How many folders were listed, for tests.
+    #[cfg(test)]
+    listed: usize,
+}
+
+/// A folder's shown entries, as they were when its modified time was `modified`.
+struct Listed {
+    modified: std::time::SystemTime,
+    entries: Vec<PathBuf>,
+}
+
+/// A folder that changed less than this before it was listed can change again without its time moving: some file systems
+/// keep times only to two seconds.
+const LISTING_SETTLES: Duration = Duration::from_secs(3);
+/// Every folder is listed again after this long, however far apart the scans are: a network drive whose clock runs behind can give a
+/// fresh change a time that looks settled.
+const LIST_ALL_AFTER: Duration = Duration::from_secs(60);
+/// Windows can write a folder's time late, and its listing already carries each entry's time and size.
+const REUSE_LISTINGS: bool = cfg!(not(windows));
+
+impl Default for TreeScan {
+    fn default() -> Self {
+        Self {
+            folders: BTreeMap::new(),
+            listed_all: std::time::Instant::now(),
+            settles: LISTING_SETTLES,
+            #[cfg(test)]
+            listed: 0,
         }
     }
-    found
+}
+
+impl TreeScan {
+    /// Lists every folder in the next scan.
+    fn forget(&mut self) {
+        self.folders.clear();
+        self.listed_all = std::time::Instant::now();
+    }
+
+    /// Every shown file and folder under `root`. A link is left out, as the walks leave it out.
+    fn scan(&mut self, root: &Path) -> BTreeMap<PathBuf, Stamp> {
+        if self.listed_all.elapsed() >= LIST_ALL_AFTER {
+            self.forget();
+        }
+        let mut before = std::mem::take(&mut self.folders);
+        let mut found = BTreeMap::new();
+        let mut pending = vec![(root.to_owned(), std::fs::metadata(root).ok())];
+        while let Some((dir, meta)) = pending.pop() {
+            // Read before the listing: an entry that comes in between moves the time past this one.
+            let modified = meta.and_then(|meta| meta.modified().ok()).filter(|_| REUSE_LISTINGS);
+            let kept = before.remove(&dir).filter(|listed| Some(listed.modified) == modified);
+            let mut see = |path: &Path, meta: std::fs::Metadata| {
+                if meta.file_type().is_symlink() {
+                    return;
+                }
+                // A folder counts by being there: its own time changes with every entry, which would report the folder instead
+                // of the document that changed.
+                if meta.is_dir() {
+                    found.insert(path.to_owned(), None);
+                    pending.push((path.to_owned(), Some(meta)));
+                } else {
+                    found.insert(path.to_owned(), Some(stamp_of(&meta)));
+                }
+            };
+            if let Some(listed) = kept {
+                for path in &listed.entries {
+                    if let Ok(meta) = std::fs::symlink_metadata(path) {
+                        see(path, meta);
+                    }
+                }
+                self.folders.insert(dir, listed);
+                continue;
+            }
+            #[cfg(test)]
+            {
+                self.listed += 1;
+            }
+            let settled = modified.filter(|at| at.elapsed().is_ok_and(|age| age >= self.settles));
+            let Ok(read) = std::fs::read_dir(&dir) else { continue };
+            let mut entries = Vec::new();
+            let mut whole = true;
+            for entry in read {
+                let Ok(entry) = entry else {
+                    whole = false;
+                    continue;
+                };
+                if entry.file_name().to_str().is_none_or(ktrlr_drive::is_skipped) {
+                    continue;
+                }
+                let path = entry.path();
+                if let Ok(meta) = entry.metadata() {
+                    see(&path, meta);
+                }
+                entries.push(path);
+            }
+            if let Some(modified) = settled.filter(|_| whole) {
+                self.folders.insert(dir, Listed { modified, entries });
+            }
+        }
+        found
+    }
 }
 
 fn watch_tree(watcher: &mut RecommendedWatcher, dir: &Path) -> notify::Result<()> {
@@ -990,6 +1077,62 @@ mod tests {
         rusqlite::Connection::open(&path).unwrap().execute("UPDATE meta SET value = '0' WHERE key = 'schema'", []).unwrap();
         assert!(Indexer::open(&path).is_ok(), "an old schema");
         assert!(Indexer::open(&path).is_ok(), "the rebuilt file opens again");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_scan_lists_again_only_the_folders_that_changed_and_still_sees_every_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let folders: Vec<PathBuf> = ["", "a", "a/deep", "b"].into_iter().map(|name| root.path().join(name)).collect();
+        for dir in &folders {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for dir in &folders {
+            std::fs::write(dir.join("doc.md"), "one").unwrap();
+        }
+        let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        for dir in &folders {
+            std::fs::File::open(dir).unwrap().set_modified(an_hour_ago).unwrap();
+        }
+        // Between the folders' hour and the age of the changes below, however slow the machine is.
+        let mut tree = TreeScan { settles: Duration::from_secs(1800), ..TreeScan::default() };
+        let first = tree.scan(root.path());
+        assert_eq!((first.len(), tree.listed), (7, 4));
+        assert_eq!(tree.scan(root.path()), first);
+        assert_eq!(tree.listed, 4, "nothing changed, so no folder is listed again");
+
+        let edited = root.path().join("a/deep/doc.md");
+        std::fs::write(&edited, "one, edited").unwrap();
+        let second = tree.scan(root.path());
+        assert_ne!(second[&edited], first[&edited], "an edit in place moves no folder time");
+        assert_eq!(tree.listed, 4);
+
+        std::fs::write(root.path().join("b/new.md"), "new").unwrap();
+        std::fs::remove_file(root.path().join("a/doc.md")).unwrap();
+        let third = tree.scan(root.path());
+        assert!(third.contains_key(&root.path().join("b/new.md")) && !third.contains_key(&root.path().join("a/doc.md")));
+        assert_eq!(tree.listed, 6, "only the two folders that changed");
+        tree.scan(root.path());
+        assert_eq!(tree.listed, 8, "a folder that changed a moment ago can change again within the same time");
+
+        std::fs::remove_dir_all(root.path().join("a")).unwrap();
+        assert!(!tree.scan(root.path()).keys().any(|path| path.starts_with(root.path().join("a"))));
+        tree.forget();
+        assert_eq!(tree.scan(root.path()), TreeScan::default().scan(root.path()));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn every_folder_is_listed_again_after_a_while_even_when_no_time_moved() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::File::open(root.path()).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+        let mut tree = TreeScan::default();
+        tree.scan(root.path());
+        tree.scan(root.path());
+        assert_eq!(tree.listed, 1);
+        tree.listed_all = tree.listed_all.checked_sub(LIST_ALL_AFTER).unwrap();
+        tree.scan(root.path());
+        assert_eq!(tree.listed, 2);
     }
 
     #[test]
