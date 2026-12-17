@@ -37,18 +37,10 @@ pub(crate) fn one_line(out: &str) -> String {
 fn inspect(path: &str) -> RepoInfoOut {
     let answer = |status, top, branch, common_dir, origin, ahead, behind| RepoInfoOut { machine: LOCAL.to_owned(), path: path.to_owned(), status, top, branch, common_dir, origin, ahead, behind };
     let unanswered = |status| answer(status, None, None, None, None, None, None);
-    let mut paths = Vec::new();
-    for flag in ["--show-toplevel", "--git-common-dir"] {
-        let ran = git(path, &["rev-parse", "--path-format=absolute", flag]);
-        let Some((true, out, _)) = ran else {
-            // Only git's own "no" means no repository. A failed run or a
-            // repository git will not read is "unknown": ask again.
-            let no = ran.is_some_and(|(_, _, err)| err.to_lowercase().contains("not a git repository"));
-            return unanswered(if no { FolderStatus::Folder } else { FolderStatus::Unknown });
-        };
-        paths.push(one_line(&out));
-    }
-    let [top, common] = <[String; 2]>::try_from(paths).expect("one path per flag");
+    let (top, common) = match top_and_common(|args| git(path, args)) {
+        Ok(paths) => paths,
+        Err(status) => return unanswered(status),
+    };
     // The branch, upstream counts and origin do not depend on each other: they run at once, so a call waits for one git
     // run, not three (t-9vcsgazv: the app asks each repo folder again after every agent turn).
     let (branch, counts, origin) = std::thread::scope(|scope| {
@@ -66,6 +58,23 @@ fn inspect(path: &str) -> RepoInfoOut {
     // git before 2.31 echoes --path-format back and gives a relative common dir.
     let common_dir = (common.starts_with('/') || common.get(1..2) == Some(":")).then_some(common);
     answer(FolderStatus::Repo, Some(top), branch, common_dir, origin, counts.map(|c| c.0), counts.map(|c| c.1))
+}
+
+/// The top folder and the common git folder, from one git run. Git prints a path per line, so a folder name that holds a
+/// newline (or a git before 2.31, which echoes `--path-format` back) gives more than two lines: then each is asked alone.
+fn top_and_common(git: impl Fn(&[&str]) -> Option<(bool, String, String)>) -> Result<(String, String), FolderStatus> {
+    let ask = |flags: &[&str]| match git(&[&["rev-parse", "--path-format=absolute"], flags].concat()) {
+        Some((true, out, _)) => Ok(out),
+        // Only git's own "no" means no repository. A failed run or a repository git will not read is "unknown": ask again.
+        Some((_, _, err)) if err.to_lowercase().contains("not a git repository") => Err(FolderStatus::Folder),
+        _ => Err(FolderStatus::Unknown),
+    };
+    let both = ask(&["--show-toplevel", "--git-common-dir"])?;
+    let lines: Vec<&str> = both.lines().collect();
+    if let [top, common] = lines[..] {
+        return Ok((top.to_owned(), common.to_owned()));
+    }
+    Ok((one_line(&ask(&["--show-toplevel"])?), one_line(&ask(&["--git-common-dir"])?)))
 }
 
 #[cfg(test)]
@@ -105,6 +114,23 @@ mod tests {
         let info = inspect(linked.to_str().unwrap());
         assert_eq!((info.status, path(&info.top), info.branch.as_deref()), (FolderStatus::Repo, Some(linked.as_path()), Some("side")));
         assert_eq!(path(&info.common_dir), Some(common.as_path()), "a worktree names its main checkout's git folder");
+    }
+
+    #[test]
+    fn the_two_paths_take_one_git_run_unless_a_name_holds_a_newline() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let answers = |top: &'static str| {
+            let asked = &asked;
+            move |args: &[&str]| {
+                asked.borrow_mut().push(args[2..].join(" "));
+                let lines = args[2..].iter().map(|flag| if *flag == "--show-toplevel" { format!("{top}\n") } else { "/r/.git\n".to_owned() });
+                Some((true, lines.collect(), String::new()))
+            }
+        };
+        assert_eq!(super::top_and_common(answers("/r")), Ok(("/r".to_owned(), "/r/.git".to_owned())));
+        assert_eq!(asked.take(), ["--show-toplevel --git-common-dir"]);
+        assert_eq!(super::top_and_common(answers("/r\nx")), Ok(("/r\nx".to_owned(), "/r/.git".to_owned())));
+        assert_eq!(asked.take().len(), 3);
     }
 
     #[test]
