@@ -65,6 +65,7 @@ pub mod policy;
 pub(crate) mod process;
 pub(crate) mod root;
 pub(crate) mod runtime;
+pub mod scene_motion;
 pub(crate) mod scope;
 mod script_callback;
 pub(crate) mod scroll;

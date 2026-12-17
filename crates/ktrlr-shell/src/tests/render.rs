@@ -3184,6 +3184,51 @@ export default class Code extends View {
     }
 }
 
+// HERDR: a step of a spinner turns it in the painted scene; a redraw would rebuild the whole window, 10 times a second.
+#[gpui::test]
+fn a_spinning_svg_turns_without_a_redraw_of_the_window(cx: &mut TestAppContext) {
+    struct Host {
+        shell: gpui::AnyView,
+        renders: Rc<Cell<usize>>,
+    }
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            gpui::Styled::size_full(gpui::div()).child(self.shell.clone())
+        }
+    }
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r##"
+import { View, div, svg } from "gpui-kit";
+export default class Busy extends View {
+  render(cx) { return div().size(40).child(svg("icons/check.svg").size(16).text_color("#ff0000").spin(900)); }
+}
+"##;
+    let view_type = runtime.load_source("spin", source).expect("load");
+    let renders = Rc::new(Cell::new(0));
+    let counted = renders.clone();
+    let runtime_for_view = runtime.clone();
+    let (_host, context) = cx.add_window_view(move |window, cx| {
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
+        let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
+        let shell = cx.new(|cx| crate::root::ShellRoot::new(view.into(), window, cx));
+        Host { shell: shell.into(), renders: counted }
+    });
+    context.run_until_parked();
+    // The second draw is where a spinner used to move to its own layer.
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.run_until_parked();
+    let drawn = renders.get();
+    assert!(drawn > 0);
+    for _ in 0..10 {
+        context.executor().advance_clock(std::time::Duration::from_millis(100));
+        context.run_until_parked();
+    }
+    assert_eq!(renders.get(), drawn, "a second of spinning");
+}
+
 // HERDR: readonly rejects keyboard edits without disabling selection or programmatic refresh.
 #[gpui::test]
 fn a_readonly_script_editor_remains_selectable(cx: &mut TestAppContext) {

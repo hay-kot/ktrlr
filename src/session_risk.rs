@@ -9,7 +9,6 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::Value;
-use std::time::Duration;
 
 use crate::settings::{self, color as c, z};
 use crate::ui::{Button, ButtonKind, Dialog, Icon, form::error_band};
@@ -217,14 +216,7 @@ impl SessionRisk {
             .bg(c("background"))
             .text_size(z(tokens::text::BODY))
             .text_color(c("dim"))
-            .child(
-                svg()
-                    .data(SPINNER)
-                    .size(z(14.0))
-                    .flex_none()
-                    .text_color(c("dim"))
-                    .with_timed_transformation(TimedTransformation::rotation(Duration::from_millis(900), Transformation::default()).with_max_fps(30.0)),
-            )
+            .child(svg().data(SPINNER).size(z(14.0)).flex_none().text_color(c("dim")).with_timed_transformation(ktrlr_shell::scene_motion::turning(tokens::motion::SPIN, 30.0)))
             .child("Checking for unsaved work\u{2026}")
     }
 

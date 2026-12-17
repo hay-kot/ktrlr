@@ -6,6 +6,7 @@
 
 #### Improvements
 
+- The window uses much less CPU while agents work. The spinners beside working agents in the sidebar no longer redraw the whole window ten times a second.
 - Keeping a session's git state current takes less CPU in a repository with a large submodule. Edits inside a submodule no longer count as uncommitted changes of the session, because a commit there cannot take them. The submodule shows when its commit moves or is staged, and the warning before a delete still names such edits.
 
 ## [0.1.320] - 2026-12-17
