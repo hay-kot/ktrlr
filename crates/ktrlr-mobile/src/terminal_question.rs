@@ -195,20 +195,54 @@ impl Menu {
     }
 
     fn into_question(self, lines: &[&str]) -> TerminalQuestion {
-        let question = self.lead.clone().filter(|l| !l.is_empty()).or_else(|| nearest_above(lines, self.first)).unwrap_or_else(|| "Choose an option".to_owned());
+        let question = self.lead.clone().filter(|l| !l.is_empty()).or_else(|| question_above(lines, self.first)).unwrap_or_else(|| "Choose an option".to_owned());
         TerminalQuestion { question, options: self.options }
     }
 }
 
-/// The closest line above the menu that says something: not blank, not a rule, not a footer of hints.
-fn nearest_above(lines: &[&str], first: usize) -> Option<String> {
-    lines[..first]
-        .iter()
-        .rev()
-        .map(|l| strip_frame(l))
-        .find(|l| !l.is_empty() && !is_rule(l))
-        .map(|l| l.trim_start_matches(|c: char| !c.is_alphanumeric() && !"([{\"'".contains(c)).trim().to_owned())
-        .filter(|l| !l.is_empty())
+/// The closest words above the menu, with the lines they wrap over.
+fn question_above(lines: &[&str], first: usize) -> Option<String> {
+    let says_something = |line: &&str| !strip_frame(line).is_empty() && !is_rule(line);
+    let last = lines[..first].iter().rposition(says_something)?;
+    let width = lines.iter().map(|l| l.trim_end().chars().count()).max().unwrap_or(0);
+    let mut top = last;
+    while top > 0 && says_something(&lines[top - 1]) && wraps_into(lines[top - 1], lines[top], width) {
+        top -= 1;
+    }
+    let wrapped = lines[top + 1..=last].iter().map(|l| strip_frame(l));
+    let words: Vec<&str> = std::iter::once(without_mark(strip_frame(lines[top]))).chain(wrapped).collect();
+    Some(words.join(" ")).filter(|q| !q.is_empty())
+}
+
+/// How far from the widest line's end an agent may wrap: it keeps room for a box border and padding.
+const WRAP_MARGIN: usize = 6;
+/// A line that ends well before this column ended there by itself. The phone's own terminal is about 50 columns wide, and under 40 with
+/// a larger font.
+const NARROWEST_TERMINAL: usize = 30;
+
+/// Whether `next` carries on the sentence of `line`: it starts under the same words, and its first word had no room left on `line`.
+/// The screen's text does not say how wide the terminal is, so the widest line on it stands in.
+fn wraps_into(line: &str, next: &str, width: usize) -> bool {
+    let text = strip_frame(line);
+    let start = column_of(line, text);
+    let words = column_of(line, without_mark(text));
+    let next_text = strip_frame(next);
+    let next_start = column_of(next, next_text);
+    let next_end = next_start + next_text.chars().count();
+    let first_word = next_text.split_whitespace().next().map_or(0, |w| w.chars().count());
+    let end_with_word = start + text.chars().count() + 1 + first_word;
+    (next_start == start || next_start == words) && end_with_word > next_end.max(NARROWEST_TERMINAL) && end_with_word + WRAP_MARGIN > width
+}
+
+/// The column where `part`, a slice of `line`, starts.
+fn column_of(line: &str, part: &str) -> usize {
+    let at = part.as_ptr() as usize - line.as_ptr() as usize;
+    line[..at].chars().count()
+}
+
+/// The text without the bullet or other mark before its first word.
+fn without_mark(text: &str) -> &str {
+    text.trim_start_matches(|c: char| !c.is_alphanumeric() && !"([{\"'".contains(c)).trim()
 }
 
 #[cfg(test)]
@@ -395,6 +429,97 @@ New question?
         let (_, options) = read(&screen).unwrap();
         assert_eq!(options.len(), 9);
         assert_eq!(options[8], (9, "option 9".into()));
+    }
+
+    fn question(screen: &str) -> String {
+        parse_screen(screen).unwrap().question
+    }
+
+    #[test]
+    fn a_question_that_wraps_keeps_all_its_lines() {
+        let two = "
+Reviewed crates/search/src/rank.rs
+
+Should search match aliases, or only the
+ingredient name?
+
+❯ 1. Name and aliases
+  2. Name only
+
+Enter to select
+";
+        assert_eq!(question(two), "Should search match aliases, or only the ingredient name?");
+        let three = "────────────────────────────────────────────────────────
+ ☐ Order
+
+ Two changes are ready and both touch the search.
+ Which one lands first, the endpoint from PR #87 or
+ #88 with the catalog behind a setting?
+
+ ❯ 1. #87
+   2. #88
+";
+        assert_eq!(question(three), "Two changes are ready and both touch the search. Which one lands first, the endpoint from PR #87 or #88 with the catalog behind a setting?");
+        let narrow = "Should search match aliases, or only
+the ingredient name?
+
+1. Both
+2. Name only
+";
+        assert_eq!(question(narrow), "Should search match aliases, or only the ingredient name?", "a phone with a large font");
+        let marked = "• Should search match aliases, or only
+  the ingredient name?
+
+  1. Both
+  2. Name only
+";
+        assert_eq!(question(marked), "Should search match aliases, or only the ingredient name?");
+        let boxed = "╭──────────────────────────────────────────────╮
+│ Which branch should the fix for the upload   │
+│ land on first?                               │
+│ ❯ 1. main                                    │
+│   2. develop                                 │
+╰──────────────────────────────────────────────╯
+";
+        assert_eq!(question(boxed), "Which branch should the fix for the upload land on first?");
+    }
+
+    #[test]
+    fn lines_above_the_question_that_are_not_part_of_it_stay_out() {
+        let output = "Compiled 214 crates in the release profile in 41 s
+Wrote target/release/ktrl
+Overwrite the installed one?
+1. yes
+2. no
+";
+        assert_eq!(question(output), "Overwrite the installed one?", "a short line ended there by itself");
+        let no_wide_line = "Build finished in 12 s
+Overwrite the one installed today?
+1. yes
+2. no
+";
+        assert_eq!(question(no_wide_line), "Overwrite the one installed today?", "the question itself is wider than where that line ended");
+        let short_lines = "Wrote out/ktrl
+Overwrite it?
+1. yes
+2. no
+";
+        assert_eq!(question(short_lines), "Overwrite it?", "no terminal is that narrow");
+        let heading = "────────────────────────────────────────
+ ☐ The order of the two pull requests
+Which one lands first?
+❯ 1. #87
+  2. #88
+";
+        assert_eq!(question(heading), "Which one lands first?", "a heading starts at another column");
+        let paragraph = "I looked at the ranking code and at its tests.
+
+Should search match aliases?
+
+1. yes
+2. no
+";
+        assert_eq!(question(paragraph), "Should search match aliases?", "a blank line ends the question");
     }
 
     #[test]

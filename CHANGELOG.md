@@ -11,6 +11,7 @@
 #### Fixes
 
 - In the iPhone app, Open terminal on a Needs you question opens the terminal in its session, with the session's name, its other views and its actions. A tap on a question's banner goes to that terminal too. Before, Open terminal showed the terminal as if it had no session. The Compose key now also works in a session's terminal.
+- The iPhone app shows the whole question of an agent in a terminal when it wraps over several lines. Before, only its last line showed, in Needs you and on the card in the session.
 
 ### Chats
 
