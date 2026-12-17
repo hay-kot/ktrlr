@@ -3,6 +3,8 @@ import SwiftUI
 
 struct SessionRef: Hashable {
     let id: String
+    /// The address of the session's terminal to open on. Nil opens the session's default view.
+    var terminal: String?
 }
 
 struct LooseTerminalRef: Hashable {
@@ -47,7 +49,7 @@ struct SessionsTab: View {
                     NewTerminalSheet { nav.open(terminal: LooseTerminalRef(address: $0.address, name: $0.name)) }
                 }
                 .sessionLifecycle(lifecycle)
-                .navigationDestination(for: SessionRef.self) { SessionScreen(id: $0.id).id($0.id) }
+                .navigationDestination(for: SessionRef.self) { SessionScreen(ref: $0).id($0.id) }
                 .navigationDestination(for: LooseTerminalRef.self) { terminal in
                     TerminalPage(title: terminal.name, address: terminal.address) { cols, rows, palette, listener in
                         try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, palette: palette, listener: listener)

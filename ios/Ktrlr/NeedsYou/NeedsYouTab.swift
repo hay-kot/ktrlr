@@ -13,7 +13,7 @@ struct NeedsYouTab: View {
                 .navigationTitle("Needs you")
                 .navigationBarTitleDisplayMode(.inline)
                 .linkCapsule()
-                .navigationDestination(for: SessionRef.self) { SessionScreen(id: $0.id).id($0.id) }
+                .navigationDestination(for: SessionRef.self) { SessionScreen(ref: $0).id($0.id) }
                 .navigationDestination(for: LooseTerminalRef.self) { terminal in
                     TerminalPage(title: terminal.name, address: terminal.address) { cols, rows, palette, listener in
                         try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, palette: palette, listener: listener)

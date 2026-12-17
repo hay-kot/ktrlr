@@ -200,12 +200,10 @@ struct NeedsYouBanner: View {
 
     private func open() {
         center.dismiss(entry.id)
-        if let session = item.session {
-            nav.open(session: session)
-        } else if let terminal = item.terminal {
-            nav.open(terminal: LooseTerminalRef(address: terminal, name: item.title))
-        } else {
-            nav.showNeedsYou()
+        switch QuestionPlace(item) {
+        case .session(let session): nav.open(session)
+        case .looseTerminal(let terminal): nav.open(terminal: terminal)
+        case nil: nav.showNeedsYou()
         }
     }
 }

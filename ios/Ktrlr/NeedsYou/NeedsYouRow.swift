@@ -47,27 +47,33 @@ struct NeedsYouRow: View {
 
     @ViewBuilder
     private var openLink: some View {
-        if let terminal = item.terminal {
-            NavigationLink(value: LooseTerminalRef(address: terminal, name: item.title)) {
-                Label("Open terminal", systemImage: "terminal")
-                    .font(.subheadline)
-                    .foregroundStyle(theme.color("muted"))
-                    .frame(minHeight: 44, alignment: .leading)
+        switch QuestionPlace(item) {
+        case .session(let session) where session.terminal == nil:
+            NavigationLink(value: session) { openLabel("Open session", systemImage: "arrow.up.right.square") }
+                .disabled(!store.canWrite)
+        case .session(let session):
+            terminalLink(session)
+        case .looseTerminal(let terminal):
+            terminalLink(terminal)
+        case nil:
+            if item.source == .pluginApproval {
+                Text("Answer it in the desktop app.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private func terminalLink(_ place: some Hashable) -> some View {
+        NavigationLink(value: place) { openLabel("Open terminal", systemImage: "terminal") }
             .disabled(!store.canWrite)
             .accessibilityIdentifier("needs-open-terminal-\(item.id)")
-        } else if let session = item.session {
-            NavigationLink(value: SessionRef(id: session)) {
-                Label("Open session", systemImage: "arrow.up.right.square")
-                    .font(.subheadline)
-                    .foregroundStyle(theme.color("muted"))
-                    .frame(minHeight: 44, alignment: .leading)
-            }
-            .disabled(!store.canWrite)
-        } else if item.source == .pluginApproval {
-            Text("Answer it in the desktop app.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
+    }
+
+    private func openLabel(_ title: String, systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(.subheadline)
+            .foregroundStyle(theme.color("muted"))
+            .frame(minHeight: 44, alignment: .leading)
     }
 }

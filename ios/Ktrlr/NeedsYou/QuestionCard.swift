@@ -275,3 +275,20 @@ extension HubStore {
             submit: { picks, text in Task { await self.answer(item, picks: picks.map(UInt32.init), text: text) } })
     }
 }
+
+/// Where a Needs you item opens. A terminal of a session opens inside its session, so its name and other views stay in reach.
+enum QuestionPlace: Equatable {
+    case session(SessionRef)
+    case looseTerminal(LooseTerminalRef)
+
+    /// Nil for an item with neither, such as a plugin approval.
+    init?(_ item: NeedsYouItem) {
+        if let session = item.session {
+            self = .session(SessionRef(id: session, terminal: item.terminal))
+        } else if let terminal = item.terminal {
+            self = .looseTerminal(LooseTerminalRef(address: terminal, name: item.title))
+        } else {
+            return nil
+        }
+    }
+}

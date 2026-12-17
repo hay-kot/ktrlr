@@ -64,6 +64,14 @@ final class SessionViewsTests: XCTestCase {
         XCTAssertEqual(defaultView(terminals: terminals, agents: terminalNewest), .terminal(1), "its own terminal, not the first one")
     }
 
+    func testASessionOpensOnTheTerminalThePersonCameForWhileItHasIt() {
+        let terminals = [terminal("shell", address: "t1"), terminal("codex", address: "t2")]
+        let agents = [agent("codex", view: "terminal", terminal: "t2", at: 10), agent("pi", view: "conversation", at: 30)]
+        XCTAssertEqual(openingView(terminals: terminals, agents: agents, asked: "t2"), .terminal(1), "not the chat that was active last")
+        XCTAssertEqual(openingView(terminals: terminals, agents: agents, asked: "gone"), .chat("pi"))
+        XCTAssertEqual(openingView(terminals: terminals, agents: agents, asked: nil), .chat("pi"))
+    }
+
     func testAClosedAgentNeverOpensAndASessionWithOneAgentOpensIt() {
         let terminals = [terminal("claude", address: "t1")]
         let closed = [agent("claude", view: "terminal", terminal: "t1", at: 1), agent("pi", view: "conversation", state: "closed", at: 99)]

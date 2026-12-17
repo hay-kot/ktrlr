@@ -31,24 +31,33 @@ struct TerminalScreen: UIViewRepresentable {
     }
 }
 
-/// The screen with its title, the theme's ground and no tab bar.
-struct TerminalPage: View {
+/// A live terminal with the sheet its Compose key opens.
+struct ComposingTerminal: View {
     @Environment(HubStore.self) private var store
-    @Environment(AppNavigation.self) private var nav
-    @Environment(\.theme) private var theme
-    let title: String
-    /// The terminal's address, so the banner knows the person is looking at it.
-    var address: String?
     let open: TerminalView.Open
     @State private var handle = TerminalHandle()
     @State private var composing = false
 
     var body: some View {
         TerminalScreen(open: open, hubLive: store.isLive, handle: handle, onCompose: { composing = true })
-            .background(theme.color("background"))
             .sheet(isPresented: $composing, onDismiss: { handle.view?.focusInput() }) {
                 ComposeSheet { text, enter in handle.view?.sendComposed(text, enter: enter) }
             }
+    }
+}
+
+/// The screen with its title, the theme's ground and no tab bar.
+struct TerminalPage: View {
+    @Environment(AppNavigation.self) private var nav
+    @Environment(\.theme) private var theme
+    let title: String
+    /// The terminal's address, so the banner knows the person is looking at it.
+    var address: String?
+    let open: TerminalView.Open
+
+    var body: some View {
+        ComposingTerminal(open: open)
+            .background(theme.color("background"))
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)

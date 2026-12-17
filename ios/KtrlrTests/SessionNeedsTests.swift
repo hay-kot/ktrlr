@@ -1,9 +1,11 @@
 import KtrlrCore
 import XCTest
 
+@testable import Ktrlr
+
 final class SessionNeedsTests: XCTestCase {
-    private func item(_ id: String, _ source: NeedsYouSource, session: String?, agent: String? = nil) -> NeedsYouItem {
-        NeedsYouItem(id: id, source: source, machine: "local", session: session, title: "t", repo: "", terminal: nil, agent: agent, question: "Q?", options: [], header: nil, multi: false, other: false, atMs: 1)
+    private func item(_ id: String, _ source: NeedsYouSource, session: String?, terminal: String? = nil, agent: String? = nil) -> NeedsYouItem {
+        NeedsYouItem(id: id, source: source, machine: "local", session: session, title: "t", repo: "", terminal: terminal, agent: agent, question: "Q?", options: [], header: nil, multi: false, other: false, atMs: 1)
     }
 
     func testASessionGetsItsAsksItsTerminalMenusAndTheRequestsOfAgentsNotOnScreen() {
@@ -18,5 +20,12 @@ final class SessionNeedsTests: XCTestCase {
         XCTAssertEqual(sessionNeeds(items: items, session: "local/s-1", chatAgent: "pi").map(\.id), ["ask:1", "terminal:t1", "request:r1"])
         XCTAssertEqual(sessionNeeds(items: items, session: "local/s-1", chatAgent: nil).map(\.id), ["ask:1", "terminal:t1", "request:r1"])
         XCTAssertEqual(sessionNeeds(items: items, session: "local/s-9", chatAgent: nil).map(\.id), [])
+    }
+
+    func testATerminalOfASessionOpensInItsSessionAndALooseOneOnItsOwn() {
+        XCTAssertEqual(QuestionPlace(item("terminal:t2", .terminalQuestion, session: "local/s-1", terminal: "local/t2")), .session(SessionRef(id: "local/s-1", terminal: "local/t2")))
+        XCTAssertEqual(QuestionPlace(item("terminal:t3", .terminalQuestion, session: nil, terminal: "local/t3")), .looseTerminal(LooseTerminalRef(address: "local/t3", name: "t")))
+        XCTAssertEqual(QuestionPlace(item("request:r1", .permission, session: "local/s-1")), .session(SessionRef(id: "local/s-1")))
+        XCTAssertNil(QuestionPlace(item("approval:1", .pluginApproval, session: nil)))
     }
 }

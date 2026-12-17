@@ -19,8 +19,12 @@ final class AppNavigation {
     }
 
     func open(session id: String) {
+        open(SessionRef(id: id))
+    }
+
+    func open(_ session: SessionRef) {
         selection = .sessions
-        sessionsPath = NavigationPath([SessionRef(id: id)])
+        sessionsPath = NavigationPath([session])
     }
 
     func open(terminal: LooseTerminalRef) {

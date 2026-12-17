@@ -52,9 +52,15 @@ final class NeedsYouUITests: XCTestCase {
         XCTAssertTrue(open.waitForExistence(timeout: 30), "a dialog with no menu opens its terminal")
         open.tap()
         try waitForText("Press any key", in: terminalElement(app))
+        XCTAssertTrue(app.navigationBars[trust].exists && app.buttons["session-actions"].exists, "it is the session's terminal, with the session's name and actions")
         terminal.tap()
         let one = app.buttons["key-1"]
         XCTAssertTrue(one.waitForExistence(timeout: 30), "the key row shows with the keyboard")
+        app.buttons["key-compose"].tap()
+        let cancel = app.buttons["compose-cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 30), "Compose works in a session's terminal too")
+        cancel.tap()
+        XCTAssertTrue(one.waitForExistence(timeout: 30), "the key row is back")
         one.tap()
         try waitForText("continued", in: terminalElement(app))
         app.navigationBars.buttons.element(boundBy: 0).tap()

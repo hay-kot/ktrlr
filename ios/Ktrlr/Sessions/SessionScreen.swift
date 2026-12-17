@@ -17,12 +17,21 @@ struct SessionScreen: View {
     @Environment(AppNavigation.self) private var nav
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
-    let id: String
+    let ref: SessionRef
     /// The view on screen once there is one: what the person picked, else what opened by default. It stays until it is gone, so a change
     /// of which agent was active last does not move the screen under the person.
     @State private var current: SessionView?
+    /// The terminal the person came for, until it is on screen: from then on `current` holds it.
+    @State private var asked: String?
     @State private var chat = ChatStore()
     @State private var lifecycle = SessionLifecycle()
+
+    init(ref: SessionRef) {
+        self.ref = ref
+        _asked = State(initialValue: ref.terminal)
+    }
+
+    private var id: String { ref.id }
 
     private var session: Session? {
         store.snapshot.sessions.first { $0.id == id }
@@ -49,7 +58,15 @@ struct SessionScreen: View {
             }
         }
         .sessionLifecycle(lifecycle)
-        .onChange(of: latchable, initial: true) { _, view in current = view }
+        .onChange(of: ref.terminal) { _, terminal in
+            guard let terminal else { return }
+            asked = terminal
+            current = nil
+        }
+        .onChange(of: latchable, initial: true) { _, view in
+            current = view
+            if view != nil { asked = nil }
+        }
         .task(id: ChatTarget(agent: chatAgentOnScreen, live: store.isLive)) {
             guard let agent = chatAgentOnScreen else {
                 chat.close()
@@ -100,7 +117,7 @@ struct SessionScreen: View {
     private func effective(_ session: Session) -> SessionView? {
         let views = availableViews(terminals: session.terminals, chatAgents: chatAgents(session.agents))
         if let current, views.contains(current) { return current }
-        return defaultView(terminals: session.terminals, agents: session.agents)
+        return openingView(terminals: session.terminals, agents: session.agents, asked: asked)
     }
 
     @ViewBuilder
@@ -143,11 +160,9 @@ struct SessionScreen: View {
                     .id(agent)
             case .terminal(let index) where session.terminals.indices.contains(index):
                 let terminal = session.terminals[index]
-                TerminalScreen(
-                    open: { cols, rows, palette, listener in
-                        try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, palette: palette, listener: listener)
-                    }, hubLive: store.isLive
-                )
+                ComposingTerminal { cols, rows, palette, listener in
+                    try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, palette: palette, listener: listener)
+                }
                 .id(terminal.address)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     SessionNeedsDock(session: session.id)
@@ -194,6 +209,12 @@ func defaultView(terminals: [SessionTerminal], agents: [SessionAgent]) -> Sessio
         if let address = agent.terminal, let index = terminals.firstIndex(where: { $0.address == address }) { return .terminal(index) }
     }
     return terminals.isEmpty ? nil : .terminal(0)
+}
+
+/// The view a session opens on: the terminal the person came for while the session has it, else the default one.
+func openingView(terminals: [SessionTerminal], agents: [SessionAgent], asked: String?) -> SessionView? {
+    if let asked, let index = terminals.firstIndex(where: { $0.address == asked }) { return .terminal(index) }
+    return defaultView(terminals: terminals, agents: agents)
 }
 
 /// One chip of the row: with a single agent in the conversation view it says "Chat", with several each says its agent's name.

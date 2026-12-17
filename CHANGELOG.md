@@ -8,6 +8,10 @@
 
 - The window does about 40% less work for the frame in which an agent starts or stops working, measured with 30 sessions open.
 
+#### Fixes
+
+- In the iPhone app, Open terminal on a Needs you question opens the terminal in its session, with the session's name, its other views and its actions. A tap on a question's banner goes to that terminal too. Before, Open terminal showed the terminal as if it had no session. The Compose key now also works in a session's terminal.
+
 ### Chats
 
 #### Features
