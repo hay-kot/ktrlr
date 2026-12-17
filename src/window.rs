@@ -23247,16 +23247,31 @@ export default class Pill extends View {
         in_own_process("failed_view_save");
     }
 
-    #[test]
-    fn failed_view_save() {
+    #[gpui::test]
+    fn failed_view_save(cx: &mut gpui::TestAppContext) {
         if !running_alone("failed_view_save") {
             return;
         }
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", serde_json::json!({"id":"sessions","type":"block","content":{"view":"sessions"}}));
+        cx.run_until_parked();
         let path = super::file("view.json");
+        let save = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| {
+                this.documents.entry(String::new()).or_default().document = Some(Default::default());
+                this.save_view();
+            });
+            super::finish_view_saves();
+        };
+        save(cx);
+        let saved = std::fs::read_to_string(&path).unwrap();
+
+        std::fs::remove_file(&path).unwrap();
         std::fs::create_dir_all(path.join("in the way")).unwrap();
-        assert!(super::queue_view_save("{}"));
-        super::finish_view_saves();
-        assert!(super::VIEW_SAVE_FAILED.load(std::sync::atomic::Ordering::SeqCst), "the next save forgets what it thought was written");
+        view.update(cx, |this, _| this.written_view.clear());
+        save(cx);
+        std::fs::remove_dir_all(&path).unwrap();
+        save(cx);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved, "the view did not change, but its last save failed");
     }
 
     #[gpui::test]
