@@ -1820,7 +1820,7 @@ pub(crate) fn deliver(inner: &Arc<Inner>, reference: &str, terminal: Option<&str
     send(inner, ConversationSendIn { session: session.id.clone(), terminal: Some(slot.key.agent.clone()), agent: None, text: text.to_owned(), attachments: Vec::new(), start: false })?;
     if options.wait {
         let deadline = Instant::now() + Duration::from_secs_f64(options.timeout.unwrap_or(DEFAULT_WAIT_S));
-        while matches!(status(&inner.state()), ConversationStatus::Working | ConversationStatus::Starting) && Instant::now() < deadline {
+        while matches!(status(&inner.state()), ConversationStatus::Working | ConversationStatus::Starting) && Instant::now() < deadline && !inner.stopping.load(Ordering::SeqCst) {
             std::thread::sleep(WAIT_POLL);
         }
     }

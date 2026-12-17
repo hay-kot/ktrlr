@@ -230,6 +230,12 @@ pub(crate) fn send_text(terminals: &dyn Terminals, address: &str, text: &str, op
     terminals.send(address, text, &SendOptions { force: options.force, only_if: options.only_if.clone(), wait: options.wait, timeout: options.timeout })
 }
 
+/// [`send_text`] for a call with nothing left to do after it. Core has the request at once; the rest waits, for a person's draft
+/// or for the agent, and a daemon that stops does not wait with it. A caller that records the send must not use this.
+pub(crate) fn send_text_last(terminals: &dyn Terminals, address: &str, text: &str, options: &SendText) -> Result<SendResult, RpcError> {
+    crate::server::waiting(|| send_text(terminals, address, text, options))
+}
+
 /// The status people see: blocked, working, done or idle; None when the program never reported.
 pub(crate) fn shown(t: &Terminal) -> Option<String> {
     let seen = t.labels.get(sessions::view::SEEN_LABEL).and_then(|s| s.parse().ok());
@@ -253,7 +259,7 @@ pub fn terminal_handlers(router: &mut Router) {
     });
 
     router.bind_free::<TerminalSend>(|inner, _, input| {
-        let result = send_text(inner.terminals.as_ref(), &input.terminal, &input.text, &input.options)?;
+        let result = send_text_last(inner.terminals.as_ref(), &input.terminal, &input.text, &input.options)?;
         Ok(sent(&input.terminal, result.turn, result.status))
     });
 
@@ -300,7 +306,8 @@ fn run_hc(inner: &Arc<crate::Inner>, caller: Option<&crate::Caller>, input: &Ter
     let argv = hc_argv(&input.args, terminal.as_deref());
     let timeout = Duration::from_secs_f64(input.timeout.unwrap_or(HC_TIMEOUT_DEFAULT_S));
     let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let output = catalog.hc(&args, None, timeout).map_err(|e| {
+    // hc is a process of its own: what it does goes on when the daemon stops.
+    let output = crate::server::waiting(|| catalog.hc(&args, None, timeout)).map_err(|e| {
         let error = RpcError::new(ErrorKind::Unavailable, format!("cannot run hc: {e}"));
         // The daemon kills hc at the deadline, after hc may have acted.
         if e.kind() == std::io::ErrorKind::TimedOut { error.hint("hc was stopped when it ran too long and may have acted: look at the terminal before you run it again") } else { error }

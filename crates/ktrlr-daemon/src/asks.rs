@@ -225,7 +225,7 @@ fn wait_for(inner: &Arc<Inner>, id: &str, wait: Option<f64>) -> Result<Ask, RpcE
         if ask.status != AskStatus::Pending || Instant::now() >= until {
             return Ok(ask);
         }
-        wake.wait_past(seen, until);
+        crate::server::waiting(|| wake.wait_past(seen, until));
     }
 }
 

@@ -1,11 +1,13 @@
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufReader, Read, Write};
 use std::net::Shutdown;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use ktrlr_ops::{Catalog, Effect};
 use ktrlr_proto::{ErrorKind, HelloParams, HelloResult, Message, RpcError, SubscribeParams, SubscribeResult, read_line, reply, write_line};
 use serde_json::{Value, json};
 
@@ -14,6 +16,48 @@ use crate::platform::{Listener, READ_POLL, Stream, peer_pid};
 use crate::{Caller, Daemon, Inner, lock};
 
 const DAEMON_METHODS: [&str; 5] = ["hello", "events.subscribe", "daemon.status", "daemon.stop", "daemon.surface"];
+
+/// How long a stopping daemon waits for calls that only read. A client gives the whole stop 5 s.
+const READS_GRACE: Duration = Duration::from_secs(1);
+/// How long a call must have waited, for the state, a person, an agent or `hc`, before a stop gives up on it. The state is held for
+/// milliseconds at a time, so a call that waits this long for it waits on something stuck and cannot get further.
+const WAITS_GRACE: Duration = Duration::from_secs(2);
+/// How long a stop waits for a change under way: longer than the daemon's own work for any op may take, plugin fetches included.
+const WRITES_GRACE: Duration = Duration::from_secs(300);
+const _: () = assert!(WRITES_GRACE.as_secs() > ::plugins::fetch::OP_LIMIT.as_secs());
+
+/// What the call of one connection would lose if the process ended now.
+#[derive(Default)]
+struct Call {
+    changes: AtomicBool,
+    waits_since: Mutex<Option<Instant>>,
+}
+
+impl Call {
+    fn may_be_left(&self, stopped: Instant) -> bool {
+        let stopping_for = stopped.elapsed();
+        let waits = lock(&self.waits_since).is_some_and(|since| since.elapsed() >= WAITS_GRACE);
+        stopping_for >= WRITES_GRACE || (stopping_for >= READS_GRACE && (waits || !self.changes.load(Ordering::SeqCst)))
+    }
+}
+
+thread_local! {
+    static CALL: RefCell<Option<Arc<Call>>> = const { RefCell::new(None) };
+}
+
+/// Runs `wait`, which changes nothing, so a stop does not wait for this thread's call while it lasts.
+pub(crate) fn waiting<T>(wait: impl FnOnce() -> T) -> T {
+    let Some(call) = CALL.with_borrow(Clone::clone) else { return wait() };
+    *lock(&call.waits_since) = Some(Instant::now());
+    let done = wait();
+    *lock(&call.waits_since) = None;
+    done
+}
+
+fn only_reads(method: &str) -> bool {
+    static READS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| Catalog::all().iter().filter(|op| op.spec.effect == Effect::Read).map(|op| op.spec.name).collect());
+    READS.contains(method)
+}
 
 /// Clones of the open connection streams, so `stop` can shut them all down.
 #[derive(Default)]
@@ -33,12 +77,12 @@ pub(crate) fn app_pids(inner: &Inner) -> Vec<u32> {
 }
 
 impl Daemon {
-    /// Accepts connections, one thread each, until `stop`. Returns once every
-    /// connection thread has ended.
+    /// Accepts connections, one thread each, until `stop`. Returns once every connection thread has ended, except those
+    /// whose call would lose nothing (`Call::may_be_left`): a read of a file on a dead mount never ends.
     pub fn serve(&self, listener: Listener) -> anyhow::Result<()> {
         let inner = &self.inner;
         *lock(&inner.socket) = listener.local_addr()?.as_pathname().map(|p| p.to_path_buf());
-        let mut threads: Vec<JoinHandle<()>> = Vec::new();
+        let mut threads: Vec<(JoinHandle<()>, Arc<Call>)> = Vec::new();
         while !inner.stopping.load(Ordering::SeqCst) {
             let stream = match listener.accept() {
                 Ok((stream, _)) => stream,
@@ -52,24 +96,36 @@ impl Daemon {
             if inner.stopping.load(Ordering::SeqCst) {
                 break;
             }
-            threads.retain(|t| !t.is_finished());
-            let inner = Arc::clone(inner);
-            threads.push(thread::spawn(move || serve_connection(&inner, stream)));
+            threads.retain(|(t, _)| !t.is_finished());
+            let (inner, call) = (Arc::clone(inner), Arc::new(Call::default()));
+            let served = Arc::clone(&call);
+            threads.push((thread::spawn(move || serve_connection(&inner, stream, &served)), call));
         }
-        for thread in threads {
-            let _ = thread.join();
+        let stopped = Instant::now();
+        // Since when every call left may be left. A call that gets the state at last shows as waiting for an instant longer.
+        let mut left_since: Option<Instant> = None;
+        loop {
+            threads.retain(|(t, _)| !t.is_finished());
+            left_since = threads.iter().all(|(_, call)| call.may_be_left(stopped)).then(|| left_since.unwrap_or_else(Instant::now));
+            if threads.is_empty() || left_since.is_some_and(|since| since.elapsed() >= Duration::from_millis(100)) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        if !threads.is_empty() {
+            tracing::warn!(calls = threads.len(), "the daemon stops without waiting for calls that do not end");
         }
         Ok(())
     }
 
-    /// Ends `serve`: wakes `accept`, shuts down every connection and ends every
-    /// subscription so no thread stays blocked.
     /// Kills the forward ssh processes and the conversation agents at once, for an exit that skips `stop` and `Drop`.
     pub(crate) fn kill_children(&self) {
         self.inner.forwards.kill_now();
         self.inner.conversation_groups.kill_all();
     }
 
+    /// Ends `serve`: wakes `accept`, shuts down every connection and ends every
+    /// subscription so no thread stays blocked.
     pub fn stop(&self) {
         let inner = &self.inner;
         inner.stopping.store(true, Ordering::SeqCst);
@@ -85,14 +141,17 @@ impl Daemon {
             let _ = Stream::connect(socket);
         }
         crate::machines::stop(inner);
-        inner.state().hub.close();
         for stream in lock(&inner.connections).streams.values() {
             let _ = stream.shutdown(Shutdown::Both);
         }
+        // Last: a stuck call may hold the state for good, and then this thread stays here with nothing left to lose.
+        CALL.with_borrow(|call| call.iter().for_each(|call| call.changes.store(false, Ordering::SeqCst)));
+        inner.state().hub.close();
     }
 }
 
-fn serve_connection(inner: &Arc<Inner>, stream: Stream) {
+fn serve_connection(inner: &Arc<Inner>, stream: Stream, call: &Arc<Call>) {
+    CALL.set(Some(Arc::clone(call)));
     let Ok(registered) = stream.try_clone() else { return };
     let id = {
         let mut connections = lock(&inner.connections);
@@ -105,7 +164,7 @@ fn serve_connection(inner: &Arc<Inner>, stream: Stream) {
     // registers after the walk sees the flag here.
     if inner.stopping.load(Ordering::SeqCst) {
         let _ = stream.shutdown(Shutdown::Both);
-    } else if let Err(e) = stream.set_write_timeout(Some(inner.options.write_timeout)).and_then(|()| talk(inner, id, &stream)) {
+    } else if let Err(e) = stream.set_write_timeout(Some(inner.options.write_timeout)).and_then(|()| talk(inner, id, &stream, call)) {
         tracing::debug!(error = %e, "connection ended");
     }
     let _ = stream.shutdown(Shutdown::Both);
@@ -150,7 +209,7 @@ impl Read for ConnReader {
     }
 }
 
-fn talk(inner: &Arc<Inner>, connection: u64, stream: &Stream) -> io::Result<()> {
+fn talk(inner: &Arc<Inner>, connection: u64, stream: &Stream, call: &Call) -> io::Result<()> {
     let mut reader = BufReader::new(ConnReader::new(inner, stream)?);
     let mut out = stream.try_clone()?;
     let mut caller: Option<Caller> = None;
@@ -208,7 +267,11 @@ fn talk(inner: &Arc<Inner>, connection: u64, stream: &Stream) -> io::Result<()> 
         } else {
             let held = ktrlr_proto::held_reply(&method, &params).is_some();
             let started = Instant::now();
+            call.changes.store(!only_reads(&method), Ordering::SeqCst);
             let outcome = dispatch(inner, caller.as_ref(), from_hub, &method, params);
+            if !matches!(outcome, Outcome::Stop) {
+                call.changes.store(false, Ordering::SeqCst);
+            }
             if let Outcome::Reply(result) = &outcome {
                 log_op(&OpLog { method: &method, request: &id, client: client.as_deref(), caller: caller.as_ref(), took: started.elapsed(), held }, result);
             }
@@ -434,5 +497,56 @@ mod op_log_tests {
         assert_eq!(op_level(&Ok(json!({})), SLOW_OP, false), OpLevel::Warn, "slow");
         assert_eq!(op_level(&Ok(json!({})), SLOW_OP * 10, true), OpLevel::Trace, "a held reply is slow on purpose");
         assert_eq!(op_level(&Ok(json!({})), quick, false), OpLevel::Trace);
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+
+    fn say(stream: &Stream, method: &str, params: Value) {
+        let mut out = stream.try_clone().unwrap();
+        write_line(&mut out, &json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})).unwrap();
+    }
+
+    fn greeted(socket: &std::path::Path) -> (Stream, BufReader<Stream>) {
+        let stream = Stream::connect(socket).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        say(&stream, "hello", json!({"generation": ktrlr_proto::GENERATION}));
+        assert!(read_line(&mut reader, &mut Vec::new()).unwrap());
+        (stream, reader)
+    }
+
+    #[test]
+    fn a_stop_ends_serve_while_a_stuck_call_holds_the_state() {
+        // Not the system's temp folder: on macOS its path is too long for a socket.
+        let root = tempfile::Builder::new().prefix("kd-").tempdir_in(if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() }).unwrap();
+        let daemon = Daemon::open_for_test(root.path());
+        let socket = daemon.inner.options.paths.socket.clone();
+        let listener = Listener::bind(&socket).unwrap();
+        let serving = daemon.clone();
+        let serve = thread::spawn(move || serving.serve(listener));
+        let (write, _write_replies) = greeted(&socket);
+        let (stop, mut stop_replies) = greeted(&socket);
+
+        let held = daemon.inner.state();
+        say(&write, "task.create", json!({"title": "queued", "type": "epic"}));
+        say(&stop, "daemon.stop", json!({}));
+        assert!(read_line(&mut stop_replies, &mut Vec::new()).unwrap(), "the stop is answered");
+        test_support::wait_for("serve to return", || serve.is_finished());
+        drop(held);
+        serve.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_stop_leaves_reads_and_calls_that_wait_but_not_a_change_under_way() {
+        let ago = |secs| Instant::now().checked_sub(Duration::from_secs(secs)).unwrap();
+        let call = |changes, waits_since| Call { changes: AtomicBool::new(changes), waits_since: Mutex::new(waits_since) };
+        assert!(!call(false, None).may_be_left(Instant::now()), "a read gets a moment to end");
+        assert!(call(false, None).may_be_left(ago(2)));
+        assert!(!call(true, None).may_be_left(ago(200)), "a change under way is waited for");
+        assert!(!call(true, Some(Instant::now())).may_be_left(ago(200)), "a change that just began to wait for the state still gets it");
+        assert!(call(true, Some(ago(3))).may_be_left(ago(2)));
+        assert!(call(true, None).may_be_left(ago(301)));
     }
 }

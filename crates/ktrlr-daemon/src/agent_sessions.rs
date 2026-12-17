@@ -40,7 +40,7 @@ use crate::forge::Forge;
 use crate::paths::expand_home;
 use crate::repeats::Repeats;
 use crate::session_runs::{self, SESSION_RUN_KINDS};
-use crate::terminals::{DEFAULT_LINES, send_text, sent};
+use crate::terminals::{DEFAULT_LINES, send_text_last, sent};
 use crate::{Caller, Inner, Router, State, lock, session_token};
 use crate::{chats, pins};
 
@@ -1917,7 +1917,7 @@ pub fn session_handlers(router: &mut Router) {
         let (_, _, address, _) = target(inner, &input.session, terminal)?;
         match &input.text {
             Some(text) => {
-                let result = send_text(inner.terminals.as_ref(), &address, text, &input.options)?;
+                let result = send_text_last(inner.terminals.as_ref(), &address, text, &input.options)?;
                 Ok(sent(&address, result.turn, result.status))
             }
             None => {

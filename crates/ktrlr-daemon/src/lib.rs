@@ -415,7 +415,11 @@ struct Inner {
 impl Inner {
     /// A panic in a handler must not take the daemon down with a poisoned lock.
     fn state(&self) -> MutexGuard<'_, State> {
-        lock(&self.state)
+        // Only a call that has to wait is marked as waiting, so a stop can tell it from one at work.
+        if let Ok(state) = self.state.try_lock() {
+            return state;
+        }
+        server::waiting(|| lock(&self.state))
     }
 
     /// Waits `wait`, or less when the daemon stops.

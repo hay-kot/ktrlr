@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 mod hostile;
+#[allow(unused_imports)]
 pub use hostile::Hostile;
 
 pub const KTRL: &str = env!("CARGO_BIN_EXE_ktrl");
@@ -24,7 +25,7 @@ pub struct Scratch {
 /// `machines.json` is what `machine ls` prints, `after-<verb>.json` replaces it once that verb has run,
 /// `fail-<verb>.json` is printed on stderr with exit 1 instead, and `hc-calls.log` records every call.
 /// Without it a test daemon would read the real core's machines and link to them.
-/// A terminal command (`read`, `send`, ...) prints `hc-stdout.txt` and `hc-stderr.txt` when they exist and exits with the number in `hc-code.txt` (0 without it).
+/// A terminal command (`read`, `send`, ...) prints `hc-stdout.txt` and `hc-stderr.txt` when they exist and exits with the number in `hc-code.txt` (0 without it). It does not end while `hc-holds` exists.
 /// `hc connect` is a herdr-core with the terminals of `terminals.json` (none without it): it answers hello, then `terminal.list`
 /// with the list narrowed by the `labels` it is given, and every other call with an error.
 /// A session op that has to end or look for terminals then works without a core, and one that starts a terminal fails,

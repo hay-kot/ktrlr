@@ -92,6 +92,9 @@ fn hc(dir: &Path, args: &[String]) {
             println!("{{}}");
         }
         ("read" | "send" | "keys" | "get" | "wait" | "interrupt" | "kill" | "rm" | "label" | "keep" | "put", _) => {
+            while dir.join("hc-holds").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
             for (file, to) in [("hc-stdout.txt", &mut io::stdout() as &mut dyn Write), ("hc-stderr.txt", &mut io::stderr() as &mut dyn Write)] {
                 if dir.join(file).exists() {
                     cat(&dir.join(file), to);
