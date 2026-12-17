@@ -223,6 +223,11 @@ extension TerminalView: UIGestureRecognizerDelegate, @preconcurrency UIEditMenuI
         // A touch on a selection handle belongs to the handle's own drag, not to scrolling or a new selection.
         !(touch.view is SelectionHandle) || gestureRecognizer.view is SelectionHandle
     }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+        // A drag from the screen's edge is the swipe back. The terminal's scrolling would take it first.
+        gestureRecognizer is UIPanGestureRecognizer && other is UIScreenEdgePanGestureRecognizer
+    }
 }
 
 /// A selection's end marker: a stem along the cell edge with a knob, 44 points wide so a finger can take it.

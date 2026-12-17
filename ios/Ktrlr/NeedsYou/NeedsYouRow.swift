@@ -48,7 +48,7 @@ struct NeedsYouRow: View {
     @ViewBuilder
     private var openLink: some View {
         switch QuestionPlace(item) {
-        case .session(let session) where session.terminal == nil:
+        case .session(let session) where item.terminal == nil:
             NavigationLink(value: session) { openLabel("Open session", systemImage: "arrow.up.right.square") }
                 .disabled(!store.canWrite)
         case .session(let session):

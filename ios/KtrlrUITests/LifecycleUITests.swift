@@ -14,7 +14,6 @@ final class LifecycleUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment = ["KTRLR_POKE_DAEMON": daemon, "KTRLR_POKE_CORE": core]
         app.launch()
-        app.tabBars.buttons["Sessions"].tap()
 
         let folder = app.buttons["session-lifecycle-folder"]
         let clean = app.buttons["session-lifecycle-clean"]
@@ -29,10 +28,10 @@ final class LifecycleUITests: XCTestCase {
         // iOS lists a dialog's button twice in the tree.
         let confirmStop = app.buttons["session-stop-confirm"].firstMatch
         XCTAssertTrue(confirmStop.waitForExistence(timeout: 30), "Stop asks before it ends anything")
-        XCTAssertFalse(folder.label.contains("Stopped"), "nothing stopped yet")
+        XCTAssertFalse(folder.label.contains("stopped"), "nothing stopped yet")
         try save(app, shots, "lifecycle-stop-confirm.png")
         confirmStop.tap()
-        try waitFor(folder, "label CONTAINS 'Stopped'", "the row says Stopped once the daemon's event arrives")
+        try waitFor(folder, "label CONTAINS 'stopped'", "the row says stopped once the daemon's event arrives")
 
         folder.press(forDuration: 1.2)
         XCTAssertTrue(app.buttons["session-action-start"].waitForExistence(timeout: 30), "a stopped session offers Start")
@@ -56,7 +55,7 @@ final class LifecycleUITests: XCTestCase {
         try save(app, shots, "lifecycle-stopped.png")
         start.tap()
         XCTAssertTrue(app.descendants(matching: .any)["terminal"].waitForExistence(timeout: 60), "the started session's terminal opens")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.goBack()
 
         XCTAssertTrue(dirty.waitForExistence(timeout: 30))
         dirty.tap()
@@ -66,7 +65,7 @@ final class LifecycleUITests: XCTestCase {
         XCTAssertFalse(app.buttons["recycle-confirm"].exists, "and no way to go on")
         try save(app, shots, "lifecycle-recycle-refused.png")
         app.buttons["recycle-close"].tap()
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.goBack()
         XCTAssertTrue(dirty.waitForExistence(timeout: 30), "the refused session is still there")
 
         clean.tap()
@@ -75,7 +74,7 @@ final class LifecycleUITests: XCTestCase {
         XCTAssertTrue(confirm.waitForExistence(timeout: 60), "a clean checkout gets its Recycle button after the check")
         try save(app, shots, "lifecycle-recycle-confirm.png")
         confirm.tap()
-        XCTAssertTrue(dirty.waitForExistence(timeout: 120), "the recycled session's screen closes back to the list")
+        XCTAssertTrue(dirty.waitForExistence(timeout: 120), "the recycled session's screen closes back to the tree")
         try waitFor(clean, "exists == false", "and its row is gone")
         try save(app, shots, "lifecycle-after.png")
     }

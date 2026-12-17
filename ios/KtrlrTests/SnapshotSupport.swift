@@ -1,13 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// Draws a view in a window in the dark style, so a view that cannot draw fails its test, and returns its size and the window.
+/// Draws a view in a window, in the dark style unless asked, so a view that cannot draw fails its test, and returns its size and the window.
 /// `fitted` gives the view its own size within `space` and no safe area; otherwise the window is `space`, as a screen is.
 /// A picture `<name>.png` is written only when the environment variable `folder` names a folder (pass it as TEST_RUNNER_<folder>).
 @MainActor
-func draw<V: View>(_ view: V, in space: CGSize, fitted: Bool = true, settle: TimeInterval = 0, folder: String, name: String) -> (size: CGSize, window: UIWindow) {
+func draw<V: View>(_ view: V, in space: CGSize, fitted: Bool = true, settle: TimeInterval = 0, style: UIUserInterfaceStyle = .dark, folder: String, name: String) -> (size: CGSize, window: UIWindow) {
     let host = UIHostingController(rootView: view)
-    host.overrideUserInterfaceStyle = .dark
+    host.overrideUserInterfaceStyle = style
     if fitted { host.safeAreaRegions = [] }
     let size = fitted ? host.sizeThatFits(in: space) : space
     let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first

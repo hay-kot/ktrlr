@@ -1,7 +1,7 @@
 import XCTest
 
-/// The Needs you tab against a scratch hub with two blocked sessions: one whose agent draws a numbered menu (a tap sends the digit
-/// and the terminal shows what it got) and one that waits on a dialog with no menu (the row opens the terminal). Needs
+/// The need-you mode of the tree against a scratch hub with two blocked sessions: one whose agent draws a numbered menu (a tap sends
+/// the digit and the terminal shows what it got) and one that waits on a dialog with no menu (the row opens the terminal). Needs
 /// TEST_RUNNER_KTRLR_POKE_DAEMON, _CORE, TEST_RUNNER_POKE_SHOT_DIR, TEST_RUNNER_POKE_ASK_SESSION (the menu session's name) and
 /// TEST_RUNNER_POKE_TRUST_SESSION (the other one's); skipped without them. Every wait is on something the app shows, never on time.
 final class NeedsYouUITests: XCTestCase {
@@ -17,14 +17,13 @@ final class NeedsYouUITests: XCTestCase {
         app.launchEnvironment = ["KTRLR_POKE_DAEMON": daemon, "KTRLR_POKE_CORE": core]
         app.launch()
 
-        let tab = app.tabBars.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Needs you'")).firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 60), "the Needs you tab is there")
-        let chip = app.buttons["chip-needs-you"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 60), "the Sessions chip shows")
-        try waitFor(chip, "label CONTAINS '2'", "the chip counts both blocked sessions")
+        let needYou = app.buttons["need-you"]
+        XCTAssertTrue(needYou.waitForExistence(timeout: 60), "the need-you button is in the bottom bar")
+        try waitFor(needYou, "label CONTAINS '2'", "the button counts both blocked sessions")
         try save(app, shots, "sessions-badge.png")
 
-        tab.tap()
+        needYou.tap()
+        try waitFor(needYou, "isSelected == true", "the mode is on")
         let askRow = app.descendants(matching: .any)["needs-you-\(ask)"]
         XCTAssertTrue(askRow.waitForExistence(timeout: 30), "the menu question is listed")
         XCTAssertTrue(app.descendants(matching: .any)["needs-you-\(trust)"].exists, "so is the dialog")
@@ -39,20 +38,21 @@ final class NeedsYouUITests: XCTestCase {
         try save(app, shots, "needs-you-sent.png")
         try waitFor(askRow, "exists == false", "the answered question leaves the list")
 
-        app.tabBars.buttons["Sessions"].tap()
-        try waitFor(chip, "label CONTAINS '1'", "the chip drops to one: it reads the same source as the tab")
+        try waitFor(needYou, "label CONTAINS '1'", "the count drops to one: it reads the same source as the list")
+        needYou.tap()
+        try waitFor(needYou, "isSelected == false", "the mode is off, back on the tree")
         app.buttons["session-\(ask)"].tap()
         let terminal = terminalElement(app)
         XCTAssertTrue(terminal.waitForExistence(timeout: 30), "the terminal opens")
         try waitForText("chose 2", in: terminal)
-        app.navigationBars.buttons.firstMatch.tap()
+        app.goBack()
 
-        tab.tap()
+        needYou.tap()
         let open = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-open-terminal-'")).firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 30), "a dialog with no menu opens its terminal")
         open.tap()
         try waitForText("Press any key", in: terminalElement(app))
-        XCTAssertTrue(app.navigationBars[trust].exists && app.buttons["session-actions"].exists, "it is the session's terminal, with the session's name and actions")
+        XCTAssertTrue(app.branchTitle(trust).exists && app.buttons["session-actions"].exists, "it is the session's terminal, with the session's name and actions")
         terminal.tap()
         let one = app.buttons["key-1"]
         XCTAssertTrue(one.waitForExistence(timeout: 30), "the key row shows with the keyboard")
@@ -63,10 +63,10 @@ final class NeedsYouUITests: XCTestCase {
         XCTAssertTrue(one.waitForExistence(timeout: 30), "the key row is back")
         one.tap()
         try waitForText("continued", in: terminalElement(app))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.goBack()
 
-        XCTAssertTrue(app.descendants(matching: .any)["needs-you-empty"].waitForExistence(timeout: 60), "nothing needs you once both are answered")
-        XCTAssertTrue(app.staticTexts["Nothing needs you"].exists)
+        try waitFor(needYou, "label CONTAINS '0' AND isEnabled == false AND isSelected == false", "nothing needs you once both are answered, and the mode ends by itself")
+        XCTAssertTrue(app.buttons["session-\(trust)"].exists, "the tree is back")
         try save(app, shots, "needs-you-empty.png")
     }
 

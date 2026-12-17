@@ -42,14 +42,16 @@ final class RoutesUITests: XCTestCase {
         return app
     }
 
-    private func capsule(_ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any)["link-capsule"]
-    }
-
-    private func waitForLabel(_ element: XCUIElement, _ label: String) {
-        XCTAssertTrue(element.waitForExistence(timeout: 60), "the link capsule shows")
-        let expectation = expectation(for: NSPredicate(format: "label == %@", label), evaluatedWith: element)
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 90), .completed, "the capsule says '\(label)', not '\(element.label)'")
+    /// Waits until the hub is connected, opens Settings and waits until its device row names the route in use. Leaves Settings open.
+    @discardableResult
+    private func waitForRoute(_ app: XCUIApplication, _ route: String) -> XCUIElement {
+        app.waitUntilConnected()
+        app.openSettings()
+        let via = app.staticTexts["device-route-in-use"]
+        XCTAssertTrue(via.waitForExistence(timeout: 60), "Settings names the route in use")
+        let expectation = expectation(for: NSPredicate(format: "label == %@", "via \(route)"), evaluatedWith: via)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 90), .completed, "the device row says 'via \(route)', not '\(via.label)'")
+        return via
     }
 
     func testTheRouteFollowsTheNetworkAndTheLabelSaysWhich() throws {
@@ -58,13 +60,9 @@ final class RoutesUITests: XCTestCase {
         let devices = device(s, firstPort: s.home)
 
         let home = launch(devices, network: ["KTRLR_DEBUG_SSID": "HomeNet"])
-        waitForLabel(capsule(home), "Connected via Home Wi-Fi")
+        waitForRoute(home, "Home Wi-Fi")
         try save(home, s.shots, "route-home.png")
 
-        home.tabBars.buttons["Settings"].tap()
-        let via = home.staticTexts["device-route-in-use"]
-        XCTAssertTrue(via.waitForExistence(timeout: 30), "Settings names the route in use")
-        XCTAssertTrue(via.label.contains("Home Wi-Fi"), via.label)
         home.buttons["settings-routes"].tap()
         XCTAssertTrue(home.buttons["route-Tailscale"].waitForExistence(timeout: 10), "the routes list shows both routes")
         XCTAssertTrue(home.buttons["route-Home Wi-Fi"].exists)
@@ -72,7 +70,7 @@ final class RoutesUITests: XCTestCase {
         home.terminate()
 
         let away = launch(devices, network: ["KTRLR_DEBUG_SSID": "Cafe"])
-        waitForLabel(capsule(away), "Connected via Tailscale")
+        waitForRoute(away, "Tailscale")
         try save(away, s.shots, "route-away.png")
         away.terminate()
     }
@@ -82,7 +80,7 @@ final class RoutesUITests: XCTestCase {
         continueAfterFailure = false
         // The phone is on Wi-Fi but cannot read its name (no entitlement), so both routes may fit and the first, a closed port, is skipped.
         let app = launch(device(s, firstPort: s.closed), network: ["KTRLR_DEBUG_NETWORK": "wifi"])
-        waitForLabel(capsule(app), "Connected via Tailscale")
+        waitForRoute(app, "Tailscale")
         app.terminate()
     }
 
@@ -90,7 +88,7 @@ final class RoutesUITests: XCTestCase {
         let s = try setup()
         continueAfterFailure = false
         let app = launch(device(s, firstPort: s.home), network: ["KTRLR_DEBUG_NETWORK": "cellular"])
-        waitForLabel(capsule(app), "Connected via Tailscale")
+        waitForRoute(app, "Tailscale")
         app.terminate()
     }
 
@@ -98,8 +96,7 @@ final class RoutesUITests: XCTestCase {
         let s = try setup()
         continueAfterFailure = false
         let app = launch(device(s, firstPort: s.home), network: ["KTRLR_DEBUG_SSID": "HomeNet"])
-        waitForLabel(capsule(app), "Connected via Home Wi-Fi")
-        app.tabBars.buttons["Settings"].tap()
+        waitForRoute(app, "Home Wi-Fi")
         app.buttons["settings-routes"].tap()
         app.buttons["routes-add"].tap()
 

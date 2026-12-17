@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// The banner over every screen: a new question with its one-tap answers, or a quieter line for a turn that finished. It sits
-/// in the root overlay, so it is above the tabs and the pushed screens and below the system's own UI.
+/// in the root overlay, so it is above the tree and the pushed screens and below the system's own UI.
 struct BannerHost: View {
     @Environment(HubStore.self) private var store
     @Environment(BannerCenter.self) private var center
@@ -155,7 +155,7 @@ struct NeedsYouBanner: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(more) more questions")
-                .accessibilityHint("Opens Needs you")
+                .accessibilityHint("Shows all that needs you")
                 .accessibilityIdentifier("banner-more")
             }
         }
@@ -195,7 +195,7 @@ struct NeedsYouBanner: View {
     }
 
     private var opensHint: String {
-        item.terminal != nil || item.session != nil ? "Opens the session" : "Opens Needs you"
+        item.terminal != nil || item.session != nil ? "Opens the session" : "Shows all that needs you"
     }
 
     private func open() {

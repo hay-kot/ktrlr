@@ -1,10 +1,11 @@
 import XCTest
 
-/// The Sessions tab against a scratch hub that has the sessions named in the environment (a repo session, its lane, and one outside
-/// that lane): the list renders, a lane in the Filter menu narrows it, a tap opens the session's terminal, and the Machines tab lists the hub.
+/// The tree against a scratch hub that has the sessions named in the environment (a repo session, its lane, and one outside
+/// that lane): the tree renders, a lane in the filter menu narrows it, a tap opens the session's terminal under a header of at least
+/// 44 pt, an edge swipe goes back, and Settings lists the hub's machines.
 /// Needs TEST_RUNNER_KTRLR_POKE_DAEMON, _CORE, TEST_RUNNER_POKE_SHOT_DIR, TEST_RUNNER_POKE_SESSION (the session that opens a
-/// terminal), TEST_RUNNER_POKE_OTHER_SESSION (one outside the lane) and TEST_RUNNER_POKE_LANE; skipped without them. Every wait is
-/// on something the app shows, never on time.
+/// terminal), TEST_RUNNER_POKE_OTHER_SESSION (one outside the lane) and TEST_RUNNER_POKE_LANE (a tag of the first one); skipped
+/// without them. Every wait is on something the app shows, never on time.
 final class SessionsUITests: XCTestCase {
     func testTheListFiltersByLaneAndATapOpensTheTerminal() throws {
         let env = ProcessInfo.processInfo.environment
@@ -26,30 +27,36 @@ final class SessionsUITests: XCTestCase {
         try save(app, shots, "sessions.png")
 
         let filterMenu = app.buttons["filter-menu"]
-        XCTAssertTrue(filterMenu.waitForExistence(timeout: 30), "the Filter control is in the top row")
+        XCTAssertTrue(filterMenu.waitForExistence(timeout: 30), "the filter menu is in the bottom bar")
         filterMenu.tap()
-        let laneChip = app.buttons["filter-lane-\(lane)"]
-        XCTAssertTrue(laneChip.waitForExistence(timeout: 30), "the lane is in the Filter menu")
-        laneChip.tap()
+        let token = lane.contains(" ") ? "tag:\"\(lane)\"" : "tag:\(lane)"
+        let laneChoice = app.buttons.matching(NSPredicate(format: "identifier ==[c] %@", "filter-\(token)")).firstMatch
+        XCTAssertTrue(laneChoice.waitForExistence(timeout: 30), "the lane is in the filter menu")
+        laneChoice.tap()
         try waitFor(otherRow, "exists == false", "the session outside the lane drops out")
         XCTAssertTrue(row.exists, "the session in the lane stays")
-        XCTAssertTrue(filterMenu.isSelected, "the Filter control shows it is active")
+        let clear = app.buttons["filter-clear"]
+        XCTAssertTrue(clear.exists, "the filter field holds the token and offers to clear it")
         try save(app, shots, "sessions-filter.png")
 
-        app.buttons["chip-all"].tap()
-        XCTAssertTrue(otherRow.waitForExistence(timeout: 30), "All brings it back")
+        clear.tap()
+        XCTAssertTrue(otherRow.waitForExistence(timeout: 30), "clearing the filter brings it back")
 
         row.tap()
-        XCTAssertTrue(app.navigationBars[session].waitForExistence(timeout: 30), "the session screen opens")
-        XCTAssertFalse(app.descendants(matching: .any)["view-chat"].exists, "a terminal-view session with one view has no chip row")
+        let title = app.waitForBranchTitle(session)
+        XCTAssertGreaterThanOrEqual(title.frame.height, 44, "the header is a target of at least 44 pt")
         let terminal = app.descendants(matching: .any)["terminal"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 60), "the session's terminal opens")
         try save(app, shots, "session-terminal.png")
 
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.tabBars.buttons["Machines"].tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5)).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)))
+        app.waitUntilGone(title, "an edge swipe from the left goes back to the tree")
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "the tree is back")
+
+        app.openSettings()
+        app.buttons["settings-machines"].tap()
         let machine = app.descendants(matching: .any)["machine-local"]
-        XCTAssertTrue(machine.waitForExistence(timeout: 30), "the Machines tab lists the hub")
+        XCTAssertTrue(machine.waitForExistence(timeout: 30), "Settings lists the hub under Machines")
         try save(app, shots, "machines.png")
     }
 

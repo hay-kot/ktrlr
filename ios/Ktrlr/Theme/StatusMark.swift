@@ -10,11 +10,6 @@ extension StatusTable {
     static func linkEntry(_ word: String) -> StatusEntry {
         link[linkWords[word] ?? "offline"] ?? StatusEntry(word: "offline", token: "dim", label: "Offline", tone: nil, rank: nil)
     }
-
-    /// The status words that put a session under Needs you.
-    static var needsYouWords: [String] {
-        agentWords.filter { $0.value == "blocked" }.keys.sorted()
-    }
 }
 
 /// A status as a shape as well as a colour. The colour comes from the status table's token; only the shape is chosen here.

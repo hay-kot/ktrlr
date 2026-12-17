@@ -249,22 +249,6 @@ pub fn ask_answer(item: NeedsYouItem, picks: Vec<u32>, text: Option<String>) -> 
     Some(Answer::Ask { id: id.to_owned(), options })
 }
 
-/// The items that belong inside one session's own screen. `chat_agent` is the agent whose conversation is on screen: its own requests
-/// are left out, because the chat docks them from its own view. Another agent's request stays, since nothing else on that screen says
-/// the agent waits.
-#[uniffi::export]
-pub fn session_needs(items: Vec<NeedsYouItem>, session: String, chat_agent: Option<String>) -> Vec<NeedsYouItem> {
-    items
-        .into_iter()
-        .filter(|item| item.session.as_deref() == Some(session.as_str()))
-        .filter(|item| match item.source {
-            NeedsYouSource::Ask | NeedsYouSource::TerminalQuestion => true,
-            NeedsYouSource::ConversationQuestion | NeedsYouSource::Permission => item.agent.is_none() || item.agent != chat_agent,
-            NeedsYouSource::PluginApproval | NeedsYouSource::Blocked => false,
-        })
-        .collect()
-}
-
 /// The items by machine, the hub's own first and the others A-Z, each machine's newest first.
 #[uniffi::export]
 pub fn group_needs_you(items: Vec<NeedsYouItem>) -> Vec<NeedsYouGroup> {
@@ -800,25 +784,6 @@ mod tests {
         let multi = ask_item_of(json!({"multi": true, "other": true}));
         assert_eq!(said(&multi, vec![0, 1], Some("x")), Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["A".into(), "B".into(), "x".into()] }));
         assert_eq!(ask_answer(NeedsYouItem { source: NeedsYouSource::TerminalQuestion, ..single }, vec![0], None), None);
-    }
-
-    #[test]
-    fn a_session_screen_gets_its_asks_and_terminal_menus_and_the_requests_of_agents_whose_chat_is_not_shown() {
-        let ask = json!({"asks": [{"id": "ask-1", "machine": "local", "session": "local/s-1", "question": "Q?", "options": [{"label": "A"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"},
-            {"id": "ask-2", "machine": "local", "session": "local/s-2", "question": "Other?", "options": [{"label": "B"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"}]});
-        let snap = snapshot(vec![chat_waiting("local/s-1", "claude", 5), session("local/s-2", "two", "idle", vec![], 5)]);
-        let mut evidence = Evidence { asks: decode_asks(&ask), ..Evidence::default() };
-        let request = json!({"items": [{"tool": {"status": "asking", "request": "r1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Which?", "options": [{"label": "X"}]}]}}}]});
-        evidence.requests.extend([requests("local/s-1", "claude", &request)]);
-        let items = derive(&snap, &evidence);
-        assert_eq!(items.len(), 3);
-        let on_screen = |agent: Option<&str>| session_needs(items.clone(), "local/s-1".into(), agent.map(str::to_owned)).into_iter().map(|i| i.id).collect::<Vec<_>>();
-        assert_eq!(on_screen(Some("claude")), ["ask:ask-1"], "the chat docks its own agent's request");
-        for other in [Some("pi"), None] {
-            let shown = on_screen(other);
-            assert_eq!(shown.len(), 2, "{shown:?}");
-            assert!(shown.contains(&"request:local/s-1:claude:r1".to_owned()), "{shown:?}");
-        }
     }
 
     #[test]

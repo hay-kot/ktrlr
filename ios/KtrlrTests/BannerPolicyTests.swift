@@ -58,7 +58,7 @@ final class BannerPolicyTests: XCTestCase {
     func testNothingShowsWhileThePersonIsOnTheNeedsYouTab() {
         var policy = primed()
         var location = BannerLocation()
-        location.onNeedsYouTab = true
+        location.onNeedsYou = true
         policy.update(input(items: [item("a", session: "s1")], at: location))
         XCTAssertNil(policy.current)
         policy.update(input(items: [item("a", session: "s1")]))
@@ -139,7 +139,7 @@ final class BannerPolicyTests: XCTestCase {
     func testAFinishedBannerShowsOnTheNeedsYouTab() {
         var policy = primed(sessions: [session("s1", "working")])
         var location = BannerLocation()
-        location.onNeedsYouTab = true
+        location.onNeedsYou = true
         policy.update(input(sessions: [session("s1", "idle")], at: location))
         XCTAssertEqual(policy.current?.kind, .finished(sessionID: "s1"))
     }

@@ -55,7 +55,7 @@ struct RiskSection: Equatable, Identifiable {
 }
 
 /// The lifecycle actions of one screen: which dialog is open and which sessions have a call in flight. The session screen and
-/// the Sessions list each own one, so a dialog opens over the screen that asked.
+/// the tree each own one, so a dialog opens over the screen that asked.
 @MainActor @Observable
 final class SessionLifecycle {
     struct Target: Equatable, Identifiable {

@@ -175,8 +175,7 @@ final class HubStoreTests: XCTestCase {
         }
         store.start()
         await flush()
-        while hub.connects == 0 { await Task.yield() }
-        await flush()
+        while store.connectIssue == nil { await Task.yield() }
         XCTAssertEqual(store.connectIssue, .keyRefused(publicKeyLine: "x"))
         guard case .offline(let reason) = store.link else { return XCTFail("\(store.link)") }
         XCTAssertTrue(reason.contains("authorized_keys"), reason)

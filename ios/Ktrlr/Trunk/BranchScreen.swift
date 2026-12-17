@@ -1,0 +1,304 @@
+import KtrlrCore
+import SwiftUI
+
+/// One part of a session, a chat or a terminal, under its branch header. With no part asked for, the one used last opens, then the
+/// session's last-active agent (`openingPart` in the core). The conversation and the terminal attach only while they are on screen.
+struct BranchScreen: View {
+    @Environment(HubStore.self) private var store
+    @Environment(AppNavigation.self) private var nav
+    @Environment(TrunkMemory.self) private var memory
+    @Environment(DeviceManager.self) private var devices
+    @Environment(\.theme) private var theme
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let ref: SessionRef
+    /// The part on screen once there is one: what the person picked, else what opened by default. It stays until it is gone, so a change
+    /// of which agent was active last does not move the screen under the person.
+    @State private var current: String?
+    /// The part the person came for, until it is on screen: from then on `current` holds it.
+    @State private var asked: String?
+    @State private var isOpen = false
+    @State private var drag: CGFloat = 0
+    @State private var goesForward = true
+    @State private var chat = ChatStore()
+    /// What the person typed and did not send, by agent: another part on screen must not lose it.
+    @State private var drafts: [String: String] = [:]
+    @State private var lifecycle = SessionLifecycle()
+
+    init(ref: SessionRef) {
+        self.ref = ref
+        _asked = State(initialValue: ref.part)
+    }
+
+    private var session: Session? {
+        store.snapshot.sessions.first { $0.id == ref.id }
+    }
+
+    private func parts(_ session: Session) -> [TreePart] {
+        sessionParts(session: session, needsYou: store.needsYou)
+    }
+
+    /// The part on screen: the current one while the session has it, else the one it opens on.
+    private func shown(_ session: Session) -> TreePart? {
+        let parts = parts(session)
+        if let current, let part = parts.first(where: { $0.id == current }) { return part }
+        let opening = openingPart(session: session, asked: asked, last: memory.lastPart(of: session.id))
+        return parts.first { $0.id == opening }
+    }
+
+    /// The part to keep as the current one. A row that lists no agents yet (a cached copy) opens on a terminal and must not hold it
+    /// once the live row names the last-active agent.
+    private var latchable: String? {
+        guard let session, !session.agents.isEmpty else { return nil }
+        return shown(session)?.id
+    }
+
+    private var chatAgentOnScreen: String? {
+        guard let session, case .chat(let agent)? = shown(session)?.target else { return nil }
+        return agent
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let session {
+                let shown = shown(session)
+                let needs = partNeeds(items: store.needsYou, session: session, shown: shown?.id)
+                header(session, shown: shown, asking: needs.elsewhere)
+                ZStack(alignment: .top) {
+                    content(session, shown: shown, needs: needs.here)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .offset(x: drag)
+                        .id(shown?.id)
+                        .transition(reduceMotion ? .opacity : .push(from: goesForward ? .trailing : .leading))
+                        .accessibilityHidden(isOpen)
+                    if isOpen { branch(session, shown: shown) }
+                }
+                .clipped()
+            } else {
+                BranchHeader(title: "Session", spoken: "Session") { EmptyView() }
+                ContentUnavailableView("This session ended", systemImage: "terminal")
+                    .frame(maxHeight: .infinity)
+            }
+        }
+        .background(theme.color("background"))
+        .navigationTitle(session?.name ?? "Session")
+        .noNavigationBar()
+        .sessionLifecycle(lifecycle)
+        .onChange(of: Asked(part: ref.part, turn: nav.opened)) { _, asks in
+            guard let part = asks.part else { return }
+            asked = part
+            current = nil
+            isOpen = false
+        }
+        .onChange(of: latchable, initial: true) { _, part in
+            guard let part else { return }
+            current = part
+            asked = nil
+            memory.setLastPart(part, of: ref.id)
+        }
+        .task(id: ChatTarget(agent: chatAgentOnScreen, live: store.isLive)) {
+            guard let agent = chatAgentOnScreen else {
+                chat.close()
+                return
+            }
+            chat.attach(session: ref.id, agent: agent, hub: store)
+            if store.isLive { await chat.open() }
+        }
+        .onAppear {
+            nav.sessionAppeared(ref.id)
+            lifecycle.onRecycled = { _ in dismiss() }
+        }
+        .onDisappear {
+            nav.sessionDisappeared(ref.id)
+            chat.close()
+        }
+    }
+
+    private func choose(_ part: String) {
+        current = part
+        asked = nil
+        memory.setLastPart(part, of: ref.id)
+        isOpen = false
+    }
+
+    private func header(_ session: Session, shown: TreePart?, asking: String?) -> some View {
+        let parts = parts(session)
+        let index = parts.firstIndex { $0.id == shown?.id }
+        return BranchHeader(
+            program: shown?.program, title: shown?.name ?? session.name, detail: shown == nil ? nil : session.name,
+            spoken: shown.flatMap { part in index.map { part.spoken(position: $0 + 1, of: parts.count, session: session.name) } } ?? session.name,
+            isOpen: Binding(get: { isOpen }, set: setOpen),
+            hasOtherParts: parts.count > 1,
+            showAsking: asking.map { part in { choose(part) } },
+            offset: drag,
+            swipe: HeaderSwipe(
+                moved: { x in
+                    guard !reduceMotion, !isOpen else { return }
+                    // Past the first and the last part the row gives a little and goes no further.
+                    drag = neighbour(x < 0 ? 1 : -1, of: index, in: parts) == nil ? x / 5 : x
+                },
+                ended: { x in settle(x, from: index, in: parts) },
+                step: { move($0, from: index, in: parts) })
+        ) {
+            actionsMenu(session)
+        }
+    }
+
+    private func setOpen(_ open: Bool) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { isOpen = open }
+    }
+
+    private func neighbour(_ step: Int, of index: Int?, in parts: [TreePart]) -> String? {
+        guard let index, parts.indices.contains(index + step) else { return nil }
+        return parts[index + step].id
+    }
+
+    private func settle(_ x: CGFloat, from index: Int?, in parts: [TreePart]) {
+        if abs(x) > 80, !isOpen {
+            move(x < 0 ? 1 : -1, from: index, in: parts)
+        } else {
+            withAnimation(.snappy) { drag = 0 }
+        }
+    }
+
+    private func move(_ step: Int, from index: Int?, in parts: [TreePart]) {
+        let part = neighbour(step, of: index, in: parts)
+        goesForward = step > 0
+        // One turn later: the part that leaves goes the way its last drawing said, so it has to be drawn with the new direction first.
+        Task {
+            withAnimation(.snappy) {
+                drag = 0
+                if let part { choose(part) }
+            }
+        }
+    }
+
+    private func branch(_ session: Session, shown: TreePart?) -> some View {
+        ZStack(alignment: .top) {
+            Button { setOpen(false) } label: { theme.color("scrim").contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close the branch")
+                .accessibilityIdentifier("branch-close")
+            BranchPanel(session: session, parts: parts(session), shown: shown?.id, machine: devices.label(of: session.machine), choose: choose)
+        }
+        .transition(.opacity)
+    }
+
+    private func actionsMenu(_ session: Session) -> some View {
+        let showsText = chatAgentOnScreen != nil && chat.view?.inChatView == true
+        let isEmpty = sessionActions(session: session).isEmpty && !showsText
+        return Menu {
+            SessionActionButtons(session: session, lifecycle: lifecycle)
+            if showsText { ChatTextSizeMenu() }
+        } label: {
+            Group {
+                if lifecycle.busy.contains(session.id) {
+                    ProgressView()
+                } else {
+                    Image(systemName: "ellipsis").foregroundStyle(theme.color("muted"))
+                }
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Session actions")
+        .accessibilityIdentifier("session-actions")
+        // The dots keep their place, so the arrow beside them does not move.
+        .opacity(isEmpty ? 0 : 1)
+        .disabled(isEmpty)
+        .accessibilityHidden(isEmpty)
+    }
+
+    @ViewBuilder
+    private func content(_ session: Session, shown: TreePart?, needs: [NeedsYouItem]) -> some View {
+        switch shown?.target {
+        case .chat(let agent):
+            ChatScreen(chat: chat, needs: needs, draft: Binding(get: { drafts[agent] ?? "" }, set: { drafts[agent] = $0 }))
+        case .terminal(let address) where session.state != "stopped":
+            ComposingTerminal { cols, rows, palette, listener in
+                try await store.openTerminal(address: address, cols: cols, rows: rows, palette: palette, listener: listener)
+            }
+            .id(address)
+            .safeAreaInset(edge: .bottom, spacing: 0) { needsDock(needs) }
+        case .stopped where session.state != "stopped":
+            ContentUnavailableView("Stopped", systemImage: "stop.circle", description: Text("\(shown?.name ?? "This agent") is not running."))
+                .safeAreaInset(edge: .bottom, spacing: 0) { needsDock(needs) }
+        case .terminal, .stopped, nil:
+            if session.state == "stopped" {
+                stopped(session)
+            } else {
+                ContentUnavailableView("No terminal", systemImage: "terminal", description: Text(noTerminalReason(session)))
+                    .safeAreaInset(edge: .bottom, spacing: 0) { needsDock(needs) }
+            }
+        }
+    }
+
+    private func needsDock(_ needs: [NeedsYouItem]) -> some View {
+        SessionNeedsDock(items: needs)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+    }
+
+    /// A stopped session has no terminal to show. A stopped chat still shows its conversation, with Start in the menu.
+    private func stopped(_ session: Session) -> some View {
+        ContentUnavailableView {
+            Label("Stopped", systemImage: "stop.circle")
+        } description: {
+            Text("Its agent and shells are not running. The checkout is as it was.")
+        } actions: {
+            if sessionActions(session: session).contains(.start) {
+                Button("Start session") { lifecycle.choose(.start, for: session, store: store) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!store.canWrite || lifecycle.busy.contains(session.id))
+                    .accessibilityIdentifier("session-start")
+            }
+        }
+    }
+
+    private func noTerminalReason(_ session: Session) -> String {
+        switch session.state {
+        case "creating": "This session is still being created."
+        case "failed": "This session failed to start."
+        default: "This session has no terminal."
+        }
+    }
+}
+
+/// What the conversation task is keyed by: it restarts when the agent on screen changes or the link goes or comes.
+private struct ChatTarget: Equatable {
+    var agent: String?
+    var live: Bool
+}
+
+private struct Asked: Equatable {
+    var part: String?
+    var turn: Int
+}
+
+/// A terminal that no session owns, under the same row.
+struct LooseTerminalScreen: View {
+    @Environment(HubStore.self) private var store
+    @Environment(AppNavigation.self) private var nav
+    @Environment(DeviceManager.self) private var devices
+    @Environment(\.theme) private var theme
+    let terminal: LooseTerminalRef
+
+    var body: some View {
+        let machine = devices.label(of: terminal.machine)
+        VStack(spacing: 0) {
+            BranchHeader(program: "terminal", title: terminal.name, detail: machine, spoken: "\(terminal.name), terminal on \(machine)") { EmptyView() }
+            ComposingTerminal { cols, rows, palette, listener in
+                try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, palette: palette, listener: listener)
+            }
+        }
+        .background(theme.color("background"))
+        .navigationTitle(terminal.name)
+        .noNavigationBar()
+        .onAppear { nav.terminalAppeared(terminal.address) }
+        .onDisappear {
+            nav.terminalDisappeared(terminal.address)
+            // The hub sends no event for a plain terminal, so one whose shell ended here would stay in the tree.
+            Task { await store.refresh() }
+        }
+    }
+}

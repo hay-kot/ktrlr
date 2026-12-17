@@ -45,23 +45,3 @@ struct ComposingTerminal: View {
             }
     }
 }
-
-/// The screen with its title, the theme's ground and no tab bar.
-struct TerminalPage: View {
-    @Environment(AppNavigation.self) private var nav
-    @Environment(\.theme) private var theme
-    let title: String
-    /// The terminal's address, so the banner knows the person is looking at it.
-    var address: String?
-    let open: TerminalView.Open
-
-    var body: some View {
-        ComposingTerminal(open: open)
-            .background(theme.color("background"))
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .tabBar)
-            .onAppear { if let address { nav.terminalAppeared(address) } }
-            .onDisappear { if let address { nav.terminalDisappeared(address) } }
-    }
-}

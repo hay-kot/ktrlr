@@ -1,7 +1,7 @@
 import XCTest
 
 /// New terminal against a scratch hub: the + menu opens the sheet, a typed folder starts a shell there, the app lands in it, and
-/// the terminal shows under Terminals. A folder that does not exist shows why in the form.
+/// the terminal is in the tree. A folder that does not exist shows why in the form.
 /// Needs TEST_RUNNER_KTRLR_POKE_DAEMON, _CORE, TEST_RUNNER_POKE_SHOT_DIR and TEST_RUNNER_POKE_FOLDER (a folder of the hub's
 /// machine); skipped without them. Every wait is on something the app shows, never on time.
 final class NewTerminalUITests: XCTestCase {
@@ -49,9 +49,9 @@ final class NewTerminalUITests: XCTestCase {
         let terminal = app.descendants(matching: .any)["terminal"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 60), "the sheet closes and the terminal opens")
         try save(app, shots, "new-terminal-opened.png")
-        app.navigationBars.buttons.firstMatch.tap()
+        app.goBack()
         let listed = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'terminal-'")).firstMatch
-        XCTAssertTrue(listed.waitForExistence(timeout: 60), "it shows under Terminals")
+        XCTAssertTrue(listed.waitForExistence(timeout: 60), "it shows in the tree")
         try save(app, shots, "new-terminal-listed.png")
     }
 

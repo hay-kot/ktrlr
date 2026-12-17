@@ -58,7 +58,7 @@ final class NewSessionUITests: XCTestCase {
         try save(app, hub.shots, "new-session-filled.png")
 
         app.buttons["new-session-create"].tap()
-        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 120), "the sheet closes and the new session opens")
+        app.waitForBranchTitle(name, timeout: 120)
         let landed = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'terminal' OR identifier == 'chat-composer'")).firstMatch
         XCTAssertTrue(landed.waitForExistence(timeout: 60), "the session shows its default view")
         try save(app, hub.shots, "new-session-opened.png")
@@ -92,7 +92,7 @@ final class NewSessionUITests: XCTestCase {
         try save(app, hub.shots, "new-session-resume.png")
         let name = app.textFields["new-session-name"].placeholderValue ?? ""
         app.buttons["new-session-create"].tap()
-        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 120), "the session takes the conversation's name and opens")
+        app.waitForBranchTitle(name, timeout: 120)
         try save(app, hub.shots, "new-session-resumed.png")
 
         app.terminate()

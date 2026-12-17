@@ -16,7 +16,7 @@ final class PokeUITests: XCTestCase {
 
         let row = app.buttons["terminal-\(fixture)"]
         var swipes = 0
-        // A long list renders lazily: the terminals section sits under every session.
+        // A long tree renders lazily: the loose terminals sit under every session.
         while !row.waitForExistence(timeout: 5) && swipes < 12 {
             app.swipeUp()
             swipes += 1
@@ -25,7 +25,7 @@ final class PokeUITests: XCTestCase {
         try save(app, shots, "poke-sessions.png")
         row.tap()
 
-        XCTAssertTrue(app.navigationBars[fixture].waitForExistence(timeout: 30), "the terminal screen opens")
+        app.waitForBranchTitle(fixture)
         let terminal = app.descendants(matching: .any)["terminal"]
         try waitForText("Catalog first", in: terminal)
         try save(app, shots, "poke-terminal-fit.png")

@@ -36,7 +36,7 @@ final class AddDeviceUITests: XCTestCase {
         return app
     }
 
-    /// Adds the demo hub the way a person does: trust the host key, add the app's key to the hub, connect. Ends on the Sessions tab.
+    /// Adds the demo hub the way a person does: trust the host key, add the app's key to the hub, connect. Ends on the tree.
     private func addTheDemoHub(_ hub: Hub) throws -> XCUIApplication {
         let app = launch([:])
 
@@ -95,8 +95,8 @@ final class AddDeviceUITests: XCTestCase {
 
             connect(app)
         }
-        XCTAssertTrue(sessions.waitForExistence(timeout: 90), "the demo sessions show on the Sessions tab")
-        XCTAssertTrue(app.navigationBars["Sessions"].exists)
+        XCTAssertTrue(sessions.waitForExistence(timeout: 90), "the demo sessions show in the tree")
+        XCTAssertTrue(app.textFields["filter"].exists, "the tree is the home screen")
         try save(app, hub.shots, "add-device-sessions.png")
 
         return app
@@ -107,7 +107,7 @@ final class AddDeviceUITests: XCTestCase {
         continueAfterFailure = false
         let app = try addTheDemoHub(hub)
 
-        app.tabBars.buttons["Settings"].tap()
+        app.openSettings()
         let state = app.staticTexts["device-link-state"]
         XCTAssertTrue(state.waitForExistence(timeout: 30), "the device row shows")
         try waitFor(state, "label == 'Connected'", "the link is up")
@@ -135,7 +135,7 @@ final class AddDeviceUITests: XCTestCase {
         XCTAssertTrue(row.isEnabled)
         row.tap()
 
-        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 30), "the terminal screen opens")
+        app.waitForBranchTitle(name)
         let terminal = app.descendants(matching: .any)["terminal"]
         try waitForText("pick one", in: terminal)
         terminal.tap()
@@ -187,7 +187,7 @@ final class AddDeviceUITests: XCTestCase {
             try handle.close()
             connect(app)
         }
-        XCTAssertTrue(sessions.waitForExistence(timeout: 90), "the demo sessions show on the Sessions tab")
+        XCTAssertTrue(sessions.waitForExistence(timeout: 90), "the demo sessions show in the tree")
         XCTAssertFalse(app.staticTexts["trust-fingerprint"].exists)
         try save(app, hub.shots, "pairing-sessions.png")
     }
@@ -211,7 +211,7 @@ final class AddDeviceUITests: XCTestCase {
 
         // Cancel closes the sheet and leaves the device offline, with the reason on its row.
         app.buttons["changed-cancel"].tap()
-        app.tabBars.buttons["Settings"].tap()
+        app.openSettings()
         XCTAssertTrue(app.staticTexts["device-link-state"].waitForExistence(timeout: 30))
         XCTAssertEqual(app.staticTexts["device-link-state"].label, "Host key changed")
         app.buttons["settings-remove-device"].tap()

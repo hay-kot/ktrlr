@@ -22,13 +22,13 @@ final class BannerUITests: XCTestCase {
         app.launch()
 
         // What the app finds when it loads is not new.
-        let chip = app.buttons["chip-needs-you"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 60), "the Sessions chip shows")
+        let chip = app.buttons["need-you"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 60), "the need-you button shows")
         try waitFor(chip, "label CONTAINS '1'", "the question that was there from the start is counted")
         let banner = app.descendants(matching: .any)["banner"]
         XCTAssertFalse(banner.exists, "no banner for it")
 
-        // A new question: a banner over the Sessions tab with its options.
+        // A new question: a banner over the tree with its options.
         try go(1, in: folder)
         XCTAssertTrue(banner.waitForExistence(timeout: 60), "a banner shows for the new question")
         let open = app.buttons["banner-open"]
@@ -59,7 +59,7 @@ final class BannerUITests: XCTestCase {
         XCTAssertFalse(more.exists, "nothing is left behind it")
         banner.swipeUp()
         try waitFor(banner, "exists == false", "a second swipe up clears it")
-        XCTAssertTrue(chip.label.contains("3"), "the questions are still in Needs you: \(chip.label)")
+        XCTAssertTrue(chip.label.contains("3"), "the questions are still counted: \(chip.label)")
 
         // A finished turn: a quiet banner that opens the session.
         try go(3, in: folder)
@@ -69,7 +69,7 @@ final class BannerUITests: XCTestCase {
         XCTAssertFalse(app.buttons["banner-open"].exists, "no buttons on it")
         try save(app, shots, "banner-finished.png")
         finished.tap()
-        XCTAssertTrue(app.navigationBars[done].waitForExistence(timeout: 30), "a tap opens the session")
+        app.waitForBranchTitle(done)
         try waitFor(finished, "exists == false", "the banner went with the tap")
     }
 

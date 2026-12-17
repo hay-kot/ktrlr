@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// What a hub-backed tab shows before any device is added: a way to start Add a device.
+/// What a hub-backed screen shows before any device is added: a way to start Add a device.
 struct NoDevice: View {
     @Environment(DeviceManager.self) private var devices
     let reason: String

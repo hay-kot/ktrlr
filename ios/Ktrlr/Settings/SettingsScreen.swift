@@ -12,74 +12,81 @@ struct SettingsScreen: View {
 
     var body: some View {
         @Bindable var lock = lock
-        return NavigationStack {
-            List {
-                if devices.devices.isEmpty {
-                    emptySection
-                } else {
-                    ForEach(devices.devices) { device in
-                        Section {
-                            DeviceRow(device: device)
-                            NavigationLink {
-                                RoutesScreen(deviceID: device.id)
-                            } label: {
-                                LabeledContent("Routes", value: "\(device.routes.count)")
-                            }
-                            .accessibilityIdentifier("settings-routes")
-                            NavigationLink {
-                                DeviceKeyScreen()
-                            } label: {
-                                Label("Copy key again", systemImage: "key")
-                            }
-                            .accessibilityIdentifier("settings-copy-key")
-                            Button("Remove device", role: .destructive) { removing = device }
-                                .accessibilityIdentifier("settings-remove-device")
-                        } header: {
-                            Text("Device")
+        return List {
+            if devices.devices.isEmpty {
+                emptySection
+            } else {
+                ForEach(devices.devices) { device in
+                    Section {
+                        DeviceRow(device: device)
+                        NavigationLink {
+                            RoutesScreen(deviceID: device.id)
+                        } label: {
+                            LabeledContent("Routes", value: "\(device.routes.count)")
                         }
-                        .themedRows()
+                        .accessibilityIdentifier("settings-routes")
+                        NavigationLink {
+                            DeviceKeyScreen()
+                        } label: {
+                            Label("Copy key again", systemImage: "key")
+                        }
+                        .accessibilityIdentifier("settings-copy-key")
+                        Button("Remove device", role: .destructive) { removing = device }
+                            .accessibilityIdentifier("settings-remove-device")
+                    } header: {
+                        Text("Device")
                     }
+                    .themedRows()
                 }
-                AppearanceSection()
+            }
+            if store.hasHub {
                 Section {
-                    Picker("Lock after", selection: $lock.lockAfter) {
-                        ForEach(LockAfter.allCases) { Text($0.title).tag($0) }
+                    NavigationLink(value: SettingsPlace.machines) {
+                        LabeledContent("Machines", value: "\(store.snapshot.machines.count)")
                     }
-                    .accessibilityIdentifier("settings-lock-after")
-                } header: {
-                    Text("Security")
-                } footer: {
-                    Text("Face ID or the passcode unlocks Ktrlr after this long in the background. It always asks on a fresh launch.")
-                }
-                .themedRows()
-                #if DEBUG
-                Section {
-                    TextField("Wi-Fi name", text: $debugSSID, prompt: Text("empty uses the real network"))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .onSubmit { store.debugNetwork = debugSSID.isEmpty ? nil : .wifi(ssid: debugSSID) }
-                        .accessibilityIdentifier("settings-debug-ssid")
-                } header: {
-                    Text("Debug network")
-                } footer: {
-                    Text("The simulator has no Wi-Fi. A name here picks the routes as if the phone were on that network.")
-                }
-                .themedRows()
-                #endif
-                Section("About") {
-                    LabeledContent("Core", value: version())
+                    .accessibilityIdentifier("settings-machines")
                 }
                 .themedRows()
             }
-            .themedList()
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .confirmationDialog("Remove \(removing?.name ?? "this device")?", isPresented: removingShown, titleVisibility: .visible, presenting: removing) { device in
-                Button("Remove", role: .destructive) { devices.remove(device, from: store) }
-                    .accessibilityIdentifier("settings-remove-confirm")
-            } message: { _ in
-                Text("This iPhone forgets the hub and its host key. The key stays in the hub's authorized_keys until you delete it there.")
+            AppearanceSection()
+            Section {
+                Picker("Lock after", selection: $lock.lockAfter) {
+                    ForEach(LockAfter.allCases) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("settings-lock-after")
+            } header: {
+                Text("Security")
+            } footer: {
+                Text("Face ID or the passcode unlocks Ktrlr after this long in the background. It always asks on a fresh launch.")
             }
+            .themedRows()
+            #if DEBUG
+            Section {
+                TextField("Wi-Fi name", text: $debugSSID, prompt: Text("empty uses the real network"))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit { store.debugNetwork = debugSSID.isEmpty ? nil : .wifi(ssid: debugSSID) }
+                    .accessibilityIdentifier("settings-debug-ssid")
+            } header: {
+                Text("Debug network")
+            } footer: {
+                Text("The simulator has no Wi-Fi. A name here picks the routes as if the phone were on that network.")
+            }
+            .themedRows()
+            #endif
+            Section("About") {
+                LabeledContent("Core", value: version())
+            }
+            .themedRows()
+        }
+        .themedList()
+        .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Remove \(removing?.name ?? "this device")?", isPresented: removingShown, titleVisibility: .visible, presenting: removing) { device in
+            Button("Remove", role: .destructive) { devices.remove(device, from: store) }
+                .accessibilityIdentifier("settings-remove-confirm")
+        } message: { _ in
+            Text("This iPhone forgets the hub and its host key. The key stays in the hub's authorized_keys until you delete it there.")
         }
     }
 

@@ -1,21 +1,44 @@
 import KtrlrCore
 import SwiftUI
 
-enum AppTab {
-    case needsYou, sessions, machines, settings
+struct SessionRef: Hashable {
+    let id: String
+    /// The part to open on: its id, or the address of a terminal. Nil opens the part used last.
+    var part: String?
 }
 
-/// Where the person is: the selected tab, the Sessions stack and which session or terminal is on screen. The banner reads it to
-/// stay quiet about what the person already sees, and writes it to open what a banner is about.
+struct LooseTerminalRef: Hashable {
+    let address: String
+    let name: String
+    let machine: String
+}
+
+/// The screens behind the gear.
+enum SettingsPlace: Hashable {
+    case settings
+    case machines
+    case routes(UUID)
+}
+
+/// Where the person is: what is pushed over the tree, whether the tree is cut down to what needs them, and which session or terminal is
+/// on screen. The banner reads it to stay quiet about what the person already sees, and writes it to open what a banner is about.
 @MainActor @Observable
 final class AppNavigation {
-    var selection = AppTab.needsYou
-    var sessionsPath = NavigationPath()
+    var path = NavigationPath()
+    var onlyNeedsYou = false
+    /// Moves on with each `open`, so opening the part a session was opened on before still leads back to it.
+    private(set) var opened = 0
     private(set) var sessionOnScreen: String?
     private(set) var terminalOnScreen: String?
 
     var location: BannerLocation {
-        BannerLocation(onNeedsYouTab: selection == .needsYou, session: sessionOnScreen, terminal: terminalOnScreen)
+        BannerLocation(onNeedsYou: path.isEmpty && onlyNeedsYou, session: sessionOnScreen, terminal: terminalOnScreen)
+    }
+
+    /// Opens a screen from the tree. A second tap before the first screen is in does nothing, so the same screen is never pushed twice.
+    func push(_ place: some Hashable) {
+        guard path.isEmpty else { return }
+        path.append(place)
     }
 
     func open(session id: String) {
@@ -23,17 +46,22 @@ final class AppNavigation {
     }
 
     func open(_ session: SessionRef) {
-        selection = .sessions
-        sessionsPath = NavigationPath([session])
+        opened += 1
+        path = NavigationPath([session])
     }
 
     func open(terminal: LooseTerminalRef) {
-        selection = .sessions
-        sessionsPath = NavigationPath([terminal])
+        path = NavigationPath([terminal])
+    }
+
+    func showTree() {
+        onlyNeedsYou = false
+        path = NavigationPath()
     }
 
     func showNeedsYou() {
-        selection = .needsYou
+        onlyNeedsYou = true
+        path = NavigationPath()
     }
 
     func sessionAppeared(_ id: String) { sessionOnScreen = id }

@@ -1,17 +1,12 @@
 import KtrlrCore
 import SwiftUI
 
-/// What waits on the person in one session, shown inside that session's screen: its `ktrl ask` questions, its terminal menus and the
-/// requests of agents whose chat is not on screen. Which items belong is the core's rule (`sessionNeeds`); the shown chat docks its own
-/// agent's request from its view, so it is not repeated here.
+/// What waits on the person on the part on screen: its own questions, and the session's questions that no part asks. Which items those are
+/// is the core's rule (`partNeeds`).
 struct SessionNeedsDock: View {
-    @Environment(HubStore.self) private var store
-    let session: String
-    /// The agent whose conversation is on screen, nil on a terminal.
-    var chatAgent: String?
+    let items: [NeedsYouItem]
 
     var body: some View {
-        let items = sessionNeeds(items: store.needsYou, session: session, chatAgent: chatAgent)
         if !items.isEmpty {
             VStack(spacing: 8) {
                 ForEach(items, id: \.id) { item in

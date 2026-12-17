@@ -6,6 +6,7 @@ struct KtrlrApp: App {
     @State private var store: HubStore
     @State private var devices: DeviceManager
     @State private var navigation = AppNavigation()
+    @State private var memory = TrunkMemory()
     @State private var banners = BannerCenter()
     @State private var lock: AppLock
     @Environment(\.scenePhase) private var scenePhase
@@ -41,10 +42,11 @@ struct KtrlrApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootTabs()
+            RootView()
                 .environment(store)
                 .environment(devices)
                 .environment(navigation)
+                .environment(memory)
                 .environment(banners)
                 .environment(lock)
                 .appearanceRoot()
@@ -59,7 +61,7 @@ struct KtrlrApp: App {
     }
 }
 
-struct RootTabs: View {
+struct RootView: View {
     @Environment(HubStore.self) private var store
     @Environment(AppNavigation.self) private var nav
     @Environment(BannerCenter.self) private var banners
@@ -81,24 +83,17 @@ struct RootTabs: View {
     var body: some View {
         @Bindable var nav = nav
         @Bindable var devices = devices
-        TabView(selection: $nav.selection) {
-            Tab("Needs you", systemImage: "exclamationmark.bubble", value: AppTab.needsYou) {
-                NeedsYouTab()
-            }
-            .badge(store.needsYouCount)
-            Tab("Sessions", systemImage: "terminal", value: AppTab.sessions) {
-                SessionsTab()
-            }
-            Tab("Machines", systemImage: "server.rack", value: AppTab.machines) {
-                MachinesTab()
-            }
-            Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
-                SettingsScreen()
-            }
-        }
-        .onAppear {
-            // With a hub to look at, the app opens on its sessions.
-            if store.hasHub { nav.selection = .sessions }
+        NavigationStack(path: $nav.path) {
+            TrunkScreen()
+                .navigationDestination(for: SessionRef.self) { BranchScreen(ref: $0).id($0.id) }
+                .navigationDestination(for: LooseTerminalRef.self) { LooseTerminalScreen(terminal: $0) }
+                .navigationDestination(for: SettingsPlace.self) { place in
+                    switch place {
+                    case .settings: SettingsScreen()
+                    case .machines: MachinesScreen()
+                    case .routes(let device): RoutesScreen(deviceID: device)
+                    }
+                }
         }
         .onOpenURL { url in
             guard url.scheme == "ktrlr", url.host() == "pair" else { return }
@@ -106,7 +101,7 @@ struct RootTabs: View {
             devices.isAdding = true
         }
         .sheet(isPresented: $devices.isAdding) {
-            AddDeviceSheet { nav.selection = .sessions }
+            AddDeviceSheet { nav.showTree() }
         }
         .sheet(isPresented: changedKeyShown) {
             if let changed = store.changedHostKey, let device = devices.store.active {

@@ -24,7 +24,9 @@ final class ChatUITests: XCTestCase {
         row.tap()
         let composer = any(app, "chat-composer")
         XCTAssertTrue(composer.waitForExistence(timeout: 60), "the session opens on Chat")
-        XCTAssertTrue(app.buttons["view-chat"].isSelected, "the Chat chip is the selected one")
+        app.openBranch()
+        XCTAssertTrue(app.buttons["branch-part-claude"].isSelected, "the agent's part is the selected one")
+        app.closeBranch()
         let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Migration and model are in'")).firstMatch
         XCTAssertTrue(last.waitForExistence(timeout: 30), "the transcript ends on the agent's last answer")
         try save(app, shots, "chat.png")
@@ -75,13 +77,13 @@ final class ChatUITests: XCTestCase {
         try waitFor(send, "isEnabled == false", "the box is empty again, so Send is off")
         try save(app, shots, "chat-sent.png")
 
-        // The Terminal chip opens the session's terminal in place, and Chat comes back.
-        app.buttons["view-terminal-shell"].tap()
+        // The shell part opens the session's terminal in place, and Chat comes back.
+        app.openPart("shell")
         XCTAssertTrue(any(app, "terminal").waitForExistence(timeout: 60), "the terminal opens")
         XCTAssertFalse(composer.exists, "Chat is gone while the terminal shows")
-        app.buttons["view-chat"].tap()
+        app.openPart("claude")
         XCTAssertTrue(composer.waitForExistence(timeout: 30), "Chat is back")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.goBack()
 
         // A permission request docks above the composer; one tap answers it.
         let askRow = app.buttons["session-\(ask)"]
@@ -95,7 +97,7 @@ final class ChatUITests: XCTestCase {
         allow.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Build folder is gone'")).firstMatch.waitForExistence(timeout: 60), "the agent goes on")
         try waitFor(any(app, "chat-ask"), "exists == false", "the dock leaves with the answer")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.goBack()
 
         // A working turn shows Stop.
         let slowRow = app.buttons["session-\(slow)"]
@@ -105,14 +107,13 @@ final class ChatUITests: XCTestCase {
         XCTAssertTrue(stop.waitForExistence(timeout: 60), "a working agent shows Stop")
         stop.tap()
         try waitFor(any(app, "chat-activity"), "exists == false", "the turn stops and the live line goes")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.goBack()
 
-        // A session in the terminal view opens on its terminal; Chat is off.
+        // A session whose last part is its terminal opens on it.
         let terminalRow = app.buttons["session-\(terminalSession)"]
         XCTAssertTrue(terminalRow.waitForExistence(timeout: 30))
         terminalRow.tap()
-        XCTAssertTrue(any(app, "terminal").waitForExistence(timeout: 60), "the terminal view opens on the terminal")
-        XCTAssertFalse(app.buttons["view-chat"].exists, "there is no chat to switch to, so no chip row")
+        XCTAssertTrue(any(app, "terminal").waitForExistence(timeout: 60), "the session opens on the terminal")
     }
 
     private func any(_ app: XCUIApplication, _ id: String) -> XCUIElement {

@@ -33,7 +33,7 @@ final class CommandMenuUITests: XCTestCase {
         try waitFor(composer, "value == '/review '", "a tap fills the draft and leaves the cursor after the name")
         XCTAssertFalse(any(app, "command-menu").exists, "the menu closes once the draft has more than the command")
         try save(app, shots, "command-menu-claude-picked.png")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.goBack()
 
         // codex: `/` lists its `$` skills too, and a tap inserts the skill's own `$name`.
         let codexComposer = try openChat(app, session: codex)

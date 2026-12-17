@@ -77,7 +77,7 @@ When the computer runs Tailscale, the code also holds its Tailscale name. The iP
 
 To send the code without a camera, click **Copy link** and open the link on the iPhone, or use **Paste a link** in **Add a device**.
 
-A session or chat with several agents shows one chip per agent in the conversation view, and the iPhone app opens the agent that changed last. Update the iPhone app together with ktrlr: an older iPhone app no longer follows a chat live.
+Update the iPhone app together with ktrlr: an older iPhone app no longer follows a chat live.
 
 To show the code of another machine, run `phone.pair` with the machine's name. This example uses the machine `box`:
 
@@ -85,9 +85,20 @@ To show the code of another machine, run `phone.pair` with the machine's name. T
 ktrlr do phone.pair '{"machine": "box"}'
 ```
 
+### Find your way in the iPhone app
+
+The iPhone app is one tree: machines, repositories, sessions, and each session's agents and terminals.
+
+- Tap a session to open the agent or terminal you used last in it. Tap an agent or terminal to open that one.
+- The row at the top of a chat or terminal names it and its session. Tap the names to see the session's other agents and terminals, or swipe the row sideways to go to the next one.
+- An amber mark means that something waits for your answer. Tap **need you** at the bottom to see only those questions.
+- Type in **Filter** to search, or tap the funnel to pick a machine, a tag or a kind.
+- Touch and hold a session to fold it, or to stop, start, rename or recycle it.
+- Tap the gear for the settings and the list of machines.
+
 ### Start a terminal from the iPhone
 
-1. In **Sessions**, tap **+**, then **New terminal**.
+1. Tap **+** at the bottom, then **New terminal**.
 2. With several machines, pick the **Machine**.
 3. Tap **Folder** to start somewhere else than the home folder. Pick a repository's checkout, or type a path such as `~/code`.
 4. Tap **Start terminal**.
@@ -96,7 +107,7 @@ The shell opens on the phone. On the desktop it is under **Terminals** in the si
 
 ### Resume a conversation from the iPhone
 
-1. In **Sessions**, tap **+**, then **New session**.
+1. Tap **+** at the bottom, then **New session**.
 2. Pick the repository and the agent, or pick **Chat** and a workspace.
 3. Tap **Conversation** and pick a past conversation. Type to search.
 4. Type a **Prompt** if you want to send a message at once. Tap **Create session**.

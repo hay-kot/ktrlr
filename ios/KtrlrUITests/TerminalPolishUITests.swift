@@ -150,8 +150,9 @@ final class TerminalPolishUITests: XCTestCase {
         let row = app.buttons["terminal-\(fixture)"]
         XCTAssertTrue(row.waitForExistence(timeout: 60), "the fixture terminal is listed")
         row.tap()
-        XCTAssertTrue(app.navigationBars[fixture].waitForExistence(timeout: 30), "the terminal screen opens")
-        return app.descendants(matching: .any)["terminal"]
+        app.waitForBranchTitle(fixture)
+        // The header's terminal icon has the same identifier: the system names a symbol's image after the symbol.
+        return app.descendants(matching: .any).matching(identifier: "terminal").firstMatch
     }
 
     /// The edit menu's item: the menu lists it under more than one element.

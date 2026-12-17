@@ -2,17 +2,14 @@ import KtrlrCore
 import SwiftUI
 
 /// The machines the hub links, with each link's state. The hub itself is `local`.
-struct MachinesTab: View {
+struct MachinesScreen: View {
     @Environment(HubStore.self) private var store
 
     var body: some View {
-        NavigationStack {
-            content
-                .themedList()
-                .navigationTitle("Machines")
-                .navigationBarTitleDisplayMode(.inline)
-                .linkCapsule()
-        }
+        content
+            .themedList()
+            .navigationTitle("Machines")
+            .navigationBarTitleDisplayMode(.inline)
     }
 
     @ViewBuilder

@@ -50,7 +50,7 @@ struct ChatTextScale: ViewModifier {
     }
 }
 
-/// The size controls in the session screen's toolbar while Chat is shown.
+/// The size controls in the header's menu while a chat is shown.
 struct ChatTextSizeMenu: View {
     @AppStorage(ChatTextSize.key) private var step = 0
 
@@ -66,9 +66,8 @@ struct ChatTextSizeMenu: View {
                 .disabled(step == 0)
                 .accessibilityIdentifier("chat-text-default")
         } label: {
-            Image(systemName: "textformat.size")
+            Label("Text size", systemImage: "textformat.size")
         }
-        .accessibilityLabel("Text size")
         .accessibilityIdentifier("chat-text-size")
     }
 }

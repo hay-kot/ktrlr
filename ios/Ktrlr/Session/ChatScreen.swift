@@ -7,9 +7,9 @@ struct ChatScreen: View {
     @Environment(HubStore.self) private var store
     @Environment(\.theme) private var theme
     let chat: ChatStore
-    /// Shows the session's terminal, after a command that only the terminal runs moved the agent there.
-    var openTerminal: () -> Void = {}
-    @State private var draft = ""
+    /// The questions docked here beside the chat's own.
+    var needs: [NeedsYouItem] = []
+    @Binding var draft: String
 
     var body: some View {
         Group {
@@ -57,10 +57,7 @@ struct ChatScreen: View {
             return
         }
         Task {
-            if await chat.runInTerminal(command.insert) {
-                draft = ""
-                openTerminal()
-            }
+            if await chat.runInTerminal(command.insert) { draft = "" }
         }
     }
 
@@ -68,9 +65,7 @@ struct ChatScreen: View {
     private func dock(_ view: ChatView) -> some View {
         VStack(spacing: 0) {
             VStack(spacing: 8) {
-                if let session = chat.sessionID {
-                    SessionNeedsDock(session: session, chatAgent: chat.agent)
-                }
+                SessionNeedsDock(items: needs)
                 if let ask = view.ask {
                     AskDock(ask: ask, enabled: store.canWrite, sent: chat.answered.contains(ask.request), answering: chat.answering == ask.request) { option in
                         Task { await chat.answer(ask, option: option) }

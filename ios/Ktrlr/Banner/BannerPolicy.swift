@@ -19,7 +19,7 @@ struct BannerSession: Equatable, Sendable {
 
 /// What the person is looking at.
 struct BannerLocation: Equatable, Sendable {
-    var onNeedsYouTab = false
+    var onNeedsYou = false
     var session: String?
     var terminal: String?
 }
@@ -58,7 +58,7 @@ struct BannerEntry: Equatable, Identifiable, Sendable {
 /// shows. It lives in Swift because the screen the person is on is Swift's to know; the hub's state it reads is already in the
 /// snapshot.
 struct BannerPolicy: Equatable {
-    /// More finished turns than this are not worth queuing: the Sessions list shows them.
+    /// More finished turns than this are not worth queuing: the tree has them.
     static let finishedLimit = 3
 
     private(set) var queue: [BannerEntry] = []
@@ -143,7 +143,7 @@ struct BannerPolicy: Equatable {
     }
 
     static func looking(at item: BannerItem, _ location: BannerLocation) -> Bool {
-        if location.onNeedsYouTab { return true }
+        if location.onNeedsYou { return true }
         if let session = item.session, session == location.session { return true }
         if let terminal = item.terminal, terminal == location.terminal { return true }
         return false

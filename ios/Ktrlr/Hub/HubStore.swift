@@ -179,13 +179,10 @@ final class HubStore {
         }
     }
 
-    /// Every item that needs the person, newest first: the one source of the Needs you tab, its badge and the Sessions chip.
+    /// Every item that needs the person, newest first: the one source of the list, the bar's count and the marks in the tree.
     var needsYou: [NeedsYouItem] { snapshot.needsYou }
 
     var needsYouCount: Int { snapshot.needsYou.count }
-
-    /// The session ids that have an item, for the Sessions "Needs you" chip.
-    var needsYouSessions: Set<String> { Set(snapshot.needsYou.compactMap(\.session)) }
 
     /// Sends the answer behind one option of an item. Nothing is queued: with the hub away nothing is sent. The item leaves the
     /// list when the daemon's next snapshot no longer has it, so a sent answer stays on screen as "Sent" until then.

@@ -28,7 +28,6 @@ final class ChatStore {
     private var conversation: ConversationProtocol?
     private var session: String?
     private(set) var agent: String?
-    var sessionID: String? { session }
     private var hub: HubStore?
     /// Moves on whenever the conversation on screen is dropped or replaced. Work that started under an older number is abandoned.
     private(set) var generation = 0

@@ -276,7 +276,7 @@ extension HubStore {
     }
 }
 
-/// Where a Needs you item opens. A terminal of a session opens inside its session, so its name and other views stay in reach.
+/// Where a Needs you item opens. A part of a session opens inside its session, so its name and other parts stay in reach.
 enum QuestionPlace: Equatable {
     case session(SessionRef)
     case looseTerminal(LooseTerminalRef)
@@ -284,9 +284,9 @@ enum QuestionPlace: Equatable {
     /// Nil for an item with neither, such as a plugin approval.
     init?(_ item: NeedsYouItem) {
         if let session = item.session {
-            self = .session(SessionRef(id: session, terminal: item.terminal))
+            self = .session(SessionRef(id: session, part: item.terminal ?? item.agent.map { "agent:\($0)" }))
         } else if let terminal = item.terminal {
-            self = .looseTerminal(LooseTerminalRef(address: terminal, name: item.title))
+            self = .looseTerminal(LooseTerminalRef(address: terminal, name: item.title, machine: item.machine))
         } else {
             return nil
         }

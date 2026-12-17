@@ -1,10 +1,77 @@
 import XCTest
 
 extension XCUIApplication {
-    /// Waits until the link capsule says the hub is connected. The capsule is a dot with no text while connected, so this reads
-    /// its accessibility label.
+    /// Waits until the hub is connected: the New menu in the bottom bar is enabled only then.
     func waitUntilConnected(file: StaticString = #filePath, line: UInt = #line) {
-        let connected = descendants(matching: .any).matching(NSPredicate(format: "identifier == 'link-capsule' AND label BEGINSWITH 'Connected'")).firstMatch
-        XCTAssertTrue(connected.waitForExistence(timeout: 60), "the link capsule says Connected", file: file, line: line)
+        let connected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND isEnabled == true"), object: buttons["new"])
+        XCTAssertEqual(XCTWaiter().wait(for: [connected], timeout: 60), .completed, "the New menu is enabled, so the hub is connected", file: file, line: line)
+    }
+
+    /// The header's title of the session or terminal on screen whose name contains `name`.
+    func branchTitle(_ name: String) -> XCUIElement {
+        descendants(matching: .any).matching(NSPredicate(format: "identifier == 'branch-title' AND label CONTAINS %@", name)).firstMatch
+    }
+
+    @discardableResult
+    func waitForBranchTitle(_ name: String, timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let title = branchTitle(name)
+        XCTAssertTrue(title.waitForExistence(timeout: timeout), "the screen of \(name) opens", file: file, line: line)
+        return title
+    }
+
+    /// Goes back from a session or terminal to the tree, and waits until the header is gone.
+    func goBack(file: StaticString = #filePath, line: UInt = #line) {
+        let back = buttons["branch-back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 30), "the header has its back button", file: file, line: line)
+        back.tap()
+        waitUntilGone(back, "the screen closes", file: file, line: line)
+    }
+
+    /// Opens the branch under the header of the session on screen.
+    @discardableResult
+    func openBranch(file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let title = descendants(matching: .any).matching(identifier: "branch-title").firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 30), "the header has its title", file: file, line: line)
+        title.tap()
+        let branch = descendants(matching: .any)["branch"]
+        XCTAssertTrue(branch.waitForExistence(timeout: 30), "a tap on the title opens the branch", file: file, line: line)
+        return branch
+    }
+
+    /// Closes the open branch from the scrim, low on the screen where the branch's rows do not reach.
+    func closeBranch(file: StaticString = #filePath, line: UInt = #line) {
+        let close = buttons["branch-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 30), "the open branch has its scrim", file: file, line: line)
+        close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+        waitUntilGone(close, "the branch closes", file: file, line: line)
+    }
+
+    /// Shows one part of the session on screen: opens the branch, taps the part, and waits until the branch has closed.
+    func openPart(_ part: String, file: StaticString = #filePath, line: UInt = #line) {
+        openBranch(file: file, line: line)
+        let row = buttons["branch-part-\(part)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "the branch lists \(part)", file: file, line: line)
+        row.tap()
+        waitUntilGone(buttons["branch-close"], "the branch closes on the part", file: file, line: line)
+    }
+
+    /// Pushes Settings from the gear on the tree.
+    func openSettings(file: StaticString = #filePath, line: UInt = #line) {
+        let gear = buttons["settings"]
+        XCTAssertTrue(gear.waitForExistence(timeout: 30), "the tree has its gear", file: file, line: line)
+        gear.tap()
+        XCTAssertTrue(navigationBars["Settings"].waitForExistence(timeout: 30), "Settings opens", file: file, line: line)
+    }
+
+    /// Goes back from Settings to the tree with the system's back button.
+    func closeSettings(file: StaticString = #filePath, line: UInt = #line) {
+        let bar = navigationBars["Settings"]
+        bar.buttons.element(boundBy: 0).tap()
+        waitUntilGone(bar, "Settings closes", file: file, line: line)
+    }
+
+    func waitUntilGone(_ element: XCUIElement, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
+        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 30), .completed, message, file: file, line: line)
     }
 }

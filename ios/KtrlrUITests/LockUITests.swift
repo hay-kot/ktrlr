@@ -17,19 +17,20 @@ final class LockUITests: XCTestCase {
     }
 
     private func setLockAfter(_ app: XCUIApplication, _ title: String) {
-        app.tabBars.buttons["Settings"].tap()
+        app.openSettings()
         let picker = app.buttons["settings-lock-after"]
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
         picker.tap()
         app.buttons[title].tap()
         XCTAssertTrue(picker.label.contains(title), "the picker shows \(title): \(picker.label)")
+        app.closeSettings()
     }
 
     private func unlock(_ app: XCUIApplication) {
         let button = app.buttons["lock-unlock"]
         XCTAssertTrue(button.waitForExistence(timeout: 30), "the cover has an Unlock button")
         button.tap()
-        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10), "the app shows after Unlock")
+        XCTAssertTrue(app.buttons["settings"].waitForExistence(timeout: 10), "the app shows after Unlock")
         XCTAssertFalse(app.otherElements["lock-cover"].exists, "the cover is gone")
     }
 
@@ -50,7 +51,7 @@ final class LockUITests: XCTestCase {
         XCTAssertTrue(button.waitForExistence(timeout: 30))
         button.tap()
         XCTAssertTrue(app.staticTexts["lock-failure"].waitForExistence(timeout: 10), "the cover says why")
-        XCTAssertFalse(app.tabBars.buttons["Settings"].isHittable, "the app stays under the cover")
+        XCTAssertFalse(app.buttons["settings"].isHittable, "the app stays under the cover")
         app.terminate()
     }
 
@@ -81,15 +82,16 @@ final class LockUITests: XCTestCase {
 
         app = launch()
         unlock(app)
-        app.tabBars.buttons["Settings"].tap()
+        app.openSettings()
         XCTAssertTrue(app.buttons["settings-lock-after"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["settings-lock-after"].label.contains("5 min"), "the setting survived a relaunch")
+        app.closeSettings()
 
         // Inside the 5 minutes the app comes back unlocked.
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
         app.activate()
-        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["settings"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.otherElements["lock-cover"].exists, "a short trip does not lock")
 
         // Immediately: any trip locks, and the cover shows before Unlock.
@@ -98,7 +100,7 @@ final class LockUITests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
         app.activate()
         XCTAssertTrue(app.otherElements["lock-cover"].waitForExistence(timeout: 10), "the cover shows after the app was in the background")
-        XCTAssertFalse(app.tabBars.buttons["Settings"].isHittable, "nothing under the cover can be tapped")
+        XCTAssertFalse(app.buttons["settings"].isHittable, "nothing under the cover can be tapped")
         unlock(app)
 
         setLockAfter(app, "1 min")
