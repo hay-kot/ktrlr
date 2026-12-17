@@ -3449,6 +3449,7 @@ impl Focusable for DiffView {
 
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _view = crate::bench::view("diff", cx);
         self.settle_nudge(cx);
         self.sync_wrap();
         if !self.wrap_drawn {

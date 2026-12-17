@@ -1054,6 +1054,7 @@ fn short_path(path: &str) -> String {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _view = crate::bench::view("workspace", cx);
         if self.mode != Mode::Edit {
             self.sync_machines(cx);
         }

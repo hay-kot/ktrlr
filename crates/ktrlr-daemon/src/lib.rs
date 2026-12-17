@@ -54,6 +54,7 @@ mod listening;
 mod logging;
 mod machines;
 mod memories;
+mod meter;
 mod notifications;
 mod op_ids;
 mod paths;
@@ -414,12 +415,20 @@ struct Inner {
 
 impl Inner {
     /// A panic in a handler must not take the daemon down with a poisoned lock.
-    fn state(&self) -> MutexGuard<'_, State> {
+    #[track_caller]
+    fn state(&self) -> meter::StateGuard<'_> {
+        let at = std::panic::Location::caller();
+        self.state_for(|| format!("{}:{}", at.file().rsplit('/').next().unwrap_or_default(), at.line()))
+    }
+
+    /// The state lock, with the holder's name for the bench.
+    fn state_for(&self, holder: impl Fn() -> String) -> meter::StateGuard<'_> {
         // Only a call that has to wait is marked as waiting, so a stop can tell it from one at work.
-        if let Ok(state) = self.state.try_lock() {
-            return state;
-        }
-        server::waiting(|| lock(&self.state))
+        let state = self.state.try_lock().unwrap_or_else(|_| {
+            let _waited = spawn::meter::span("lock_wait", &holder);
+            server::waiting(|| lock(&self.state))
+        });
+        meter::StateGuard::new(state, spawn::meter::span("lock_held", &holder))
     }
 
     /// Waits `wait`, or less when the daemon stops.
@@ -545,6 +554,7 @@ impl Daemon {
         inner.forwards.open_ledger(&inner.options.paths.run_dir);
         forwards::watch_sessions(&inner);
         debug_stats::start(&inner);
+        meter::start();
         hang_watch::start(&inner);
         review_standing::start(&inner);
         // Plugins first: the workspace loader reads the enabled plugins' folders.
@@ -643,7 +653,7 @@ pub(crate) fn call_here(inner: &Arc<Inner>, caller: Option<&Caller>, method: &st
         let reads = params.to_string();
         return bounded::run(method, &reads, limit, move || inner.router.call_free(&inner, caller.as_ref(), &op, params))?;
     }
-    let mut state = inner.state();
+    let mut state = inner.state_for(|| method.to_owned());
     let mut ctx = Ctx { caller, state: &mut state };
     inner.router.call(&mut ctx, method, params)
 }

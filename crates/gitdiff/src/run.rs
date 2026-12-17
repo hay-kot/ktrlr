@@ -107,6 +107,7 @@ impl Git {
         if self.timeout.is_some() {
             spawn::tree::own_tree(&mut command);
         }
+        let _span = spawn::meter::span("git", || args.iter().map(|a| a.as_ref().to_string_lossy()).find(|a| !a.starts_with('-')).unwrap_or_default().into_owned());
         let mut child = spawn::spawn(&mut command).map_err(|e| GitError::Io(format!("cannot run git: {e}")))?;
         let tree = self.timeout.map(|_| spawn::tree::Tree::attach(&child));
         let stdout_cap = self.stdout_cap.map_or(usize::MAX, |cap| cap.saturating_add(1));

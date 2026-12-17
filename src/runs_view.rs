@@ -336,6 +336,7 @@ impl RunsView {
 
 impl Render for RunsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _view = crate::bench::view("runs", cx);
         let all: Vec<Value> = daemon::with_runs(|r| r.newest_first().into_iter().cloned().collect());
         let refs: Vec<&Value> = all.iter().collect();
         let shown = visible(&refs, self.status.as_deref(), self.kind.as_deref(), self.session.as_deref());

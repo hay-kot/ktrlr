@@ -278,7 +278,11 @@ fn talk(inner: &Arc<Inner>, connection: u64, stream: &Stream, call: &Call) -> io
             outcome
         };
         match outcome {
-            Outcome::Reply(result) => write_line(&mut out, &reply(id, result))?,
+            Outcome::Reply(result) => {
+                let line = reply(id, result);
+                crate::meter::sent("reply", &method, &line);
+                write_line(&mut out, &line)?;
+            }
             Outcome::Stop => {
                 write_line(&mut out, &reply(id, Ok(json!({}))))?;
                 Daemon { inner: Arc::clone(inner) }.stop();
@@ -286,6 +290,7 @@ fn talk(inner: &Arc<Inner>, connection: u64, stream: &Stream, call: &Call) -> io
             }
             Outcome::Subscribed { reply: result, extra, subscription, topics } => {
                 let line = reply(id, Ok(result));
+                crate::meter::sent("reply", &method, &line);
                 return subscribed(inner, stream, reader, line, extra, subscription, topics);
             }
         }

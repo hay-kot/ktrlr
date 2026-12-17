@@ -1195,6 +1195,7 @@ impl FlowView {
 
 impl Render for FlowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _view = crate::bench::view("flow", cx);
         self.ensure_filter(window, cx);
         let error = self.workflow().and_then(|w| w.error.clone()).map(|e| match self.workflow().is_some_and(|w| w.graph.is_some()) {
             true => format!("The newest text of this workflow's file was refused, so the last good one runs: {e}"),

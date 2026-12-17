@@ -992,6 +992,7 @@ fn fetch(inbox: &str) -> Result<Loaded, String> {
 
 impl Render for InboxView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _view = crate::bench::view("inbox", cx);
         // Another inbox tab may have dragged the one shared width since this tab last drew.
         self.list_width.reload();
         let errors = ui::connection_strip::errors("inbox-errors", self.error.iter().map(|e| format!("Inbox is not reachable: {e}")).collect());

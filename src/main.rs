@@ -450,6 +450,7 @@ pub fn open_main(core: std::sync::Arc<core_client::Core>, requests: async_channe
         window_decorations: Some(WindowDecorations::Client),
         // Ktrlr Dev and other side-by-side builds get their own dock icon.
         app_id: Some(std::env::var("KTRLR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "ktrlr".into())),
+        focus: !control::opens_inactive(),
         ..Default::default()
     };
     launch_log::mark("open_window", "");
@@ -459,7 +460,9 @@ pub fn open_main(core: std::sync::Arc<core_client::Core>, requests: async_channe
         view
     })
     .expect("cannot open the Ktrlr window");
-    cx.activate(true);
+    if !control::opens_inactive() {
+        cx.activate(true);
+    }
 }
 
 /// Logs a panic through tracing, with its thread and place, before the default hook prints it, so it reaches the log

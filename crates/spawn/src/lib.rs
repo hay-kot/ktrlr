@@ -10,6 +10,7 @@
 //! time after the process ended, which also covers a grandchild that keeps the pipe on purpose and
 //! children started by code that does not use `spawn`.
 
+pub mod meter;
 pub mod tree;
 
 use std::io::{self, Read};
@@ -27,6 +28,7 @@ pub const PIPE_GRACE: Duration = Duration::from_millis(500);
 /// after the child has executed, so every pipe end of the parent is close-on-exec again when the lock opens.
 pub fn spawn(command: &mut Command) -> io::Result<Child> {
     let _held = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _span = meter::span("start", || meter::name(command));
     command.spawn()
 }
 

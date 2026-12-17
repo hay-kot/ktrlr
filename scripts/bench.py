@@ -19,9 +19,11 @@ import ctypes
 from ctypes import wintypes
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import tempfile
 
@@ -84,8 +86,21 @@ while True:
 
 
 def env():
-    e = dict(os.environ)
+    """Not the caller's environment: an agent's terminal carries a session token and a core socket, and its HOME holds
+    real sessions. Everything runs on the made-up home from scripts/demo-home."""
+    if sys.platform == "win32":
+        e = dict(os.environ)
+    else:
+        demo = f"{ROOT}/demo"
+        e = {k: os.environ[k] for k in ("LANG", "LC_ALL", "TERM", "TMPDIR", "DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if k in os.environ}
+        e.update(
+            HOME=demo, USER="demo", LOGNAME="demo", HOSTNAME="demo-mac", KTRLR_HOST_NAME="demo-mac",
+            PATH=f"{demo}/.local/bin:{demo}/.local/share/ktrlr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
+            KTRLR_RELEASES_URL="http://127.0.0.1:9/releases",  # no update check, and none installed
+        )
     e.update(
+        KTRLR_OPEN_INACTIVE="1",
+        KTRLR_DAEMON_BENCH=f"{ROOT}/daemon.jsonl",
         KTRLR_APP_HOME=f"{ROOT}/home",
         HC_SESSION=SESSION,  # Short name avoids macOS socket-path limits.
         KTRLR_HC_SESSION=SESSION,
@@ -93,7 +108,7 @@ def env():
         PYTHONIOENCODING="utf-8",
         KTRLR_APP_NO_SOUND="1",
         KTRLR_APP_BENCH=f"{ROOT}/frames.jsonl",
-        WAYLAND_DISPLAY=e.get("WAYLAND_DISPLAY", ""),
+        WAYLAND_DISPLAY=os.environ.get("WAYLAND_DISPLAY", ""),
     )
     for key in ("HC_SOCKET", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"):
         e.pop(key, None)
@@ -256,8 +271,149 @@ def frames_since(offset):
     n = max(len(rows), 1)
     totals = {k: sum(r.get(k, 0) for r in rows) for k in ("window", "terminal", "grid", "rows", "window_ms", "frame_ms", "scripts", "script_ms", "materialize", "materialize_ms")}
     result = {k: round(v / n, 1) for k, v in totals.items()}
+    for k in ("frame_p99_ms", "frame_max_ms", "ui_late_max_ms"):
+        result[k] = round(max((r.get(k, 0) for r in rows), default=0), 2)
+    parts = {}
+    for r in rows:
+        for name, p in r.get("parts", {}).items():
+            sums = parts.setdefault(name, {"renders": 0, "ms": 0, "max_ms": 0, "notifies": 0})
+            for k in ("renders", "ms", "notifies"):
+                sums[k] = round(sums[k] + p[k], 3)
+            sums["max_ms"] = max(sums["max_ms"], p["max_ms"])
+    result["parts"] = parts
     result["render_to_paint_ms"] = round(totals["frame_ms"] / totals["window"], 3) if totals["window"] else None
     return result
+
+
+def ktrl(*args, stdin=None):
+    exe = os.path.join(os.path.dirname(BIN), "ktrl.exe" if sys.platform == "win32" else "ktrl")
+    out = subprocess.run([exe, *args], env=env(), input=stdin, capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.exit(f"bench: ktrl {' '.join(args)} failed: {out.stdout}{out.stderr}")
+    return json.loads(out.stdout or "{}")
+
+
+def daemon_pid():
+    status = ktrl("daemon", "status")
+    if not status.get("data_home", "").startswith(ROOT):
+        sys.exit("bench: the daemon that answers is not the bench's own")
+    return status["pid"]
+
+
+def make_sessions(first, last):
+    """Sessions on real checkouts, each with a few files changed. Their origin is a folder, so nothing asks a forge."""
+    git = lambda *a: subprocess.run(["git", *a], env=env(), check=True, capture_output=True)
+    seed = f"{ROOT}/repos/seed"
+    for d in range(0 if os.path.exists(seed) else 20):
+        os.makedirs(f"{seed}/src/part{d}")
+        for i in range(20):
+            with open(f"{seed}/src/part{d}/file{i}.txt", "w") as f:
+                f.write("".join(f"line {n} of file {i}\n" for n in range(60)))
+    if not os.path.exists(f"{seed}/.git"):
+        git("init", "-q", seed)
+        git("-C", seed, "add", "-A")
+        git("-C", seed, "commit", "-q", "-m", "seed")
+    rows = []
+    for n in range(first, last):
+        path = f"{ROOT}/repos/work{n}"
+        git("clone", "-q", "--local", seed, path)
+        for i in range(3):
+            with open(f"{path}/src/part{i}/file{n % 20}.txt", "a") as f:
+                f.write("changed\n")
+        rows.append({"name": f"work {n}", "path": path, "no_agent": True})
+    ktrl("session", "create", "--wait", "--input", "-", stdin=json.dumps(rows))
+
+
+def show_session(name):
+    """Brings a session's first tab that is not its plain shell on screen."""
+    sid = next(s["id"] for s in ktrl("session", "list")["sessions"] if s["name"] == name)
+    for _ in range(50):
+        subprocess.run([BIN, "do", "space.select", json.dumps({"id": sid})], env=env(), capture_output=True)
+        world = json.loads(subprocess.run([BIN, "ls"], env=env(), capture_output=True, text=True).stdout or "{}")
+        tabs = [t["id"] for s in world.get("spaces", []) if s["id"] == sid.rsplit("/", 1)[-1] for t in s["tabs"] if not t["id"].endswith(":shell")]
+        if tabs:
+            do(BIN, "tab.select", {"id": tabs[0]})
+            return sid
+        time.sleep(0.2)
+    sys.exit(f"bench: the window never showed session {name}")
+
+
+def many(app, a, agent, tui):
+    """A day with many sessions: most quiet, some with agents that print, and each page on screen in turn."""
+    make_sessions(0, a.sessions - a.busy - 1)
+    paths = [f"{ROOT}/repos/busy{n}" for n in range(a.busy)] + [f"{ROOT}/repos/chat"]
+    for path in paths:
+        subprocess.run(["git", "clone", "-q", "--local", f"{ROOT}/repos/seed", path], env=env(), check=True, capture_output=True)
+    rows = [{"name": f"busy {n}", "path": paths[n], "agent": shlex.join(agent if n % 2 else tui)} for n in range(a.busy)]
+    rows.append({"name": "chat", "path": paths[-1], "agent": "claude"})
+    ktrl("session", "create", "--wait", "--input", "-", stdin=json.dumps(rows))
+    tree = {"title": "Bench epic", "type": "epic", "children": [{"title": f"Task {n} of the made-up plan"} for n in range(300)]}
+    epic = ktrl("task", "create", "--input", "-", stdin=json.dumps(tree))["id"]
+    for feature in ("tasks", "drive", "conversation"):
+        do(BIN, "feature.set", {"id": feature, "enabled": True})
+    step = lambda name, during=None: measure(name, app, a.seconds, a.sample, during=during)
+    out = []
+    show_session("busy 0")
+    out.append(step("many-terminal"))
+    chat = show_session("chat")
+    do(BIN, "conversation.switch", {"session": chat, "view": "conversation", "force": True})
+    for _ in range(4):  # each answer runs to hundreds of lines
+        ktrl("session", "send", chat, "long")
+        time.sleep(min(a.seconds, 6))
+    out.append(step("many-chat", lambda: ktrl("session", "send", chat, "long")))
+    for kind in ("tasks", "runs", "drive"):
+        out.append(step(f"many-{kind}", lambda: do(BIN, "page.open", {"kind": kind})))
+    do(BIN, "page.open", {"kind": "code"})
+    busy = show_session("busy 1")
+    out.append(step("many-diff", lambda: do(BIN, "diff.open", {"session": busy})))
+    # Its agent outlives the daemon by design, so it has to end first.
+    ktrl("session", "stop", chat)
+    # A change every 100 ms, as agents that work through a task list make them, with the terminal on screen.
+    show_session("busy 0")
+    stop = threading.Event()
+    def burst():
+        n = 0
+        while not stop.is_set():
+            ktrl("task", "update", epic, "--title", f"Bench epic {n}")
+            n += 1
+            stop.wait(0.1)
+    changes = threading.Thread(target=burst)
+    changes.start()
+    try:
+        out.append(step("many-burst"))
+    finally:
+        stop.set()
+        changes.join()
+    return out
+
+
+def daemon_since(offset, took):
+    """Per second over the run: every tally of the daemon's bench file, with its largest single value."""
+    try:
+        with open(f"{ROOT}/daemon.jsonl") as f:
+            lines = [json.loads(l) for l in f.readlines()[offset:] if l.strip()]
+    except FileNotFoundError:
+        return {}
+    out = {}
+    for line in lines:
+        for kind, rows in line["kinds"].items():
+            for label, t in rows.items():
+                sums = out.setdefault(kind, {}).setdefault(label, {"count": 0, "total": 0, "max": 0})
+                sums["count"] += t["count"]
+                sums["total"] += t["total"]
+                sums["max"] = max(sums["max"], t["max"])
+    for rows in out.values():
+        for t in rows.values():
+            t["per_s"], t["total_per_s"] = round(t["count"] / took, 2), round(t["total"] / took, 1)
+    return out
+
+
+def line_count(path):
+    try:
+        with open(path) as f:
+            return sum(1 for _ in f)
+    except FileNotFoundError:
+        return 0
 
 
 def frame_lines():
@@ -268,21 +424,26 @@ def frame_lines():
         return 0
 
 
+BIN = None
 ONLY = None  # --only: measure this scenario alone (the others are still set up)
 
 
-def measure(name, app, seconds, sample):
+def measure(name, app, seconds, sample, settle=3, during=None):
+    """`during` runs inside the measured time: what opens a page, so its first draws count."""
     if ONLY and name != ONLY:
         return {"scenario": name, "skipped": True}
     core, holders = core_pids()
-    procs = {"app": [app], "core": [core] if core else [], "holder": holders}
-    time.sleep(3)  # let the scenario settle
+    procs = {"app": [app], "core": [core] if core else [], "holder": holders, "daemon": [daemon_pid()]}
+    time.sleep(settle)
     every = [p for ps in procs.values() for p in ps]
     before = {k: [cpu_seconds(p) or 0 for p in ps] for k, ps in procs.items()}
     ru_before = [rusage(p) for p in every]
     row = {"scenario": name, "window_start": window_state(app)}
-    start, offset = time.monotonic(), frame_lines()
-    time.sleep(seconds)
+    start, offset, daemon_offset = time.monotonic(), frame_lines(), line_count(f"{ROOT}/daemon.jsonl")
+    row["load_average"] = os.getloadavg()[0] if hasattr(os, "getloadavg") else None
+    if during:
+        during()
+    time.sleep(max(0, seconds - (time.monotonic() - start)))
     took = time.monotonic() - start
     after = {k: [cpu_seconds(p) or 0 for p in ps] for k, ps in procs.items()}
     ru_after = [rusage(p) for p in every]
@@ -291,7 +452,7 @@ def measure(name, app, seconds, sample):
         row[k + "_cpu"] = round(100 * (sum(after[k]) - sum(before[k])) / took, 1)
     if all(ru_before) and all(ru_after):
         d = lambda key: sum(a[key] - b[key] for a, b in zip(ru_after, ru_before)) / took
-        row["minstr"] = round(d("instructions") / 1e6, 1)  # million instructions/s, all three
+        row["minstr"] = round(d("instructions") / 1e6, 1)  # million instructions/s, all four
         row["mw"] = round(d("energy_nj") / 1e6, 1)  # mJ/s = mW
         row["wakeups"] = round(d("wakeups"), 1)
         # The app alone: time in its own code, and in the kernel on its behalf
@@ -300,7 +461,10 @@ def measure(name, app, seconds, sample):
         row["app_user_ms"] = round((app_ru[1]["user_ns"] - app_ru[0]["user_ns"]) / took / 1e6, 1)
         row["app_system_ms"] = round((app_ru[1]["system_ns"] - app_ru[0]["system_ns"]) / took / 1e6, 1)
     row.update(frames_since(offset))
-    row["app_mb"] = rss_mb(app)
+    row["app_mb"], row["daemon_mb"] = rss_mb(app), rss_mb(procs["daemon"][0])
+    row["daemon"] = daemon_since(daemon_offset, took)
+    if all(ru_before) and all(ru_after):
+        row["wakeups_by_pid"] = {k: round(sum(a["wakeups"] - b["wakeups"] for p, b, a in zip(every, ru_before, ru_after) if p in ps) / took, 1) for k, ps in procs.items()}
     if sys.platform == "darwin":  # CPU per thread (ps -M), to see which thread costs
         out = subprocess.run(["ps", "-M", "-p", str(app)], capture_output=True, text=True).stdout
         with open(f"{ROOT}/threads-{name}.txt", "w") as f:
@@ -308,10 +472,10 @@ def measure(name, app, seconds, sample):
     if sample and shutil.which("sample"):
         subprocess.run(["sample", str(app), "8", "-file", f"{ROOT}/sample-{name}.txt"], capture_output=True)
     if "minstr" in row:
-        print(f"{name:16} {row['minstr']:7.1f} Minstr/s {row['mw']:6.1f} mW {row['wakeups']:6.1f} wakeups/s  (app+core+holder)  "
+        print(f"{name:16} {row['minstr']:7.1f} Minstr/s {row['mw']:6.1f} mW {row['wakeups']:6.1f} wakeups/s  (all four)  "
               f"app: user {row['app_user_ms']} ms/s, kernel {row['app_system_ms']} ms/s", flush=True)
     print(f"{name:16} window {row['window_end']} render-to-paint elapsed {row['render_to_paint_ms']} ms/draw", flush=True)
-    print(f"{name:16} app {row['app_cpu']:5.1f}%  core {row['core_cpu']:5.1f}%  holder {row['holder_cpu']:5.1f}%  "
+    print(f"{name:16} app {row['app_cpu']:5.1f}%  core {row['core_cpu']:5.1f}%  holder {row['holder_cpu']:5.1f}%  daemon {row['daemon_cpu']:5.1f}%  "
           f"draws/s window {row['window']:5.1f} terminal {row['terminal']:5.1f} grid {row['grid']:5.1f} rows {row['rows']:6.1f}  "
           f"render {row['window_ms']:5.1f} frame {row['frame_ms']:5.1f} ms/s  "
           f"mods: js {row['scripts']:4.1f}/s {row['script_ms']:5.1f} ms/s, native {row['materialize']:4.1f}/s {row['materialize_ms']:5.1f} ms/s  "
@@ -326,16 +490,19 @@ def main():
     ap.add_argument("--seconds", type=int, default=20)
     ap.add_argument("--sample", action="store_true")
     ap.add_argument("--zoom", type=float, default=1.0)
-    ap.add_argument("--set", choices=["all", "spinners", "titles"], default="all",
+    ap.add_argument("--set", choices=["all", "spinners", "titles", "idle", "many"], default="all",
                     help="spinners: many spaces of idle agents, one agent working on screen; "
-                    "titles: eight agents whose titles spin after a prefix")
+                    "titles: eight agents whose titles spin after a prefix; idle: 1, then 30 sessions on git checkouts with nothing running; "
+                    "many: --sessions sessions, --busy of them with agents that print, one step per page, then a burst of events")
+    ap.add_argument("--sessions", type=int, default=30)
+    ap.add_argument("--busy", type=int, default=8)
     ap.add_argument("--only", help="measure only this scenario, e.g. spinners+stream")
     a = ap.parse_args()
     if a.seconds <= 0:
         ap.error("--seconds must be positive")
-    global ONLY, ROOT, SESSION
+    global BIN, ONLY, ROOT, SESSION
     ONLY = a.only
-    bin = os.path.abspath(a.bin)
+    bin = BIN = os.path.abspath(a.bin)
 
     ROOT = tempfile.mkdtemp(prefix="ktrlr-bench-", dir=None if sys.platform == "win32" else "/var/tmp")
     SESSION = "hb" + os.path.basename(ROOT)[-6:]
@@ -343,6 +510,11 @@ def main():
     with open(f"{ROOT}/run.json", "w") as f:
         json.dump(dict(vars(a), bin=bin, python=sys.executable, platform=sys.platform, session=SESSION), f, indent=1)
     os.makedirs(f"{ROOT}/home")
+    if sys.platform != "win32":
+        subprocess.run([f"{HERE}/demo-home", f"{ROOT}/demo"], check=True, capture_output=True)
+        link = f"{ROOT}/demo/.local/bin/ktrl"
+        os.remove(link)
+        os.symlink(os.path.join(os.path.dirname(bin), "ktrl"), link)
     with open(f"{ROOT}/home/shared.json", "w") as f:
         json.dump({"frame.welcomed": True, "layout": "main"}, f)
     with open(f"{ROOT}/home/settings.json", "w") as f:
@@ -379,6 +551,15 @@ def main():
         else:
             sys.exit("bench: the app didn't come up; see " + ROOT + "/app.log")
 
+        if a.set == "idle":
+            make_sessions(0, 1)
+            rows.append(measure("idle-1-session", app.pid, a.seconds, a.sample, settle=20))
+            make_sessions(1, 30)
+            rows.append(measure("idle-30-sessions", app.pid, a.seconds, a.sample, settle=20))
+            return
+        if a.set == "many":
+            rows.extend(many(app.pid, a, agent, tui))
+            return
         if a.set == "spinners":
             for i in range(10):
                 do(bin, "space.new", {"name": f"idle{i}", "folder": ROOT, "argv": reports("idle")})
@@ -435,6 +616,8 @@ def main():
         if awake:
             awake.terminate()
             awake.wait()
+        # A release app does not tie its daemon to itself.
+        subprocess.run([os.path.join(os.path.dirname(bin), "ktrl"), "daemon", "stop"], env=env(), capture_output=True)
         end_terminals()
         subprocess.run(["hc", "server", "stop"], env=env(), capture_output=True)
         print(f"results: {ROOT}/results.json", flush=True)

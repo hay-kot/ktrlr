@@ -1209,6 +1209,7 @@ impl TasksView {
 
 impl Render for TasksView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _view = crate::bench::view("tasks", cx);
         if std::mem::take(&mut self.pending_create) {
             self.create(window, cx);
         }

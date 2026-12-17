@@ -3447,6 +3447,7 @@ impl EntityInputHandler for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _view = crate::bench::view("terminal", cx);
         self.publish_scroll_if_changed(cx);
         input_latency::finish(&self.latency, Instant::now());
         crate::bench::count(&crate::bench::TERMINAL);

@@ -427,6 +427,7 @@ impl AppWindow {
     }
 
     fn render_session_tree(&self, block: &str, chats: bool, cx: &mut Context<Self>) -> AnyElement {
+        let _part = crate::bench::part("window: session tree");
         let (sessions, rows, tree) = if chats {
             let (sessions, rows) = self.chats_tree_rows();
             (sessions, rows, &self.chats_tree)
@@ -882,6 +883,7 @@ impl AppWindow {
     /// the tab's views. It is the page's filter, not one section's, so it sits above them all (t-rjx45255).
     /// The views button shows only on a Code tab, which has views; the field keeps its place either way.
     fn render_filter_bar(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
+        let _part = crate::bench::part("window: filter bar");
         let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
         let page = self.code_page();
         div()

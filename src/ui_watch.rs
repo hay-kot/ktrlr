@@ -76,7 +76,9 @@ pub fn start(cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             BEATS.fetch_add(1, Ordering::Relaxed);
+            let asked = Instant::now();
             cx.background_executor().timer(BEAT).await;
+            crate::bench::beat_late(asked.elapsed().saturating_sub(BEAT));
         }
     })
     .detach();

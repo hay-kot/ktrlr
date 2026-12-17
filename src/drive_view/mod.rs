@@ -2701,6 +2701,7 @@ fn retry_button(id: &'static str, cx: &mut Context<DriveView>) -> AnyElement {
 
 impl Render for DriveView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _view = crate::bench::view("drive", cx);
         self.follow_scope(window, cx);
         let side = self
             .tree

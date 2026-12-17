@@ -228,6 +228,11 @@ pub fn draws_while_hidden() -> bool {
     std::env::var_os("KTRLR_DRAW_WHILE_HIDDEN").is_some()
 }
 
+/// `scripts/bench.py` runs beside a person at work: its window must not take the keyboard from them.
+pub fn opens_inactive() -> bool {
+    std::env::var_os("KTRLR_OPEN_INACTIVE").is_some()
+}
+
 /// Encode before opening the destination: GPU errors must not truncate a good shot.
 pub fn save_shot<C: gpui::AppContext>(window: gpui::AnyWindowHandle, cx: &mut C, path: &std::path::Path) -> anyhow::Result<()> {
     let image = window.render_current_to_image(cx)?;

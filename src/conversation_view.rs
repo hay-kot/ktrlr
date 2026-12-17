@@ -3390,6 +3390,7 @@ fn drop_zone() -> impl IntoElement {
 
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _view = crate::bench::view("chat", cx);
         if std::mem::take(&mut self.pending_send) {
             self.send(window, cx);
         }

@@ -187,6 +187,7 @@ pub(crate) fn write_events(
                     last_seq = seq;
                 }
                 crate::machines::qualify::own_event(&mut line);
+                crate::meter::sent("event", line["method"].as_str().unwrap_or_default(), &line);
                 write_line(out, &line)?;
             }
             Err(RecvTimeoutError::Timeout) => write_line(out, &notification("heartbeat", serde_json::json!({"seq": last_seq})))?,
