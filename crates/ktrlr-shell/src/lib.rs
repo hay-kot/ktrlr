@@ -87,6 +87,7 @@ pub(crate) use capability::HttpRequestGrant;
 pub use capability::{Capabilities, ExecuteGrant, NetworkGrant};
 pub use component::ComponentArgs;
 pub(crate) use component_callbacks::{ComponentCallback, ComponentCallbackValue, ComponentDataValue, ComponentElementCallback};
+pub use dependencies::{needs_dependencies, prepare_dependencies};
 pub use engine::ShellRuntime;
 pub use host_modules::{HostArguments, HostError, HostModule, HostObject, HostResult, HostValue};
 pub use metrics::RuntimeMetrics;

@@ -2273,8 +2273,13 @@ fn module(inst: Instance, copy: u64, dir: &Path) -> HostModule {
                 if checking() {
                     tracing::warn!("check: mod spawned `{command}`; the child runs for real");
                 }
-                let cmd = local_command(PathBuf::from(&command), &strings(a.get(1)), opt_str(options, "cwd"), exec_env(options)?, true);
-                procs.borrow_mut().start(cmd, &command).map(HostValue::Str).map_err(HostError::new)
+                let (args, cwd, env, name) = (strings(a.get(1)), opt_str(options, "cwd"), exec_env(options)?, command.clone());
+                let prepare = move || local_command(PathBuf::from(&name), &args, cwd, env, true);
+                // The person's shell can take seconds to answer: its environment is asked for once, at launch.
+                if !crate::core_bin::login_env_ready() {
+                    return Ok(HostValue::Str(procs.borrow_mut().start_later(prepare, command)));
+                }
+                procs.borrow_mut().start(prepare(), &command).map(HostValue::Str).map_err(HostError::new)
             }
         })
         .cancellable_async_function("spawnNext", HostValue::Null, {
@@ -2302,7 +2307,7 @@ fn module(inst: Instance, copy: u64, dir: &Path) -> HostModule {
         .function("spawnWrite", {
             let procs = procs.clone();
             move |a| {
-                procs.borrow_mut().write(a.string(0)?, a.string(1)?).map_err(HostError::new)?;
+                procs.borrow().write(a.string(0)?, a.string(1)?).map_err(HostError::new)?;
                 Ok(HostValue::Null)
             }
         })

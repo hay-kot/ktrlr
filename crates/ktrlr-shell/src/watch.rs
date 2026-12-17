@@ -336,10 +336,14 @@ impl Watcher {
                 // stall in a place a user would experience as the window hitching.
                 // Only the answer comes back.
                 let now = cx.background_executor().now();
+                let watched = directory.clone();
                 let (changed, scanned) = cx
                     .background_executor()
                     .spawn(async move {
                         let changed = watcher.poll_at(now);
+                        if matches!(changed, Ok(true)) {
+                            crate::prepare_dependencies(&watched);
+                        }
                         (changed, watcher)
                     })
                     .await;

@@ -20,7 +20,9 @@ export function exec(command: string, args?: string[], options?: { cwd?: string;
 /** Starts a long-running program on this computer (a log tail, `docker events`) and
  *  returns its id. It gets the same environment as `exec` and runs until it ends,
  *  `spawnKill(id)`, or this copy goes (closed or reloaded), which end everything it
- *  started. Throws when it can't start, with `on` (not supported yet), and under WSL. */
+ *  started. Throws when it can't start, with `on` (not supported yet), and under WSL.
+ *  In the first seconds after the app starts, while it asks for that environment, a program
+ *  that can't start says why on stderr and exits with -1 instead. */
 export function spawn(command: string, args?: string[], options?: { cwd?: string; env?: Record<string, string>; on?: string | null }): string;
 
 /** What the program wrote since the last call, in lines, waiting until there is some;

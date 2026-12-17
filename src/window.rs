@@ -994,6 +994,10 @@ pub struct AppWindow {
     update_dismissed: Option<String>,
     core_update_error_dismissed: Option<String>,
     update_success: bool,
+    /// `app.update` is putting the new version in place.
+    updating_app: bool,
+    /// Mods whose Git packages are being fetched, by name.
+    preparing_mods: BTreeSet<String>,
     update_status: String,
     focus: FocusHandle,
     _tasks: Vec<Task<()>>,
@@ -1312,6 +1316,8 @@ impl AppWindow {
             update_dismissed: None,
             core_update_error_dismissed: None,
             update_success: false,
+            updating_app: false,
+            preparing_mods: BTreeSet::new(),
             update_status: String::new(),
             focus: cx.focus_handle(),
             _tasks: Vec::new(),
@@ -1555,6 +1561,8 @@ impl AppWindow {
                                             Ok(checked) => cx.spawn(async move |_, _| done(Ok(checked.await))).detach(),
                                             Err(error) => done(Err(error)),
                                         }
+                                    } else if name == "app.update" {
+                                        this.update_app(crate::update::apply, false, done, window, cx)
                                     } else if name == "inbox.send" {
                                         this.inbox_send(&args, person, false, done, window, cx)
                                     } else {
@@ -5518,6 +5526,15 @@ impl AppWindow {
     }
 
     fn load(&mut self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
+        let unprepared = self.view_mod(&inst.name).map(|folder| folder.dir.clone()).filter(|dir| ktrlr_shell::needs_dependencies(dir));
+        if let Some(dir) = unprepared {
+            self.prepare_mod(inst.name.clone(), dir, window, cx);
+            return Copy { inst, id: 0, root: None, _watch: None, error: None };
+        }
+        self.load_prepared(inst, window, cx)
+    }
+
+    fn load_prepared(&mut self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
         let mut copy = Copy { inst, id: 0, root: None, _watch: None, error: None };
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
             copy.error = Some(match copy.inst.name.split_once(':') {
@@ -5554,6 +5571,32 @@ impl AppWindow {
             }
         }
         copy
+    }
+
+    /// Fetches the Git packages a mod imports in the background, then loads the copies that wait for them.
+    fn prepare_mod(&mut self, name: String, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.preparing_mods.insert(name.clone()) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().spawn(async move { ktrlr_shell::prepare_dependencies(&dir) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.preparing_mods.remove(&name);
+                let waiting: Vec<(String, Instance)> =
+                    this.copies.iter().filter(|(_, c)| c.inst.name == name && c.root.is_none() && c.error.is_none()).map(|(slot, c)| (slot.clone(), c.inst.clone())).collect();
+                for (slot, inst) in waiting {
+                    let copy = this.load_prepared(inst, window, cx);
+                    let fit = slot.starts_with("float:") || this.overlays.iter().any(|o| o.slot == slot && o.fit);
+                    if fit && let Some(root) = &copy.root {
+                        root.update(cx, |r, cx| r.set_fit_content(true, cx));
+                    }
+                    this.copies.insert(slot, copy);
+                }
+                this.publish_shown_copies();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn refresh_mods(&self, cx: &mut Context<Self>) {
@@ -10803,20 +10846,14 @@ impl AppWindow {
                 return;
             }
             "app.quit" => cx.quit(),
-            "app.update" | "app.restart" => {
-                let updating = name == "app.update";
-                if updating {
-                    match crate::update::apply() {
-                        Ok(true) => {}
-                        Ok(false) => return self.fail("no update is ready yet"),
-                        Err(error) => {
-                            let reason = format!("Couldn't replace Ktrlr's files: {error}.");
-                            return self.fail(if cfg!(windows) { format!("Close Ktrlr's terminals (or restart Windows) and try again. {reason}") } else { reason });
-                        }
-                    }
-                    self.drain_documents(window, cx);
+            "app.update" => {
+                if crate::update::ready().is_none() {
+                    return self.fail(NO_UPDATE);
                 }
-                if !crate::update::relaunch() && !updating {
+                self.update_app(crate::update::apply, true, Box::new(|_| {}), window, cx);
+            }
+            "app.restart" => {
+                if !crate::update::relaunch() {
                     return self.fail("cannot restart Ktrlr; close and reopen it to switch");
                 }
                 cx.quit();
@@ -11850,8 +11887,12 @@ impl AppWindow {
         let read = move || {
             let assets = changed_asset_paths(&mods::app_dir(), &events);
             let stamps = changed_mods.into_iter().map(|name| {
-                let stamp = folders.get(&name).and_then(|folder| crate::files::mod_stamp(&folder.dir));
-                (name, stamp)
+                let folder = folders.get(&name);
+                // An edit loads the mod again, with the newest of its Git packages.
+                if let Some(folder) = folder {
+                    ktrlr_shell::prepare_dependencies(&folder.dir);
+                }
+                (name, folder.and_then(|folder| crate::files::mod_stamp(&folder.dir)))
             });
             (assets, stamps.collect::<Vec<_>>())
         };
@@ -12834,6 +12875,7 @@ impl AppWindow {
                 // view that changed, so a spinner step would rebuild the mod).
                 .map(|d| if in_overlay { d.h_auto().min_h_0().flex().flex_col().child(root.clone()) } else { d.child(root.clone()) })
                 .into_any_element(),
+            Some(Copy { error: None, inst, .. }) if self.preparing_mods.contains(&inst.name) => div().size_full().p_2().child(crate::ui::empty_hint("Loading…")).into_any_element(),
             Some(Copy { error, inst, .. }) => div()
                 .id(SharedString::from(format!("err-{slot}")))
                 .size_full()
@@ -13502,7 +13544,41 @@ impl Element for OverlaySlot {
 
 const UPDATE_PILL_HEIGHT: f32 = 34.0;
 
+const NO_UPDATE: &str = "no update is ready yet";
+
 impl AppWindow {
+    /// `app.update`: puts the downloaded version in place, then restarts into it. In the background, since `replace`
+    /// starts the new app once to check it and moves whole folders. `toast`: a failure has no one to read the reply.
+    fn update_app(&mut self, replace: impl FnOnce() -> std::io::Result<bool> + Send + 'static, toast: bool, done: DriveReply, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.updating_app, true) {
+            return done(Err("the update is already going in place".into()));
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let replaced = cx.background_executor().spawn(async move { replace() }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.updating_app = false;
+                let error = match replaced {
+                    Ok(true) => {
+                        this.drain_documents(window, cx);
+                        crate::update::relaunch();
+                        done(Ok(json!({ "ok": true })));
+                        return cx.quit();
+                    }
+                    Ok(false) => NO_UPDATE.to_owned(),
+                    Err(error) => {
+                        let reason = format!("Couldn't replace Ktrlr's files: {error}.");
+                        if cfg!(windows) { format!("Close Ktrlr's terminals (or restart Windows) and try again. {reason}") } else { reason }
+                    }
+                };
+                if toast {
+                    this.command_error("app.update", &error, window, cx);
+                }
+                done(Err(error));
+            });
+        })
+        .detach();
+    }
+
     /// "Ktrlr 0.2.0 is ready · Restart": the frame's, so no layout or mod can hide it.
     /// What's waiting, in words: the pill shows it until clicked or dismissed.
     fn update_label() -> Option<String> {
@@ -23854,6 +23930,88 @@ export default class TestSettings extends Settings {
         assert_eq!(found, Some((crate::mods::mods_dir().join("sidebar"), false)));
         let loaded: Vec<(Option<String>, bool)> = view.update(cx, |this, _| this.copies.values().filter(|c| c.inst.name == "sidebar").map(|c| (c.error.clone(), c.root.is_some())).collect());
         assert_eq!(loaded, [(None, true)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mod_that_imports_a_git_package_waits_for_it_in_the_background() {
+        let home = crate::test_tmp().join(format!("ktrlr-mod-packages-home-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        in_own_process_with("mod_packages", &[("HOME", home.to_str().unwrap())]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Background work runs only at `run_until_parked`: what is true before it needed no Git.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn mod_packages(cx: &mut gpui::TestAppContext) {
+        if !running_alone("mod_packages") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", serde_json::json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let dir = crate::mods::mods_dir().join("uses");
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = |import: &str| format!("import {{ View, div }} from 'gpui-kit';\n{import}\nexport default class Uses extends View {{ render() {{ return div(); }} }}\n");
+        std::fs::write(dir.join("main.js"), source("import { label } from 'words';")).unwrap();
+        let gone = format!("file://{}#main", crate::mods::app_dir().join("gone").display());
+        std::fs::write(dir.join("gpui-shell.json"), serde_json::json!({ "id": "com.example.uses", "name": "Uses", "entry": "main.js", "dependencies": { "words": gone } }).to_string()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("layouts/uses.json"), r#"{"id":"uses","type":"block","content":{"mod":"uses"}}"#).unwrap();
+        let copies = |cx: &mut gpui::VisualTestContext| -> Vec<(bool, Option<String>)> {
+            view.update(cx, |this, _| this.copies.values().filter(|c| c.inst.name == "uses").map(|c| (c.root.is_some(), c.error.clone())).collect())
+        };
+
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.sync_folders(window, cx);
+                this.switch_layout(Some("uses"), window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(copies(cx), [(false, None)], "the window draws while the package is fetched");
+        cx.run_until_parked();
+        let fetched = copies(cx);
+        assert!(!fetched[0].0 && fetched[0].1.as_ref().is_some_and(|e| e.contains("words")), "a failed fetch names its package: {fetched:?}");
+
+        std::fs::remove_file(dir.join("gpui-shell.json")).unwrap();
+        std::fs::write(dir.join("main.js"), source("")).unwrap();
+        cx.update(|window, cx| view.update(cx, |this, cx| this.files_changed(vec!["mods/uses/main.js".into()], window, cx)));
+        cx.run_until_parked();
+        assert_eq!(copies(cx), [(true, None)], "an edit tries again");
+    }
+
+    #[test]
+    fn an_app_update_goes_in_place_in_the_background() {
+        in_own_process("app_update_in_background");
+    }
+
+    /// Background work runs only at `run_until_parked`: before it, the new version is neither checked nor moved.
+    #[gpui::test]
+    fn app_update_in_background(cx: &mut gpui::TestAppContext) {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        if !running_alone("app_update_in_background") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", serde_json::json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let (calls, replies) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let update = |cx: &mut gpui::VisualTestContext, toast: bool| {
+            let (calls, replies) = (calls.clone(), replies.clone());
+            let replace = move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err(std::io::Error::other("the folder is in use"))
+            };
+            view.update_in(cx, |this, window, cx| this.update_app(replace, toast, Box::new(move |r| replies.lock().unwrap().push(r.unwrap_err())), window, cx));
+        };
+        update(cx, true);
+        update(cx, false);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(std::mem::take(&mut *replies.lock().unwrap()), ["the update is already going in place"], "a second click does not start another");
+        cx.run_until_parked();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(replies.lock().unwrap()[0].contains("the folder is in use"));
+        view.update(cx, |this, _| assert!(!this.updating_app && this.overlays.iter().any(|o| o.kind == super::OverlayKind::Toast), "the person sees why, and can try again"));
     }
 
     /// A mod whose every version keeps `mib` MiB alive at module scope, in

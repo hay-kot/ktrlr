@@ -3,7 +3,10 @@ use std::{
     fs::{File, TryLockError},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -11,7 +14,7 @@ use anyhow::{Context as _, Result, bail};
 use sha2::{Digest as _, Sha256};
 use wait_timeout::ChildExt as _;
 
-use crate::plugin::{GitDependency, PluginManifest};
+use crate::plugin::{GitDependency, MANIFEST_FILE, PluginManifest};
 
 /// Materializes Git-backed JavaScript packages in gpui-shell's user cache.
 pub(crate) struct GitDependencyStore {
@@ -22,6 +25,54 @@ pub(crate) struct GitDependencyStore {
 pub(crate) struct MaterializedDependency {
     pub(crate) root: PathBuf,
     pub(crate) entry: PathBuf,
+}
+
+/// What one application declared and what its last preparation gave.
+struct Prepared {
+    declared: BTreeMap<String, GitDependency>,
+    made: Result<BTreeMap<String, MaterializedDependency>, String>,
+}
+
+/// By application root. Loading an application runs on the UI thread and Git can take minutes, so a host prepares first.
+static PREPARED: Mutex<BTreeMap<PathBuf, Prepared>> = Mutex::new(BTreeMap::new());
+
+fn declared_by(directory: &Path) -> Result<Option<(PathBuf, PluginManifest)>> {
+    if !directory.join(MANIFEST_FILE).is_file() {
+        return Ok(None);
+    }
+    let manifest = PluginManifest::read(directory)?;
+    if manifest.dependencies().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((crate::runtime::resolve_app_root(directory, manifest.entry())?, manifest)))
+}
+
+/// HERDR: whether a host should run [`prepare_dependencies`] before it loads the application in `directory`: nothing was
+/// fetched for what it declares, or the last fetch failed.
+pub fn needs_dependencies(directory: &Path) -> bool {
+    // A folder that cannot be read fails in the load, which names the reason.
+    let Ok(Some((root, manifest))) = declared_by(directory) else { return false };
+    PREPARED.lock().unwrap().get(&root).is_none_or(|prepared| prepared.made.is_err() || prepared.declared != *manifest.dependencies())
+}
+
+/// HERDR: fetches what the application in `directory` imports from Git, for its next loads. Blocks: run it off the UI
+/// thread. A failure is the error of every load until the next fetch.
+pub fn prepare_dependencies(directory: &Path) {
+    prepare_with(GitDependencyStore::for_user, directory);
+}
+
+pub(crate) fn prepare_with(store: impl FnOnce() -> Result<GitDependencyStore>, directory: &Path) {
+    let Ok(Some((root, manifest))) = declared_by(directory) else { return };
+    let made = store().and_then(|store| store.materialize_all(&manifest)).map_err(|error| format!("{error:#}"));
+    PREPARED.lock().unwrap().insert(root, Prepared { declared: manifest.dependencies().clone(), made });
+}
+
+/// What was prepared for `root`, when it still declares the same. A failure stays: several views of one application load
+/// one after the other, and none of them may run Git on the UI thread.
+pub(crate) fn prepared(root: &Path, manifest: &PluginManifest) -> Option<Result<BTreeMap<String, MaterializedDependency>>> {
+    let all = PREPARED.lock().unwrap();
+    let found = all.get(root).filter(|prepared| prepared.declared == *manifest.dependencies())?;
+    Some(found.made.clone().map_err(anyhow::Error::msg))
 }
 
 impl GitDependencyStore {

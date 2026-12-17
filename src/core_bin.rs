@@ -280,6 +280,11 @@ pub fn login_env(wait: Duration) -> Option<&'static Env> {
     }
 }
 
+/// Whether `login_env` answers without a wait.
+pub fn login_env_ready() -> bool {
+    LOGIN_ENV.get().is_some()
+}
+
 const ENV_PROBE: &str = "printf 'ktrlr-env['; env -0; printf ']ktrlr-env'";
 
 fn capture_env(shell: &Path, login: bool, limit: Duration) -> Result<Env, String> {

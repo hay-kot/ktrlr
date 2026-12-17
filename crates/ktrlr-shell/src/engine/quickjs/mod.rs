@@ -1240,8 +1240,10 @@ impl ShellRuntime {
         let root = crate::runtime::resolve_app_root(dir, entry)?;
         let dependencies = if root.join(crate::plugin::MANIFEST_FILE).is_file() {
             let manifest = crate::plugin::PluginManifest::read(&root)?;
-            let dependencies = self.dependency_store.materialize_all(&manifest)?;
-            dependencies
+            match crate::dependencies::prepared(&root, &manifest) {
+                Some(prepared) => prepared?,
+                None => self.dependency_store.materialize_all(&manifest)?,
+            }
         } else {
             BTreeMap::new()
         };
@@ -7299,7 +7301,12 @@ export default class Panel extends View { render() { return div(); } }
         .expect("application manifest");
         std::fs::write(application.join("main.js"), "import { label } from 'omarchy-ui'; export default class Panel { static label() { return label; } }").expect("application source");
 
-        let runtime = ShellRuntime::new_isolated_with_dependency_store(GitDependencyStore::new(cache)).expect("runtime");
+        assert!(crate::needs_dependencies(&application), "a host prepares before it loads");
+        crate::dependencies::prepare_with(|| Ok(GitDependencyStore::new(cache.clone())), &application);
+        assert!(!crate::needs_dependencies(&application));
+        // With its remote gone, Git could only fail: the load takes what was prepared.
+        std::fs::rename(&remote, root.join("moved")).expect("move the remote");
+        let runtime = ShellRuntime::new_isolated_with_dependency_store(GitDependencyStore::new(cache.clone())).expect("runtime");
         let view_type = runtime.load_app(&application, "main.js").expect("application load");
         let label = runtime
             .with_js(|ctx| {
@@ -7309,6 +7316,13 @@ export default class Panel extends View { render() { return div(); } }
             })
             .expect("dependency export");
         assert_eq!(label, "downloaded from package main");
+
+        crate::dependencies::prepare_with(|| Ok(GitDependencyStore::new(cache)), &application);
+        let failed = format!("{:#}", runtime.load_app(&application, "main.js").expect_err("the remote is gone"));
+        assert!(failed.contains("omarchy-ui"), "{failed}");
+        assert!(crate::needs_dependencies(&application), "a host fetches again before a new load");
+        std::fs::rename(root.join("moved"), &remote).expect("put the remote back");
+        assert!(runtime.load_app(&application, "main.js").is_err(), "a second view gets the same failure and runs no Git");
         let _ = std::fs::remove_dir_all(root);
     }
 }

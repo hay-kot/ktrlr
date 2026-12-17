@@ -900,7 +900,7 @@ pub fn missing(c: &Command, args: &Value) -> Option<&'static str> {
 }
 
 /// Commands whose reply waits for work that ends later: a snapshot's PNG, a Drive write's or file.edit's daemon call, a
-/// look at files to attach.
+/// look at files to attach, the new app put in place.
 pub fn replies_later(name: &str) -> bool {
     matches!(
         name,
@@ -917,6 +917,7 @@ pub fn replies_later(name: &str) -> bool {
             | "file.edit"
             | "inbox.send"
             | "conversation.add_files"
+            | "app.update"
     )
 }
 

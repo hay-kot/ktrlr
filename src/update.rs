@@ -581,6 +581,9 @@ pub fn apply_on_startup() -> bool {
 /// Windows lets a running program's folder be renamed, not deleted: the old
 /// one goes on the next start (`after_update`).
 pub fn apply() -> std::io::Result<bool> {
+    // A quit puts a ready update in place too, and can come while the window's own call still runs.
+    static APPLYING: Mutex<()> = Mutex::new(());
+    let _one = APPLYING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(root) = root() else { return Ok(false) };
     let staged = staged_version(&root);
     if ready().as_deref() != staged.as_deref() || !staged.as_deref().is_some_and(|version| newer(version, env!("CARGO_PKG_VERSION"))) {
