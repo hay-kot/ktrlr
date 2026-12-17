@@ -157,12 +157,13 @@ impl RunView {
                     Ok(gaps) => {
                         this.read_at = gaps;
                         this.error = None;
+                        // A gap that opened while this read ran is not covered by it, and its own news came while `reading` was set.
+                        // Only a whole read chains: a failed one waits for news, or a daemon that keeps failing gets a call loop.
+                        if this.read_again() {
+                            this.catch_up(cx);
+                        }
                     }
                     Err(e) => this.error = Some(e.message),
-                }
-                // A gap that opened while this read ran is not covered by it, and its own news came while `reading` was set.
-                if this.read_again() {
-                    this.catch_up(cx);
                 }
                 cx.notify();
             });
@@ -375,6 +376,34 @@ mod tests {
     }
 
     /// A run on a daemon whose stream the test cuts: lines reach the app only through `run.logs` or the events the test sends.
+    #[gpui::test]
+    fn a_failed_read_waits_for_news_and_does_not_loop(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        use ktrlr_proto::RpcError;
+        use std::sync::{Arc, Mutex};
+
+        let _runs = daemon::runs_test_lock();
+        let calls = Arc::new(Mutex::new(0));
+        let call: super::Call = Arc::new({
+            let calls = calls.clone();
+            move |_, _| {
+                let mut calls = calls.lock().unwrap();
+                *calls += 1;
+                // run_until_parked never returns when every failure starts the next read.
+                assert!(*calls < 5, "a failed read retried in a loop");
+                Err(RpcError::new(ktrlr_proto::ErrorKind::NotFound, "run not found"))
+            }
+        });
+        let view = cx.new(|cx| super::RunView::with_call("r-1".into(), call, cx));
+        view.update(cx, |v, cx| v.catch_up(cx));
+        cx.run_until_parked();
+        assert_eq!(*calls.lock().unwrap(), 1, "one attempt, not a loop");
+        view.update(cx, |v, cx| v.on_news(cx));
+        cx.run_until_parked();
+        assert_eq!(*calls.lock().unwrap(), 2, "news retries once");
+    }
+
     #[gpui::test]
     fn an_open_view_reads_what_a_run_wrote_and_how_it_ended_while_the_stream_was_away(cx: &mut gpui::TestAppContext) {
         use crate::daemon;
