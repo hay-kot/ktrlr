@@ -11,6 +11,19 @@
 - The window does about a fifth less work for the frame in which an agent starts or stops working, measured with 30 sessions open.
 - Sessions that nobody looks at and where no agent works cost much less CPU. Their git counts in the sidebar can be up to a minute late. They are current again when you open the session or an agent starts to work.
 - Keeping a session's git state current takes less CPU in a repository with a large submodule. Edits inside a submodule no longer count as uncommitted changes of the session, because a commit there cannot take them. The submodule shows when its commit moves or is staged, and the warning before a delete still names such edits.
+- The sidebar no longer checks a repository again when only git's internal files changed, and Files and Changes ignore git's object store. ktrlr starts fewer git processes.
+- The window holds a limited amount of output from finished runs, so it needs less memory after many long ones. A run you open again reads its output from the daemon.
+
+#### Fixes
+
+- A run you open shows its output from the start. Before, it could show only the last part when the window connected while the run was going.
+
+### Chats
+
+#### Fixes
+
+- A message you send from the iOS app leaves the input once the daemon accepts it. Before, a send that ended after the chat closed kept the text on screen, so a second tap on Send sent it again.
+- A reply that comes in while you send a message keeps its place in a hosted ACP agent's chat after a restart. Before, the replay could show your message before a line the agent had written earlier.
 
 ### Drive
 
@@ -18,17 +31,6 @@
 
 - The ktrl daemon uses less CPU while it watches a large Drive. Changes show as fast as before.
 - The daemon looks through the whole Drive once a minute instead of once a second when your computer's file events prove to work. A change whose event gets lost can take up to a minute to show, and the daemon then goes back to looking every second.
-
-### Sessions
-
-#### Improvements
-
-- The sidebar no longer checks a repository again when only git's internal files changed, and Files and Changes ignore git's object store. ktrlr starts fewer git processes.
-- The window holds a limited amount of output from finished runs, so it needs less memory after many long ones. A run you open again reads its output from the daemon.
-
-#### Fixes
-
-- A run you open shows its output from the start. Before, it could show only the last part when the window connected while the run was going.
 
 ### Workflows
 
