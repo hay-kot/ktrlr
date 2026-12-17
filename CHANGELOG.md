@@ -8,12 +8,6 @@
 
 - A pull request opened from a session stays on the session when an older check of GitHub finishes after it. Before, the session showed neither the draft nor the pull request until the next check.
 - The ktrl daemon stops within a few seconds while it reads a file that does not answer, such as one on a disconnected network drive, or while a call waits for a person's answer or an agent's turn. Before, an update or a restart could fail with "did not stop within 5s" and leave the old daemon running until the read or the wait ended. A change that is under way, such as a commit, still finishes first.
-- Holding Cmd (Ctrl on Linux and Windows) over a path in a terminal no longer freezes the window while a slow or network disk answers.
-- The Tasks page stays fast with thousands of tasks: it no longer copies every task and draws every row for each frame.
-- A new tab, space, split, reopened tab or launcher no longer freezes the window until its terminal runs, which could take seconds on a slow machine or a busy daemon. What you type in the first second goes to the new terminal. If you go to another tab meanwhile, the new one opens without taking the screen.
-- The window does less work while it draws: it no longer reads `keys.json` for each shortcut it shows, no longer goes through every release note several times a second, builds the sidebar's session list once instead of for each section, and no longer copies and scans a whole conversation to draw it, which made long chats slow.
-- Opening or switching to a layout no longer freezes the window when its file does not answer, such as one in iCloud Drive. A layout ktrlr has read before opens at once as it was last read. For another one, an error shows after 2 seconds and the screen stays as it was.
-- The layout you had open comes back after a restart, also when you quit before its plugin's folder answered.
 
 ### Chats
 
