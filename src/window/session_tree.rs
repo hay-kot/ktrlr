@@ -53,6 +53,37 @@ thread_local! {
     pub(super) static SESSION_LISTS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum SessionsIn {
+    Tree,
+    Chats,
+    Pinned,
+}
+
+/// One of the window's session lists as a view of its own. A terminal's output draws the window again without the window having
+/// changed: the list then stays as it was painted, instead of being built, laid out and painted again for each line of output.
+pub(super) struct SessionListView {
+    window: WeakEntity<AppWindow>,
+    block: String,
+    shows: SessionsIn,
+    /// Where the list was scrolled, and how tall its viewport was, when it was built.
+    built_at: Option<(Point<Pixels>, Size<Pixels>)>,
+    _window_changed: Subscription,
+}
+
+impl Render for SessionListView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shows = self.shows;
+        self.built_at = self.window.read_with(cx, |window, _| window.list_scroll(shows)).ok();
+        let list = self.window.update(cx, |window, cx| match shows {
+            SessionsIn::Tree => window.render_session_tree(&self.block, false, cx),
+            SessionsIn::Chats => window.render_session_tree(&self.block, true, cx),
+            SessionsIn::Pinned => window.render_pinned(&self.block, cx),
+        });
+        list.unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
 /// The session list the readers of one frame share (`AppWindow::share_session_list`).
 #[derive(Default)]
 pub(super) struct SessionList {
@@ -313,9 +344,9 @@ impl AppWindow {
 
     pub(super) fn render_view(&self, block: &str, view: &str, cx: &mut Context<Self>) -> AnyElement {
         match view {
-            "sessions" => self.render_session_tree(block, false, cx),
-            "chats" => self.render_session_tree(block, true, cx),
-            "pinned" => self.render_pinned(block, cx),
+            "sessions" => self.session_list_view(block, SessionsIn::Tree, cx),
+            "chats" => self.session_list_view(block, SessionsIn::Chats, cx),
+            "pinned" => self.session_list_view(block, SessionsIn::Pinned, cx),
             crate::inbox_view::PANEL_VIEW => self.render_inbox_panel(block, cx),
             crate::flow_view::PANEL_VIEW => self.render_workflows_panel(block, cx),
             TASKS_SECTION_VIEW => self.render_tasks_section(block, cx),
@@ -424,6 +455,29 @@ impl AppWindow {
             [("inbox", &inboxes), ("workflow", &workflows), ("task", &tasks), ("schedule", &schedules), ("run", &runs), ("drive", &drive), ("", &workspaces)];
         let fields = crate::sessions::filter::fields(&self.sessions(), &terminals, &others, &self.code_filter.read(cx).text(cx));
         self.code_filter.update(cx, |q, cx| q.set_fields(fields, Default::default(), cx));
+    }
+
+    /// The list of `block`, built again only when the window itself changed.
+    fn session_list_view(&self, block: &str, shows: SessionsIn, cx: &mut Context<Self>) -> AnyElement {
+        let mut views = self.session_list_views.borrow_mut();
+        let view = views.entry((block.to_owned(), shows)).or_insert_with(|| {
+            let window = cx.entity();
+            cx.new(|cx| SessionListView { _window_changed: cx.observe(&window, |_, _, cx| cx.notify()), window: window.downgrade(), block: block.to_owned(), shows, built_at: None })
+        });
+        // A list only has the rows near its viewport, and painting it can still move its scroll: at the end, after rows went.
+        if view.read(cx).built_at != Some(self.list_scroll(shows)) {
+            return view.clone().into_any_element();
+        }
+        crate::window::cached(view)
+    }
+
+    fn list_scroll(&self, shows: SessionsIn) -> (Point<Pixels>, Size<Pixels>) {
+        let scroll = match shows {
+            SessionsIn::Tree => &self.sessions_scroll,
+            SessionsIn::Chats => &self.chats_scroll,
+            SessionsIn::Pinned => return Default::default(),
+        };
+        (scroll.offset(), scroll.bounds().size)
     }
 
     fn render_session_tree(&self, block: &str, chats: bool, cx: &mut Context<Self>) -> AnyElement {

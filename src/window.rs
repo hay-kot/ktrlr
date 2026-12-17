@@ -1132,6 +1132,7 @@ pub struct AppWindow {
     /// The shown page tab's filter for its sidebar (`sessions::filter`), and its edits.
     code_filter: Entity<crate::ui::QueryField>,
     session_list: Rc<RefCell<session_tree::SessionList>>,
+    session_list_views: RefCell<HashMap<(String, session_tree::SessionsIn), Entity<session_tree::SessionListView>>>,
     code_filter_events: Option<Subscription>,
     /// The person opened the Code tab's search from its icon or a key. A non-empty filter shows the field either way.
     /// The tree holds the keyboard (read at the frame's start: blocks render without the window).
@@ -1397,6 +1398,7 @@ impl AppWindow {
                 .new(|cx| crate::ui::QueryField::new("code-filter", "Filter", &crate::sessions::filter::GRAMMAR, window, cx).sidebar("Filter by name, or by machine: repo: tag: status: kind:")),
             code_filter_events: None,
             session_list: Rc::default(),
+            session_list_views: Default::default(),
             session_tree_keys: false,
             chats_keys: false,
             pinned_keys: false,
@@ -2252,6 +2254,7 @@ impl AppWindow {
         }
         if programs_changed {
             self.publish(cx);
+            cx.notify();
         }
     }
 
@@ -2268,6 +2271,7 @@ impl AppWindow {
         mods::publish_notifications(self.notifications_value());
         // features() and notifications() readers, when only those changed.
         self.refresh_snapshot_mods(cx);
+        cx.notify();
     }
 
     fn load_initial_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Vec<String>)> {
@@ -6431,6 +6435,8 @@ impl AppWindow {
         self.tend_terminals(true, window, cx);
         if terminals_changed {
             self.refresh_snapshot_mods(cx);
+            // The session lists name each terminal's program.
+            cx.notify();
         }
     }
 
@@ -6852,6 +6858,8 @@ impl AppWindow {
         // Refresh unnamed spaces when a terminal moves.
         if moved {
             self.save();
+            // A pinned terminal's row names its folder.
+            cx.notify();
         }
         // Once per machine and folder, however many terminals are there.
         for ((on, cwd), addrs) in todo {
@@ -14702,7 +14710,7 @@ impl Render for AppWindow {
         let mut rendered_dividers = HashSet::new();
         let background = c("background");
         let scope = corners::Scope::root(self.chrome.window_blur, background);
-        let _one_list = self.share_session_list();
+        let one_list = self.share_session_list();
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
@@ -14798,6 +14806,8 @@ impl Render for AppWindow {
             .children(self.drive_dialog(cx))
             .children(tracker)
             .children(win_tracker)
+            // The session lists are built while the window is laid out, after this function: the shared list lasts until they are.
+            .child(canvas(move |_, _, _| one_list, |_, one_list, _, _| drop(one_list)).absolute().size_0())
             .child(crate::bench::frame_end())
     }
 }
@@ -15935,7 +15945,10 @@ mod tests {
             assert!((step - want).abs() < 0.5, "row {} ({:?}) is {step} px, row_height says {want}", pair[1], rows[pair[1]].id);
         }
 
-        view.update(cx, |this, _| this.sessions_scroll.set_offset(point(px(0.), px(-1_000_000.))));
+        view.update(cx, |this, cx| {
+            this.sessions_scroll.set_offset(point(px(0.), px(-1_000_000.)));
+            cx.notify();
+        });
         draw(cx);
         draw(cx);
         draw(cx);
@@ -16417,6 +16430,51 @@ mod tests {
             assert_eq!(asked[2]["tab"], "a");
             assert_eq!(this.cwds.get("st1").map(String::as_str), Some("/r/app"), "it starts in the checkout");
         });
+    }
+
+    #[test]
+    fn a_pane_that_draws_leaves_the_session_lists_as_they_are() {
+        in_own_process("session_lists_stay");
+    }
+
+    #[gpui::test]
+    fn session_lists_stay(cx: &mut gpui::TestAppContext) {
+        use super::session_tree::SESSION_LISTS_BUILT;
+        use serde_json::json;
+        if !running_alone("session_lists_stay") {
+            return;
+        }
+        let section = |view: &str| json!({ "id": view, "type": "block", "size": { "px": 300 }, "content": { "view": view } });
+        let layout = json!({ "id":"root", "type":"row", "children":[section("sessions"), section("chats"), section("pinned"), section("runs")] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "s-1", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": [{"name": "shell", "role": "shell", "address": "t1"}]}),
+        ]);
+        let built = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            SESSION_LISTS_BUILT.take()
+        };
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.sync(window, cx);
+            cx.notify();
+        });
+        built(cx);
+        let drawn = crate::bench::WINDOW.load(std::sync::atomic::Ordering::Relaxed);
+        view.update(cx, |this, cx| this.runs_view.clone().update(cx, |_, cx| cx.notify()));
+        assert_eq!(built(cx), 0, "another view's draw");
+        assert!(crate::bench::WINDOW.load(std::sync::atomic::Ordering::Relaxed) > drawn, "the window did draw");
+        view.update(cx, |_, cx| cx.notify());
+        assert_eq!(built(cx), 1, "a change of the window, one list for all three");
+        let program = |name: &str| json!({ "terminals": [{ "address": "t1", "state": "live", "argv": [name], "labels": { "ktrlr.space": "s-1" } }] });
+        view.update_in(cx, |this, window, cx| this.terminals_listed(program("htop"), window, cx));
+        built(cx);
+        view.update_in(cx, |this, window, cx| this.terminals_listed(program("vim"), window, cx));
+        assert!(built(cx) > 0, "another program in a terminal");
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::programs::path(), r#"{"vim":{"name":"Editor"}}"#).unwrap();
+        view.update_in(cx, |this, window, cx| this.reload_config(window, cx));
+        assert!(built(cx) > 0, "another name for a program");
     }
 
     #[test]
