@@ -17,6 +17,7 @@
 #### Improvements
 
 - The ktrl daemon uses less CPU while it watches a large Drive. Changes show as fast as before.
+- The daemon looks through the whole Drive once a minute instead of once a second when your computer's file events prove to work. A change whose event gets lost can take up to a minute to show, and the daemon then goes back to looking every second.
 
 ### Sessions
 

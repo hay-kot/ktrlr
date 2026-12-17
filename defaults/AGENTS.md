@@ -5295,8 +5295,8 @@ its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
   databases that machine's daemon uses (config folder, data folder, databases
   with their sizes, socket, log, Drive and checkout roots), as paths there. A
   missing one stays in the list with `exists: false`. The Drive row's `watch`
-  is `live` once a change under the root is seen (within about a second), and
-  `starting` before that.
+  is `live` once a change under the root is seen (within about a second, or a
+  minute when the OS loses its file event), and `starting` before that.
 - `ktrl update [--channel dev|stable]` (the op `daemon.update`, also
   `ktrl daemon update`) brings this computer's standalone ktrl to the newest
   build of its channel: it downloads the build for the platform, checks its

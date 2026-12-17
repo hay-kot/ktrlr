@@ -1,6 +1,6 @@
 //! Watches one config file (`daemon.json`, `actions.yml`, `cloud.json`) and calls a reload once per burst of edits.
 //! The file's own parsing, last-good value and error file stay with its owner; this crate owns the watch, the debounce
-//! and the stat check that applies an edit when no file event comes.
+//! and the stat check that applies an edit when no file event comes. [`LookPace`] says how often the owner of another watch looks.
 
 use std::io;
 use std::path::Path;
@@ -8,6 +8,10 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
 use notify::{RecursiveMode, Watcher};
+
+mod look;
+
+pub use look::{LOOK_EVERY, LOOK_WHEN_PROVEN, LookPace};
 
 /// Editors save in several steps (truncate, write, rename); one load after the burst is enough.
 const DEBOUNCE: Duration = Duration::from_millis(100);

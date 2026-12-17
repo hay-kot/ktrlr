@@ -514,9 +514,9 @@ fn the_app_names_agent_programs_only_where_listed() {
 /// 30064c6f, 957eca55, b33180e4). Watch through `config-watch`, or add a look by modified time and size next to the watcher and
 /// list it here. These may only shrink.
 const RAW_NOTIFY_WATCHERS: &[(&str, usize, &str)] = &[
-    ("crates/ktrlr-daemon/src/drive.rs", 1, "follow scans the Drive root every SCAN_EVERY and compares stamps"),
+    ("crates/ktrlr-daemon/src/drive.rs", 1, "follow scans the Drive root as often as its LookPace says and compares stamps"),
     ("crates/ktrlr-daemon/src/file_watch.rs", 1, "start_looking compares watched files' stamps every CHECK_EVERY"),
-    ("crates/ktrlr-daemon/src/inbox.rs", 1, "the workflow watch compares workflow_files every CHECK_EVERY"),
+    ("crates/ktrlr-daemon/src/inbox.rs", 1, "the workflow watch compares workflow_files as often as its LookPace says"),
     ("crates/ktrlr-daemon/src/watch_roots.rs", 1, "its callers, plugins.rs and agent_workspaces.rs, each look every CHECK_EVERY"),
     ("src/files.rs", 2, "HomeLook and the watchFolder loop compare stamps every CHECK_EVERY"),
 ];

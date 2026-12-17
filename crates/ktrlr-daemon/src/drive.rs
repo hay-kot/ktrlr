@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::time::Duration;
 
-use ktrlr_config_watch::{Stamp, stamp_of};
+use ktrlr_config_watch::{LOOK_WHEN_PROVEN, LookPace, Stamp, stamp_of};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -25,6 +25,7 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::paths::WatchState;
 use ktrlr_proto::Topic;
 use ktrlr_proto::{ErrorKind, RpcError};
+use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
 
@@ -67,8 +68,9 @@ struct Watching {
 }
 
 /// The thread that follows one root. It scans the tree and publishes what differs from its last scan: when a file event
-/// comes, when the file watch goes live, and every `SCAN_EVERY` besides. On a loaded macOS FSEvents can take seconds to start
-/// a watch and to deliver an event (t-8gb3ncx8), so the scan is what makes a change seen; the events only make it sooner.
+/// comes, when the file watch goes live, and besides as often as its `LookPace` says: every second until the events prove that
+/// they name what changes, then every minute. On a loaded macOS FSEvents can take seconds to start a watch and to deliver an
+/// event (t-8gb3ncx8), so the scan is what makes a change seen; the events only make it sooner.
 /// Its first scan is done before it exists, so every change from then on is published.
 struct RootWatch {
     signals: mpsc::Sender<Signal>,
@@ -81,18 +83,76 @@ impl Drop for RootWatch {
 }
 
 enum Signal {
-    /// Something changed under the root.
-    Event,
-    /// The file watch is live, so scan now: an edit made while it started produced no event. The thread keeps the watcher.
-    Watching(RecommendedWatcher),
+    /// Something changed under the root: the paths the event named, none when it only says that events were lost. `came`: they were
+    /// made or moved there.
+    Event {
+        named: Vec<PathBuf>,
+        came: bool,
+    },
+    /// The file watch is live, so scan now: an edit made while it started produced no event. The thread keeps the watch.
+    Watching(TreeWatch),
     Stop,
 }
 
-/// How often the root is scanned when no event comes.
-const SCAN_EVERY: Duration = Duration::from_secs(1);
+struct TreeWatch {
+    watcher: RecommendedWatcher,
+    /// Every folder of the tree is watched. Linux can refuse one: it limits how many a user watches.
+    whole: bool,
+    /// When the whole tree was last watched.
+    whole_at: std::time::Instant,
+    /// Each folder in the order it was watched, for tests.
+    #[cfg(test)]
+    set: Vec<PathBuf>,
+}
+
+impl TreeWatch {
+    fn new(watcher: RecommendedWatcher) -> Self {
+        TreeWatch {
+            watcher,
+            whole: false,
+            whole_at: std::time::Instant::now(),
+            #[cfg(test)]
+            set: Vec::new(),
+        }
+    }
+
+    fn watch_root(&mut self, root: &Path) {
+        self.whole = self.watch_tree(root).unwrap_or(false);
+        self.whole_at = std::time::Instant::now();
+    }
+
+    /// Watches `dir` and every shown folder below it. Answers whether each one is watched.
+    fn watch_tree(&mut self, dir: &Path) -> notify::Result<bool> {
+        if WATCH_RECURSIVELY {
+            return self.watcher.watch(dir, RecursiveMode::Recursive).map(|()| true);
+        }
+        self.watch_folder(dir)?;
+        let mut whole = true;
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let shown = entry.file_name().to_str().is_some_and(|name| !ktrlr_drive::is_skipped(name));
+            if shown && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                let path = entry.path();
+                whole &= self.watch_tree(&path).unwrap_or_else(|_| !path.is_dir());
+            }
+        }
+        Ok(whole)
+    }
+
+    fn watch_folder(&mut self, dir: &Path) -> notify::Result<()> {
+        if cfg!(windows) {
+            // A second watch of a folder leaves the first one running on Windows, with its handle and its events. The scan after a
+            // new watch finds what came between the two.
+            let _ = self.watcher.unwatch(dir);
+        }
+        #[cfg(test)]
+        self.set.push(dir.to_owned());
+        self.watcher.watch(dir, RecursiveMode::NonRecursive)
+    }
+}
+
 /// A scan waits at least this many times as long as the last one took, so a large Drive costs a small share of a core.
 const SCAN_SPACING: u32 = 10;
-/// The longest wait between scans. A scan that a loaded machine slowed down must not push the next one out of reach.
+/// The longest that spacing grows. A scan that a loaded machine slowed down must not push the next one out of reach.
 const SCAN_AT_MOST: Duration = Duration::from_secs(5);
 
 /// Watches the root `drive.root` names now, when it is not watched yet. Called at start and on
@@ -224,8 +284,8 @@ fn start(root: &Path, inner: Weak<Inner>, file_events: bool) -> Option<RootWatch
     // Set up apart: on macOS a new watch can take many seconds, and the scans must run meanwhile.
     let (watched, events) = (root.to_owned(), signals.clone());
     let spawned = std::thread::Builder::new().name("drive-file-watch".into()).spawn(move || {
-        if let Some(watcher) = file_watch(&watched, events.clone()) {
-            let _ = events.send(Signal::Watching(watcher));
+        if let Some(watch) = file_watch(&watched, events.clone()) {
+            let _ = events.send(Signal::Watching(watch));
         }
     });
     if let Err(e) = spawned {
@@ -234,37 +294,47 @@ fn start(root: &Path, inner: Weak<Inner>, file_events: bool) -> Option<RootWatch
     Some(RootWatch { signals })
 }
 
-fn file_watch(root: &Path, signals: mpsc::Sender<Signal>) -> Option<RecommendedWatcher> {
+fn file_watch(root: &Path, signals: mpsc::Sender<Signal>) -> Option<TreeWatch> {
     let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if event.is_ok_and(|event| !matches!(event.kind, EventKind::Access(_))) {
-            let _ = signals.send(Signal::Event);
-        }
+        let (named, came) = match event {
+            Ok(event) if !event.need_rescan() && matches!(event.kind, EventKind::Access(_)) => return,
+            Ok(event) if !event.need_rescan() => (event.paths, matches!(event.kind, EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)))),
+            _ => (Vec::new(), false),
+        };
+        let _ = signals.send(Signal::Event { named, came });
     });
-    let mut watcher = match watcher {
-        Ok(watcher) => watcher,
+    let mut watch = match watcher {
+        Ok(watcher) => TreeWatch::new(watcher),
         Err(e) => {
             tracing::warn!(error = %e, "cannot watch the drive root");
             return None;
         }
     };
-    if let Err(e) = watch_tree(&mut watcher, root) {
-        tracing::debug!(root = %root.display(), error = %e, "cannot watch the drive root; changes are seen by its scans only");
-        return None;
+    match watch.watch_tree(root) {
+        Ok(whole) => {
+            watch.whole = whole;
+            Some(watch)
+        }
+        Err(e) => {
+            tracing::debug!(root = %root.display(), error = %e, "cannot watch the drive root; changes are seen by its scans only");
+            None
+        }
     }
-    Some(watcher)
 }
 
-fn follow(root: &Path, mut seen: Arc<BTreeMap<PathBuf, Stamp>>, mut tree: TreeScan, signals: &mpsc::Receiver<Signal>, inner: &Weak<Inner>) {
+fn follow(root: &Path, seen: Arc<BTreeMap<PathBuf, Stamp>>, tree: TreeScan, signals: &mpsc::Receiver<Signal>, inner: &Weak<Inner>) {
     // Events carry resolved paths, so a root behind a symlink (/tmp on macOS) is matched by both spellings.
     let roots: Vec<PathBuf> = [Some(root.to_owned()), dunce::canonicalize(root).ok()].into_iter().flatten().collect();
-    let mut watcher: Option<RecommendedWatcher> = None;
-    let mut wait = SCAN_EVERY;
+    let mut scans = Scans::new(root, seen, tree);
     loop {
-        let event = match signals.recv_timeout(wait) {
+        let event = match signals.recv_timeout(scans.wait()) {
             Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            Ok(Signal::Event) => true,
+            Ok(Signal::Event { named, came }) => {
+                scans.event(named, came);
+                true
+            }
             Ok(Signal::Watching(live)) => {
-                watcher = Some(live);
+                scans.watch_is_live(live);
                 false
             }
             Err(mpsc::RecvTimeoutError::Timeout) => false,
@@ -274,30 +344,124 @@ fn follow(root: &Path, mut seen: Arc<BTreeMap<PathBuf, Stamp>>, mut tree: TreeSc
             while let Ok(next) = signals.recv_timeout(DEBOUNCE) {
                 match next {
                     Signal::Stop => return,
-                    Signal::Event => {}
-                    Signal::Watching(live) => watcher = Some(live),
+                    Signal::Event { named, came } => scans.event(named, came),
+                    Signal::Watching(live) => scans.watch_is_live(live),
                 }
             }
-            tree.forget();
         }
-        let started = std::time::Instant::now();
-        // Stored before the changes are published: a client that reads on the event must see this scan.
-        let now = scan_and_share(root, &mut tree, inner);
-        wait = (started.elapsed() * SCAN_SPACING).clamp(SCAN_EVERY, SCAN_AT_MOST);
-        let changed: Vec<PathBuf> =
-            seen.iter().filter(|(path, stamp)| now.get(*path) != Some(*stamp)).map(|(path, _)| path.clone()).chain(now.keys().filter(|path| !seen.contains_key(*path)).cloned()).collect();
-        seen = now;
+        let changed = scans.next(event, inner);
         if changed.is_empty() {
             continue;
-        }
-        if !WATCH_RECURSIVELY && let Some(watcher) = watcher.as_mut() {
-            for dir in changed.iter().filter(|p| p.is_dir() && !p.is_symlink()) {
-                let _ = watch_tree(watcher, dir);
-            }
         }
         let Some(inner) = inner.upgrade() else { return };
         for (project, paths) in changes(&roots, &changed) {
             announce(&inner, project, paths, &[]);
+        }
+    }
+}
+
+/// The scans of one root: what the last one saw, the file watch beside them, and when the next one is due.
+struct Scans {
+    root: PathBuf,
+    seen: Arc<BTreeMap<PathBuf, Stamp>>,
+    tree: TreeScan,
+    /// None until the file watch is live.
+    watch: Option<TreeWatch>,
+    /// What events said was made or moved since the last scan. A folder removed and made again between two scans reads as unchanged,
+    /// but its watch went with the old one.
+    came: Vec<PathBuf>,
+    pace: LookPace,
+    spacing: Duration,
+}
+
+impl Scans {
+    fn new(root: &Path, seen: Arc<BTreeMap<PathBuf, Stamp>>, tree: TreeScan) -> Self {
+        Scans { root: root.to_owned(), seen, tree, watch: None, came: Vec::new(), pace: LookPace::new(root), spacing: Duration::ZERO }
+    }
+
+    fn event(&mut self, named: Vec<PathBuf>, came: bool) {
+        self.pace.event(&named);
+        // Among the lost events can be the one of a folder that was removed and made again.
+        if named.is_empty()
+            && let Some(watch) = &mut self.watch
+        {
+            watch.whole = false;
+        }
+        if came && !WATCH_RECURSIVELY {
+            self.came.extend(named);
+        }
+    }
+
+    fn watch_is_live(&mut self, mut watch: TreeWatch) {
+        if !WATCH_RECURSIVELY {
+            // A folder made while the watch was set up can be in a scan already, so no later scan would report it.
+            watch.watch_root(&self.root);
+        }
+        self.watch = Some(watch);
+        // Linux watches folder by folder, so an event that came before this spoke for a part of the tree.
+        self.pace.doubt();
+    }
+
+    fn wait(&self) -> Duration {
+        self.pace.wait().max(self.spacing)
+    }
+
+    /// Scans the root and answers what changed since the last scan.
+    fn next(&mut self, after_event: bool, inner: &Weak<Inner>) -> Vec<PathBuf> {
+        // A scan a minute can afford to list every folder, and it is then the only one that can find what the events missed.
+        if after_event || self.pace.is_proven() {
+            self.tree.forget();
+        }
+        let started = std::time::Instant::now();
+        // Stored before the changes are published: a client that reads on the event must see this scan.
+        let now = scan_and_share(&self.root, &mut self.tree, inner);
+        self.spacing = (started.elapsed() * SCAN_SPACING).min(SCAN_AT_MOST);
+        let before = std::mem::replace(&mut self.seen, now);
+        let now = &self.seen;
+        let changed: Vec<PathBuf> =
+            before.iter().filter(|(path, stamp)| now.get(*path) != Some(*stamp)).map(|(path, _)| path.clone()).chain(now.keys().filter(|path| !before.contains_key(*path)).cloned()).collect();
+        let was_proven = self.pace.is_proven();
+        let unnamed: Vec<&PathBuf> = self.pace.looked(&changed);
+        let mut came = std::mem::take(&mut self.came);
+        let is_folder = |path: &PathBuf| matches!(self.seen.get(path), Some(None));
+        came.retain(is_folder);
+        came.extend(changed.iter().filter(|path| is_folder(path)).cloned());
+        if !WATCH_RECURSIVELY {
+            self.watch_again(&came, &unnamed);
+        }
+        if self.pace.is_proven() != was_proven {
+            tracing::debug!(root = %self.root.display(), proven = self.pace.is_proven(), "the drive file watch");
+        }
+        changed
+    }
+
+    /// Watches the folders that came, and those that may have lost their watch. Never the whole tree on each look: on Windows a folder
+    /// makes no event between its old watch and its new one, so a tree that keeps changing would never prove its watch.
+    fn watch_again(&mut self, came: &[PathBuf], unnamed: &[&PathBuf]) {
+        let Some(watch) = &mut self.watch else { return };
+        if !watch.whole {
+            self.pace.doubt();
+            if watch.whole_at.elapsed() >= LOOK_WHEN_PROVEN {
+                watch.watch_root(&self.root);
+                return;
+            }
+        }
+        let came: BTreeSet<&PathBuf> = came.iter().filter(|path| path.is_dir() && !path.is_symlink()).collect();
+        let mut trees: Vec<&PathBuf> = Vec::new();
+        for dir in came {
+            // A folder sorts right before all it holds, and its watch covers them.
+            if trees.last().is_some_and(|above| dir.starts_with(above)) {
+                continue;
+            }
+            watch.whole &= watch.watch_tree(dir).unwrap_or_else(|_| !dir.is_dir());
+            // What was written into the folder before its watch made no event.
+            self.pace.doubt();
+            trees.push(dir);
+        }
+        // The folder of a change no event named can have lost its watch: one removed and made again between two scans does.
+        let silent: BTreeSet<&Path> = unnamed.iter().filter_map(|path| path.parent()).filter(|dir| dir.is_dir() && !trees.iter().any(|above| dir.starts_with(above))).collect();
+        for dir in silent {
+            watch.whole &= watch.watch_folder(dir).is_ok() || !dir.is_dir();
         }
     }
 }
@@ -462,20 +626,6 @@ impl TreeScan {
         }
         found
     }
-}
-
-fn watch_tree(watcher: &mut RecommendedWatcher, dir: &Path) -> notify::Result<()> {
-    if WATCH_RECURSIVELY {
-        return watcher.watch(dir, RecursiveMode::Recursive);
-    }
-    watcher.watch(dir, RecursiveMode::NonRecursive)?;
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let shown = entry.file_name().to_str().is_some_and(|name| !ktrlr_drive::is_skipped(name));
-        if shown && entry.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = watch_tree(watcher, &entry.path());
-        }
-    }
-    Ok(())
 }
 
 /// Changed paths grouped by project id. A project with `*` in it is read again whole.
@@ -1119,6 +1269,163 @@ mod tests {
         assert!(!tree.scan(root.path()).keys().any(|path| path.starts_with(root.path().join("a"))));
         tree.forget();
         assert_eq!(tree.scan(root.path()), TreeScan::default().scan(root.path()));
+    }
+
+    #[test]
+    fn scans_wait_a_minute_once_events_name_the_changes_and_a_second_again_after_one_they_missed() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("shared")).unwrap();
+        let (doc, other) = (root.path().join("shared/doc.md"), root.path().join("shared/other.md"));
+        let mut tree = TreeScan::default();
+        let seen = Arc::new(tree.scan(root.path()));
+        let mut scans = Scans::new(root.path(), seen, tree);
+        let no_daemon = Weak::new();
+        assert!(scans.next(false, &no_daemon).is_empty());
+        assert!(scans.wait() <= SCAN_AT_MOST, "nothing proves the watch yet");
+
+        std::fs::write(&doc, "one").unwrap();
+        assert_eq!(scans.next(false, &no_daemon), std::slice::from_ref(&doc), "the scan alone finds it");
+        assert!(scans.wait() <= SCAN_AT_MOST);
+
+        std::fs::write(&doc, "one, edited").unwrap();
+        scans.pace.event(std::slice::from_ref(&doc));
+        assert_eq!(scans.next(true, &no_daemon), std::slice::from_ref(&doc));
+        assert_eq!(scans.wait(), LOOK_WHEN_PROVEN);
+        assert!(scans.next(false, &no_daemon).is_empty());
+        assert_eq!(scans.wait(), LOOK_WHEN_PROVEN, "a quiet minute keeps the proof");
+
+        std::fs::write(&other, "no event names this").unwrap();
+        assert_eq!(scans.next(false, &no_daemon), [other]);
+        assert!(scans.wait() <= SCAN_AT_MOST);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_folder_removed_and_made_again_between_two_scans_is_watched_again() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("shared/notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        let doc = root.path().join("shared/doc.md");
+        let mut tree = TreeScan::default();
+        let seen = Arc::new(tree.scan(root.path()));
+        let mut scans = Scans::new(root.path(), seen, tree);
+        let no_daemon = Weak::new();
+        scans.watch_is_live(TreeWatch::new(notify::recommended_watcher(|_| {}).unwrap()));
+        assert!(scans.watch.as_ref().unwrap().whole, "the folders are watched again when the watch goes live");
+        assert!(scans.next(false, &no_daemon).is_empty());
+        std::fs::write(&doc, "one").unwrap();
+        scans.event(vec![doc.clone()], true);
+        assert_eq!(scans.next(true, &no_daemon), [doc]);
+        assert_eq!(scans.wait(), LOOK_WHEN_PROVEN);
+
+        std::fs::remove_dir(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        scans.watch.as_mut().unwrap().set.clear();
+        scans.event(vec![folder.clone()], true);
+        assert!(scans.next(true, &no_daemon).is_empty(), "the scan sees no difference");
+        assert_eq!(scans.watch.as_ref().unwrap().set, [folder]);
+        assert!(scans.wait() <= SCAN_AT_MOST, "what was written before the new watch made no event");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_drive_that_changes_on_every_look_proves_its_watch_and_only_folders_that_need_it_are_watched_again() {
+        let root = tempfile::tempdir().unwrap();
+        let (shared, notes) = (root.path().join("shared"), root.path().join("shared/notes"));
+        std::fs::create_dir_all(&notes).unwrap();
+        let mut tree = TreeScan::default();
+        let seen = Arc::new(tree.scan(root.path()));
+        let mut scans = Scans::new(root.path(), seen, tree);
+        let no_daemon = Weak::new();
+        scans.watch_is_live(TreeWatch::new(notify::recommended_watcher(|_| {}).unwrap()));
+        let watched = |scans: &mut Scans| std::mem::take(&mut scans.watch.as_mut().unwrap().set);
+        assert_eq!(watched(&mut scans), [root.path(), &shared, &notes]);
+
+        let doc = shared.join("doc.md");
+        for text in ["one", "one, two"] {
+            std::fs::write(&doc, text).unwrap();
+            scans.event(vec![doc.clone()], false);
+            assert_eq!(scans.next(true, &no_daemon), std::slice::from_ref(&doc));
+        }
+        assert_eq!(scans.wait(), LOOK_WHEN_PROVEN, "the first look after the watch went live proves nothing, the second does");
+        assert_eq!(watched(&mut scans), Vec::<PathBuf>::new());
+
+        std::fs::write(notes.join("silent.md"), "no event names this").unwrap();
+        scans.next(false, &no_daemon);
+        assert_eq!(watched(&mut scans), std::slice::from_ref(&notes), "only the folder of the change no event named");
+
+        let made = shared.join("made");
+        std::fs::create_dir_all(made.join("deep/deeper")).unwrap();
+        scans.event(vec![made.clone()], true);
+        scans.next(true, &no_daemon);
+        assert_eq!(watched(&mut scans), [made.clone(), made.join("deep"), made.join("deep/deeper")], "each new folder once");
+
+        scans.event(Vec::new(), false);
+        scans.next(true, &no_daemon);
+        assert_eq!(watched(&mut scans), Vec::<PathBuf>::new(), "events were lost, but the whole tree was watched less than a minute ago");
+        let watch = scans.watch.as_mut().unwrap();
+        watch.whole_at = watch.whole_at.checked_sub(LOOK_WHEN_PROVEN).unwrap();
+        scans.next(false, &no_daemon);
+        assert_eq!(watched(&mut scans).len(), 6, "the root and the five folders below it");
+        assert!(scans.watch.as_ref().unwrap().whole && scans.wait() <= SCAN_AT_MOST);
+    }
+
+    // Linux only: one inotify queue keeps the order of the events, so the last write's event proves that an earlier one is missing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_made_while_the_watch_is_set_up_sends_events_once_it_is_live() {
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        let mut tree = TreeScan::default();
+        let seen = Arc::new(tree.scan(root.path()));
+        let mut scans = Scans::new(root.path(), seen, tree);
+        let (signals, events) = mpsc::channel();
+        let live = file_watch(root.path(), signals).unwrap();
+
+        let late = shared.join("late");
+        std::fs::create_dir(&late).unwrap();
+        assert_eq!(scans.next(false, &Weak::new()), std::slice::from_ref(&late), "this scan reports the folder, so no later one does");
+        scans.watch_is_live(live);
+
+        let (doc, last) = (late.join("doc.md"), shared.join("last.md"));
+        std::fs::write(&doc, "in the late folder").unwrap();
+        std::fs::write(&last, "in a folder watched from the start").unwrap();
+        let mut named = Vec::new();
+        while !named.contains(&last) {
+            if let Signal::Event { named: paths, .. } = events.recv_timeout(Duration::from_secs(60)).expect("an event for the last write") {
+                named.extend(paths);
+            }
+        }
+        assert!(named.contains(&doc), "no event names the document in the late folder: {named:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_that_lost_its_watch_sends_events_again_after_a_change_no_event_named() {
+        let root = tempfile::tempdir().unwrap();
+        let (shared, notes) = (root.path().join("shared"), root.path().join("shared/notes"));
+        std::fs::create_dir_all(&notes).unwrap();
+        let mut tree = TreeScan::default();
+        let seen = Arc::new(tree.scan(root.path()));
+        let mut scans = Scans::new(root.path(), seen, tree);
+        let (signals, events) = mpsc::channel();
+        scans.watch_is_live(file_watch(root.path(), signals).unwrap());
+        scans.watch.as_mut().unwrap().watcher.unwatch(&notes).unwrap();
+        let silent = notes.join("silent.md");
+        std::fs::write(&silent, "its folder has no watch").unwrap();
+        assert_eq!(scans.next(false, &Weak::new()), [silent]);
+
+        let (doc, last) = (notes.join("doc.md"), shared.join("last.md"));
+        std::fs::write(&doc, "in the folder that is watched again").unwrap();
+        std::fs::write(&last, "in a folder watched from the start").unwrap();
+        let mut named = Vec::new();
+        while !named.contains(&last) {
+            if let Signal::Event { named: paths, .. } = events.recv_timeout(Duration::from_secs(60)).expect("an event for the last write") {
+                named.extend(paths);
+            }
+        }
+        assert!(named.contains(&doc), "no event names the document in the folder that lost its watch: {named:?}");
     }
 
     #[cfg(not(windows))]

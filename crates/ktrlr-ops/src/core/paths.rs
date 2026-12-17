@@ -64,7 +64,7 @@ pub struct PathRow {
 pub enum WatchState {
     /// The watch is being set up: a change made now may go unseen.
     Starting,
-    /// Every change from now on is seen, within about a second.
+    /// Every change from now on is seen: within about a second, or within about a minute when the OS loses its file event.
     Live,
 }
 

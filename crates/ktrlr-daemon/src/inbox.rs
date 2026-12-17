@@ -24,6 +24,7 @@ use ::inbox::route::{self, NodeReport};
 use ::inbox::workflow::{self, CronSource, Deliver, Exec, NodeKind, Notify, NotifyLevel, Source, Workflow};
 use ::inbox::{ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxStore, Item, Observation, Outcome};
 use flows::{Kv, KvBackend, KvWrite, OverlayKv, ScriptRuntime};
+use ktrlr_config_watch::LookPace;
 use ktrlr_ops::core::inbox::{
     DEFAULT_ITEM_LIMIT, FolderRow, InboxCreate, InboxCreateIn, InboxCreateOut, InboxDelete, InboxDeleteIn, InboxDeleteOut, InboxFolderCreate, InboxFolderCreateIn, InboxFolderDelete,
     InboxFolderDeleteIn, InboxFolderDeleteOut, InboxFolderOut, InboxFolderUpdate, InboxFolderUpdateIn, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemList,
@@ -1608,15 +1609,12 @@ fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPrev
 }
 
 enum Signal {
-    Change,
+    /// Workflow files changed: the paths the event named, none when it only says that events were lost.
+    Change(Vec<PathBuf>),
     /// The watch is live: read the folder again, because a change before this point produced no event. The thread keeps the watcher.
     Watching(notify::RecommendedWatcher),
     Stop,
 }
-
-/// How often the workflow files are looked at. On a loaded macOS FSEvents can take many seconds to start a watch or deliver an
-/// event (t-8gb3ncx8), so this check is what makes an edit seen; the file watch only makes it sooner.
-const CHECK_EVERY: Duration = Duration::from_secs(1);
 
 /// Keeps the workflow folder's watch and its reload thread alive. Dropping it stops both.
 struct Watch {
@@ -1655,12 +1653,18 @@ fn start_watch(inner: &Arc<Inner>, folder: PathBuf) -> Option<Watch> {
             }
         }
         let mut _watcher = None;
+        // On a loaded macOS FSEvents can take many seconds to start a watch or deliver an event (t-8gb3ncx8), so the look is what
+        // makes an edit seen; the file watch only makes it sooner.
+        let mut pace = LookPace::new(&folder);
         // None, so the first look reloads: the plan's own read came before it.
-        let mut last = None;
+        let mut last: Option<WorkflowFiles> = None;
         loop {
-            let signalled = match rx.recv_timeout(CHECK_EVERY) {
+            let signalled = match rx.recv_timeout(pace.wait()) {
                 Ok(Signal::Stop) | Err(RecvTimeoutError::Disconnected) => return,
-                Ok(Signal::Change) => true,
+                Ok(Signal::Change(paths)) => {
+                    pace.event(&paths);
+                    true
+                }
                 Ok(Signal::Watching(live)) => {
                     _watcher = Some(live);
                     true
@@ -1671,16 +1675,18 @@ fn start_watch(inner: &Arc<Inner>, folder: PathBuf) -> Option<Watch> {
                 while let Ok(next) = rx.recv_timeout(DEBOUNCE) {
                     match next {
                         Signal::Stop => return,
-                        Signal::Change => {}
+                        Signal::Change(paths) => pace.event(&paths),
                         Signal::Watching(live) => _watcher = Some(live),
                     }
                 }
             }
-            let now = Some(workflow_files(&folder));
-            if !signalled && now == last {
+            let now = workflow_files(&folder);
+            let changed = last.as_ref().map(|last| differing(last, &now));
+            pace.looked(changed.iter().flatten());
+            if !signalled && changed.is_some_and(|changed| changed.is_empty()) {
                 continue;
             }
-            last = now;
+            last = Some(now);
             let Some(inner) = reach.upgrade() else { return };
             reload(&inner);
         }
@@ -1694,26 +1700,38 @@ fn start_watch(inner: &Arc<Inner>, folder: PathBuf) -> Option<Watch> {
     }
 }
 
-/// The folder's workflow files, each with its modified time and size.
-fn workflow_files(folder: &Path) -> Vec<(PathBuf, ktrlr_config_watch::Stamp)> {
-    let mut files: Vec<_> = std::fs::read_dir(folder)
+/// A folder's workflow files, each with its modified time and size.
+type WorkflowFiles = BTreeMap<PathBuf, ktrlr_config_watch::Stamp>;
+
+fn differing(before: &WorkflowFiles, after: &WorkflowFiles) -> Vec<PathBuf> {
+    before.keys().chain(after.keys().filter(|path| !before.contains_key(*path))).filter(|path| before.get(*path) != after.get(*path)).cloned().collect()
+}
+
+fn workflow_files(folder: &Path) -> WorkflowFiles {
+    std::fs::read_dir(folder)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == WORKFLOW_EXTENSION))
         .filter_map(|entry| entry.metadata().ok().map(|meta| (entry.path(), Some(ktrlr_config_watch::stamp_of(&meta)))))
-        .collect();
-    files.sort();
-    files
+        .collect()
 }
 
 /// Only `.yaml` files count: the reload writes `.error` files into the same folder, and reacting to them would loop.
 fn watch_folder(folder: &Path, signals: Sender<Signal>) -> Option<notify::RecommendedWatcher> {
     let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event
-            && event.paths.iter().any(|path| path.extension().is_some_and(|ext| ext == WORKFLOW_EXTENSION))
-        {
-            let _ = signals.send(Signal::Change);
+        let Ok(mut event) = event else { return };
+        if event.need_rescan() {
+            let _ = signals.send(Signal::Change(Vec::new()));
+            return;
+        }
+        // Linux reports each open too, and the reload opens every file: taking those would reload forever.
+        if matches!(event.kind, notify::EventKind::Access(_)) {
+            return;
+        }
+        event.paths.retain(|path| path.extension().is_some_and(|ext| ext == WORKFLOW_EXTENSION));
+        if !event.paths.is_empty() {
+            let _ = signals.send(Signal::Change(event.paths));
         }
     });
     let mut watcher = match watcher {
@@ -2554,5 +2572,32 @@ mod tests {
         let state = inner.state();
         assert_eq!(state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Workflow, "a")).unwrap(), ["x"]);
         assert_eq!(state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Workflow, "b")).unwrap(), ["y"]);
+    }
+
+    // Linux only: inotify reports each open, and its one queue keeps the order, so the last write's event ends the wait.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reload_sends_its_own_watch_no_change() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(root.path());
+        let inner = &daemon.inner;
+        let folder = test_support::wait_for_some("a plugin that holds workflows", || folders(inner).into_iter().next());
+        std::fs::create_dir_all(&folder.path).unwrap();
+        let (work, last) = (folder.path.join("work.yaml"), folder.path.join("last.yaml"));
+        std::fs::write(&work, "name: Work\nnodes: []\n").unwrap();
+        let (signals, events) = channel();
+        let _watcher = watch_folder(&folder.path, signals).unwrap();
+
+        reload(inner);
+        assert!(inner.state().inbox.read_text.contains_key(&format!("{}:work", folder.plugin)), "the reload read the file");
+        std::fs::write(&last, "name: Last\nnodes: []\n").unwrap();
+
+        let mut named = Vec::new();
+        while !named.contains(&last) {
+            if let Signal::Change(paths) = events.recv_timeout(Duration::from_secs(60)).expect("an event for the last write") {
+                named.extend(paths);
+            }
+        }
+        assert!(!named.contains(&work), "the reload's own read counts as a change, so it would reload forever: {named:?}");
     }
 }

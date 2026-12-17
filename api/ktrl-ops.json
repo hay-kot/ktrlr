@@ -13690,7 +13690,7 @@
               },
               {
                 "const": "live",
-                "description": "Every change from now on is seen, within about a second.",
+                "description": "Every change from now on is seen: within about a second, or within about a minute when the OS loses its file event.",
                 "type": "string"
               }
             ]
