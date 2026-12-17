@@ -99,6 +99,7 @@ private struct MarkdownCode: View {
     let language: String?
     let text: String
     let id: String
+    @Environment(\.transcriptReader) private var reader
     @State private var showAll = false
 
     var body: some View {
@@ -120,7 +121,10 @@ private struct MarkdownCode: View {
             }
             .accessibilityIdentifier("chat-code-scroll")
             if cut.hidden > 0 {
-                Button("\(cut.hidden) more lines") { showAll = true }
+                Button("\(cut.hidden) more lines") {
+                    reader?.opening = true
+                    showAll = true
+                }
                     .font(.caption)
                     .foregroundStyle(theme.color("dim"))
                     .padding(.horizontal, 8)

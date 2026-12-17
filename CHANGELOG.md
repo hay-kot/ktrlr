@@ -15,6 +15,12 @@
 - A question in the iPhone app shows on the agent or terminal that asks. Before, it also covered the session's other terminals.
 - A strip at the bottom of the iPhone app says which computer it couldn't connect to, and a tap shows the whole error.
 
+### Chats
+
+#### Fixes
+
+- A chat in the iPhone app keeps following an answer when a large piece of it arrives at once. Before, it stopped there and you had to tap the arrow.
+
 ## [0.1.323] - 2026-12-17
 
 ### Chats

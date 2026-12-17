@@ -120,10 +120,30 @@ private struct Tail: Equatable {
     var size: Int
 }
 
-/// Whether the end of the transcript is in view, and the height of the pane.
-private struct ScrollEnd: Equatable {
+/// Where the transcript stands against its end.
+struct ScrollEnd: Equatable {
     var nearBottom: Bool
+    /// The height of the pane.
     var height: CGFloat
+    var contentHeight: CGFloat
+    /// The lowest point of the content in view. An overscroll bounce past the end does not count.
+    var visibleEnd: CGFloat
+
+    /// Whether the chat still follows its end. Only a move up ends that: an answer can grow by more than "near" in one update, when a
+    /// large piece arrives or the app was held up. `opening` is growth the person asked for, which they want to read from its top.
+    func follows(from old: ScrollEnd, following: Bool, opening: Bool) -> Bool {
+        nearBottom || (following && !opening && visibleEnd >= old.visibleEnd)
+    }
+}
+
+/// What the person does to the transcript's height. A class, so a tap in a row redraws nothing by itself.
+final class TranscriptReader {
+    /// The person opened a row or the rest of a long block, and the content has not grown by it yet.
+    var opening = false
+}
+
+extension EnvironmentValues {
+    @Entry var transcriptReader: TranscriptReader?
 }
 
 private struct Transcript: View {
@@ -134,6 +154,7 @@ private struct Transcript: View {
     @State private var atBottom = true
     /// From a tap on the jump button until the end is in view or a finger takes the list again.
     @State private var jumping = false
+    @State private var reader = TranscriptReader()
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var unseen = 0
     @State private var seenCount = 0
@@ -176,6 +197,7 @@ private struct Transcript: View {
                 .padding(.top, 8)
                 .padding(.bottom, 4)
             }
+            .environment(\.transcriptReader, reader)
             .scrollPosition($position)
             .scrollBounceBehavior(.basedOnSize)
             .defaultScrollAnchor(.bottom)
@@ -192,7 +214,9 @@ private struct Transcript: View {
             .onScrollGeometryChange(for: ScrollEnd.self) { geometry in
                 let distance = ChatTextSize.distanceToEnd(contentHeight: geometry.contentSize.height, contentInsetBottom: geometry.contentInsets.bottom, visibleMaxY: geometry.visibleRect.maxY)
                 // The dock is a bottom inset: its height counts, so a taller composer keeps the end in view like the keyboard does.
-                return ScrollEnd(nearBottom: distance < 80, height: geometry.containerSize.height - geometry.contentInsets.bottom)
+                return ScrollEnd(
+                    nearBottom: distance < 80, height: geometry.containerSize.height - geometry.contentInsets.bottom, contentHeight: geometry.contentSize.height,
+                    visibleEnd: min(geometry.visibleRect.maxY, geometry.contentSize.height + geometry.contentInsets.bottom))
             } action: { old, new in
                 // The keyboard or a taller composer shrinks the pane: the end stays in view when it was.
                 if old.height != new.height && atBottom {
@@ -203,7 +227,9 @@ private struct Transcript: View {
                     jumping = false
                     unseen = 0
                 }
-                atBottom = new.nearBottom || jumping
+                atBottom = new.follows(from: old, following: atBottom, opening: reader.opening) || jumping
+                if old.contentHeight != new.contentHeight { reader.opening = false }
+                if atBottom && !new.nearBottom && !jumping { proxy.scrollTo("chat-bottom", anchor: .bottom) }
             }
             .onScrollPhaseChange { _, phase in
                 switch phase {
@@ -222,6 +248,7 @@ private struct Transcript: View {
             }
             .onChange(of: view.earlier) {
                 if let id = anchorAfterEarlier {
+                    atBottom = false
                     proxy.scrollTo(id, anchor: .top)
                     anchorAfterEarlier = nil
                 }
@@ -312,7 +339,12 @@ private struct Transcript: View {
     }
 
     private func toggle(_ id: String) {
-        if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
+        if expanded.contains(id) {
+            expanded.remove(id)
+            return
+        }
+        expanded.insert(id)
+        reader.opening = true
     }
 }
 
