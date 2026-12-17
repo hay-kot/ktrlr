@@ -14,6 +14,7 @@
 #### Fixes
 
 - An approval that a chat already answered no longer shows as open for a moment after the daemon restarts. An answer sent in that moment is refused until the chat finishes catching up with its agent.
+- A Pi or Codex chat that is still working no longer reads as idle for a moment after the daemon restarts, which also made `ktrl session wait` return too early.
 - Pasting a large image, or dropping a file from a slow or network disk, no longer freezes the window. The badge shows at once, and a message you send right away waits for the image.
 
 ### Plugins
