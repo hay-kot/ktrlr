@@ -22,6 +22,14 @@ final class SessionNeedsTests: XCTestCase {
         XCTAssertEqual(sessionNeeds(items: items, session: "local/s-9", chatAgent: nil).map(\.id), [])
     }
 
+    func testACardInTheSessionNamesTheAgentThatAsks() {
+        for source in [NeedsYouSource.terminalQuestion, .ask, .permission, .conversationQuestion] {
+            XCTAssertEqual(item("i", source, session: "local/s-1", agent: "reviewer").askedBy, "reviewer asks")
+        }
+        XCTAssertEqual(item("terminal:t3", .terminalQuestion, session: "local/s-1").askedBy, "Waiting", "a shell has no agent to name")
+        XCTAssertEqual(item("ask:1", .ask, session: "local/s-1").askedBy, "Asks")
+    }
+
     func testATerminalOfASessionOpensInItsSessionAndALooseOneOnItsOwn() {
         XCTAssertEqual(QuestionPlace(item("terminal:t2", .terminalQuestion, session: "local/s-1", terminal: "local/t2")), .session(SessionRef(id: "local/s-1", terminal: "local/t2")))
         XCTAssertEqual(QuestionPlace(item("terminal:t3", .terminalQuestion, session: nil, terminal: "local/t3")), .looseTerminal(LooseTerminalRef(address: "local/t3", name: "t")))
