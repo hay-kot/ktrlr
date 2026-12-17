@@ -899,22 +899,31 @@ fn view_of(state: &State, key: &ConvKey, agent: &str, with_items: bool) -> Resul
 
 fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord, agent: &str, with_items: bool) -> ConversationView {
     let conversation = state.conversations.by_key.get(key);
+    let replay = conversation.filter(|c| c.replaying).map(replay_view);
     let settings = settings_of(row);
+    let status = replay.as_ref().map(|v| v.status).or_else(|| conversation.map(|c| c.status)).unwrap_or_default();
+    let activity = replay.as_ref().map_or_else(|| conversation.and_then(|c| c.activity.clone()), |v| v.activity.clone());
+    let items = match (with_items, replay, conversation) {
+        (false, _, _) => Vec::new(),
+        (true, Some(view), _) => view.items,
+        (true, None, Some(c)) => c.transcript.items.clone(),
+        (true, None, None) => Vec::new(),
+    };
     ConversationView {
         session: session.id.clone(),
         machine: session.machine.clone(),
         terminal: Some(key.agent.clone()),
         agent_name: Some(key.agent.clone()),
         view: agent_rows::view_of(row),
-        status: conversation.map(|c| c.status).unwrap_or_default(),
+        status,
         agent: agent.to_owned(),
         agent_session_id: row.conversation.clone(),
         first_prompt: conversation.and_then(|c| first_prompt(&c.transcript.items)),
         last_used_ms: conversation.and_then(|c| c.transcript.items.iter().filter_map(|i| i.ended_at.or(i.started_at)).max()),
-        items: if with_items { conversation.map(|c| c.transcript.items.clone()).unwrap_or_default() } else { Vec::new() },
+        items,
         error: conversation.and_then(|c| c.error.clone()),
         turn_started_at: conversation.and_then(|c| c.turn_started_at),
-        activity: conversation.and_then(|c| c.activity.clone()),
+        activity,
         mode: settings.mode.map(str::to_owned),
         modes: conversation.and_then(|c| c.agent.map(|a| mode_list(c, a))).unwrap_or_default().into_iter().map(|m| m.value).collect(),
         mode_info: conversation.and_then(|c| c.agent.map(|a| mode_list(c, a))).unwrap_or_default(),
@@ -924,6 +933,28 @@ fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord,
         context: conversation.and_then(|c| ContextUse::of(c.context_used?, c.context_window?)),
         commands: conversation.map(|c| with_terminal_commands(c.commands.clone(), c.agent)).unwrap_or_default(),
     }
+}
+
+/// What a view of a replaying conversation shows. A request the replay has not seen answered is not open yet: its turn reads
+/// as working and its call as running until `caught_up` publishes the replayed state (t-civhgm12).
+struct ReplayView {
+    status: ConversationStatus,
+    activity: Option<String>,
+    items: Vec<Item>,
+}
+
+fn replay_view(conversation: &Conversation) -> ReplayView {
+    let mut items = conversation.transcript.items.clone();
+    for tool in items.iter_mut().filter_map(|item| item.tool.as_mut()) {
+        if tool.request.take().is_some() && tool.status == ToolStatus::Asking {
+            tool.status = ToolStatus::Running;
+        }
+    }
+    let status = match conversation.status {
+        ConversationStatus::Blocked => ConversationStatus::Working,
+        other => other,
+    };
+    ReplayView { status, activity: activity(status, conversation.agent, &items), items }
 }
 
 /// `commands` and after them the agent's terminal-only commands it does not list itself.
@@ -1849,6 +1880,11 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
     let (stdin, record) = {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
+        // The replay may still hold the answer an earlier daemon sent. A second reply would go to the agent for a
+        // request it has resolved, so the answer waits for the replay to end (`caught_up`).
+        if conversation.replaying {
+            return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is still catching up with its agent: answer again in a moment", session.id)));
+        }
         let Some(held) = conversation.asking.remove(&input.request) else {
             return Err(RpcError::new(ErrorKind::NotFound, format!("no tool of session {} waits on request {}", session.id, input.request)));
         };
@@ -3120,6 +3156,18 @@ mod tests {
         let mut asking = item(ItemKind::Tool, false, tool("Bash", json!({}), ToolStatus::Asking));
         stamp(&mut asking, 5);
         assert_eq!(asking.ended_at, None, "a tool that waits for an answer has not ended");
+    }
+
+    #[test]
+    fn a_replaying_conversation_shows_an_approval_it_has_not_reached_as_settled() {
+        let mut conversation = Conversation { replaying: true, status: ConversationStatus::Blocked, ..Conversation::default() };
+        let asking = item(ItemKind::Tool, false, Some(ToolCall { request: Some("102".into()), ..tool("Shell", json!({"command": "touch 2"}), ToolStatus::Asking).unwrap() }));
+        conversation.transcript.entry("x-2", || Item { id: "x-2".into(), ..asking });
+        let view = replay_view(&conversation);
+        assert_eq!(view.status, ConversationStatus::Working, "a replayed approval does not block the turn yet");
+        let call = view.items[0].tool.as_ref().expect("the call");
+        assert_eq!((call.status, call.request.clone()), (ToolStatus::Running, None), "the replay shows no open approval");
+        assert_eq!(conversation.transcript.get("x-2").and_then(|i| i.tool.as_ref()).map(|t| t.status), Some(ToolStatus::Asking), "the transcript keeps the approval until the replay ends");
     }
 
     fn cut_off_conversation() -> Conversation {

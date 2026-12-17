@@ -10436,7 +10436,11 @@ done
 #[test]
 fn a_codex_conversation_agent_survives_a_daemon_restart_mid_turn_and_an_answered_approval_stays_answered() {
     survives_a_restart_mid_turn("codex", PAUSING_CODEX, |conn, id, _| {
-        let error = conn.call("conversation.answer", json!({"session": id, "request": "102", "allow": true})).unwrap_err();
+        // The replay holds the answer the earlier daemon sent until its end: an answer before that is refused, not sent.
+        let error = test_support::wait_for_some("the replay to end", || {
+            let error = conn.call("conversation.answer", json!({"session": id, "request": "102", "allow": true})).unwrap_err();
+            (kind(&error) != "conflict").then_some(error)
+        });
         assert_eq!(kind(&error), "not_found", "nothing waits on the answered request");
     });
 }
@@ -10467,6 +10471,8 @@ fn survives_a_restart_mid_turn(program: &str, stub: &str, resumed: impl Fn(&mut 
     let mut conn = h.conn();
     let open = conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: first 2".to_owned()));
     assert_eq!(open["status"], "working", "the turn still runs and the answered request is not open again: {open}");
+    let asking = open["items"].as_array().unwrap().iter().filter(|i| i["tool"]["status"] == "asking").count();
+    assert_eq!(asking, 0, "a view during the replay shows no approval as open: {open}");
     resumed(&mut conn, &id, &open);
     go(2);
     let done = conversation_until(&mut conn, &id, replied(2));
