@@ -49,7 +49,7 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn scratch(name: &str) -> PathBuf {
+    fn scratch(name: &str) -> crate::TestScratch {
         crate::test_scratch(&format!("app-log-{name}"))
     }
 
@@ -66,7 +66,6 @@ mod tests {
             assert_eq!(fs::metadata(path(&data)).unwrap().permissions().mode() & 0o777, 0o600);
             assert_eq!(fs::metadata(&data).unwrap().permissions().mode() & 0o777, 0o700);
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
@@ -78,7 +77,6 @@ mod tests {
         fs::set_permissions(path(&root), fs::Permissions::from_mode(0o644)).unwrap();
         open(&root).unwrap();
         assert_eq!(fs::metadata(path(&root)).unwrap().permissions().mode() & 0o777, 0o600);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -95,6 +93,5 @@ mod tests {
         File::options().write(true).open(path(&root)).unwrap().set_len(LIMIT).unwrap();
         open(&root).unwrap();
         assert_eq!(fs::metadata(path(&root)).unwrap().len(), LIMIT, "a log at the limit is kept, as daemon.log is");
-        fs::remove_dir_all(root).unwrap();
     }
 }

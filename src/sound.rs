@@ -244,7 +244,7 @@ fn run(program: &str, args: &[&str], path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
+    fn scratch(name: &str) -> crate::TestScratch {
         crate::test_scratch(&format!("sound-test-{name}"))
     }
 

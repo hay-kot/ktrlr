@@ -2814,8 +2814,7 @@ mod tests {
         use std::io::{BufRead as _, Write as _};
         static DAEMONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = DAEMONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let paths = Paths::under(&crate::test_tmp().join(format!("ktrlr-hung-{}-{n}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&paths.run_dir);
+        let paths = Paths::under(&crate::mods::test_app_dir().join(format!("hung-{n}")));
         std::fs::create_dir_all(&paths.run_dir).unwrap();
         let listener = std::os::unix::net::UnixListener::bind(&paths.socket).unwrap();
         let got = Arc::new(Mutex::new(Vec::new()));

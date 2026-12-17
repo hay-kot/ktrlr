@@ -136,7 +136,7 @@ Home: ~/.config/ktrlr (KTRLR_APP_HOME picks another; a dev build uses ~/.config/
 
 // An inline test module, so tests/multi_machine.rs does not count these scratch folders as the app's disk use.
 #[cfg(test)]
-use test_dirs::{test_scratch, test_tmp};
+use test_dirs::{TestScratch, test_scratch, test_tmp};
 
 #[cfg(test)]
 mod test_dirs {
@@ -146,12 +146,38 @@ mod test_dirs {
         std::env::var_os("KTRLR_TEST_TMPDIR").map_or_else(|| if cfg!(windows) { std::env::temp_dir() } else { "/var/tmp".into() }, Into::into)
     }
 
+    /// A scratch folder, removed when dropped.
+    pub(crate) struct TestScratch(std::path::PathBuf);
+
+    impl std::ops::Deref for TestScratch {
+        type Target = std::path::PathBuf;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for TestScratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// An empty folder `ktrlr-<name>-<pid>` under [`test_tmp`], left from no earlier run.
-    pub(crate) fn test_scratch(name: &str) -> std::path::PathBuf {
+    pub(crate) fn test_scratch(name: &str) -> TestScratch {
         let dir = test_tmp().join(format!("ktrlr-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        TestScratch(dir)
+    }
+
+    #[test]
+    fn a_scratch_folder_goes_with_its_guard() {
+        let scratch = test_scratch("guard");
+        let dir = scratch.clone();
+        std::fs::write(dir.join("file"), "x").unwrap();
+        drop(scratch);
+        assert!(!dir.exists());
     }
 }
 

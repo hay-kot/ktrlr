@@ -410,7 +410,7 @@ mod tests {
 
     const TABLE: &[(&str, &str)] = &[("page.scope", "page.machine")];
 
-    fn scratch(name: &str) -> PathBuf {
+    fn scratch(name: &str) -> crate::TestScratch {
         crate::test_scratch(&format!("renames-{name}"))
     }
 
@@ -419,8 +419,7 @@ mod tests {
         crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64
     }
 
-    /// A scratch home, removed when the test ends.
-    struct Home(PathBuf);
+    struct Home(crate::TestScratch);
 
     impl Home {
         fn new(name: &str) -> Home {
@@ -457,12 +456,6 @@ mod tests {
             assert!(later.is_empty(), "a second run changes nothing: {later:?}");
             assert_eq!(std::fs::read_dir(self.0.join("backups")).unwrap().count(), 1, "a second run makes no new backup");
             changed
-        }
-    }
-
-    impl Drop for Home {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -603,7 +596,6 @@ mod tests {
         assert!(migrate_home(&home).is_empty());
         assert_eq!(std::fs::read_to_string(home.join("keys.json")).unwrap(), text);
         assert!(!home.join("backups").exists());
-        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -636,7 +628,6 @@ mod tests {
         migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, MANIFEST_RULES, 0);
         let text = std::fs::read_to_string(home.join("layouts/mine.json")).unwrap();
         assert!(text.find("\"id\"").unwrap() < text.find("\"type\"").unwrap() && text.find("\"type\"").unwrap() < text.find("\"children\"").unwrap(), "{text}");
-        std::fs::remove_dir_all(home).unwrap();
     }
 
     const OLD_PANES: &str = r#"{"id":"root","type":"row","children":[

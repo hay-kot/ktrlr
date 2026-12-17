@@ -472,7 +472,7 @@ pub fn test_app_dir() -> &'static PathBuf {
 
 #[cfg(test)]
 fn fresh_test_app_dir() -> PathBuf {
-    // No hook runs when a test process ends, so each one clears the homes of runs over a day old.
+    // A test process that was killed ran no exit hook, so each one clears the homes of runs over a day old.
     let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
     for old in std::fs::read_dir(crate::test_tmp()).into_iter().flatten().flatten() {
         let stale = old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < day_ago);
@@ -482,6 +482,14 @@ fn fresh_test_app_dir() -> PathBuf {
     }
     let home = crate::test_tmp().join(format!("ktrlr-test-home-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
+    #[cfg(unix)]
+    {
+        extern "C" fn remove_home() {
+            let _ = std::fs::remove_dir_all(test_app_dir());
+        }
+        // SAFETY: `remove_home` takes nothing and lives as long as the process.
+        unsafe { libc::atexit(remove_home) };
+    }
     home
 }
 

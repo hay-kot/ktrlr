@@ -19,7 +19,7 @@ pub fn save_markdown(bytes: &[u8], dir: &Path, name: &str, choose: impl FnOnce(&
 mod tests {
     use super::*;
 
-    fn scratch(test: &str) -> PathBuf {
+    fn scratch(test: &str) -> crate::TestScratch {
         crate::test_scratch(&format!("drive-export-{test}"))
     }
 
@@ -42,7 +42,7 @@ mod tests {
     fn a_cancelled_chooser_writes_nothing_and_is_not_an_error() {
         let dir = scratch("cancel");
         assert_eq!(save_markdown(b"x", &dir, "a.md", |_, _| None).unwrap(), None);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0);
     }
 
     #[test]

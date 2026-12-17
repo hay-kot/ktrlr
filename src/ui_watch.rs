@@ -211,10 +211,9 @@ mod tests {
             fs::write(dir.join(name), "").unwrap();
         }
         prune(&dir, 2);
-        let mut left: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        let mut left: Vec<String> = fs::read_dir(&*dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
         assert_eq!(left, ["200-ui-stall-1.txt", "300-ui-stall-1.txt", "notes.md"]);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
