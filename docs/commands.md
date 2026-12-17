@@ -270,7 +270,7 @@ Experimental (feature conversation). Show or hide the background shells popover 
 
 ## `conversation.scroll`
 
-Experimental (feature conversation). Scroll a conversation pane's transcript (default: the focused one, else the only one) as the wheel does: pages moves by the pane's height, negative up toward older messages, and may be fractional; to "bottom" jumps to the latest and follows new output again, as the jump button and End do. Scrolled more than a pane's height up, the jump button shows. Answers { following }.
+Experimental (feature conversation). Scroll a conversation pane's transcript (default: the focused one, else the only one) as the wheel does: pages moves by the pane's height, negative up toward older messages, and may be fractional; to "bottom" jumps to the latest and follows new output again, as the jump button and End do. to "previous_message" or "next_message" goes to the person's message before or after the one that shows, as Alt+Up and Alt+Down do. Scrolled more than a pane's height up, the jump button shows. Answers { following }.
 
 | Argument | Required |
 |---|---|

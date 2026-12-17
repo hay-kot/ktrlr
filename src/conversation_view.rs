@@ -22,6 +22,7 @@ mod history;
 mod session_info;
 mod shells;
 mod todos;
+mod tracker;
 use crate::daemon;
 use crate::diff_view::data::RowKind;
 use crate::diff_view::inline::{self as inline_diff, Line};
@@ -220,6 +221,9 @@ pub struct ConversationView {
     image_loads: std::collections::HashMap<String, Task<()>>,
     /// The pane's width from the last frame, for the column's side padding.
     pane_width: std::rc::Rc<std::cell::Cell<Pixels>>,
+    /// The feed's height from the last frame, for the message tracker.
+    feed_height: std::rc::Rc<std::cell::Cell<Pixels>>,
+    tracker: tracker::Tracker,
     /// The padding the list's rows were measured with: a width setting change remeasures them.
     seen_padding: Pixels,
     /// The files of the message being written, and the pictures of the images among them, by path.
@@ -241,6 +245,7 @@ pub struct ConversationView {
     _watch: Task<()>,
     _composer: Subscription,
     _keys: Subscription,
+    _tracker_blur: Subscription,
 }
 
 /// What a tool row says after the tool's name: the command, path or pattern it was given.
@@ -822,6 +827,13 @@ impl ConversationView {
                     cx.stop_propagation();
                     return;
                 }
+                if let Some(older) = steps_message(&event.keystroke)
+                    && this.read(cx).composer.read(cx).value().is_empty()
+                {
+                    this.update(cx, |this, cx| this.step_message(older, cx));
+                    cx.stop_propagation();
+                    return;
+                }
                 let (session, agent) = this.read(cx).key();
                 if daemon::with_conversation(&session, &agent, |c| c.is_some_and(|c| interrupts_on(&event.keystroke, &c.view, &c.items))) {
                     this.update(cx, |this, cx| this.interrupt(cx));
@@ -832,7 +844,8 @@ impl ConversationView {
         // One row more than the items: the turn gap after the last one, so it scrolls with the feed (Hayden).
         let list = ListState::new(1, ListAlignment::Top, px(1000.0));
         list.set_follow_mode(FollowMode::Tail);
-        // The pane is drawn cached, so a scroll redraws it only when the jump button comes or goes. The handler runs
+        // The pane is drawn cached, so a scroll redraws it only when the jump button comes or goes or the message
+        // tracker lights another mark. The handler runs
         // while the list holds its state, so the list is read once the handler is done.
         list.set_scroll_handler({
             let this = cx.entity().downgrade();
@@ -840,7 +853,8 @@ impl ConversationView {
                 let this = this.clone();
                 cx.defer(move |cx| {
                     let _ = this.update(cx, |view, cx| {
-                        if view.jump_wanted() != view.jump_shown.get() {
+                        view.tracker.forget_jump();
+                        if view.jump_wanted() != view.jump_shown.get() || view.tracker_moved() {
                             cx.notify();
                         }
                     });
@@ -854,6 +868,8 @@ impl ConversationView {
             this.list.remeasure_items(tail..tail + 1);
             cx.notify();
         });
+        let tracker = tracker::Tracker::new(cx);
+        let tracker_blur = cx.on_focus_out(&tracker.focus, window, |this, _, _, cx| this.point_at(None, cx));
         let mut view = ConversationView {
             asks,
             _asks: asks_changed,
@@ -888,6 +904,8 @@ impl ConversationView {
             images: std::collections::HashMap::new(),
             image_loads: std::collections::HashMap::new(),
             pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))),
+            feed_height: std::rc::Rc::new(std::cell::Cell::new(px(0.0))),
+            tracker,
             seen_padding: px(0.0),
             files: Chips::default(),
             saving: std::collections::HashMap::new(),
@@ -900,6 +918,7 @@ impl ConversationView {
             _watch: watch,
             _composer: subscription,
             _keys: keys,
+            _tracker_blur: tracker_blur,
         };
         view.load(cx);
         view
@@ -1093,25 +1112,35 @@ impl ConversationView {
         if self.list.is_following_tail() {
             return false;
         }
-        let below = self.list.max_offset_for_scrollbar().y + self.list.scroll_px_offset_for_scrollbar().y;
+        let below = self.below_view();
         below > self.list.viewport_bounds().size.height || (self.unseen > 0 && below > px(0.0))
     }
 
+    /// How much of the measured feed is under the view.
+    fn below_view(&self) -> Pixels {
+        self.list.max_offset_for_scrollbar().y + self.list.scroll_px_offset_for_scrollbar().y
+    }
+
     /// `conversation.scroll`: `pages` moves by the pane's height (negative goes up, as `terminal.scroll`), `to: "bottom"`
-    /// jumps to the latest as the jump button does.
+    /// jumps to the latest as the jump button does, and `previous_message` and `next_message` go to the person's
+    /// message before or after the one the feed is at, as Alt+Up and Alt+Down do.
     pub fn scroll_act(&mut self, a: &Value, cx: &mut Context<Self>) -> Result<Value, String> {
         if a["to"] == "bottom" {
             self.jump_to_latest(cx);
+        } else if a["to"] == "previous_message" || a["to"] == "next_message" {
+            self.step_message(a["to"] == "previous_message", cx);
         } else if let Some(pages) = a["pages"].as_f64() {
+            self.tracker.forget_jump();
             self.list.scroll_by(self.list.viewport_bounds().size.height * pages as f32);
             cx.notify();
         } else {
-            return Err("conversation.scroll: give pages or to: \"bottom\"".to_owned());
+            return Err("conversation.scroll: give pages or to: \"bottom\", \"previous_message\" or \"next_message\"".to_owned());
         }
         Ok(json!({ "following": self.list.is_following_tail() }))
     }
 
     fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        self.tracker.forget_jump();
         self.list.set_follow_mode(FollowMode::Tail);
         self.unseen = 0;
         cx.notify();
@@ -3043,6 +3072,8 @@ fn before_clear(ix: usize, cleared: Option<usize>, open: bool) -> BeforeClear {
 #[derive(Default)]
 struct Facts {
     cleared: Option<usize>,
+    /// The items that are the person's messages, for the message tracker.
+    messages: Vec<usize>,
     /// The subagents the context line counts.
     subagents: Vec<session_info::Subagent>,
     /// Background shells, the dismissed ones too.
@@ -3054,7 +3085,8 @@ impl Facts {
         #[cfg(test)]
         tests::FACTS_READ.set(tests::FACTS_READ.get() + 1);
         let stopped = session_info::stopped(&c.view);
-        Facts { cleared: last_clear(&c.items), subagents: session_info::shown(session_info::lineage(&c.items, stopped)), shells: shells::shells(&c.items, stopped) }
+        let messages = c.items.iter().enumerate().filter(|(_, i)| i["kind"] == "user" && !is_subagents(i)).map(|(ix, _)| ix).collect();
+        Facts { cleared: last_clear(&c.items), messages, subagents: session_info::shown(session_info::lineage(&c.items, stopped)), shells: shells::shells(&c.items, stopped) }
     }
 }
 
@@ -3136,6 +3168,15 @@ fn jumps_on(keystroke: &Keystroke) -> bool {
         "end" => !m.modified() || (m.control && !m.alt && !m.shift && !m.platform),
         "down" => m.platform && !m.alt && !m.shift && !m.control,
         _ => false,
+    }
+}
+
+/// Alt+Up and Alt+Down go to the person's message before (`true`) or after the one the feed is at.
+fn steps_message(keystroke: &Keystroke) -> Option<bool> {
+    let m = &keystroke.modifiers;
+    match keystroke.key.as_str() {
+        key @ ("up" | "down") if m.alt && !m.control && !m.shift && !m.platform => Some(key == "up"),
+        _ => None,
     }
 }
 
@@ -3408,6 +3449,24 @@ fn drop_zone() -> impl IntoElement {
         .child("Drop to attach")
 }
 
+/// Fills its parent and keeps one side of its size in `kept`. A change draws the window again, since the frame that
+/// measured it was drawn with the old one.
+fn measured(kept: &std::rc::Rc<Cell<Pixels>>, side: fn(Size<Pixels>) -> Pixels) -> impl IntoElement {
+    let kept = std::rc::Rc::clone(kept);
+    canvas(
+        move |bounds, window, _| {
+            let now = side(bounds.size);
+            if kept.replace(now) != now {
+                // A refresh asked for while the frame draws is dropped (`Window::refresh`).
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _view = crate::bench::view("chat", cx);
@@ -3421,23 +3480,13 @@ impl Render for ConversationView {
             self.composer.update(cx, |s, cx| s.set_placeholder(words, window, cx));
         }
         self.sync_list();
+        self.leave_hidden_tracker(window, cx);
         let padding = self.lane_padding();
         if padding != self.seen_padding {
             self.seen_padding = padding;
             self.list.remeasure();
         }
-        let pane_width = std::rc::Rc::clone(&self.pane_width);
-        let measure = canvas(
-            move |bounds, window, _| {
-                if pane_width.replace(bounds.size.width) != bounds.size.width {
-                    // A refresh asked for while the frame draws is dropped (`Window::refresh`).
-                    window.on_next_frame(|window, _| window.refresh());
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
+        let measure = measured(&self.pane_width, |size| size.width);
         let Some(view) = daemon::with_conversation(&self.session, &self.agent, |c| c.map(|c| c.view.clone())) else {
             let note = ui::load_note("conversation-load", &self.load, |_| false, "", ui::Place::Pane);
             return div().id("conversation-view").size_full().children(note).into_any_element();
@@ -3466,7 +3515,9 @@ impl Render for ConversationView {
                 .relative()
                 .flex_1()
                 .min_h_0()
+                .child(measured(&self.feed_height, |size| size.height))
                 .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_item_at(ix, window, cx))).size_full())
+                .children(self.tracker_strip(cx))
                 .child(feed_scrollbar(&self.list))
                 .children(self.jump_button(cx))
                 .into_any_element()

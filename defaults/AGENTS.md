@@ -2297,15 +2297,21 @@ doesn't show.
 - The composer sends with Enter; Shift+Enter is a new line, and Enter while an
   input method composes only commits the composition. The header's stop
   button, or Esc in the composer, interrupts a working turn. End or Cmd+Down
-  (Ctrl+End off macOS) in an empty composer jumps to the latest message.
+  (Ctrl+End off macOS) in an empty composer jumps to the latest message, and
+  Alt+Up and Alt+Down go to your message before or after the one that shows.
+- A thin strip of marks left of the column has one mark per message you sent,
+  the current one lit. Point at a mark for the message and the start of its
+  answer, click to go there; with Tab on the strip the arrows choose and Enter
+  goes. It hides with fewer than three messages or no room beside the column.
 - While a turn runs, a line under the transcript says what the agent does now
   ("Thinking", "Running cargo test", "Writing lib.rs") with the turn's elapsed
   time and Stop; `conversation.show` answers the same words as `activity` and
   the start as `turn_started_at`. Text, thoughts and tool rows stream in as the
   agent writes them. Scrolled up, the view stays put; more than a pane's height
   up, or with new output below, a round button jumps back to the latest (a dot
-  marks new output). `conversation.scroll {pane?, pages? | to: "bottom"}`
-  scrolls the transcript: negative pages go up, `to: "bottom"` jumps.
+  marks new output). `conversation.scroll {pane?, pages? | to: "bottom" |
+  "previous_message" | "next_message"}` scrolls the transcript: negative pages
+  go up, `to: "bottom"` jumps, the other two step through your messages.
 - Consecutive tool calls and thoughts fold into one dim line that says what
   they did, how long they took and how many failed ("Explored 2 files · ran 1
   command · 20s"), and opens into one card per call: shell commands with their

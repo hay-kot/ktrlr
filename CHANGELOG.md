@@ -4,6 +4,10 @@
 
 ### Chats
 
+#### Features
+
+- A long Conversation View has a strip of marks at its left, one for each message you sent. Point at one to see the message and the start of its answer, and click to go there. The arrow keys work on the strip too, and Option+Up and Option+Down (Alt on Linux and Windows) step through your messages from an empty message box.
+
 #### Improvements
 
 - In the Conversation View a light moves through the words of what the agent does now. It replaces the extra spinners on tool calls, and stays off when your system asks for reduced motion.

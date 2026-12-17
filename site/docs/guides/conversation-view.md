@@ -100,6 +100,16 @@ A `/` command you type shows as a command row with its output, not as a chat bub
 
 While a turn runs, **Stop** ends it. A light moves through the words of what runs now, unless your system asks for reduced motion. Tool calls fold into one line, such as "Explored 2 files · ran 1 command · 20s". Click it to open one card per call. A tool that asks to run shows **Allow** and **Decline**. A Claude subagent is one card in its run.
 
+## Find a message again
+
+A strip of marks at the left of the conversation has one mark for each message you sent. The bright one is where you are.
+
+- Point at a mark to see the message and the start of its answer. Click it to go there.
+- Press **Tab** until the strip has the keyboard, then use the arrow keys, **Home** and **End** to choose a message. **Enter** goes there, **Esc** returns to the message box.
+- In an empty message box, **Option+Up** and **Option+Down** (**Alt** on Linux and Windows) go to your message before or after.
+
+The strip hides when you sent fewer than three messages, or when the pane has no room beside the conversation.
+
 ## Approve a plan
 
 When Claude leaves plan mode, its plan shows as a **Plan** card with a note field and three buttons:
