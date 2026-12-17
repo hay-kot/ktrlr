@@ -1030,7 +1030,7 @@ export function nextCommand(): Promise<string>;
 
 /**
  * Waits for changes under a folder and returns absolute paths in batches.
- * On Linux, Git-ignored directories and Git's object database are skipped; trees
+ * Git's object database never reports. On Linux, Git-ignored directories are skipped too; trees
  * above 4096 non-ignored directories reject the watch, so use a timer fallback.
  * macOS and Windows watch recursively, including ignored directories.
  * Pending paths are bounded: a batch containing the root means refresh everything.

@@ -49,6 +49,16 @@ const repoName = (common) => {
   const own = base(common);
   return own === ".bare" ? base(common.slice(0, -own.length - 1)) : own.replace(/\.git$/, "");
 };
+// What a commit, fetch or status read writes in a repo's .git folder that changes neither its branch nor its counts.
+const GIT_NOISE = new Set(["objects", "logs", "hooks", "index", "ktrlr-status-index", "FETCH_HEAD", "ORIG_HEAD", "COMMIT_EDITMSG", "gc.log", "gc.pid"]);
+// Whether a change at `path` can change what repo.info answers for `repo`, a .git folder. A path this does not know counts.
+export function movesRepoInfo(repo, path) {
+  const [root, changed] = [repo, path].map((p) => p.replaceAll("\\", "/"));
+  if (!changed.startsWith(root + "/")) return true;
+  const parts = changed.slice(root.length + 1).split("/");
+  const own = parts[0] === "worktrees" && parts.length > 2 ? parts[2] : parts[0];
+  return !GIT_NOISE.has(own.replace(/\.lock$/, ""));
+}
 // Changes made outside Ktrlr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
@@ -318,12 +328,12 @@ export class SpaceList {
       let current = pending;
       try {
         for (;;) {
-          await current;
+          const changed = await current;
           if (this.watching.get(repo) !== current) return;
           const mine = JSON.stringify([null, repo]);
           const keys = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
           if (!keys.length) break;
-          this.refreshGit(keys, cx);
+          if (changed.some((path) => movesRepoInfo(repo, path))) this.refreshGit(keys, cx);
           current = watchFolder(repo);
           this.watching.set(repo, current);
         }

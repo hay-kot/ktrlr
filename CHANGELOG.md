@@ -18,6 +18,12 @@
 
 - The ktrl daemon uses less CPU while it watches a large Drive. Changes show as fast as before.
 
+### Sessions
+
+#### Improvements
+
+- The sidebar no longer checks a repository again when only git's internal files changed, and Files and Changes ignore git's object store. ktrlr starts fewer git processes.
+
 ## [0.1.320] - 2026-12-17
 
 ### Sessions

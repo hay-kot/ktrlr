@@ -3380,7 +3380,7 @@ All of it is in `ktrlr.d.ts`. In short:
   `watchFolder(dir)` (here only; poll a remote space's folder): resolves with the changed paths the next time anything
   under `dir` changes. In WSL, use Linux paths for guest files and watch results.
   `appHome()` stays on Windows.
-  On Linux, Git-ignored directories and Git objects are skipped,
+  Git objects never report. On Linux, Git-ignored directories are skipped too,
   and trees above 4096 non-ignored directories reject the watch; use a timer fallback.
   macOS and Windows watch recursively, including ignored directories.
   A look at the non-ignored files' modified times and sizes, about once a second, also reports

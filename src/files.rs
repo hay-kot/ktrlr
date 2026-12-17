@@ -539,13 +539,49 @@ fn add_pending(pending: &mut HashSet<String>, root: &Path, paths: impl IntoItera
     }
 }
 
-fn collect_event(event: notify::Event, root: &Path, directories: &HashSet<PathBuf>, pending: &mut HashSet<String>, removed: &mut HashSet<PathBuf>) -> bool {
+/// Files in a git folder whose writes change nothing a view shows: the object database, which every commit, fetch and gc
+/// fills, and the copy of the index the daemon's status read keeps beside the real one (`STATUS_INDEX` in
+/// crates/sessions/src/git.rs). Reporting the copy made each status read wake the views, which then asked for the status again.
+struct GitNoise {
+    /// The object database of a watched folder that is itself a git folder.
+    objects: Option<PathBuf>,
+}
+
+impl GitNoise {
+    fn of(root: &Path) -> Self {
+        let objects = root.join("objects");
+        Self { objects: (objects.is_dir() && root.join("HEAD").is_file()).then_some(objects) }
+    }
+
+    fn covers(&self, path: &Path) -> bool {
+        if path.file_name().is_some_and(|name| name == "ktrlr-status-index" || name == "ktrlr-status-index.lock") {
+            return true;
+        }
+        if self.objects.as_ref().is_some_and(|objects| path.starts_with(objects)) {
+            return true;
+        }
+        let mut inside_git = false;
+        path.components().any(|part| {
+            let objects = inside_git && part.as_os_str() == "objects";
+            inside_git = part.as_os_str() == ".git";
+            objects
+        })
+    }
+}
+
+fn collect_event(mut event: notify::Event, root: &Path, noise: &GitNoise, directories: &HashSet<PathBuf>, pending: &mut HashSet<String>, removed: &mut HashSet<PathBuf>) -> bool {
     if event.need_rescan() {
         pending.clear();
         pending.insert(root.to_string_lossy().into_owned());
         // With dropped events any directory may have been replaced.
         removed.extend(directories.iter().cloned());
         return true;
+    }
+    if !event.paths.is_empty() {
+        event.paths.retain(|path| !noise.covers(path));
+        if event.paths.is_empty() {
+            return false;
+        }
     }
     if matches!(event.kind, notify::EventKind::Remove(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))) {
         removed.extend(event.paths.iter().filter(|p| directories.contains(*p)).cloned());
@@ -611,6 +647,7 @@ fn follow_folder(root: &Path, generation: &Arc<()>, stopped: &std::sync::mpsc::R
         Ok(directories) => directories,
         Err(e) => return fail_folder(root, generation, e),
     };
+    let noise = GitNoise::of(root);
     let mut looked = look_directories(root, &directories);
     let mut seen = looked.as_ref().and_then(folder_stamps);
     {
@@ -644,7 +681,7 @@ fn follow_folder(root: &Path, generation: &Arc<()>, stopped: &std::sync::mpsc::R
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
             match events.recv_timeout(left) {
                 Ok(Ok(event)) => {
-                    refresh |= collect_event(event, root, &directories, &mut pending, &mut removed);
+                    refresh |= collect_event(event, root, &noise, &directories, &mut pending, &mut removed);
                 }
                 Ok(Err(_)) => {
                     removed.extend(directories.iter().cloned());
@@ -675,7 +712,8 @@ fn follow_folder(root: &Path, generation: &Arc<()>, stopped: &std::sync::mpsc::R
             let started = Instant::now();
             let now = looked.as_ref().and_then(folder_stamps);
             if let (Some(before), Some(after)) = (&seen, &now) {
-                let changed = differing(before, after);
+                let mut changed = differing(before, after);
+                changed.retain(|path| !noise.covers(path));
                 // A folder that came or went changes what is watched and looked at.
                 refresh |= changed.iter().any(|path| before.get(path).is_some_and(Option::is_none) || after.get(path).is_some_and(Option::is_none));
                 add_pending(&mut pending, root, changed);
@@ -1280,7 +1318,7 @@ mod tests {
         let directories = HashSet::from([root.to_path_buf(), root.join("sub"), PathBuf::from("/external/git")]);
         let mut removed = HashSet::new();
         let event = notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan).add_path(root.join("partial"));
-        assert!(collect_event(event, root, &directories, &mut pending, &mut removed));
+        assert!(collect_event(event, root, &GitNoise::of(root), &directories, &mut pending, &mut removed));
         assert_eq!(pending, HashSet::from(["/project".to_owned()]));
         assert_eq!(removed, directories);
     }
@@ -1307,7 +1345,7 @@ mod tests {
         let deleted = notify::Event::new(notify::EventKind::Remove(notify::event::RemoveKind::Folder)).add_path(root.join("sub"));
         for event in [renamed, deleted] {
             let (mut pending, mut removed) = (HashSet::new(), HashSet::new());
-            assert!(collect_event(event, root, &directories, &mut pending, &mut removed), "a rename or a removed directory rescans");
+            assert!(collect_event(event, root, &GitNoise::of(root), &directories, &mut pending, &mut removed), "a rename or a removed directory rescans");
             assert_eq!(removed, HashSet::from([root.join("sub")]));
             assert!(invalidates(&pending.into_iter().collect::<Vec<_>>(), &root.join("sub/deep/after")));
 
@@ -1322,7 +1360,7 @@ mod tests {
         let after = root.join("sub/deep/after");
         let created = notify::Event::new(notify::EventKind::Create(notify::event::CreateKind::File)).add_path(after.clone());
         let (mut pending, mut removed) = (HashSet::new(), HashSet::new());
-        assert!(!collect_event(created, root, &directories, &mut pending, &mut removed), "a file in a watched directory needs no rescan");
+        assert!(!collect_event(created, root, &GitNoise::of(root), &directories, &mut pending, &mut removed), "a file in a watched directory needs no rescan");
         assert_eq!(pending, HashSet::from([after.to_string_lossy().into_owned()]));
         assert_eq!(rewatch(&directories, &directories, &removed), (HashSet::new(), HashSet::new()));
     }
@@ -1453,6 +1491,33 @@ mod tests {
         std::fs::write(root.join("a.md"), "one, edited").unwrap();
         wait_for_change(&root, &root.join("a.md"));
         folders().remove(&root);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A status read and a commit write these; a view that asked for the status again on them would run git for nothing.
+    #[test]
+    fn git_objects_and_the_status_index_copy_reach_nobody_and_start_no_rescan() {
+        let root = test_repo("git-noise");
+        let git_dir = root.join(".git");
+        let create = |path: PathBuf| notify::Event::new(notify::EventKind::Create(notify::event::CreateKind::Any)).add_path(path);
+        let rename = |from: PathBuf, to: PathBuf| notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Name(notify::event::RenameMode::Both))).add_path(from).add_path(to);
+        std::fs::create_dir_all(git_dir.join("objects/ab")).unwrap();
+        for watched in [&root, &git_dir] {
+            let mut pending = HashSet::new();
+            let mut collect = |event| {
+                pending.clear();
+                let rescan = collect_event(event, watched, &GitNoise::of(watched), &HashSet::from([watched.clone()]), &mut pending, &mut HashSet::new());
+                (rescan, pending.iter().cloned().collect::<Vec<_>>())
+            };
+            assert_eq!(collect(create(git_dir.join("objects/ab"))), (false, vec![]));
+            assert_eq!(collect(create(git_dir.join("ktrlr-status-index"))), (false, vec![]));
+            assert_eq!(collect(rename(git_dir.join("ktrlr-status-index.lock"), git_dir.join("ktrlr-status-index"))), (false, vec![]));
+            assert_eq!(collect(rename(git_dir.join("objects/ab/tmp"), git_dir.join("objects/ab/cd"))), (false, vec![]));
+            let (rescan, reported) = collect(rename(git_dir.join("HEAD.lock"), git_dir.join("HEAD")));
+            assert!(rescan && reported.contains(&git_dir.join("HEAD").to_string_lossy().into_owned()), "{reported:?}");
+        }
+        let plain = GitNoise::of(&root);
+        assert!(!plain.covers(&root.join("objects/a.md")) && !plain.covers(&root.join("src/.github/objects")));
         std::fs::remove_dir_all(root).unwrap();
     }
 

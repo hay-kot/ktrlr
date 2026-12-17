@@ -44,7 +44,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     daemonCall,
     watchFolder: watch,
   };
-  const exports = new Function(...Object.keys(bindings), `${source}; return { SpaceList, markFill, PALETTE };`)(...Object.values(bindings));
+  const exports = new Function(...Object.keys(bindings), `${source}; return { SpaceList, markFill, PALETTE, movesRepoInfo };`)(...Object.values(bindings));
   const SpaceList = exports.SpaceList;
   const cx = { timer: { every() {} }, notify() {}, spawn(fn: (cx: unknown) => Promise<unknown>) { tasks.push(fn(cx)); } };
   const make = (stored = storage) => {
@@ -211,6 +211,29 @@ test("closing 75 quiet repos cancels each watch, preserving a shown worktree and
   expect(cancelled).toBe(76);
   expect(refreshes).toBe(0);
   expect(h.view.watching.size).toBe(0);
+});
+
+test("only changes that can move a branch or its counts ask for a repo's git again", async () => {
+  const repo = "/work/repo/.git";
+  const batches = [
+    ["objects/ab/cdef", "objects/pack/pack-1.pack"], ["index.lock", "index"], ["ktrlr-status-index", "ktrlr-status-index.lock"],
+    ["logs/HEAD", "FETCH_HEAD", "COMMIT_EDITMSG"], ["worktrees/tree/index", "worktrees/tree/logs/HEAD"],
+    ["index", "HEAD"], ["refs/heads/topic"], ["refs/remotes/origin/main.lock"], ["packed-refs"], ["config"], ["worktrees/tree/HEAD"], ["worktrees/tree"],
+  ].map(batch => batch.map(path => `${repo}/${path}`)).concat([[repo]], [["/elsewhere"]]);
+  const total = batches.length;
+  const refreshed: number[] = [];
+  let given = 0;
+  const h = harness([], new Map(), [], undefined, async () => {
+    const batch = batches.shift();
+    if (!batch) h.view.git = {};
+    given++;
+    return batch ?? [];
+  });
+  Object.assign(h.view, { git: { [JSON.stringify([null, "/work/repo"])]: { repo: JSON.stringify([null, repo]) } }, watching: new Map() });
+  h.view.refreshGit = () => refreshed.push(given);
+  h.view.watch(repo, h.cx);
+  await Promise.all(h.tasks);
+  expect(refreshed).toEqual(Array.from({ length: total - 5 }, (_, i) => i + 6));
 });
 
 const machine = { name: "cloud", id: "old", target: "user@host", session: null, via: false };
