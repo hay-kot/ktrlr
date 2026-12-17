@@ -53,18 +53,17 @@ pub(crate) fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(
     }
     let parent = path.parent().ok_or("File needs a parent directory")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    if expected.is_none() {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| e.to_string())?;
-        return f.write_all(text.as_bytes()).map_err(|e| e.to_string());
-    }
     // Resolve symlinks so replacing the file does not replace the link itself.
-    let target = crate::persist::resolve_target(path).map_err(|e| e.to_string())?;
+    let target = if expected.is_some() { crate::persist::resolve_target(path).map_err(|e| e.to_string())? } else { path.to_owned() };
     let temp = target.with_file_name(format!(".ktrlr-write-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     let result = (|| {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|e| e.to_string())?;
-        f.set_permissions(std::fs::metadata(&target).map_err(|e| e.to_string())?.permissions()).map_err(|e| e.to_string())?;
+        if expected.is_some() {
+            f.set_permissions(std::fs::metadata(&target).map_err(|e| e.to_string())?.permissions()).map_err(|e| e.to_string())?;
+        }
         f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        if read(&target)?.as_deref() != expected {
+        // A link to a missing file reads as no file, and the rename would replace it.
+        if read(&target)?.as_deref() != expected || (expected.is_none() && std::fs::symlink_metadata(&target).is_ok()) {
             return Err("The file changed while saving. Reload before saving.".into());
         }
         std::fs::rename(&temp, &target).map_err(|e| e.to_string())
@@ -138,6 +137,21 @@ mod tests {
         write(&path, "- [x] Task\n", Some("- [ ] Task\n")).unwrap();
         assert!(write(&path, "stale", Some("- [ ] Task\n")).is_err());
         assert_eq!(read(&path).unwrap().unwrap(), "- [x] Task\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn creating_a_file_leaves_a_link_to_a_missing_file_alone() {
+        let root = crate::test_tmp().join(format!("ktrlr-files-link-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let link = root.join("settings.json");
+        std::os::unix::fs::symlink(root.join("gone.json"), &link).unwrap();
+        assert!(write(&link, "{}", None).is_err());
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        write(&root.join("new.json"), "{}", None).unwrap();
+        let names: std::collections::BTreeSet<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(names, ["new.json", "settings.json"].map(str::to_owned).into(), "no temporary file stays");
         std::fs::remove_dir_all(root).unwrap();
     }
 

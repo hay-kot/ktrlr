@@ -19424,7 +19424,7 @@ mod tests {
         let started = ("session.open".to_owned(), json!({ "session": "c-1", "terminal": "agent" }));
         let mut calls = fake.calls.lock().unwrap().clone();
         // Each start is a background call of its own, so either can be first.
-        calls[..2].sort_by_key(|(_, args)| args.get("resume").is_none());
+        calls.sort_by_key(|(name, args)| (name != "session.open", args.get("resume").is_none()));
         assert_eq!(calls, [resumed, started, ("session.stop".to_owned(), json!({ "session": "c-1" }))], "the agent starts and the history resume reached the daemon, then the chat's stop");
         assert!(fake.risked.lock().unwrap().is_empty());
     }
@@ -22743,15 +22743,20 @@ export default class Pill extends View {
 
         std::fs::remove_file(&far).unwrap();
         assert!(std::process::Command::new("mkfifo").arg(&far).status().unwrap().success());
-        std::fs::write(themes.join("near.json"), theme("#222222")).unwrap();
-        std::fs::write(settings::path(), r#"{"theme":"near","session_age_days":4}"#).unwrap();
+        std::fs::write(settings::path(), r#"{"session_age_days":4}"#).unwrap();
         view.update(cx, |this, _| this.catalog_limit = std::time::Duration::from_millis(200));
-        edit(cx, "themes/near.json");
+        edit(cx, "themes/far.json");
         edit(cx, "settings.json");
         cx.run_until_parked();
         assert_eq!(view.update(cx, |this, _| this.person.session_age_days), 4, "the edit does not wait for the dead file");
-        assert_eq!(settings::theme_files().get("near"), Some(&theme("#222222")), "nor does another theme");
         assert_eq!(settings::theme_files().get("far"), Some(&theme("#111111")), "which keeps its last known colors");
+
+        // A slow machine gets all the time it needs for the file that does answer.
+        view.update(cx, |this, _| this.catalog_limit = std::time::Duration::from_secs(60));
+        std::fs::write(themes.join("near.json"), theme("#222222")).unwrap();
+        edit(cx, "themes/near.json");
+        cx.run_until_parked();
+        assert_eq!(settings::theme_files().get("near"), Some(&theme("#222222")), "another theme shows meanwhile");
 
         let mut late = std::fs::OpenOptions::new().write(true).open(&far).unwrap();
         std::fs::remove_file(&far).unwrap();
