@@ -76,11 +76,10 @@ struct Fake {
     replay_hold: Mutex<Option<ReplayHold>>,
 }
 
-/// A replay waits right after the record with this method and id is applied: `held` says it got there, and it goes on
+/// A replay waits right after the first record `matches` accepts is applied: `held` says it got there, and it goes on
 /// when `release` gets a message.
 struct ReplayHold {
-    method: &'static str,
-    id: u64,
+    matches: Box<dyn Fn(&Value) -> bool + Send>,
     held: Sender<()>,
     release: Receiver<()>,
 }
@@ -90,7 +89,7 @@ impl Fake {
         let hold = {
             let mut slot = self.replay_hold.lock().unwrap();
             match slot.as_ref() {
-                Some(h) if record["method"].as_str() == Some(h.method) && record["id"].as_u64() == Some(h.id) => slot.take(),
+                Some(h) if (h.matches)(record) => slot.take(),
                 _ => None,
             }
         };
@@ -10549,7 +10548,8 @@ fn a_replay_shows_an_answered_approval_settled_and_a_still_open_one_as_open() {
 
     let (held, reached) = std::sync::mpsc::channel();
     let (release, waiting) = std::sync::mpsc::channel();
-    *h.fake.replay_hold.lock().unwrap() = Some(ReplayHold { method: "item/commandExecution/requestApproval", id: 102, held, release: waiting });
+    *h.fake.replay_hold.lock().unwrap() =
+        Some(ReplayHold { matches: Box::new(|r| r["method"].as_str() == Some("item/commandExecution/requestApproval") && r["id"].as_u64() == Some(102)), held, release: waiting });
     h.restart();
     let mut conn = h.conn();
     // A stuck replay fails the test here instead of hanging it.
@@ -12306,6 +12306,66 @@ fn a_pi_conversation_agent_survives_a_daemon_restart_mid_run_and_shows_each_item
     conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
     let after = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: second 3".to_owned()));
     assert_eq!(texts(&after).len(), want.len() + 3, "the taken-over pi takes new messages: {after}");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the pi host to end", || conversation_hosts(&h, bare(&id)).is_empty());
+}
+
+/// A `pi --mode rpc` whose run "auto run" starts with no prompt from ktrlr, as a run of pi's own does: it starts when
+/// `$0.auto` exists and settles when `$0.autodone` does. Its first prompt run settles at once.
+#[cfg(unix)]
+const AUTO_PI: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+(
+  while [ ! -e "$0.auto" ]; do sleep 0.05; done
+  printf '{"type":"agent_start"}\n'
+  printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"auto run"}],"stopReason":"stop","timestamp":90}}\n'
+  while [ ! -e "$0.autodone" ]; do sleep 0.05; done
+  printf '{"type":"agent_settled","aborted":false}\n'
+) &
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      n=$((n + 1))
+      printf '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}\n'
+      printf '{"type":"agent_start"}\n'
+      printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first %s"}],"stopReason":"stop","timestamp":%s1}}\n' "$n" "$n"
+      printf '{"type":"agent_settled","aborted":false}\n' ;;
+  esac
+done
+"#;
+
+/// A run that ktrlr did not send is in progress until it settles, live and in a replay. The replay holds right after the
+/// run's text: the view must say working there, not idle, because the run has not settled.
+#[cfg(unix)]
+#[test]
+fn a_pi_run_nobody_sent_reads_working_mid_replay() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("pi-auto");
+    let pi = executable(&h.dir.path().join("bin/pi"), AUTO_PI);
+    let flag = |name: &str| std::fs::write(format!("{}.{name}", pi.display()), "").unwrap();
+    let view = create(&mut conn, json!({"name": "pi-auto", "path": folder, "agent": pi.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: first 1".to_owned()));
+    flag("auto");
+    conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: auto run".to_owned()));
+
+    let (held, reached) = std::sync::mpsc::channel();
+    let (release, waiting) = std::sync::mpsc::channel();
+    let is_auto_run = |r: &Value| r["type"].as_str() == Some("message_end") && r["message"]["content"][0]["text"].as_str() == Some("auto run");
+    *h.fake.replay_hold.lock().unwrap() = Some(ReplayHold { matches: Box::new(is_auto_run), held, release: waiting });
+    h.restart();
+    let mut conn = h.conn();
+    reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the replay reaches the run's text");
+    let during = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!(during["status"], "working", "a replay of a run still in progress shows it working: {during}");
+    release.send(()).unwrap();
+
+    flag("autodone");
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: auto run".to_owned()));
     conn.call("session.stop", json!({"session": id})).unwrap();
     wait_until("the pi host to end", || conversation_hosts(&h, bare(&id)).is_empty());
 }

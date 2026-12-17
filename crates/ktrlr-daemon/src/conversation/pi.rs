@@ -501,7 +501,7 @@ impl FoldApi for Fold {
         let (changed, signal) = match record["type"].as_str().unwrap_or_default() {
             "agent_start" => {
                 self.running = true;
-                (Vec::new(), Signal::None)
+                (Vec::new(), Signal::TurnBegan)
             }
             "message_start" if record["message"]["role"] == "assistant" => {
                 self.streaming = Some(record["message"].clone());
@@ -1118,7 +1118,8 @@ mod tests {
         assert_eq!(tool.input["command"], "echo hi > a.txt");
         assert_eq!((items.items[1].id.as_str(), items.items[1].text.as_str(), items.items[1].streaming), ("m2423:0", "Created `a.txt`.", false));
         assert_eq!(signals.last(), Some(&Signal::TurnDone { error: None }));
-        assert!(signals[..signals.len() - 1].iter().all(|s| *s == Signal::None), "only the settle ends the turn: {signals:?}");
+        assert_eq!(signals[1], Signal::TurnBegan, "the run's start begins the turn: {signals:?}");
+        assert!(signals.iter().enumerate().all(|(i, s)| i == 1 || i == signals.len() - 1 || *s == Signal::None), "only the start and the settle move the turn: {signals:?}");
         assert_eq!(replies, [session_stats()], "a status line needs no answer; the settle asks how full the context is");
     }
 

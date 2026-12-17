@@ -503,7 +503,7 @@ impl Fold {
             }
             "turn/started" => {
                 self.turn = params["turn"]["id"].as_str().map(str::to_owned);
-                (Vec::new(), Signal::None)
+                (Vec::new(), Signal::TurnBegan)
             }
             "turn/completed" => {
                 self.turn = None;
@@ -1335,6 +1335,14 @@ mod tests {
         assert_eq!(signal, Signal::TurnDone { error: Some("quota".into()) });
         let (_, _, out) = run(&mut fold, &mut items, json!({"method": "account/chatgptAuthTokens/refresh", "id": 7, "params": {}}));
         assert_eq!((out[0]["id"].as_u64(), out[0]["error"]["code"].as_i64()), (Some(7), Some(-32601)), "an unknown request is refused, not left hanging");
+    }
+
+    #[test]
+    fn a_turn_starts_the_turn_whether_or_not_ktrlr_sent_it() {
+        let mut fold = Fold::new(None, "/w", "codex");
+        let mut items = Transcript::default();
+        let (_, signal, _) = run(&mut fold, &mut items, json!({"method": "turn/started", "params": {"turn": {"id": "tu"}}}));
+        assert_eq!(signal, Signal::TurnBegan, "a turn the replay finds in the log is in progress");
     }
 
     #[test]
