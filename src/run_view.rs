@@ -3,14 +3,16 @@
 //! above the log, and the log as numbered lines with their time. ktrlr runs
 //! have steps, so the lines sit in one section per step. It reads the run
 //! state `daemon.rs` keeps from the `runs` topic, catches up with `run.logs`
-//! for what came before it opened, and acts through the window's commands
+//! for what came before it opened or while the stream was away, and acts through the window's commands
 //! (`run.cancel`, `run.retry`), which the window runs for it.
 
 use crate::ui::tokens;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use ktrlr_proto::RpcError;
 use serde_json::{Value, json};
 
 use crate::daemon;
@@ -32,6 +34,9 @@ pub enum RunViewEvent {
     Retry,
 }
 
+/// How the view asks the daemon: `daemon::call`, or a test's answers.
+type Call = Arc<dyn Fn(&str, Value) -> Result<Value, RpcError> + Send + Sync>;
+
 impl EventEmitter<RunViewEvent> for RunView {}
 
 pub struct RunView {
@@ -44,6 +49,11 @@ pub struct RunView {
     /// The run was not found, or the daemon did not answer.
     error: Option<String>,
     copied: bool,
+    call: Call,
+    /// A catch-up is on its way.
+    reading: bool,
+    /// The stream's gap count (`Runs::gaps`) the last whole catch-up covers.
+    read_at: u64,
     _viewed: daemon::ViewedRun,
     _watch: Task<()>,
 }
@@ -86,90 +96,92 @@ pub fn log_text(lines: &[Value]) -> String {
 
 impl RunView {
     pub fn new(run_id: String, cx: &mut Context<Self>) -> Self {
-        let watch = daemon::watch_view(cx, |this: &mut Self, cx| {
-            if this.read_again() {
-                this.catch_up(cx);
-            }
-            cx.notify();
-        });
-        let mut view = RunView { _viewed: daemon::view_run(&run_id), run_id, opened: HashMap::new(), scroll: ScrollHandle::new(), follow: true, error: None, copied: false, _watch: watch };
-        view.catch_up(cx);
+        let mut view = Self::with_call(run_id, Arc::new(daemon::call), cx);
+        // A window test seeds the state it wants, and there is no daemon to ask.
+        if !cfg!(test) {
+            view.catch_up(cx);
+        }
         view
+    }
+
+    fn with_call(run_id: String, call: Call, cx: &mut Context<Self>) -> Self {
+        RunView {
+            _viewed: daemon::view_run(&run_id),
+            run_id,
+            opened: HashMap::new(),
+            scroll: ScrollHandle::new(),
+            follow: true,
+            error: None,
+            copied: false,
+            call,
+            reading: false,
+            read_at: daemon::with_runs(|r| r.gaps()),
+            _watch: daemon::watch_view(cx, Self::on_news),
+        }
     }
 
     pub fn run_id(&self) -> &str {
         &self.run_id
     }
 
-    /// Reads what the run wrote before this view opened: the run itself when
-    /// the stream never named it, then the lines after the last one held, or all of them when earlier ones may be missing.
-    /// Events that arrive meanwhile merge by line id, so nothing doubles.
+    /// Reads what the stream did not bring: the run itself when it is not held, then the lines after the last one held, or all of them
+    /// when earlier ones may be missing. Events that arrive meanwhile merge by line id, so nothing doubles.
     fn catch_up(&mut self, cx: &mut Context<Self>) {
-        // A window test seeds the state it wants, and there is no daemon to ask.
-        if cfg!(test) {
-            return;
-        }
-        let id = self.run_id.clone();
+        self.reading = true;
+        let (id, call) = (self.run_id.clone(), self.call.clone());
         cx.spawn(async move |this, cx| {
-            let known = daemon::with_runs(|r| r.has_detail(&id));
-            if !known {
-                let shown = cx
-                    .background_executor()
-                    .spawn({
-                        let id = id.clone();
-                        async move { daemon::call("run.show", json!({ "run": id })) }
-                    })
-                    .await;
-                match shown {
-                    Ok(detail) => daemon::update_runs(|r| r.insert(detail)),
-                    Err(e) => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.error = Some(e.message);
-                            cx.notify();
-                        });
-                        return;
+            let read = async {
+                loop {
+                    let (gaps, known, after) = daemon::with_runs(|r| (r.gaps(), r.has_detail(&id), r.catch_up_after(&id)));
+                    let ask = |method: &'static str, params: Value| {
+                        let call = call.clone();
+                        cx.background_executor().spawn(async move { call(method, params) })
+                    };
+                    if !known {
+                        let detail = ask("run.show", json!({ "run": id })).await?;
+                        daemon::update_runs(|r| r.insert_shown(&id, gaps, detail));
+                    }
+                    let page = ask("run.logs", json!({ "run": id, "after": after, "limit": PAGE })).await?;
+                    let mut more = false;
+                    daemon::update_runs(|r| more = r.merge_page(&id, after, gaps, &page));
+                    // A closed view needs no more pages.
+                    if !more || this.upgrade().is_none() {
+                        return Ok::<u64, RpcError>(gaps);
                     }
                 }
             }
-            loop {
-                let after = daemon::with_runs(|r| r.catch_up_after(&id));
-                let page = cx
-                    .background_executor()
-                    .spawn({
-                        let id = id.clone();
-                        async move { daemon::call("run.logs", json!({ "run": id, "after": after, "limit": PAGE })) }
-                    })
-                    .await;
-                let page = match page {
-                    Ok(page) => page,
-                    Err(e) => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.error = Some(e.message);
-                            cx.notify();
-                        });
-                        return;
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.reading = false;
+                match read {
+                    Ok(gaps) => {
+                        this.read_at = gaps;
+                        this.error = None;
                     }
-                };
-                let mut more = false;
-                daemon::update_runs(|r| more = r.merge_page(&id, after, &page));
-                // A closed view needs no more pages.
-                if !more || this.upgrade().is_none() {
-                    let _ = this.update(cx, |this, cx| {
-                        if this.error.take().is_some() {
-                            cx.notify();
-                        }
-                    });
-                    return;
+                    Err(e) => this.error = Some(e.message),
                 }
-            }
+                // A gap that opened while this read ran is not covered by it, and its own news came while `reading` was set.
+                if this.read_again() {
+                    this.catch_up(cx);
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
+    fn on_news(&mut self, cx: &mut Context<Self>) {
+        if self.read_again() {
+            self.catch_up(cx);
+        }
+        cx.notify();
+    }
+
     /// A view restored with the window reads before the daemon answers: a failed catch-up tries again on any news,
-    /// which the daemon's answer to the app's connect is. The stream keeps a run that was read up to date.
+    /// which the daemon's answer to the app's connect is. A gap in the stream (a snapshot, a forgotten machine) also reads again: the
+    /// view then lacks the lines written meanwhile, and no event brings them. One catch-up runs at a time.
     fn read_again(&self) -> bool {
-        self.error.is_some()
+        !self.reading && (self.error.is_some() || daemon::with_runs(|r| r.gaps()) != self.read_at)
     }
 
     fn toggle(&mut self, step: u32, open: bool, cx: &mut Context<Self>) {
@@ -353,12 +365,74 @@ mod tests {
     #[gpui::test]
     fn a_failed_catch_up_tries_again_on_the_next_news(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
+        let _runs = crate::daemon::runs_test_lock();
         let view = cx.new(|cx| super::RunView::new("r-1".into(), cx));
         view.update(cx, |v, _| {
             assert!(!v.read_again(), "nothing failed");
             v.error = Some("no ktrl daemon answers".into());
             assert!(v.read_again());
         });
+    }
+
+    /// A run on a daemon whose stream the test cuts: lines reach the app only through `run.logs` or the events the test sends.
+    #[gpui::test]
+    fn an_open_view_reads_what_a_run_wrote_and_how_it_ended_while_the_stream_was_away(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        use serde_json::Value;
+        use std::sync::{Arc, Mutex};
+
+        let _runs = daemon::runs_test_lock();
+        let line = |id: i64| json!({"id": id, "run_id": "r-1", "step": 0, "stream": "stdout", "text": format!("l{id}")});
+        let detail = |status: &str| json!({"run": {"id": "r-1", "machine": "local", "status": status}, "steps": []});
+        // The status and how many lines the daemon has.
+        let remote = Arc::new(Mutex::new(("running", 2)));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let call: super::Call = Arc::new({
+            let (remote, calls) = (remote.clone(), calls.clone());
+            move |method, params| {
+                calls.lock().unwrap().push(method.to_owned());
+                let (status, written) = *remote.lock().unwrap();
+                Ok(match method {
+                    "run.show" => detail(status),
+                    _ => {
+                        let after = params["after"].as_i64().unwrap();
+                        json!({"lines": (after + 1..=written).map(line).collect::<Vec<Value>>(), "next": written.max(after), "finished": status == "succeeded"})
+                    }
+                })
+            }
+        });
+        let held = || daemon::with_runs(|r| r.lines_of("r-1").iter().map(|l| l["id"].as_i64().unwrap()).collect::<Vec<_>>());
+        let snapshot = |seq, runs: Vec<Value>| daemon::apply_snapshot_for_test(seq, json!({"machine": "local", "sessions": [], "runs": runs}));
+
+        daemon::set_runs_for_test(vec![detail("running")]);
+        let view = cx.new(|cx| super::RunView::with_call("r-1".into(), call, cx));
+        view.update(cx, |v, cx| v.catch_up(cx));
+        cx.run_until_parked();
+        assert_eq!(held(), [1, 2]);
+
+        // The stream drops, the run writes 3 and 4, and the stream is back before 5.
+        *remote.lock().unwrap() = ("running", 5);
+        snapshot(10, vec![detail("running")]);
+        daemon::apply_run_event_for_test(11, "run.log", json!({"run_id": "r-1", "lines": [line(5)]}));
+        view.update(cx, |v, cx| v.on_news(cx));
+        cx.run_until_parked();
+        assert_eq!(held(), [1, 2, 3, 4, 5], "the lines of the gap, and line 5 once");
+
+        let asked = calls.lock().unwrap().len();
+        daemon::apply_run_event_for_test(12, "run.log", json!({"run_id": "r-1", "lines": [line(6)]}));
+        view.update(cx, |v, cx| v.on_news(cx));
+        cx.run_until_parked();
+        assert_eq!(calls.lock().unwrap().len(), asked, "news without a gap asks the daemon nothing");
+
+        // It ends while the stream is away: the snapshot leaves it out.
+        *remote.lock().unwrap() = ("succeeded", 7);
+        snapshot(20, Vec::new());
+        view.update(cx, |v, cx| v.on_news(cx));
+        cx.run_until_parked();
+        assert_eq!(held(), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(daemon::with_runs(|r| r.run("r-1").map(|run| run["status"].clone())), Some(json!("succeeded")));
+        daemon::set_runs_for_test(Vec::new());
     }
 
     #[test]

@@ -14,6 +14,7 @@
 - The iPhone app shows the whole question of an agent in a terminal when it wraps over several lines. Before, only its last line showed, in Needs you and on the card in the session.
 - A question of an agent in a terminal reads right in more cases in the iPhone app: it keeps a symbol at its start, as in "#88 or #87?", it leaves out a titled line drawn above it, and a wrapped question in Chinese, Japanese or Korean keeps its first line.
 - The question card inside a session in the iPhone app names the agent that asks, such as "reviewer asks", also for VoiceOver. Before, the question of an agent in a terminal could look like a question of the agent whose chat was open.
+- A run you have open gets the output it wrote while the window had lost its connection to the daemon. Before, those lines were missing until you closed and opened the run again, and a run that ended in that time kept loading.
 
 ### Chats
 

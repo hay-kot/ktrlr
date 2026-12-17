@@ -616,6 +616,8 @@ pub struct Runs {
     lines: HashMap<String, RunLines>,
     /// How many run views show each run.
     viewed: HashMap<String, usize>,
+    /// How often runs or lines may have been missed: each snapshot and each forgotten machine counts.
+    gaps: u64,
 }
 
 /// A run's log lines by line id: events and `run.logs` catch-ups merge here, so a line that arrives twice is held once.
@@ -662,6 +664,7 @@ impl Runs {
     /// Replaces one machine's runs with its snapshot. The runs of the other machines stay.
     fn replace(&mut self, machine: &str, seq: u64, items: Vec<Value>) {
         self.loaded = true;
+        self.gaps += 1;
         self.seqs.insert(machine.to_owned(), seq);
         // A run that ended while the stream was away is not in the snapshot: keep what ended, drop what may be stale.
         self.items.retain(|_, d| machine_of(&d["run"]) != machine || is_final(&d["run"]["status"]));
@@ -674,12 +677,14 @@ impl Runs {
     }
 
     fn forget_remote(&mut self) {
+        self.gaps += 1;
         self.items.retain(|_, d| machine_of(&d["run"]) == LOCAL_MACHINE);
         self.lines.retain(|run, _| self.items.contains_key(run));
         self.seqs.retain(|machine, _| machine == LOCAL_MACHINE);
     }
 
     fn forget(&mut self, machine: &str) {
+        self.gaps += 1;
         self.items.retain(|_, d| machine_of(&d["run"]) != machine);
         self.lines.retain(|run, _| self.items.contains_key(run));
         self.seqs.remove(machine);
@@ -804,11 +809,25 @@ impl Runs {
         self.lines.get(id).map_or(0, |l| l.by_id.keys().next_back().copied().filter(|_| l.caught_up).unwrap_or(l.read_to))
     }
 
-    /// Adds a `run.logs` answer to a call with `after`. Answers whether there is more to read. A short page is not the last one: the
+    /// Moves each time the stream may have missed something: a view that shows a run then reads it again.
+    pub fn gaps(&self) -> u64 {
+        self.gaps
+    }
+
+    /// Holds a `run.show` answer to a call made at `gaps`, unless the stream said something newer since: it named the run, or a
+    /// snapshot left the run out because it ended.
+    pub fn insert_shown(&mut self, id: &str, gaps: u64, detail: Value) {
+        if gaps == self.gaps && !self.has_detail(id) {
+            self.insert(detail);
+        }
+    }
+
+    /// Adds a `run.logs` answer to a call with `after`, made at `gaps`. Answers whether there is more to read. A short page is not the last one: the
     /// daemon also limits a page by its size.
-    pub fn merge_page(&mut self, id: &str, after: i64, page: &Value) -> bool {
+    pub fn merge_page(&mut self, id: &str, after: i64, gaps: u64, page: &Value) -> bool {
         let lines = page["lines"].as_array().cloned().unwrap_or_default();
-        let last = lines.is_empty() || page["finished"] == true;
+        // A page asked for before a gap does not say what was written during it.
+        let last = gaps == self.gaps && (lines.is_empty() || page["finished"] == true);
         self.merge_lines(id, lines);
         let held = self.lines.entry(id.to_owned()).or_default();
         // The lines can go while a page is on its way, and a page from the middle then says nothing about the start.
@@ -1919,7 +1938,7 @@ pub fn with_runs<T>(f: impl FnOnce(&Runs) -> T) -> T {
     f(&shared().runs)
 }
 
-/// Keeps the lines of a run in memory while it lives: a run view holds one, because it reads the lines only when it opens.
+/// Keeps the lines of a run in memory while it lives: a run view holds one, because it reads the lines only when it opens and after a gap in the stream.
 pub struct ViewedRun(String);
 
 pub fn view_run(id: &str) -> ViewedRun {
@@ -3471,10 +3490,10 @@ mod tests {
         let ids: Vec<i64> = runs.lines_of("r-1").iter().map(|l| l["id"].as_i64().unwrap()).collect();
         assert_eq!(ids, [1, 2, 3, 4, 5], "a catch-up and the events overlap without doubling or reordering");
         assert_eq!(runs.catch_up_after("r-1"), 0, "nothing says that the first line held is the run's first");
-        assert!(runs.merge_page("r-1", 0, &json!({"lines": [line(1), line(2)], "next": 2, "finished": false})), "a short page is not the end");
+        assert!(runs.merge_page("r-1", 0, runs.gaps, &json!({"lines": [line(1), line(2)], "next": 2, "finished": false})), "a short page is not the end");
         assert_eq!(runs.catch_up_after("r-1"), 2, "not the last line an event brought");
-        assert!(runs.merge_page("r-1", 2, &json!({"lines": [line(3), line(4), line(5)], "next": 5, "finished": false})));
-        assert!(!runs.merge_page("r-1", 5, &json!({"lines": [], "next": 5, "finished": false})));
+        assert!(runs.merge_page("r-1", 2, runs.gaps, &json!({"lines": [line(3), line(4), line(5)], "next": 5, "finished": false})));
+        assert!(!runs.merge_page("r-1", 5, runs.gaps, &json!({"lines": [], "next": 5, "finished": false})));
         runs.apply(LOCAL_MACHINE, 7, "run.log", json!({"run_id": "r-1", "lines": [line(6)]}));
         assert_eq!(runs.catch_up_after("r-1"), 6);
         runs.replace("box", 1, Vec::new());
@@ -3488,13 +3507,31 @@ mod tests {
         let mut runs = Runs::default();
         let line = |id: i64| json!({"id": id, "text": format!("l{id}")});
         runs.insert(json!({"run": {"id": "r-1", "status": "succeeded", "created_at": "2026-12-05T00:00:00Z"}}));
-        assert!(!runs.merge_page("r-1", 0, &json!({"lines": [line(1), line(2)], "next": 2, "finished": true})));
+        assert!(!runs.merge_page("r-1", 0, runs.gaps, &json!({"lines": [line(1), line(2)], "next": 2, "finished": true})));
         assert_eq!(runs.catch_up_after("r-1"), 2);
         runs.drop_lines_over(0, "r-2");
         runs.apply(LOCAL_MACHINE, 7, "run.log", json!({"run_id": "r-1", "lines": [line(3)]}));
         assert_eq!((runs.lines_of("r-1").len(), runs.catch_up_after("r-1")), (1, 0));
-        assert!(runs.merge_page("r-1", 2, &json!({"lines": [], "next": 2, "finished": true})), "an answer from before the drop");
+        assert!(runs.merge_page("r-1", 2, runs.gaps, &json!({"lines": [], "next": 2, "finished": true})), "an answer from before the drop");
         assert_eq!(runs.catch_up_after("r-1"), 0);
+    }
+
+    #[test]
+    fn an_answer_from_before_a_gap_neither_ends_a_catch_up_nor_brings_back_an_old_status() {
+        let mut runs = Runs::default();
+        let line = |id: i64| json!({"id": id, "text": format!("l{id}")});
+        let detail = |status: &str| json!({"run": {"id": "r-1", "status": status}, "steps": []});
+        let before = runs.gaps;
+        runs.replace(LOCAL_MACHINE, 2, Vec::new());
+        runs.insert_shown("r-1", before, detail("running"));
+        assert!(runs.run("r-1").is_none(), "it ended during the gap");
+        assert!(runs.merge_page("r-1", 0, before, &json!({"lines": [], "next": 0, "finished": false})));
+        runs.apply(LOCAL_MACHINE, 3, "run.log", json!({"run_id": "r-1", "lines": [line(3)]}));
+        assert_eq!(runs.catch_up_after("r-1"), 0, "lines 1 and 2 may be from the gap");
+
+        runs.apply(LOCAL_MACHINE, 4, "run.updated", detail("succeeded"));
+        runs.insert_shown("r-1", runs.gaps, detail("running"));
+        assert_eq!(runs.run("r-1").unwrap()["status"], "succeeded", "the event is newer than the answer");
     }
 
     #[test]
