@@ -12316,10 +12316,10 @@ fn a_pi_conversation_agent_survives_a_daemon_restart_mid_run_and_shows_each_item
 const AUTO_PI: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$0.args"
 (
-  while [ ! -e "$0.auto" ]; do sleep 0.05; done
+  while [ ! -e "$0.auto" ] && kill -0 $$ 2>/dev/null; do sleep 0.05; done
   printf '{"type":"agent_start"}\n'
   printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"auto run"}],"stopReason":"stop","timestamp":90}}\n'
-  while [ ! -e "$0.autodone" ]; do sleep 0.05; done
+  while [ ! -e "$0.autodone" ] && kill -0 $$ 2>/dev/null; do sleep 0.05; done
   printf '{"type":"agent_settled","aborted":false}\n'
 ) &
 n=0
@@ -12376,10 +12376,10 @@ fn a_pi_run_nobody_sent_reads_working_mid_replay() {
 const AUTO_CODEX: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$0.args"
 (
-  while [ ! -e "$0.auto" ]; do sleep 0.05; done
+  while [ ! -e "$0.auto" ] && kill -0 $$ 2>/dev/null; do sleep 0.05; done
   printf '{"method":"turn/started","params":{"turn":{"id":"tu-auto"}}}\n'
   printf '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"a-auto","text":"auto run","completedAtMs":9}}}\n'
-  while [ ! -e "$0.autodone" ]; do sleep 0.05; done
+  while [ ! -e "$0.autodone" ] && kill -0 $$ 2>/dev/null; do sleep 0.05; done
   printf '{"method":"turn/completed","params":{"turn":{"id":"tu-auto","status":"completed"}}}\n'
 ) &
 while IFS= read -r line; do
