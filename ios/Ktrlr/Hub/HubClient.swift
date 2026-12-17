@@ -26,6 +26,13 @@ protocol HubClient: AnyObject, Sendable {
     func runSessionAction(session: String, action: SessionAction) async throws
     func recycleSession(session: String) async throws -> RecycleOutcome
     func renameSession(session: String, name: String) async throws
+    func openPart(session: String, part: NewPart) async throws -> String
+    func closePart(session: String, part: String) async throws
+    func closeTerminal(address: String) async throws
+    func renamePart(session: String, part: String, name: String) async throws
+    func renameTerminal(machine: String, address: String, name: String) async throws
+    func agentsOn(machine: String) async throws -> [AgentChoice]
+    func sessionConversations(session: String, agent: String, query: String) async throws -> PastConversations
 }
 
 extension Hub: HubClient {}

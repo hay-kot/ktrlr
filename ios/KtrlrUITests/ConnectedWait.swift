@@ -7,6 +7,25 @@ extension XCUIApplication {
         XCTAssertEqual(XCTWaiter().wait(for: [connected], timeout: 60), .completed, "the New menu is enabled, so the hub is connected", file: file, line: line)
     }
 
+    /// Scrolls the tree until `row` is in it and clear of the bars: the list holds only the rows near the screen, and one under the bottom
+    /// bar counts as hittable while a tap there lands on the bar.
+    func reach(_ row: XCUIElement, _ message: String, timeout: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line) {
+        let tree = descendants(matching: .any)["tree"].firstMatch
+        XCTAssertTrue(tree.waitForExistence(timeout: 30), "the tree is on the screen", file: file, line: line)
+        let bottom = buttons["new"].frame.minY - 60
+        let isClear = { row.exists && row.frame.minY > tree.frame.minY + 48 && row.frame.maxY < bottom }
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        repeat {
+            for goesDown in [true, false] {
+                for _ in 0 ..< 5 {
+                    if isClear() { return }
+                    if goesDown { tree.swipeUp(velocity: .slow) } else { tree.swipeDown(velocity: .slow) }
+                }
+            }
+        } while Date() < deadline
+        XCTAssertTrue(isClear(), message, file: file, line: line)
+    }
+
     /// The header's title of the session or terminal on screen whose name contains `name`.
     func branchTitle(_ name: String) -> XCUIElement {
         descendants(matching: .any).matching(NSPredicate(format: "identifier == 'branch-title' AND label CONTAINS %@", name)).firstMatch

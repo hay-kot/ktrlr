@@ -38,6 +38,11 @@ fn unavailable(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Unavailable, message)
 }
 
+/// The failure of a call that went out and got no answer, marked as the daemon marks its own calls to another machine.
+fn unanswered(message: impl Into<String>) -> RpcError {
+    unavailable(message).detail(json!({"may_have_applied": true}))
+}
+
 impl RpcClient {
     /// Opens the transport and starts the reader task. Notifications arrive on the returned channel.
     pub async fn connect(transport: impl Transport) -> Result<(RpcClient, Notices), RpcError> {
@@ -65,13 +70,13 @@ impl RpcClient {
         let (tx, rx) = oneshot::channel();
         match self.pending.lock().unwrap().as_mut() {
             Some(map) => map.insert(id, tx),
-            None => return Err(unavailable("the daemon connection is closed")),
+            None => return Err(unavailable("the connection to the hub is closed")),
         };
         if let Err(e) = self.write_line(&request(json!(id), method, params)).await {
             self.forget(id);
-            return Err(unavailable(format!("daemon connection failed: {e}")));
+            return Err(unanswered(format!("the connection to the hub failed: {e}")));
         }
-        rx.await.unwrap_or_else(|_| Err(unavailable("the daemon closed the connection")))
+        rx.await.unwrap_or_else(|_| Err(unanswered("the hub closed the connection")))
     }
 
     pub async fn hello(&self) -> Result<HelloResult, RpcError> {
@@ -107,12 +112,12 @@ async fn read_loop(read: BoxRead, pending: Arc<Pending>, notices: mpsc::Unbounde
     let reason = loop {
         match read_line(&mut reader, &mut line).await {
             Ok(true) => {}
-            Ok(false) => break "the daemon closed the connection".to_owned(),
-            Err(e) => break format!("daemon connection failed: {e}"),
+            Ok(false) => break "the hub closed the connection".to_owned(),
+            Err(e) => break format!("the connection to the hub failed: {e}"),
         }
         match std::str::from_utf8(&line).map_err(|e| e.to_string()).and_then(|text| Message::parse(text).map_err(|e| e.message)) {
             Ok(message) => route(message, &pending, &notices),
-            Err(e) => break format!("daemon sent a bad message: {e}"),
+            Err(e) => break format!("the hub sent a bad message: {e}"),
         }
     };
     fail_all(&pending, &reason);
@@ -138,7 +143,7 @@ fn route(message: Message, pending: &Pending, notices: &mpsc::UnboundedSender<No
 fn fail_all(pending: &Pending, reason: &str) {
     let waiting = pending.lock().unwrap().take().unwrap_or_default();
     for waiter in waiting.into_values() {
-        let _ = waiter.send(Err(unavailable(reason)));
+        let _ = waiter.send(Err(unanswered(reason)));
     }
 }
 

@@ -20,7 +20,12 @@ final class FakeHub: HubClient, @unchecked Sendable {
     func link() -> LinkState { state }
     func start() async {}
     func stop() async {}
-    func refresh() async throws { refreshes += 1 }
+    var refreshError: HubError?
+
+    func refresh() async throws {
+        refreshes += 1
+        if let refreshError { throw refreshError }
+    }
     func wake() { wakes += 1 }
 
     private(set) var networks: [NetworkKind] = []
@@ -103,6 +108,11 @@ final class FakeHub: HubClient, @unchecked Sendable {
         case run(String, SessionAction)
         case recycle(String)
         case rename(String, String)
+        case openPart(String, NewPart)
+        case closePart(String, String)
+        case closeTerminal(String)
+        case renamePart(String, String, String)
+        case renameTerminal(String, String, String)
     }
 
     private(set) var lifecycleCalls: [LifecycleCall] = []
@@ -128,6 +138,16 @@ final class FakeHub: HubClient, @unchecked Sendable {
     }
 
     func renameSession(session: String, name: String) async throws { try record(.rename(session, name)) }
+    func openPart(session: String, part: NewPart) async throws -> String {
+        try record(.openPart(session, part))
+        return "terminal:t9"
+    }
+    func closePart(session: String, part: String) async throws { try record(.closePart(session, part)) }
+    func closeTerminal(address: String) async throws { try record(.closeTerminal(address)) }
+    func renamePart(session: String, part: String, name: String) async throws { try record(.renamePart(session, part, name)) }
+    func renameTerminal(machine: String, address: String, name: String) async throws { try record(.renameTerminal(machine, address, name)) }
+    func agentsOn(machine: String) async throws -> [AgentChoice] { [] }
+    func sessionConversations(session: String, agent: String, query: String) async throws -> PastConversations { PastConversations(agent: agent, conversations: [], note: nil) }
 }
 
 extension FakeHub {

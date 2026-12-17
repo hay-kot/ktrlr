@@ -1,9 +1,8 @@
 import KtrlrCore
 import SwiftUI
 
-/// The past conversations of the picked agent in the picked repository or workspace, newest first. One that runs now shows
-/// where and cannot be picked.
-struct PastConversationPicker: View {
+/// Past conversations to go on with, newest first. One that runs now shows where and cannot be picked.
+struct PastConversationList<Top: View>: View {
     private enum Load {
         case reading
         case ready(PastConversations)
@@ -12,23 +11,25 @@ struct PastConversationPicker: View {
 
     private struct Ask: Hashable {
         let query: String
+        let source: String
         let attempt: Int
     }
 
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.theme) private var theme
-    @Bindable var model: NewSessionModel
+    /// Whose conversations `read` answers: another value reads again.
+    let source: String
+    let picked: String?
+    let read: (String) async throws -> PastConversations
+    let pick: (PastChoice) -> Void
+    /// The rows over the list.
+    @ViewBuilder let top: Top
     @State private var load = Load.reading
     @State private var query = ""
     @State private var attempt = 0
 
     var body: some View {
         List {
-            Section {
-                row(title: "New conversation", detail: "Start fresh", picked: model.resume == nil) { model.resume = nil }
-                    .accessibilityIdentifier("new-session-conversation-new")
-            }
-            .themedRows()
+            top
             past
         }
         .themedList()
@@ -37,7 +38,8 @@ struct PastConversationPicker: View {
         .autocorrectionDisabled()
         .navigationTitle("Conversation")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: Ask(query: query, attempt: attempt)) { await read() }
+        .task(id: Ask(query: query, source: source, attempt: attempt)) { await readAgain() }
+        .onChange(of: source) { load = .reading }
     }
 
     @ViewBuilder
@@ -60,7 +62,7 @@ struct PastConversationPicker: View {
                 }
             case .ready(let past):
                 ForEach(past.conversations, id: \.id) { choice in
-                    row(title: choice.title, detail: detail(choice), picked: model.resume?.id == choice.id) { model.resume = choice }
+                    PastRow(title: choice.title, detail: detail(choice), picked: picked == choice.id) { pick(choice) }
                         .disabled(choice.runningIn != nil)
                         .opacity(choice.runningIn == nil ? 1 : 0.5)
                         .accessibilityIdentifier("new-session-conversation-\(choice.id)")
@@ -77,13 +79,13 @@ struct PastConversationPicker: View {
     }
 
     /// Typing reads once it pauses. The rows read before stay up meanwhile.
-    private func read() async {
+    private func readAgain() async {
         if !query.isEmpty {
             try? await Task.sleep(for: .milliseconds(250))
         }
         guard !Task.isCancelled else { return }
         do {
-            let past = try await model.pastConversations(query: query)
+            let past = try await read(query)
             if !Task.isCancelled { load = .ready(past) }
         } catch {
             if !Task.isCancelled { load = .failed(error.plainText) }
@@ -100,12 +102,17 @@ struct PastConversationPicker: View {
         if let branch = choice.branch { parts.append(branch) }
         return parts.joined(separator: " · ")
     }
+}
 
-    private func row(title: String, detail: String, picked: Bool, pick: @escaping () -> Void) -> some View {
-        Button {
-            pick()
-            dismiss()
-        } label: {
+private struct PastRow: View {
+    @Environment(\.theme) private var theme
+    let title: String
+    let detail: String
+    let picked: Bool
+    let pick: () -> Void
+
+    var body: some View {
+        Button(action: pick) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
@@ -124,5 +131,26 @@ struct PastConversationPicker: View {
             }
             .contentShape(Rectangle())
         }
+    }
+}
+
+/// What a new session goes on with: the conversations of the picked agent in the picked repository or workspace, or none.
+struct PastConversationPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var model: NewSessionModel
+
+    var body: some View {
+        PastConversationList(source: "", picked: model.resume?.id, read: model.pastConversations(query:)) { take($0) } top: {
+            Section {
+                PastRow(title: "New conversation", detail: "Start fresh", picked: model.resume == nil) { take(nil) }
+                    .accessibilityIdentifier("new-session-conversation-new")
+            }
+            .themedRows()
+        }
+    }
+
+    private func take(_ choice: PastChoice?) {
+        model.resume = choice
+        dismiss()
     }
 }

@@ -20,12 +20,8 @@ struct NewTerminalSheet: View {
             }
             .navigationTitle("New terminal")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(model?.isStarting == true)
-                        .accessibilityIdentifier("new-terminal-cancel")
-                }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                SheetFooter(cancel: "Cancel", canCancel: model?.isStarting != true, cancelIdentifier: "new-terminal-cancel", primary: model.map(primary)) { dismiss() }
             }
         }
         .interactiveDismissDisabled(model?.isStarting == true)
@@ -40,6 +36,17 @@ struct NewTerminalSheet: View {
             lastMachine = model.machine
             dismiss()
             started(terminal)
+        }
+    }
+
+    private func primary(_ model: NewTerminalModel) -> SheetPrimary {
+        let title = switch model.phase {
+        case .starting: "Starting..."
+        case .failed: "Try again"
+        default: "Start terminal"
+        }
+        return SheetPrimary(title: title, isWorking: model.isStarting, isEnabled: model.canStart, identifier: "new-terminal-start") {
+            Task { await model.start() }
         }
     }
 }
@@ -72,25 +79,14 @@ private struct NewTerminalFields: View {
                     }
                 }
                 .accessibilityIdentifier("new-terminal-folder")
+            } footer: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("It belongs to no session. For one inside a session, open the session's branch.")
+                    status
+                }
             }
             .themedRows()
             .disabled(model.isStarting)
-            Section {
-                Button {
-                    Task { await model.start() }
-                } label: {
-                    HStack {
-                        Text(startTitle).fontWeight(.semibold)
-                        Spacer()
-                        if model.isStarting { ProgressView() }
-                    }
-                }
-                .disabled(!model.canStart)
-                .accessibilityIdentifier("new-terminal-start")
-            } footer: {
-                status
-            }
-            .themedRows()
         }
         .themedList()
     }
@@ -100,14 +96,6 @@ private struct NewTerminalFields: View {
             model.machine
         } set: { name in
             Task { await model.pick(machine: name) }
-        }
-    }
-
-    private var startTitle: String {
-        switch model.phase {
-        case .starting: "Starting..."
-        case .failed: "Try again"
-        default: "Start terminal"
         }
     }
 

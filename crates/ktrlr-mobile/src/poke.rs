@@ -36,7 +36,7 @@ impl Hub {
     #[uniffi::constructor]
     pub fn over_tcp(daemon_addr: String, core_addr: String, cache_path: Option<String>, listener: Arc<dyn HubListener>) -> Arc<Hub> {
         let links = Arc::new(TransportLinks(move || TcpTransport::new(daemon_addr.clone())));
-        let options = HubOptions { kex: "poke tcp".into(), ..HubOptions::default() };
+        let options = HubOptions { kex: "poke tcp".into(), read_names: true, ..HubOptions::default() };
         Hub::new_with(links, Some(Arc::new(TcpCore { addr: core_addr })), listener, cache_path.map(PathBuf::from), options)
     }
 }

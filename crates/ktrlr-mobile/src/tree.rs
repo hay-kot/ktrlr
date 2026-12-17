@@ -38,6 +38,9 @@ pub struct TreePart {
     pub target: PartTarget,
     /// It waits on the person.
     pub asks: bool,
+    /// The desktop's layout has a place for its name.
+    #[uniffi(default = false)]
+    pub can_rename: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -52,7 +55,10 @@ pub struct TreeSession {
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct TreeLoose {
     pub terminal: LooseTerminal,
+    /// The name a person gave it, else its command.
+    pub name: String,
     pub asks: bool,
+    pub can_rename: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
@@ -294,16 +300,25 @@ fn is_about(item: &NeedsYouItem, agent: Option<&str>, address: Option<&str>) -> 
     (agent.is_some() && item.agent.as_deref() == agent) || (address.is_some() && item.terminal.as_deref() == address)
 }
 
-fn agent_part(agent: &SessionAgent, items: &[&NeedsYouItem]) -> TreePart {
+/// The name of a part, the person's over its own, and whether it can be renamed.
+fn named(session: &Session, id: &str, own: &str) -> (String, bool) {
+    let held = session.held.iter().find(|part| part.id == id);
+    (held.and_then(|part| part.name.as_deref()).unwrap_or(own).to_owned(), held.is_some() && !session.stale)
+}
+
+fn agent_part(session: &Session, agent: &SessionAgent, items: &[&NeedsYouItem]) -> TreePart {
     let target = match (&agent.terminal, agent.in_conversation()) {
         // A stopped agent in the conversation view still shows its conversation.
         (_, true) => PartTarget::Chat { agent: agent.name.clone() },
         (Some(address), false) => PartTarget::Terminal { address: address.clone() },
         (None, false) => PartTarget::Stopped,
     };
+    let id = format!("agent:{}", agent.name);
+    let (name, can_rename) = named(session, &id, &agent.name);
     TreePart {
-        id: format!("agent:{}", agent.name),
-        name: agent.name.clone(),
+        id,
+        name,
+        can_rename,
         program: agent.driver.clone().unwrap_or_else(|| "terminal".into()),
         agent: Some(agent.name.clone()),
         target,
@@ -311,10 +326,13 @@ fn agent_part(agent: &SessionAgent, items: &[&NeedsYouItem]) -> TreePart {
     }
 }
 
-fn terminal_part(terminal: &SessionTerminal, items: &[&NeedsYouItem]) -> TreePart {
+fn terminal_part(session: &Session, terminal: &SessionTerminal, items: &[&NeedsYouItem]) -> TreePart {
+    let id = format!("terminal:{}", terminal.address);
+    let (name, can_rename) = named(session, &id, if terminal.name.is_empty() { "terminal" } else { &terminal.name });
     TreePart {
-        id: format!("terminal:{}", terminal.address),
-        name: if terminal.name.is_empty() { "terminal".into() } else { terminal.name.clone() },
+        id,
+        name,
+        can_rename,
         program: "terminal".into(),
         agent: None,
         target: PartTarget::Terminal { address: terminal.address.clone() },
@@ -332,7 +350,7 @@ fn parts_of(session: &Session, needs_you: &[NeedsYouItem]) -> Vec<TreePart> {
     let items: Vec<&NeedsYouItem> = needs_you.iter().filter(|item| item.session.as_deref() == Some(session.id.as_str())).collect();
     let open: Vec<&SessionAgent> = session.agents.iter().filter(|a| a.is_open()).collect();
     let plain = session.terminals.iter().filter(|t| !open.iter().any(|a| a.terminal.as_deref() == Some(t.address.as_str())));
-    open.iter().map(|agent| agent_part(agent, &items)).chain(plain.map(|terminal| terminal_part(terminal, &items))).collect()
+    open.iter().map(|agent| agent_part(session, agent, &items)).chain(plain.map(|terminal| terminal_part(session, terminal, &items))).collect()
 }
 
 /// What a session's questions mean for the part on screen.
@@ -418,10 +436,16 @@ pub fn trunk(snapshot: &Snapshot, query: String) -> Vec<TreeSection> {
         rows.push(TreeSession { session: session.clone(), parts, asks });
     }
     for terminal in &snapshot.loose_terminals {
-        let wanted = query.shows("terminals") && query.tags.is_empty() && query.on_machine(&terminal.machine) && query.missing_in(&[&terminal.name]).is_empty();
+        let name = terminal.held.as_ref().and_then(|held| held.name.clone()).unwrap_or_else(|| terminal.name.clone());
+        let wanted = query.shows("terminals") && query.tags.is_empty() && query.on_machine(&terminal.machine) && query.missing_in(&[&name]).is_empty();
         if wanted {
             let asks = snapshot.needs_you.iter().any(|item| item.session.is_none() && item.terminal.as_deref() == Some(terminal.address.as_str()));
-            sections.entry(SectionKind::Terminals).or_default().entry(terminal.machine.clone()).or_default().loose.push(TreeLoose { terminal: terminal.clone(), asks });
+            sections.entry(SectionKind::Terminals).or_default().entry(terminal.machine.clone()).or_default().loose.push(TreeLoose {
+                name,
+                can_rename: terminal.held.is_some(),
+                terminal: terminal.clone(),
+                asks,
+            });
         }
     }
     sections.into_iter().map(|(kind, machines)| section(kind, machines, snapshot)).collect()
@@ -559,7 +583,7 @@ mod tests {
     }
 
     fn htop() -> LooseTerminal {
-        LooseTerminal { address: "t9".into(), name: "htop".into(), machine: "local".into(), status: None }
+        LooseTerminal { address: "t9".into(), name: "htop".into(), machine: "local".into(), status: None, held: None }
     }
 
     #[test]
@@ -742,7 +766,7 @@ mod tests {
             with(code("box/2", "Weekly plan sync", "acme/planner"), &["shell", "worker logs"]),
             with(code("box/3", "Dark mode", "acme/planner"), &["shell"]),
         ]);
-        all.loose_terminals = vec![LooseTerminal { address: "t9".into(), name: "tail api.log".into(), machine: "local".into(), status: None }];
+        all.loose_terminals = vec![LooseTerminal { address: "t9".into(), name: "tail api.log".into(), machine: "local".into(), status: None, held: None }];
         assert_eq!(
             outline(&all, "LOG"),
             ["Sessions local > acme/recipes: Trim noisy log lines[shell,ci]", "Sessions box > acme/planner: Weekly plan sync[worker logs]", "Terminals local: tail api.log"]

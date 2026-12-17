@@ -96,6 +96,7 @@ The iPhone app is one tree with the sections of the desktop sidebar: **Chats**, 
 - An amber mark means that something waits for your answer. Tap **need you** at the bottom to see only those questions.
 - Type in **Filter** to search, or tap the funnel to pick a machine, a tag or a kind.
 - Touch and hold a session to fold it, or to stop, start, rename or recycle it.
+- Touch and hold an agent or terminal to rename it, copy its name or close it. A swipe to the left on its row also closes it. The app asks first.
 - Tap the gear for the settings and the list of machines.
 
 ### Start a terminal from the iPhone
@@ -106,6 +107,21 @@ The iPhone app is one tree with the sections of the desktop sidebar: **Chats**, 
 4. Tap **Start terminal**.
 
 The shell opens on the phone. On the desktop it is under **Terminals** in the sidebar.
+
+### Add an agent or terminal from the iPhone
+
+1. Open the session and tap the names at the top.
+2. Tap **New agent or terminal**.
+3. Pick an agent or a terminal. To go on with an earlier conversation, tap **Resume a past conversation** and pick it.
+
+It starts in the session's checkout and opens on the phone.
+
+### Rename from the iPhone
+
+1. Touch and hold a session, agent or terminal, then tap **Rename**.
+2. Type the name. Tap **Done**, or tap elsewhere, to save it. In the list, a swipe that puts the keyboard away keeps the old name.
+
+The desktop shows the same name. An agent or terminal has no **Rename** until a ktrlr window on its computer has shown it.
 
 ### Resume a conversation from the iPhone
 

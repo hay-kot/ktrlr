@@ -11,6 +11,7 @@ pub mod needs_you;
 pub mod new_session;
 pub mod new_terminal;
 pub mod pairing;
+pub mod parts;
 pub mod past_conversations;
 pub mod poke;
 pub mod route;

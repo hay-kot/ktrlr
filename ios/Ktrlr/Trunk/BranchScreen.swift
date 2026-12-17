@@ -71,6 +71,7 @@ struct BranchScreen: View {
                         .id(shown?.id)
                         .transition(reduceMotion ? .opacity : .push(from: goesForward ? .trailing : .leading))
                         .accessibilityHidden(isOpen)
+                        .allowsHitTesting(lifecycle.renaming == nil)
                     if isOpen { branch(session, shown: shown) }
                 }
                 .clipped()
@@ -107,6 +108,11 @@ struct BranchScreen: View {
         .onAppear {
             nav.sessionAppeared(ref.id)
             lifecycle.onRecycled = { _ in dismiss() }
+            lifecycle.onAdded = { _, part in
+                asked = part
+                current = nil
+                isOpen = false
+            }
         }
         .onDisappear {
             nav.sessionDisappeared(ref.id)
@@ -138,9 +144,19 @@ struct BranchScreen: View {
                     drag = neighbour(x < 0 ? 1 : -1, of: index, in: parts) == nil ? x / 5 : x
                 },
                 ended: { x in settle(x, from: index, in: parts) },
-                step: { move($0, from: index, in: parts) })
+                step: { move($0, from: index, in: parts) }),
+            renaming: renamesInHeader(session, shown: shown) ? lifecycle : nil
         ) {
-            actionsMenu(session)
+            actionsMenu(session, shown: shown)
+        }
+    }
+
+    /// The header names the session while the branch is open, whose parts are renamed in their own rows, and else the part on screen.
+    private func renamesInHeader(_ session: Session, shown: TreePart?) -> Bool {
+        switch lifecycle.renaming {
+        case .session(session.id): true
+        case .part(_, let part): !isOpen && part == shown?.id
+        default: false
         }
     }
 
@@ -179,20 +195,26 @@ struct BranchScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close the branch")
                 .accessibilityIdentifier("branch-close")
-            BranchPanel(session: session, parts: parts(session), shown: shown?.id, machine: devices.label(of: session.machine), place: sessionPlace(snapshot: store.snapshot, session: session), choose: choose)
+            BranchPanel(session: session, parts: parts(session), shown: shown?.id, machine: devices.label(of: session.machine), place: sessionPlace(snapshot: store.snapshot, session: session), lifecycle: lifecycle, choose: choose)
         }
         .transition(.opacity)
     }
 
-    private func actionsMenu(_ session: Session) -> some View {
+    private func actionsMenu(_ session: Session, shown: TreePart?) -> some View {
         let showsText = chatAgentOnScreen != nil && chat.view?.inChatView == true
-        let isEmpty = sessionActions(session: session).isEmpty && !showsText
+        let isEmpty = sessionActions(session: session).isEmpty && !showsText && shown == nil
         return Menu {
             if showsText { ChatTextSizeMenu() }
-            SessionActionButtons(session: session, lifecycle: lifecycle)
+            if let shown {
+                Section(shown.name) { PartActionButtons(session: session, part: shown, lifecycle: lifecycle) }
+            }
+            Section(session.name) {
+                AddPartButton(session: session, lifecycle: lifecycle)
+                SessionActionButtons(session: session, lifecycle: lifecycle)
+            }
         } label: {
             Group {
-                if lifecycle.busy.contains(session.id) {
+                if lifecycle.isBusy(session) {
                     ProgressView()
                 } else {
                     Image(systemName: "ellipsis").foregroundStyle(theme.color("muted"))
@@ -249,7 +271,7 @@ struct BranchScreen: View {
             if sessionActions(session: session).contains(.start) {
                 Button("Start session") { lifecycle.choose(.start, for: session, store: store) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!store.canWrite || lifecycle.busy.contains(session.id))
+                    .disabled(!store.canWrite || lifecycle.isBusy(session))
                     .accessibilityIdentifier("session-start")
             }
         }
@@ -281,20 +303,45 @@ struct LooseTerminalScreen: View {
     @Environment(AppNavigation.self) private var nav
     @Environment(DeviceManager.self) private var devices
     @Environment(\.theme) private var theme
+    @Environment(\.dismiss) private var dismiss
     let terminal: LooseTerminalRef
+    @State private var lifecycle = SessionLifecycle()
+
+    /// Its row in the tree; nil once it ended.
+    private var row: TreeLoose? {
+        trunk(snapshot: store.snapshot, query: "").flatMap(\.machines).flatMap(\.loose).first { $0.terminal.address == terminal.address }
+    }
 
     var body: some View {
         let machine = devices.label(of: terminal.machine)
+        let row = row
+        let name = row.map { lifecycle.name(of: $0.target, $0.name) } ?? terminal.name
         VStack(spacing: 0) {
-            BranchHeader(program: "terminal", title: terminal.name, detail: machine, spoken: "\(terminal.name), terminal on \(machine)") { EmptyView() }
+            BranchHeader(program: "terminal", title: name, detail: machine, spoken: "\(name), terminal on \(machine)", renaming: lifecycle.renaming == nil ? nil : lifecycle) {
+                if let row {
+                    Menu { LooseActionButtons(row: row, lifecycle: lifecycle) } label: {
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(theme.color("muted"))
+                            .frame(width: 48, height: 48)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Terminal actions")
+                    .accessibilityIdentifier("terminal-actions")
+                }
+            }
             ComposingTerminal { cols, rows, palette, listener in
                 try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, palette: palette, listener: listener)
             }
+            .allowsHitTesting(lifecycle.renaming == nil)
         }
         .background(theme.color("background"))
-        .navigationTitle(terminal.name)
+        .navigationTitle(name)
         .noNavigationBar()
-        .onAppear { nav.terminalAppeared(terminal.address) }
+        .sessionLifecycle(lifecycle)
+        .onAppear {
+            lifecycle.onClosed = { _ in dismiss() }
+            nav.terminalAppeared(terminal.address)
+        }
         .onDisappear {
             nav.terminalDisappeared(terminal.address)
             // The hub sends no event for a plain terminal, so one whose shell ended here would stay in the tree.

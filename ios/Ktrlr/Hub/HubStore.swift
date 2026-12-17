@@ -234,6 +234,13 @@ final class HubStore {
         return client
     }
 
+    /// Reads the hub again and answers what it holds now, before the same rows reach `snapshot`.
+    func readAgain() async throws -> Snapshot {
+        let client = try writer()
+        try await client.refresh()
+        return client.snapshot()
+    }
+
     /// Starts a stopped session or stops an active one. The daemon's event brings the new state.
     func run(_ action: SessionAction, on session: String) async throws {
         try await writer().runSessionAction(session: session, action: action)
@@ -250,6 +257,35 @@ final class HubStore {
 
     func rename(_ session: String, to name: String) async throws {
         try await writer().renameSession(session: session, name: name)
+    }
+
+    /// Starts an agent or a terminal in a session and answers its part id. It is in the snapshot the hub pushes before this answers.
+    func openPart(_ part: NewPart, in session: String) async throws -> String {
+        try await writer().openPart(session: session, part: part)
+    }
+
+    func closePart(session: String, part: String) async throws {
+        try await writer().closePart(session: session, part: part)
+    }
+
+    func closeTerminal(address: String) async throws {
+        try await writer().closeTerminal(address: address)
+    }
+
+    func renamePart(session: String, part: String, to name: String) async throws {
+        try await writer().renamePart(session: session, part: part, name: name)
+    }
+
+    func renameTerminal(machine: String, address: String, to name: String) async throws {
+        try await writer().renameTerminal(machine: machine, address: address, name: name)
+    }
+
+    func agents(on machine: String) async throws -> [AgentChoice] {
+        try await writer().agentsOn(machine: machine)
+    }
+
+    func pastConversations(in session: String, agent: String, query: String) async throws -> PastConversations {
+        try await writer().sessionConversations(session: session, agent: agent, query: query)
     }
 
     /// Sends an answer that is not tied to a Needs you item, such as the chat's docked ask. Nothing is queued: with the hub away it fails.

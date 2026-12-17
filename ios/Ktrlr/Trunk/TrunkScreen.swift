@@ -25,6 +25,7 @@ struct TrunkScreen: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 TrunkBar(filter: $filter, creating: $creating, startingTerminal: $startingTerminal)
+                    .allowsHitTesting(lifecycle.renaming == nil)
             }
             .navigationTitle("ktrlr")
             .noNavigationBar()
@@ -35,6 +36,9 @@ struct TrunkScreen: View {
                 NewTerminalSheet { nav.open(terminal: LooseTerminalRef(address: $0.address, name: $0.name, machine: $0.address.machinePart)) }
             }
             .sessionLifecycle(lifecycle)
+            .onAppear {
+                lifecycle.onAdded = { session, part in nav.open(SessionRef(id: session, part: part)) }
+            }
             .onChange(of: store.needsYou.isEmpty) { _, isEmpty in
                 if isEmpty { nav.onlyNeedsYou = false }
             }
@@ -110,11 +114,15 @@ struct TreeList: View {
                     }
                 } header: {
                     SectionBand(title: section.kind.title, count: Int(section.count), isOpen: isOpen, toggle: look.isFiltered ? nil : { memory.setFolded(isOpen, key) })
+                        // A tap here while a name is edited only saves it.
+                        .allowsHitTesting(lifecycle.renaming == nil)
                 }
                 .listSectionSeparator(.hidden)
             }
         }
         .treeList()
+        // The way out of a rename that keeps the old name.
+        .scrollDismissesKeyboard(.immediately)
         .opacity(store.isLive ? 1 : 0.55)
         .refreshable { await store.refresh() }
         .accessibilityIdentifier("tree")
@@ -166,6 +174,7 @@ private struct MachineBranch: View {
                 if group.running.isEmpty {
                     StoppedRow(place: highlighted(group.label, words: look.words, theme: theme), stopped: stopped, isOpen: isOpen, toggle: toggle)
                         .accessibilityIdentifier("stopped-\(group.label)")
+                        .allowsHitTesting(look.lifecycle.renaming == nil)
                         .treeRow()
                 } else {
                     Text(highlighted(group.label, words: look.words, theme: theme))
@@ -176,6 +185,7 @@ private struct MachineBranch: View {
                     if !group.stopped.isEmpty {
                         StoppedRow(stopped: stopped, isOpen: isOpen, toggle: toggle)
                             .accessibilityIdentifier("stopped-\(group.label)")
+                            .allowsHitTesting(look.lifecycle.renaming == nil)
                             .treeRow()
                     }
                 }
@@ -183,7 +193,7 @@ private struct MachineBranch: View {
                     ForEach(group.stopped, id: \.session.id) { SessionBranch(row: $0, look: look) }
                 }
             }
-            ForEach(machine.loose, id: \.terminal.address) { LooseRow(row: $0, words: look.words) }
+            ForEach(machine.loose, id: \.terminal.address) { LooseRow(row: $0, words: look.words, lifecycle: look.lifecycle) }
         }
         .opacity(machine.offline ? 0.55 : 1)
     }
@@ -219,15 +229,21 @@ private struct SessionBranch: View {
 
     var body: some View {
         let isOpen = isOpen
-        Button {
+        let target = ActionRow.session(session.id)
+        TreeButton(row: target, lifecycle: look.lifecycle, spoken: spoken, identifier: "session-\(session.name)") {
             nav.push(SessionRef(id: session.id))
         } label: {
             HStack(spacing: 8) {
-                Text(highlighted(session.name, words: look.words, theme: theme))
-                    .font(.body.weight(isStopped ? .regular : .medium))
-                    .foregroundStyle(theme.color(isStopped ? "dim" : "foreground"))
-                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
-                    .multilineTextAlignment(.leading)
+                let font = Font.body.weight(isStopped ? .regular : .medium)
+                if look.lifecycle.renaming == target {
+                    RenameField(lifecycle: look.lifecycle, font: font)
+                } else {
+                    Text(highlighted(look.lifecycle.name(of: target, session.name), words: look.words, theme: theme))
+                        .font(font)
+                        .foregroundStyle(theme.color(isStopped ? "dim" : "foreground"))
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                        .multilineTextAlignment(.leading)
+                }
                 Spacer(minLength: 8)
                 if asks { AskMark() }
                 if !isOpen, !isStopped {
@@ -240,10 +256,6 @@ private struct SessionBranch: View {
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(TreeRowStyle())
-        .disabled(!store.canWrite)
-        .accessibilityLabel(spoken)
-        .accessibilityIdentifier("session-\(session.name)")
         .swipeActions(edge: .trailing, allowsFullSwipe: false) { SessionSwipeAction(session: session, lifecycle: look.lifecycle) }
         .contextMenu {
             if parts.count > 1 {
@@ -252,20 +264,23 @@ private struct SessionBranch: View {
                 }
                 .accessibilityIdentifier("session-fold")
             }
+            AddPartButton(session: session, lifecycle: look.lifecycle)
             SessionActionButtons(session: session, lifecycle: look.lifecycle)
         }
         .treeRow()
         if isOpen {
             ForEach(Array(row.parts.enumerated()), id: \.element.id) { index, part in
-                Button {
+                let target = ActionRow.part(session: session.id, part: part.id)
+                TreeButton(row: target, lifecycle: look.lifecycle, spoken: part.spoken(position: index + 1, of: row.parts.count, session: session.name),
+                           identifier: "part-\(session.name)-\(part.name)") {
                     nav.push(SessionRef(id: session.id, part: part.id))
                 } label: {
-                    PartRow(part: part, isLast: index == row.parts.count - 1, inset: inset, ink: isStopped ? "dim" : "muted", words: look.words)
+                    PartRow(part: part, isLast: index == row.parts.count - 1, inset: inset, ink: isStopped ? "dim" : "muted", words: look.words, row: target, lifecycle: look.lifecycle)
                 }
-                .buttonStyle(TreeRowStyle())
-                .disabled(!store.canWrite)
-                .accessibilityLabel(part.spoken(position: index + 1, of: row.parts.count, session: session.name))
-                .accessibilityIdentifier("part-\(session.name)-\(part.name)")
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    if part.canClose(in: session) { CloseSwipeAction { look.lifecycle.askToClose(part, of: session) } }
+                }
+                .contextMenu { PartActionButtons(session: session, part: part, lifecycle: look.lifecycle) }
                 .treeRow()
             }
         }
@@ -284,16 +299,23 @@ private struct LooseRow: View {
     @Environment(\.theme) private var theme
     let row: TreeLoose
     let words: [String]
+    let lifecycle: SessionLifecycle
 
     var body: some View {
-        Button {
-            nav.push(LooseTerminalRef(address: row.terminal.address, name: row.terminal.name, machine: row.terminal.machine))
+        let target = row.target
+        TreeButton(row: target, lifecycle: lifecycle, spoken: [row.name, "terminal", row.asks ? "needs you" : nil].compactMap { $0 }.joined(separator: ", "),
+                   identifier: "terminal-\(row.name)") {
+            nav.push(LooseTerminalRef(address: row.terminal.address, name: row.name, machine: row.terminal.machine))
         } label: {
             HStack(spacing: 8) {
-                Text(highlighted(row.terminal.name, words: words, theme: theme))
-                    .font(.body)
-                    .foregroundStyle(theme.color("foreground"))
-                    .lineLimit(1)
+                if lifecycle.renaming == target {
+                    RenameField(lifecycle: lifecycle, font: .body)
+                } else {
+                    Text(highlighted(lifecycle.name(of: target, row.name), words: words, theme: theme))
+                        .font(.body)
+                        .foregroundStyle(theme.color("foreground"))
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 8)
                 if row.asks { AskMark() }
                 PartIcon(program: "terminal")
@@ -303,10 +325,8 @@ private struct LooseRow: View {
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(TreeRowStyle())
-        .disabled(!store.canWrite)
-        .accessibilityLabel([row.terminal.name, "terminal", row.asks ? "needs you" : nil].compactMap { $0 }.joined(separator: ", "))
-        .accessibilityIdentifier("terminal-\(row.terminal.name)")
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) { CloseSwipeAction { lifecycle.askToClose(row) } }
+        .contextMenu { LooseActionButtons(row: row, lifecycle: lifecycle) }
         .treeRow()
     }
 }

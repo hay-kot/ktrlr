@@ -72,14 +72,22 @@ struct PartRow: View {
     var inset: CGFloat = TreeInset.edge
     var ink = "foreground"
     var words: [String] = []
+    /// What the row is called now, and the field while it is renamed.
+    var row: ActionRow?
+    var lifecycle: SessionLifecycle?
 
     var body: some View {
         HStack(spacing: 10) {
             PartIcon(program: part.program)
-            Text(highlighted(part.name, words: words, theme: theme))
-                .font(.callout.weight(isSelected ? .semibold : .regular))
-                .foregroundStyle(theme.color(ink))
-                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+            let font = Font.callout.weight(isSelected ? .semibold : .regular)
+            if let lifecycle, let row, lifecycle.renaming == row {
+                RenameField(lifecycle: lifecycle, font: font)
+            } else {
+                Text(highlighted(row.flatMap { lifecycle?.name(of: $0, part.name) } ?? part.name, words: words, theme: theme))
+                    .font(font)
+                    .foregroundStyle(theme.color(ink))
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+            }
             Spacer(minLength: 8)
             if part.asks { AskMark() }
         }
@@ -118,6 +126,48 @@ func highlighted(_ text: String, words: [String], theme: Theme) -> AttributedStr
         }
     }
     return marked
+}
+
+/// A symbol in the column of the parts' icons, as large as they are at every text size.
+struct RowIcon: View {
+    @Environment(\.theme) private var theme
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 16
+    let name: String
+
+    var body: some View {
+        Image(systemName: name)
+            .resizable().scaledToFit()
+            .foregroundStyle(theme.color("muted"))
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A row of the tree that opens something. While it is renamed it holds a field and is no button, and while another one is, a tap on it
+/// only saves that name.
+struct TreeButton<Label: View>: View {
+    @Environment(HubStore.self) private var store
+    let row: ActionRow
+    let lifecycle: SessionLifecycle
+    /// The row in words and its test id. They go on the button only: on the row they would also rename the field in it.
+    let spoken: String
+    let identifier: String
+    var isSelected = false
+    let action: () -> Void
+    @ViewBuilder let label: Label
+
+    var body: some View {
+        if lifecycle.renaming == row {
+            label
+        } else {
+            Button(action: action) { label }
+                .buttonStyle(TreeRowStyle())
+                .disabled(!store.canWrite || lifecycle.renaming != nil)
+                .accessibilityLabel(spoken)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityIdentifier(identifier)
+        }
+    }
 }
 
 /// A full-width row: it shows a press as a tone over its ground.

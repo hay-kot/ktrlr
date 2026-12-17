@@ -20,6 +20,8 @@ struct BranchHeader<Actions: View>: View {
     /// How far a swipe has moved the names.
     var offset: CGFloat = 0
     var swipe: HeaderSwipe?
+    /// Set while the name in this row is renamed.
+    var renaming: SessionLifecycle?
     @ViewBuilder let actions: Actions
 
     private var opened: Bool { isOpen?.wrappedValue == true }
@@ -30,6 +32,7 @@ struct BranchHeader<Actions: View>: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Back")
                 .accessibilityIdentifier("branch-back")
+                .allowsHitTesting(renaming == nil)
             names
             if !opened, hasOtherParts || showAsking != nil {
                 Button { showAsking?() } label: {
@@ -42,13 +45,15 @@ struct BranchHeader<Actions: View>: View {
                 .opacity(showAsking == nil ? 0 : 1)
                 .disabled(showAsking == nil)
                 .accessibilityHidden(showAsking == nil)
+                .allowsHitTesting(renaming == nil)
             }
             if let isOpen {
                 Button { isOpen.wrappedValue.toggle() } label: { icon(opened ? "chevron.up" : "chevron.down") }
                     .buttonStyle(.plain)
                     .accessibilityHidden(true)
+                    .allowsHitTesting(renaming == nil)
             }
-            actions
+            actions.allowsHitTesting(renaming == nil)
         }
         .frame(minHeight: 48)
         // Two names share one row, so past this size they would shorten to a few letters. As in the system's own bars, a long press shows
@@ -78,7 +83,13 @@ struct BranchHeader<Actions: View>: View {
         .contentShape(Rectangle())
         .clipped()
         .accessibilityShowsLargeContentViewer { Text([title, detail].compactMap { $0 }.joined(separator: ", ")) }
-        if let isOpen, let swipe {
+        if let renaming {
+            HStack(spacing: 8) {
+                if let program, !opened { PartIcon(program: program) }
+                RenameField(lifecycle: renaming, font: .body.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+        } else if let isOpen, let swipe {
             Button { isOpen.wrappedValue.toggle() } label: { label }
                 .buttonStyle(.plain)
                 .gesture(swipe)
@@ -189,6 +200,7 @@ struct BranchPanel: View {
     let machine: String
     /// Its repository or workspace.
     let place: String
+    let lifecycle: SessionLifecycle
     let choose: (String) -> Void
 
     /// More parts than this scroll inside the branch.
@@ -200,19 +212,24 @@ struct BranchPanel: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         ForEach(Array(parts.enumerated()), id: \.element.id) { index, part in
-                            Button { choose(part.id) } label: {
-                                PartRow(part: part, isLast: index == parts.count - 1, isSelected: part.id == shown)
+                            let target = ActionRow.part(session: session.id, part: part.id)
+                            TreeButton(row: target, lifecycle: lifecycle, spoken: part.spoken(position: index + 1, of: parts.count, session: session.name),
+                                       identifier: "branch-part-\(part.name)", isSelected: part.id == shown) { choose(part.id) } label: {
+                                PartRow(part: part, isLast: index == parts.count - 1, isSelected: part.id == shown, row: target, lifecycle: lifecycle)
                             }
-                            .buttonStyle(TreeRowStyle())
-                            .accessibilityLabel(part.spoken(position: index + 1, of: parts.count, session: session.name))
-                            .accessibilityAddTraits(part.id == shown ? .isSelected : [])
-                            .accessibilityIdentifier("branch-part-\(part.name)")
+                            .contextMenu { PartActionButtons(session: session, part: part, lifecycle: lifecycle) }
                         }
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(maxHeight: min(contentHeight, max(44, rowHeight) * CGFloat(Self.rowLimit)))
+                Hairline()
+            }
+            if takesNewPart(session: session) {
+                AddPartButton(session: session, lifecycle: lifecycle)
+                    .labelStyle(BranchAddLabel())
+                    .buttonStyle(TreeRowStyle())
                 Hairline()
             }
             VStack(alignment: .leading, spacing: 4) {
@@ -239,6 +256,23 @@ struct BranchPanel: View {
     }
 
     @State private var contentHeight: CGFloat = 0
+}
+
+/// The row under the parts: its icon stands in the column of theirs.
+private struct BranchAddLabel: LabelStyle {
+    @Environment(\.theme) private var theme
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 10) {
+            RowIcon(name: "plus")
+            configuration.title.font(.callout).foregroundStyle(theme.color("foreground"))
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, TreeInset.edge + 28)
+        .padding(.trailing, TreeInset.edge)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
 }
 
 extension PullRequest {

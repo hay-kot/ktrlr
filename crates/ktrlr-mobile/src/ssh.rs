@@ -831,7 +831,7 @@ impl Hub {
     /// Terminals open a third exec channel running `ktrl core stdio` when the first one is opened, and close it with the last.
     #[uniffi::constructor]
     pub fn over_ssh(config: DeviceConfig, signer: Arc<dyn KeySigner>, cache_path: Option<String>, listener: Arc<dyn HubListener>) -> Arc<Hub> {
-        Hub::over_ssh_with(Arc::new(SshLinks::from_config(&config, signer)), listener, cache_path.map(PathBuf::from), HubOptions::default())
+        Hub::over_ssh_with(Arc::new(SshLinks::from_config(&config, signer)), listener, cache_path.map(PathBuf::from), HubOptions { read_names: true, ..HubOptions::default() })
     }
 
     /// The index in `DeviceConfig.routes` of the address the live link uses. None while there is no link.

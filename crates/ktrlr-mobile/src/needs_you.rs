@@ -816,8 +816,8 @@ mod tests {
     fn a_blocked_loose_terminal_is_listed_with_its_command() {
         let snap = Snapshot {
             loose_terminals: vec![
-                LooseTerminal { address: "box/t9".into(), name: "bash build.sh".into(), machine: "box".into(), status: Some("blocked".into()) },
-                LooseTerminal { address: "t2".into(), name: "htop".into(), machine: "local".into(), status: Some("live".into()) },
+                LooseTerminal { address: "box/t9".into(), name: "bash build.sh".into(), machine: "box".into(), status: Some("blocked".into()), held: None },
+                LooseTerminal { address: "t2".into(), name: "htop".into(), machine: "local".into(), status: Some("live".into()), held: None },
             ],
             ..Snapshot::default()
         };

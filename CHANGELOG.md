@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- The iPhone app starts, renames and closes the agents and terminals of a session. **New agent or terminal** is under a session's names at the top, and an agent can go on with a past conversation. Touch and hold an agent or terminal to rename it, copy its name or close it, or swipe its row to close it. Names are the same as on the desktop.
+
+#### Improvements
+
+- Rename in the iPhone app edits the name in its row. **Done** or a tap elsewhere saves it. In the list, a swipe that puts the keyboard away keeps the old name.
+- **New session** in the iPhone app asks for the prompt first, and its buttons stay at the bottom while you scroll. **New terminal** has the same buttons.
+- The iPhone app says what a stop, a close or a recycle ends before you confirm it. When the computer does not answer, it says that the action may still have happened, and **Try again** looks before it does it again.
+
 ## [0.1.324] - 2026-12-17
 
 ### Sessions

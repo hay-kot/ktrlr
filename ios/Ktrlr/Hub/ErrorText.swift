@@ -2,6 +2,18 @@ import Foundation
 import KtrlrCore
 
 extension Error {
+    /// `plainText` for an action that failed, with what is known of whether it happened.
+    var actionText: String {
+        guard case .Failed(let kind, let message)? = self as? HubError else { return plainText }
+        return actionFailure(kind: kind, message: message)
+    }
+
+    /// The call went out and got no answer.
+    var mayHaveHappened: Bool {
+        guard case .Failed(let kind, _)? = self as? HubError else { return false }
+        return kind == "unanswered"
+    }
+
     /// What a person reads for a failure. UniFFI fills `localizedDescription` of its error enums with a debug dump
     /// (`KtrlrCore.HubError.Failed(kind: ...)`), so the message is taken from the case instead.
     var plainText: String {

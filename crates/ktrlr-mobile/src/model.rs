@@ -108,6 +108,10 @@ pub struct Session {
     pub updated_ms: i64,
     /// The row comes from the hub's last copy of an offline machine.
     pub stale: bool,
+    /// Its parts that the desktop's layout document holds, with the names people gave them. Empty until the document was read.
+    #[serde(default)]
+    #[uniffi(default = [])]
+    pub held: Vec<crate::parts::HeldPart>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -133,6 +137,10 @@ pub struct LooseTerminal {
     pub name: String,
     pub machine: String,
     pub status: Option<String>,
+    /// Its place in the desktop's layout document; None until the document was read, or when it is not in it.
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub held: Option<crate::parts::HeldPart>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -157,9 +165,15 @@ pub struct Snapshot {
     pub needs_you: Vec<crate::needs_you::NeedsYouItem>,
 }
 
+pub(crate) const UNANSWERED: &str = "unanswered";
+/// What the daemon adds when a linked machine did not answer a change. Without an `op_id` the error carries no mark but these words
+/// (`unanswered` in `crates/ktrlr-daemon/src/machines/conn.rs`).
+pub(crate) const MAY_HAVE_APPLIED: &str = "; the change may have applied";
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum HubError {
-    /// `kind` is the daemon's `RpcError.kind`, or `unavailable` when the hub cannot be reached.
+    /// `kind` is the daemon's `RpcError.kind`, `unavailable` when the hub cannot be reached, or `unanswered` when a call went out and
+    /// no answer came, so it may have done its work.
     #[error("{message}")]
     Failed { kind: String, message: String },
 }
@@ -172,7 +186,8 @@ impl HubError {
 
 impl From<ktrlr_proto::RpcError> for HubError {
     fn from(error: ktrlr_proto::RpcError) -> HubError {
-        HubError::Failed { kind: error.kind().as_str().to_owned(), message: error.message }
+        let unanswered = error.data.detail.as_ref().is_some_and(|d| d["may_have_applied"] == true) || error.message.contains(MAY_HAVE_APPLIED);
+        HubError::Failed { kind: if unanswered { UNANSWERED } else { error.kind().as_str() }.to_owned(), message: error.message }
     }
 }
 
@@ -336,6 +351,7 @@ pub fn decode_session(value: &Value, stale: bool) -> Result<Session, String> {
         tags: wire.tags,
         refuses: wire.refuses,
         stale,
+        held: Vec::new(),
     })
 }
 
@@ -429,6 +445,7 @@ pub fn loose_terminals(sessions: &[Session], listed: &Value) -> Vec<LooseTermina
                 name: command_name(t),
                 status: Some(t["report"]["state"].as_str().or(t["state"].as_str()).unwrap_or("idle").to_owned()),
                 address,
+                held: None,
             }
         })
         .collect()

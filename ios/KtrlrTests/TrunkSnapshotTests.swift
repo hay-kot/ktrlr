@@ -115,6 +115,14 @@ final class TrunkSnapshotTests: XCTestCase {
         }
     }
 
+    func testTheFailureSheetDraws() async throws {
+        let store = await store()
+        let failure = SessionLifecycle.Failure(title: "Couldn't stop the session", name: "Pantry search by ingredient alias", message: actionFailure(kind: "unanswered", message: "the hub did not answer"), retry: {})
+        for look in looks {
+            _ = try shoot("failure", look, store, LifecycleSheet(sheet: .failed(failure), lifecycle: SessionLifecycle()))
+        }
+    }
+
     func testTheTreeOfSeveralMachinesDraws() async throws {
         let store = await store(threeMachines)
         for look in looks {
@@ -164,7 +172,7 @@ final class TrunkSnapshotTests: XCTestCase {
         let parts = sessionParts(session: session, needsYou: store.needsYou)
         XCTAssertEqual(parts.map(\.name), ["claude", "reviewer", "dev server"])
         for look in looks {
-            _ = try shoot("branch", look, store, BranchPanel(session: session, parts: parts, shown: "terminal:t-dev server", machine: "studio", place: "acme/recipes") { _ in })
+            _ = try shoot("branch", look, store, BranchPanel(session: session, parts: parts, shown: "terminal:t-dev server", machine: "studio", place: "acme/recipes", lifecycle: SessionLifecycle()) { _ in })
         }
     }
 }

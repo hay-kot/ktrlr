@@ -21,11 +21,8 @@ struct NewSessionSheet: View {
             }
             .navigationTitle("New session")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(model?.isBusy == true ? "Close" : "Cancel") { dismiss() }
-                        .accessibilityIdentifier("new-session-cancel")
-                }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                SheetFooter(cancel: model?.isBusy == true ? "Close" : "Cancel", cancelIdentifier: "new-session-cancel", primary: model.map(primary)) { dismiss() }
             }
         }
         .task {
@@ -40,6 +37,17 @@ struct NewSessionSheet: View {
             lastMachine = model.machine
             dismiss()
             started(id)
+        }
+    }
+
+    private func primary(_ model: NewSessionModel) -> SheetPrimary {
+        let title = switch model.phase {
+        case .sending, .creating: "Creating..."
+        case .failed: "Try again"
+        default: model.mode == .chat ? "Start chat" : "Create session"
+        }
+        return SheetPrimary(title: title, isWorking: model.isBusy, isEnabled: model.canCreate, identifier: "new-session-create") {
+            Task { await model.create() }
         }
     }
 }
@@ -63,17 +71,22 @@ private struct NewSessionFields: View {
                 .listRowInsets(EdgeInsets())
             }
             .disabled(model.isBusy)
-            whereSection
             Section {
-                LabeledField(title: "Name", text: $model.name, prompt: model.defaultName.isEmpty ? "Name the session" : model.defaultName, kind: .literal, identifier: "new-session-name")
-                    .focused($typing)
                 TextField("Prompt", text: $model.prompt, prompt: Text(model.mode == .chat ? "What do you want to ask?" : "Describe the task for the agent..."), axis: .vertical)
                     .lineLimit(3...8)
                     .focused($typing)
                     .accessibilityIdentifier("new-session-prompt")
-                if model.mode == .code {
-                    agentPicker
-                }
+            } header: {
+                Text("What should it do?")
+            } footer: {
+                status
+            }
+            .themedRows()
+            .disabled(model.isBusy)
+            whereSection
+            Section {
+                LabeledField(title: "Name", text: $model.name, prompt: model.defaultName.isEmpty ? "Name the session" : model.defaultName, kind: .literal, identifier: "new-session-name")
+                    .focused($typing)
                 NavigationLink {
                     PastConversationPicker(model: model)
                 } label: {
@@ -86,16 +99,16 @@ private struct NewSessionFields: View {
                 .disabled(!model.canListPast)
                 .accessibilityIdentifier("new-session-conversation")
             } header: {
-                Text(model.mode == .chat ? "Chat" : "Session")
-            } footer: {
-                if model.mode == .code, let note = agentNote { Text(note) }
+                Text("Optional")
             }
             .themedRows()
             .disabled(model.isBusy)
-            createSection
         }
         .themedList()
         .scrollDismissesKeyboard(.interactively)
+        .onChange(of: model.isBusy) { _, busy in
+            if busy { typing = false }
+        }
     }
 
     @ViewBuilder
@@ -124,6 +137,7 @@ private struct NewSessionFields: View {
                     }
                 }
                 .accessibilityIdentifier("new-session-repo")
+                agentPicker
             } else {
                 Picker("Workspace", selection: $model.workspace) {
                     if model.workspace == nil { Text("None").tag(WorkspaceChoice?.none) }
@@ -138,7 +152,7 @@ private struct NewSessionFields: View {
         } header: {
             Text("Where")
         } footer: {
-            if let note = whereNote { Text(note) }
+            if let note = whereNote ?? (model.mode == .code ? agentNote : nil) { Text(note) }
         }
         .themedRows()
         .disabled(model.isBusy)
@@ -181,34 +195,6 @@ private struct NewSessionFields: View {
         guard let choices = model.choices else { return nil }
         if let error = choices.agentsError { return "Could not check the agents installed on \(machineName): \(error)" }
         return choices.agents.isEmpty ? "No known agent is installed on \(machineName). Default uses what its rules name." : nil
-    }
-
-    private var createSection: some View {
-        Section {
-            Button {
-                typing = false
-                Task { await model.create() }
-            } label: {
-                HStack {
-                    Text(createTitle).fontWeight(.semibold)
-                    Spacer()
-                    if model.isBusy { ProgressView() }
-                }
-            }
-            .disabled(!model.canCreate)
-            .accessibilityIdentifier("new-session-create")
-        } footer: {
-            status
-        }
-        .themedRows()
-    }
-
-    private var createTitle: String {
-        switch model.phase {
-        case .sending, .creating: "Creating..."
-        case .failed: "Try again"
-        default: model.mode == .chat ? "Start chat" : "Create session"
-        }
     }
 
     @ViewBuilder
@@ -264,6 +250,8 @@ private struct RepoPicker: View {
                     row(typed, title: "Use \(typed.label)", detail: typed.path == nil ? "Clone this remote" : "Use this folder as it is")
                         .accessibilityIdentifier("new-session-repo-typed")
                 }
+            } header: {
+                if query.isEmpty, !repos.isEmpty { Text("Recent") }
             } footer: {
                 if repos.isEmpty && typed == nil {
                     Text(query.isEmpty ? "No repositories yet. Type a remote or a path." : "Nothing matches. Type a whole remote or a path to use it.")

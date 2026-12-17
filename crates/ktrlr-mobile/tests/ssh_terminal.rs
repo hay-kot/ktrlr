@@ -189,7 +189,15 @@ async fn a_terminal_opens_over_ssh_takes_a_key_and_the_channel_closes_with_the_l
     drop(third);
     wait_until("the second ktrl core stdio to end", || ended.load(Ordering::SeqCst) == 2);
 
-    desk.kill(&address).expect("end the fixture terminal");
+    let document =
+        |name: &str| serde_json::json!({"spaces": [{"id": "terminals", "tabs": [{"id": "tb1", "name": name, "root": {"id": "p1", "type": "block", "content": {"terminal": address}}}]}], "kept": 1});
+    let version = desk.call("doc.get", serde_json::json!({"name": "ktrlr"})).unwrap()["version"].clone();
+    desk.call("doc.set", serde_json::json!({"name": "ktrlr", "version": version, "value": document("shell")})).expect("the desktop's layout");
+    hub.rename_terminal("local".into(), address.clone(), " fixture logs ".into()).await.expect("a rename over ssh");
+    let written = desk.call("doc.get", serde_json::json!({"name": "ktrlr"})).unwrap();
+    assert_eq!(written["value"], document("fixture logs"), "the name is where the desktop reads it and the rest is as it was");
+    hub.close_terminal(address.clone()).await.expect("a close over ssh");
+    hub.close_terminal(address.clone()).await.expect("one that is gone counts as closed");
     hub.disconnect().await;
 }
 

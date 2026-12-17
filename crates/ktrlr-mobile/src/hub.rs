@@ -60,6 +60,8 @@ pub struct HubOptions {
     /// What the Connected link state names, until the transport knows better.
     pub kex: String,
     pub post_quantum: bool,
+    /// Read the names people gave their agents and terminals, over a terminal channel that is open only for the read.
+    pub read_names: bool,
 }
 
 impl Default for HubOptions {
@@ -72,6 +74,7 @@ impl Default for HubOptions {
             connect_timeout: Duration::from_secs(20),
             kex: "none".into(),
             post_quantum: false,
+            read_names: false,
         }
     }
 }
@@ -112,6 +115,9 @@ pub(crate) struct Inner {
     state: Mutex<State>,
     wake: Notify,
     evidence: Mutex<Evidence>,
+    names: Mutex<crate::parts::Names>,
+    /// Asks the connection's task to read the names again.
+    unnamed: Notify,
     core: Mutex<std::sync::Weak<CoreLease>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) conversations: crate::conversation::Registry,
@@ -138,6 +144,8 @@ impl Hub {
             state: Mutex::new(state),
             wake: Notify::new(),
             evidence: Mutex::new(Evidence::default()),
+            names: Mutex::default(),
+            unnamed: Notify::new(),
             core: Mutex::new(std::sync::Weak::new()),
             task: Mutex::new(None),
             conversations: Default::default(),
@@ -168,6 +176,7 @@ impl Hub {
         let mut snapshot = read_all(&client).await?;
         self.inner.complete(&client, &mut snapshot, Dirty::ALL).await;
         self.inner.publish(snapshot);
+        self.inner.unnamed.notify_one();
         Ok(())
     }
 
@@ -263,11 +272,46 @@ impl Inner {
     /// Replaces the snapshot, stamps it with the time, saves it and tells the listener.
     fn publish(&self, mut snapshot: Snapshot) {
         snapshot.as_of_ms = now_ms();
-        self.state.lock().unwrap().snapshot = snapshot.clone();
+        {
+            let mut state = self.state.lock().unwrap();
+            crate::parts::apply_names(&mut snapshot, &state.snapshot, &self.names.lock().unwrap());
+            if crate::parts::has_new_parts(&snapshot, &state.snapshot) {
+                self.unnamed.notify_one();
+            }
+            state.snapshot = snapshot.clone();
+        }
+        self.announce(snapshot);
+    }
+
+    fn announce(&self, snapshot: Snapshot) {
         if let Some(path) = &self.cache {
             write_cache(path, &snapshot);
         }
         self.listener.on_snapshot(snapshot);
+    }
+
+    pub(crate) fn has_cores(&self) -> bool {
+        self.cores.is_some()
+    }
+
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        self.state.lock().unwrap().snapshot.clone()
+    }
+
+    /// Keeps what the machines' documents say and pushes a snapshot when that changes a row.
+    pub(crate) fn learn_names(&self, read: crate::parts::Names) {
+        self.names.lock().unwrap().extend(read);
+        let named = {
+            let mut state = self.state.lock().unwrap();
+            let mut named = state.snapshot.clone();
+            crate::parts::apply_names(&mut named, &state.snapshot, &self.names.lock().unwrap());
+            if named == state.snapshot {
+                return;
+            }
+            state.snapshot = named.clone();
+            named
+        };
+        self.announce(named);
     }
 
     pub(crate) fn core_link(&self) -> Result<Arc<CoreLease>, HubError> {
@@ -303,13 +347,13 @@ impl Inner {
     }
 
     /// One connection from open to drop. Always ends with the reason the link is gone, and whether it ever got to Connected.
-    async fn session(&self) -> (bool, String) {
+    async fn session(self: &Arc<Inner>) -> (bool, String) {
         let connected = std::sync::atomic::AtomicBool::new(false);
         let reason = self.session_inner(&connected).await.unwrap_err();
         (connected.load(std::sync::atomic::Ordering::Relaxed), reason)
     }
 
-    async fn session_inner(&self, connected: &std::sync::atomic::AtomicBool) -> Result<std::convert::Infallible, String> {
+    async fn session_inner(self: &Arc<Inner>, connected: &std::sync::atomic::AtomicBool) -> Result<std::convert::Infallible, String> {
         // The daemon turns an events connection into notifications only, so calls and events get a connection each.
         let setup = async {
             let (client, call_notices) = self.open_client("calls").await?;
@@ -332,6 +376,7 @@ impl Inner {
         let (kex, post_quantum) = self.links.negotiated().unwrap_or_else(|| (self.options.kex.clone(), self.options.post_quantum));
         self.set_link(LinkState::Connected { kex, post_quantum });
         self.conversations.reload();
+        let _names = self.options.read_names.then(|| NamesTask(tokio::spawn(follow_names(self.clone()))));
 
         let mut deadline = Instant::now() + self.options.silence_limit;
         loop {
@@ -349,6 +394,7 @@ impl Inner {
                     self.complete(&client, &mut snapshot, Dirty::ALL).await;
                     deadline = Instant::now() + self.options.silence_limit;
                     self.publish(snapshot);
+                    self.unnamed.notify_one();
                 }
             }
         }
@@ -492,6 +538,28 @@ async fn run(inner: Arc<Inner>, mut failed: Option<String>) {
             _ = sleep(inner.backoff(failures)) => {}
             _ = inner.wake.notified() => {}
         }
+    }
+}
+
+/// Ends with the connection it reads for.
+struct NamesTask(tokio::task::JoinHandle<()>);
+
+impl Drop for NamesTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The desktop puts a new terminal in its document a moment after it starts, so a read waits this long, and the parts that come in
+/// meanwhile share it.
+const ADOPTION: Duration = Duration::from_secs(2);
+
+/// Reads the names once when the hub connects, and again whenever a part shows up or the person comes back.
+async fn follow_names(inner: Arc<Inner>) {
+    loop {
+        inner.read_names().await;
+        inner.unnamed.notified().await;
+        sleep(ADOPTION).await;
     }
 }
 

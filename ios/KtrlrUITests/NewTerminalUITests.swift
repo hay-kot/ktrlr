@@ -51,7 +51,7 @@ final class NewTerminalUITests: XCTestCase {
         try save(app, shots, "new-terminal-opened.png")
         app.goBack()
         let listed = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'terminal-'")).firstMatch
-        XCTAssertTrue(listed.waitForExistence(timeout: 60), "it shows in the tree")
+        app.reach(listed, "it shows in the tree")
         try save(app, shots, "new-terminal-listed.png")
     }
 

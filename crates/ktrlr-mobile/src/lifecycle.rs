@@ -3,7 +3,7 @@
 //! the lists, so nothing on the phone can drop uncommitted or unpushed work.
 
 use crate::hub::Hub;
-use crate::model::{HubError, Session};
+use crate::model::{HubError, MAY_HAVE_APPLIED, Session, UNANSWERED};
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 
@@ -36,11 +36,49 @@ pub fn session_actions(session: &Session) -> Vec<SessionAction> {
         return Vec::new();
     }
     let actions: &[SessionAction] = match session.state.as_str() {
-        "active" => &[SessionAction::Stop, SessionAction::Recycle, SessionAction::Rename],
-        "stopped" => &[SessionAction::Start, SessionAction::Recycle, SessionAction::Rename],
+        "active" => &[SessionAction::Rename, SessionAction::Stop, SessionAction::Recycle],
+        "stopped" => &[SessionAction::Start, SessionAction::Rename, SessionAction::Recycle],
         _ => &[],
     };
     actions.iter().copied().filter(|action| !session.refuses.iter().any(|op| op == action.op())).collect()
+}
+
+fn counted(count: usize, what: &str) -> Option<String> {
+    (count > 0).then(|| format!("{count} {what}{}", if count == 1 { "" } else { "s" }))
+}
+
+/// What a Stop ends and what it keeps. An agent in a terminal counts as an agent.
+#[uniffi::export]
+pub fn stop_message(session: &Session) -> String {
+    let parts = crate::tree::session_parts(session, Vec::new());
+    let agents = parts.iter().filter(|part| part.agent.is_some()).count();
+    let counts: Vec<String> = [counted(agents, "agent"), counted(parts.len() - agents, "terminal")].into_iter().flatten().collect();
+    let ends = match (counts.is_empty(), parts.len()) {
+        (true, _) => "What runs in it ends".to_owned(),
+        (_, 1) => format!("Its {} ends", counts[0]),
+        _ => format!("Its {} end", counts.join(" and ")),
+    };
+    let cut = if agents > 0 { ", and a turn in progress is cut off" } else { "" };
+    let stays = if session.kind == "chat" { "The conversation stays, and Start runs the chat again." } else { "The checkout stays, and Start runs the session again." };
+    format!("{ends}{cut}. {stays}")
+}
+
+/// What a person reads when an action failed. "Nothing changed" is a promise, so only a refusal makes it: without an answer the action
+/// may still have happened, and any other failure says no more than its own words.
+#[uniffi::export]
+pub fn action_failure(kind: &str, message: &str) -> String {
+    let said = message.split(MAY_HAVE_APPLIED).next().unwrap_or_default().trim();
+    let mut letters = said.chars();
+    let mut said: String = letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
+    if !said.ends_with(['.', '!', '?']) {
+        said.push('.');
+    }
+    let refused = matches!(kind, "conflict" | "not_found" | "invalid" | "invalid_params" | "invalid_request" | "unknown_method" | "unsupported");
+    match kind {
+        UNANSWERED => format!("{said} It may still have happened."),
+        _ if refused && !said.to_lowercase().contains("nothing changed") => format!("{said} Nothing changed."),
+        _ => said,
+    }
 }
 
 /// What a recycle of the session would lose, as `session.risk` answers it.
@@ -161,13 +199,13 @@ mod tests {
     #[test]
     fn each_state_offers_only_what_the_daemon_accepts() {
         let cases: &[(&str, &str, &[&str], bool, &[SessionAction])] = &[
-            ("active", "code", &[], false, &[Stop, Recycle, Rename]),
-            ("stopped", "code", &[], false, &[Start, Recycle, Rename]),
+            ("active", "code", &[], false, &[Rename, Stop, Recycle]),
+            ("stopped", "code", &[], false, &[Start, Rename, Recycle]),
             ("creating", "code", &[], false, &[]),
             ("failed", "code", &[], false, &[]),
             ("recycled", "code", &[], false, &[]),
             ("", "code", &[], false, &[]),
-            ("active", "chat", &["session.recycle", "session.open:agent", "session.switch"], false, &[Stop, Rename]),
+            ("active", "chat", &["session.recycle", "session.open:agent", "session.switch"], false, &[Rename, Stop]),
             ("stopped", "chat", &["session.recycle"], false, &[Start, Rename]),
             ("active", "code", &[], true, &[]),
             ("stopped", "code", &[], true, &[]),
@@ -183,6 +221,48 @@ mod tests {
         assert_eq!(action_call(Stop, "box/s-1", ""), ("session.stop", json!({"session": "box/s-1"})));
         assert_eq!(action_call(Recycle, "box/s-1", ""), ("session.recycle", json!({"session": "box/s-1", "force": false})));
         assert_eq!(action_call(Rename, "box/s-1", "api v2"), ("session.update", json!({"id": "box/s-1", "name": "api v2"})));
+    }
+
+    #[test]
+    fn a_stop_says_how_much_ends_and_what_stays() {
+        let with = |kind: &str, agents: usize, shells: usize| {
+            let agents = (0..agents).map(|i| crate::model::SessionAgent { name: format!("a{i}"), state: "running".into(), terminal: Some(format!("a{i}")), ..Default::default() }).collect::<Vec<_>>();
+            let addresses = agents.iter().map(|a| a.name.clone()).chain((0..shells).map(|i| format!("t{i}")));
+            let terminals = addresses.map(|address| crate::model::SessionTerminal { address, ..Default::default() }).collect();
+            Session { agents, terminals, ..session("active", kind, &[], false) }
+        };
+        let code = "The checkout stays, and Start runs the session again.";
+        assert_eq!(stop_message(&with("code", 2, 2)), format!("Its 2 agents and 2 terminals end, and a turn in progress is cut off. {code}"));
+        assert_eq!(stop_message(&with("code", 0, 1)), format!("Its 1 terminal ends. {code}"));
+        assert_eq!(stop_message(&with("code", 0, 0)), format!("What runs in it ends. {code}"));
+        assert_eq!(stop_message(&with("chat", 1, 0)), "Its 1 agent ends, and a turn in progress is cut off. The conversation stays, and Start runs the chat again.");
+    }
+
+    #[test]
+    fn only_a_refusal_promises_that_nothing_changed() {
+        let cases = [
+            ("conflict", "session api is not active", "Session api is not active. Nothing changed."),
+            ("not_found", "The session is gone.", "The session is gone. Nothing changed."),
+            ("unavailable", "box is offline; nothing changed", "Box is offline; nothing changed."),
+            ("unavailable", "the hub is not connected", "The hub is not connected."),
+            ("internal", "cannot write the record", "Cannot write the record."),
+            ("unanswered", "the hub closed the connection", "The hub closed the connection. It may still have happened."),
+            ("unanswered", "box did not answer in 10 s; the change may have applied. Retrying with the same op_id is safe", "Box did not answer in 10 s. It may still have happened."),
+        ];
+        for (kind, message, want) in cases {
+            assert_eq!(action_failure(kind, message), want);
+        }
+    }
+
+    #[test]
+    fn a_machine_that_did_not_answer_a_change_is_unanswered_and_an_offline_one_is_not() {
+        let marked = RpcError::new(ErrorKind::Unavailable, "gone").detail(json!({"may_have_applied": true}));
+        let said = RpcError::new(ErrorKind::Unavailable, "box did not answer in 10 s; the change may have applied");
+        let offline = RpcError::new(ErrorKind::Unavailable, "box is offline; nothing changed");
+        for (error, want) in [(marked, "unanswered"), (said, "unanswered"), (offline, "unavailable")] {
+            let HubError::Failed { kind, message } = error.into();
+            assert_eq!(kind, want, "{message}");
+        }
     }
 
     #[test]
@@ -220,7 +300,7 @@ mod tests {
         let row = json!({"id": "local/c-1", "name": "dns", "kind": "chat", "state": "active", "refuses": ["session.recycle"]});
         let chat = crate::model::decode_session(&row, false).unwrap();
         assert_eq!(chat.refuses, ["session.recycle"]);
-        assert_eq!(session_actions(&chat), [Stop, Rename]);
+        assert_eq!(session_actions(&chat), [Rename, Stop]);
     }
 
     #[test]

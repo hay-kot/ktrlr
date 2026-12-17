@@ -1116,6 +1116,7 @@ dependencies = [
 name = "ktrlr-mobile"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64",
  "ghostty-sys",
  "ktrlr-core-client",

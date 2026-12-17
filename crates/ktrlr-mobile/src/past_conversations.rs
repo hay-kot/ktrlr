@@ -6,7 +6,7 @@ use crate::model::{HubError, Session};
 use crate::new_session::{NewSessionForm, NewSessionMode, display_names, machine_label, not_connected, rows};
 use serde_json::{Value, json};
 
-const LIMIT: usize = 50;
+pub(crate) const LIMIT: usize = 50;
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct PastChoice {
@@ -65,7 +65,7 @@ fn decode_past(reply: &Value, machine: &str, query: &str, sessions: &[Session]) 
     let text = |row: &Value, key: &str| row[key].as_str().filter(|t| !t.is_empty()).map(str::to_owned);
     let conversations: Vec<PastChoice> = rows(reply, "conversations")
         .filter_map(|row| {
-            let running_in = text(row, "held_session").map(|id| sessions.iter().find(|s| s.id == id).map_or(id, |s| s.name.clone()));
+            let running_in = text(row, "held_session").map(|id| sessions.iter().find(|s| s.id == id).map_or(id, |s| s.name.clone())).or_else(|| text(row, "held").map(|_| "this session".into()));
             Some(PastChoice {
                 id: text(row, "id")?,
                 title: text(row, "title").unwrap_or_else(|| "Untitled conversation".into()),
@@ -84,6 +84,11 @@ fn decode_past(reply: &Value, machine: &str, query: &str, sessions: &[Session]) 
         _ => None,
     };
     PastConversations { agent, conversations, note }
+}
+
+/// The `conversation.history` of a session: the same rows, where `held` is an agent of that session itself.
+pub(crate) fn decode_history(reply: &Value, machine: &str, query: &str) -> PastConversations {
+    decode_past(reply, machine, query, &[])
 }
 
 /// An older ktrl has no `conversation.past`: the hub itself does not know the op, and a hub refuses it for an older linked machine.
