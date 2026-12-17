@@ -2,7 +2,7 @@
 //! and the reads again after a drop or a lost-events notice. Each test waits on what the listener hears or the daemon is sent.
 
 use ktrlr_mobile::chat::{ChatRole, ChatStatus, ChatView, ToolState};
-use ktrlr_mobile::conversation::{Conversation, ConversationListener};
+use ktrlr_mobile::conversation::{Conversation, ConversationListener, SendOutcome};
 use ktrlr_mobile::hub::{Hub, HubListener, HubOptions, LinkState};
 use ktrlr_mobile::model::{HubError, Snapshot};
 use ktrlr_mobile::needs_you::Answer;
@@ -386,6 +386,81 @@ async fn a_refused_send_keeps_the_daemons_kind() {
     rig.calls.send(reply(request["id"].clone(), Err(ktrlr_proto::RpcError::new(ErrorKind::Conflict, "the session is in the terminal view")))).await;
     let HubError::Failed { kind, message } = sending.await.unwrap().unwrap_err();
     assert_eq!((kind.as_str(), message.as_str()), ("conflict", "the session is in the terminal view"));
+}
+
+fn refused(request: &Value, kind: ErrorKind, detail: Value) -> Value {
+    reply(request["id"].clone(), Err(ktrlr_proto::RpcError::new(kind, "the message was not sent").detail(detail)))
+}
+
+#[tokio::test]
+async fn a_send_that_fails_in_time_leaves_the_words_to_the_chat() {
+    let mut rig = Rig::new().await;
+    let (conversation, _views) = rig.open(show(vec![], "idle")).await;
+    let sending = tokio::spawn(async move { conversation.send("hi".into(), vec![]).await });
+    let request = rig.calls.request().await;
+    rig.calls.send(refused(&request, ErrorKind::Unavailable, json!({"not_sent": "u9"}))).await;
+    assert_eq!(sending.await.unwrap().unwrap(), SendOutcome::Held);
+}
+
+#[tokio::test]
+async fn a_send_without_an_answer_says_whether_the_chat_shows_the_message() {
+    for shown in [false, true] {
+        let mut rig = Rig::new().await;
+        let (conversation, mut views) = rig.open(show(vec![user("u1", "hi")], "idle")).await;
+        views.until(|_| true).await;
+        let sending = tokio::spawn(async move { conversation.send("hi ".into(), vec![]).await });
+        let request = rig.calls.request().await;
+        if shown {
+            rig.events.event("conversation.item", item_event(user("u2", "hi"))).await;
+            views.until(|v| v.turns().len() == 2).await;
+        } else {
+            rig.events.event("conversation.item", item_event(user("u2", "hi there"))).await;
+            views.until(|v| v.turns().len() == 2).await;
+        }
+        rig.calls.send(refused(&request, ErrorKind::Unavailable, json!({"may_have_applied": true}))).await;
+        assert_eq!(sending.await.unwrap().unwrap(), SendOutcome::Unanswered { shown });
+    }
+}
+
+fn held_message() -> Value {
+    json!({"id": "u9", "kind": "user", "text": "Add limits",
+        "not_sent": {"reason": "The agent stopped reading messages.", "hint": "A new message starts it again.", "text": "Add limits please", "attachments": ["/srv/a.png"]}})
+}
+
+#[tokio::test]
+async fn send_again_replaces_the_message_with_its_own_words_and_files() {
+    let mut rig = Rig::new().await;
+    let (conversation, mut views) = rig.open(show(vec![held_message()], "stopped")).await;
+    let view = views.until(|_| true).await;
+    let not_sent = view.turns()[0].not_sent.clone().unwrap();
+    assert_eq!((not_sent.reason.as_str(), not_sent.hint.as_deref()), ("The agent stopped reading messages.", Some("A new message starts it again.")));
+
+    let again = {
+        let conversation = conversation.clone();
+        tokio::spawn(async move { conversation.send_again("u9".into()).await })
+    };
+    let request = rig.calls.request().await;
+    assert_eq!(request["method"], "conversation.send");
+    assert_eq!(request["params"], json!({"session": "local/s-1", "agent": "claude", "text": "Add limits please", "attachments": ["/srv/a.png"], "replaces": "u9"}));
+    rig.calls.send(refused(&request, ErrorKind::NotFound, Value::Null)).await;
+    assert_eq!(again.await.unwrap().unwrap(), SendOutcome::Held, "it is on its way already");
+
+    assert_eq!(conversation.send_again("u1".into()).await.unwrap(), SendOutcome::Held, "a message that is not there makes no call");
+}
+
+#[tokio::test]
+async fn dismiss_names_the_message_and_takes_one_that_is_gone_as_done() {
+    let mut rig = Rig::new().await;
+    let (conversation, mut views) = rig.open(show(vec![held_message()], "idle")).await;
+    views.until(|_| true).await;
+    for (kind, done) in [(ErrorKind::NotFound, true), (ErrorKind::Unavailable, false)] {
+        let conversation = conversation.clone();
+        let dismissing = tokio::spawn(async move { conversation.dismiss("u9".into()).await });
+        let request = rig.calls.request().await;
+        assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.dismiss"), json!({"session": "local/s-1", "agent": "claude", "item": "u9"})));
+        rig.calls.send(refused(&request, kind, Value::Null)).await;
+        assert_eq!(dismissing.await.unwrap().is_ok(), done, "{kind:?}");
+    }
 }
 
 #[tokio::test]

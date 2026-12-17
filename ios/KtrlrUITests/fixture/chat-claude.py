@@ -2,9 +2,11 @@
 """A made-up claude for ChatUITests: speaks claude's stream-json mode and never calls a model.
 
 The words of a message pick its turn: "alias" edits a file with a long diff, runs the tests and answers; "clean up" asks to run a
-command; "check everything" reads a file and runs a command that goes on until it is interrupted. Any other message gets one line.
+command; "check everything" reads a file and runs a command that goes on until it is interrupted; "crash" ends the process before it
+answers, once per folder this file is in. Any other message gets one line.
 """
 import json
+import pathlib
 import sys
 import uuid
 
@@ -40,7 +42,13 @@ INDEX = "\n".join(["pub struct AliasIndex {"] + [f"    // {n}: the pantry names 
 BUILD = {"command": "rm -rf build"}
 
 
+CRASHED = pathlib.Path(__file__).with_name("crashed")
+
+
 def turn(text):
+    if "crash" in text and not CRASHED.exists():
+        CRASHED.touch()
+        sys.exit(1)
     if "alias" in text:
         call("toolu_edit", "Edit", {"file_path": "crates/search/src/alias.rs", "old_string": "", "new_string": INDEX})
         answered("toolu_edit", "updated")

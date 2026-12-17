@@ -15,6 +15,12 @@
 - The iPhone app says what a stop, a close or a recycle ends before you confirm it. When the computer does not answer, it says that the action may still have happened, and **Try again** looks before it does it again.
 - Sections, sessions and tool calls in the iPhone app open and fold faster, and all at the same speed. With Reduce Motion they do not move.
 
+### Chats
+
+#### Improvements
+
+- The iPhone app shows a message that the agent never got as Not sent, with the reason. **Send again** sends it with its files, and **Dismiss** drops it. When the computer does not answer, the app says that the message may still have gone and leaves the next step to you.
+
 ## [0.1.324] - 2026-12-17
 
 ### Sessions

@@ -99,6 +99,8 @@ The iPhone app is one tree with the sections of the desktop sidebar: **Chats**, 
 - Touch and hold an agent or terminal to rename it, copy its name or close it. A swipe to the left on its row also closes it. The app asks first.
 - Tap the gear for the settings and the list of machines.
 
+A message that the agent never got stays in the chat as **Not sent**, with the reason. Tap **Send again** to send it with its files, or **Dismiss** to drop it. The app never sends it again on its own.
+
 ### Start a terminal from the iPhone
 
 1. Tap **+** at the bottom, then **New terminal**.

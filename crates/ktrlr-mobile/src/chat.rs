@@ -98,6 +98,15 @@ pub struct ChatTool {
     pub in_background: bool,
 }
 
+/// Why the agent never got a message. The daemon keeps its words and files, so [`Conversation::send_again`](crate::conversation::Conversation::send_again)
+/// needs only the turn's id.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct NotSent {
+    pub reason: String,
+    /// What became of the agent, and what a new send does.
+    pub hint: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ChatTurn {
     /// The daemon's item id: stable, and what an update replaces.
@@ -108,6 +117,8 @@ pub struct ChatTurn {
     /// The text still grows, or the tool's input is still being written.
     pub streaming: bool,
     pub tool: Option<ChatTool>,
+    /// Set on the person's message while it waits for them to send it again or dismiss it.
+    pub not_sent: Option<NotSent>,
     pub at_ms: Option<i64>,
     pub ended_ms: Option<i64>,
 }
@@ -206,6 +217,11 @@ impl ChatView {
     }
 }
 
+fn not_sent_of(item: &Value) -> Option<NotSent> {
+    let words = |key: &str| item["not_sent"][key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    item["not_sent"].is_object().then(|| NotSent { reason: words("reason").unwrap_or_default(), hint: words("hint") })
+}
+
 /// One item as a turn. None for what the main transcript leaves out: a subagent's own records (they belong under its call) and an
 /// entry with nothing to say.
 pub fn turn_of(item: &Value) -> Option<ChatTurn> {
@@ -215,7 +231,16 @@ pub fn turn_of(item: &Value) -> Option<ChatTurn> {
     let id = item["id"].as_str()?.to_owned();
     let text = item["text"].as_str().unwrap_or_default();
     let streaming = item["streaming"] == true;
-    let turn = |role, text: &str, tool| ChatTurn { id: id.clone(), role, text: text.to_owned(), streaming, tool, at_ms: item["started_at"].as_i64(), ended_ms: item["ended_at"].as_i64() };
+    let turn = |role, text: &str, tool| ChatTurn {
+        id: id.clone(),
+        role,
+        text: text.to_owned(),
+        streaming,
+        tool,
+        not_sent: not_sent_of(item),
+        at_ms: item["started_at"].as_i64(),
+        ended_ms: item["ended_at"].as_i64(),
+    };
     match item["kind"].as_str()? {
         "user" => Some(turn(ChatRole::User, text.trim(), None)),
         // The live line says that an answer with no words yet is on its way.
@@ -927,6 +952,15 @@ mod tests {
         let v = view(items, json!({"view": "conversation", "status": "idle", "agent": "claude"}), 4);
         assert_eq!((v.earlier, v.turns().len(), v.turns()[0].text.as_str(), v.turns()[3].text.as_str()), (6, 4, "hi 6", "hi 9"));
         assert!(v.in_chat_view);
+    }
+
+    #[test]
+    fn a_message_the_agent_never_got_says_why() {
+        let sent = |not_sent: Value| turn_of(&json!({"id": "u9", "kind": "user", "text": "Add limits", "not_sent": not_sent})).unwrap().not_sent;
+        let held = |reason: &str, hint: Option<&str>| Some(NotSent { reason: reason.into(), hint: hint.map(str::to_owned) });
+        assert_eq!(sent(json!({"reason": "The agent stopped reading.", "text": "Add limits"})), held("The agent stopped reading.", None));
+        assert_eq!(sent(json!({"reason": "r", "hint": "A new message starts it again.", "text": "t"})), held("r", Some("A new message starts it again.")));
+        assert_eq!(sent(Value::Null), None);
     }
 
     #[test]

@@ -24,6 +24,8 @@ final class ChatStore {
     /// Requests whose answer went out, until the daemon's next view no longer asks them.
     private(set) var answered: Set<String> = []
     private(set) var answering: String?
+    /// The messages that were not sent whose Send again or Dismiss is on its way.
+    private(set) var resolving: Set<String> = []
     let tray = AttachmentTray()
     private var conversation: ConversationProtocol?
     private var session: String?
@@ -86,6 +88,7 @@ final class ChatStore {
         stopping = false
         changing = false
         answering = nil
+        resolving = []
         if phase == .loading || phase == .ready { phase = .idle }
     }
 
@@ -102,8 +105,8 @@ final class ChatStore {
         await open()
     }
 
-    /// Uploads the tray's files, then sends the message with their paths. True when the daemon took it; the turn itself arrives as an
-    /// event. A failure keeps the tray (and the paths of the files already up), so the person can send again.
+    /// Uploads the tray's files, then sends the message with their paths. True when the chat has it, so the draft can go; the turn itself
+    /// arrives as an event. A failure keeps the tray (and the paths of the files already up), so the person can send again.
     func send(_ text: String) async -> Bool {
         guard let conversation, !sending else { return false }
         let mine = generation
@@ -128,12 +131,39 @@ final class ChatStore {
             }
             let sent = tray.items.filter { $0.path != nil }.map(\.id)
             // The daemon has the message from here on. The draft clears even when the screen moved on during the send.
-            try await conversation.send(text: text, attachments: tray.paths)
+            let outcome = try await conversation.send(text: text, attachments: tray.paths)
+            if outcome != .held, mine == generation { problem = Self.noAnswer }
+            if outcome == .unanswered(shown: false) { return false }
             for id in sent { tray.remove(id) }
             return true
         } catch {
             if mine == generation { problem = Self.words(error) }
             return false
+        }
+    }
+
+    /// Sends a message that was not sent again, in place of its turn.
+    func sendAgain(_ turn: String) async {
+        let mine = generation
+        await resolve(turn) { conversation in
+            if try await conversation.sendAgain(turn: turn) != .held, mine == generation { problem = Self.noAnswer }
+        }
+    }
+
+    /// Drops a message that was not sent.
+    func dismiss(_ turn: String) async {
+        await resolve(turn) { try await $0.dismiss(turn: turn) }
+    }
+
+    private func resolve(_ turn: String, _ call: (ConversationProtocol) async throws -> Void) async {
+        guard let conversation, resolving.insert(turn).inserted else { return }
+        let mine = generation
+        problem = nil
+        defer { if mine == generation { resolving.remove(turn) } }
+        do {
+            try await call(conversation)
+        } catch {
+            if mine == generation { problem = Self.words(error) }
         }
     }
 
@@ -219,10 +249,14 @@ final class ChatStore {
     fileprivate func apply(view: ChatView, generation pushed: Int) {
         guard pushed == generation else { return }
         self.view = view
+        // The chat moved, so it says itself what became of the message.
+        if problem == Self.noAnswer { problem = nil }
         if phase == .ready || conversation != nil { phase = .ready }
         let asking = view.ask?.request
         answered = answered.filter { $0 == asking }
     }
+
+    static let noAnswer = "The hub did not answer. Your message may still have gone, so check the chat before you send it again."
 
     private static func words(_ error: Error) -> String {
         if case HubError.Failed(_, let message) = error { return message }

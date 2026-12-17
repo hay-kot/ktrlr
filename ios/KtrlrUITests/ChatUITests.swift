@@ -91,6 +91,23 @@ final class ChatUITests: XCTestCase {
         try waitFor(send, "isEnabled == false", "the box is empty again, so Send is off")
         try save(app, shots, "chat-sent.png")
 
+        // The agent ends before it reads a message: the message says so, and goes again in its own place.
+        composer.tap()
+        composer.typeText("please crash")
+        try waitFor(send, "isEnabled == true", "the next message can go")
+        send.tap()
+        let notSent = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'chat-not-sent-'")).firstMatch
+        XCTAssertTrue(notSent.waitForExistence(timeout: 60), "the message says that it was not sent")
+        XCTAssertTrue(notSent.label.hasPrefix("Not sent: "), notSent.label)
+        try save(app, shots, "chat-not-sent.png")
+        let replies = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Got it. I will look at that now.'"))
+        let before = replies.count
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat-send-again-'")).firstMatch.tap()
+        try waitFor(notSent, "exists == false", "the line goes with the message on its way")
+        try waitFor(replies.element(boundBy: before), "exists == true", "the agent answers it")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'please crash'")).count, 1, "and shows once")
+        try save(app, shots, "chat-sent-again.png")
+
         // The shell part opens the session's terminal in place, and Chat comes back.
         app.openPart("shell")
         XCTAssertTrue(any(app, "terminal").waitForExistence(timeout: 60), "the terminal opens")

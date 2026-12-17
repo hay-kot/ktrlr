@@ -208,6 +208,7 @@ extension EnvironmentValues {
 }
 
 private struct Transcript: View {
+    @Environment(HubStore.self) private var store
     @Environment(\.theme) private var theme
     let chat: ChatStore
     let view: ChatView
@@ -364,18 +365,27 @@ private struct Transcript: View {
     private func turn(_ turn: ChatTurn) -> some View {
         switch turn.role {
         case .user:
-            HStack {
-                Spacer(minLength: 48)
-                Text(turn.text)
-                    .font(.body)
-                    .foregroundStyle(theme.color("foreground"))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(theme.color("raised"), in: RoundedRectangle(cornerRadius: 16))
-                    .textSelection(.enabled)
-                    .contextMenu {
-                        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = turn.text }
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack {
+                    Spacer(minLength: 48)
+                    Text(turn.text)
+                        .font(.body)
+                        .foregroundStyle(theme.color("foreground"))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(theme.color("raised"), in: RoundedRectangle(cornerRadius: 16))
+                        .textSelection(.enabled)
+                        .contextMenu {
+                            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = turn.text }
+                        }
+                }
+                if let notSent = turn.notSent {
+                    NotSentRow(id: turn.id, notSent: notSent, enabled: store.canWrite && !chat.resolving.contains(turn.id)) {
+                        Task { await chat.sendAgain(turn.id) }
+                    } dismiss: {
+                        Task { await chat.dismiss(turn.id) }
                     }
+                }
             }
         case .assistant:
             VStack(alignment: .leading, spacing: 0) {

@@ -13,8 +13,8 @@ final class ChatTranscriptTests: XCTestCase {
             name: name, kind: kind, summary: summary, summaryIsCode: code, badge: badge, state: state, input: "", output: "", hiddenOutputLines: 0, diffs: [], plan: plan, inBackground: false)
     }
 
-    private func turn(_ id: String, _ role: ChatRole, _ text: String = "", tool: ChatTool? = nil, streaming: Bool = false) -> ChatTurn {
-        ChatTurn(id: id, role: role, text: text, streaming: streaming, tool: tool, atMs: nil, endedMs: nil)
+    private func turn(_ id: String, _ role: ChatRole, _ text: String = "", tool: ChatTool? = nil, notSent: NotSent? = nil, streaming: Bool = false) -> ChatTurn {
+        ChatTurn(id: id, role: role, text: text, streaming: streaming, tool: tool, notSent: notSent, atMs: nil, endedMs: nil)
     }
 
     private func view(_ rows: [ChatRow], status: ChatStatus = .idle, activity: String? = nil) -> ChatView {
@@ -43,6 +43,14 @@ final class ChatTranscriptTests: XCTestCase {
             ], status: .working, activity: "Running cargo clippy")
     }
 
+    private var notSent: ChatView {
+        let hint = "The agent stopped reading messages, so Ktrlr ended it. A new message starts it again."
+        return view([
+            .turn(turn: turn("u", .user, "Add limits", notSent: NotSent(reason: "Ktrlr restarted before the agent read this message.", hint: nil))),
+            .turn(turn: turn("v", .user, "Then run the pantry tests and tell me which ones are slow.", notSent: NotSent(reason: "The agent stopped reading messages.", hint: hint))),
+        ], status: .stopped)
+    }
+
     func testTheTranscriptDrawsInEveryLook() async throws {
         let hub = FakeHub()
         let store = hub.makeStore()
@@ -50,7 +58,7 @@ final class ChatTranscriptTests: XCTestCase {
         await flush()
         let tokyo = try XCTUnwrap(Theme.named("tokyo-night"))
         for (name, theme, type) in [("dark", Theme.hive, DynamicTypeSize.large), ("light", .hiveLight, .large), ("tokyo", tokyo, .large), ("large", .hive, .accessibility2)] {
-            for (what, shown) in [("working", working), ("empty", view([]))] {
+            for (what, shown) in [("working", working), ("not-sent", notSent), ("empty", view([]))] {
                 let chat = ChatStore()
                 chat.adopt(FakeConversation(view: shown))
                 let screen = ChatScreen(chat: chat, draft: .constant(""))

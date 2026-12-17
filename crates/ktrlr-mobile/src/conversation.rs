@@ -6,13 +6,14 @@
 //! The daemon has no paging for a conversation, so the whole item list is read once and the older turns are held back here:
 //! the view shows the last [`PAGE_TURNS`] and `show_earlier` widens the window.
 
-use crate::chat::{self, ChatTurn, ChatView, PAGE_TURNS};
+use crate::chat::{self, ChatRole, ChatTurn, ChatView, PAGE_TURNS};
 use crate::hub::{Hub, Inner};
-use crate::model::HubError;
+use crate::model::{HubError, UNANSWERED};
 use crate::needs_you;
 use crate::rpc::Notice;
 use crate::transcript;
 use base64::Engine as _;
+use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -79,8 +80,20 @@ impl State {
         self.dirty = true;
     }
 
+    /// How many of the person's messages are these words. Another message that only holds them must not count: the draft goes when
+    /// this says that the chat has it.
+    fn times_shown(&self, text: &str) -> usize {
+        self.turns().iter().filter(|turn| turn.role == ChatRole::User && turn.text == text.trim()).count()
+    }
+
     fn turns(&self) -> Vec<&ChatTurn> {
         self.items.iter().filter_map(|i| i.turn.as_ref()).collect()
+    }
+
+    /// What the daemon keeps of a message that was not sent.
+    fn not_sent(&self, turn: &str) -> Option<Value> {
+        let item = self.items.iter().find(|item| item.raw["id"] == turn)?;
+        item.raw.get("not_sent").filter(|held| held.is_object()).cloned()
     }
 
     /// A page more than what shows, which can be more than the window: it grows to the start of a run.
@@ -195,8 +208,8 @@ impl Shared {
         json!({"session": self.session, "agent": self.agent})
     }
 
-    async fn call(self: &Arc<Self>, method: &str, params: Value) -> Result<(), HubError> {
-        let client = self.hub.client().ok_or_else(|| HubError::unavailable("the hub is not connected"))?;
+    async fn call(self: &Arc<Self>, method: &str, params: Value) -> Result<(), RpcError> {
+        let client = self.hub.client().ok_or_else(|| RpcError::new(ErrorKind::Unavailable, "the hub is not connected"))?;
         let reply = client.call(method, params).await?;
         // The answer is the conversation view without items: the status moves at once, before the event does.
         if reply["status"].is_string() && !reply["items"].is_array() {
@@ -207,6 +220,34 @@ impl Shared {
         self.flush();
         Ok(())
     }
+}
+
+/// What is known of a message after `send`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SendOutcome {
+    /// The chat has the message. The agent may still never get it: its turn then says so in `not_sent`.
+    Held,
+    /// No answer came, so it may have gone. `shown` is whether the chat has shown it since: if not, nothing else has the words.
+    Unanswered { shown: bool },
+}
+
+impl SendOutcome {
+    /// A message the daemon could not deliver stays in the chat as a not-sent turn, so that failure is the turn's to show.
+    fn of(reply: Result<(), RpcError>, shown: impl FnOnce() -> bool) -> Result<SendOutcome, HubError> {
+        let Err(error) = reply else { return Ok(SendOutcome::Held) };
+        if error.data.detail.as_ref().is_some_and(|detail| detail["not_sent"].is_string()) {
+            return Ok(SendOutcome::Held);
+        }
+        match HubError::from(error) {
+            HubError::Failed { kind, .. } if kind == UNANSWERED => Ok(SendOutcome::Unanswered { shown: shown() }),
+            error => Err(error),
+        }
+    }
+}
+
+/// An action on a not-sent message that is gone: it is on its way again or was dismissed elsewhere, so there is nothing left to do.
+fn gone_is_done(reply: Result<(), RpcError>) -> Result<(), RpcError> {
+    reply.or_else(|error| if error.data.kind == ErrorKind::NotFound { Ok(()) } else { Err(error) })
 }
 
 /// The open conversations of a hub, told of each event the hub's events connection brings.
@@ -281,6 +322,13 @@ fn send_params(session: &str, agent: &str, text: &str, attachments: &[String]) -
     params
 }
 
+fn send_again_params(session: &str, agent: &str, turn: &str, held: &Value) -> Value {
+    let attachments: Vec<String> = held["attachments"].as_array().into_iter().flatten().filter_map(|path| path.as_str().map(str::to_owned)).collect();
+    let mut params = send_params(session, agent, held["text"].as_str().unwrap_or_default(), &attachments);
+    params["replaces"] = json!(turn);
+    params
+}
+
 fn attach_params(session: &str, agent: &str, name: &str, bytes: &[u8], append: Option<&str>) -> Value {
     let mut params = json!({"session": session, "agent": agent, "name": name, "data": base64::engine::general_purpose::STANDARD.encode(bytes)});
     if let Some(path) = append {
@@ -314,9 +362,28 @@ impl Hub {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Conversation {
-    /// Sends the person's message as the next turn (the agent queues one sent while it works). The item arrives as an event.
-    pub async fn send(&self, text: String, attachments: Vec<String>) -> Result<(), HubError> {
-        self.shared.call("conversation.send", send_params(&self.shared.session, &self.shared.agent, &text, &attachments)).await
+    /// Sends the person's message as the next turn (the agent queues one sent while it works). The item arrives as an event. An error
+    /// means that the chat does not have the message.
+    pub async fn send(&self, text: String, attachments: Vec<String>) -> Result<SendOutcome, HubError> {
+        let shared = &self.shared;
+        let before = shared.state.lock().unwrap().times_shown(&text);
+        let reply = shared.call("conversation.send", send_params(&shared.session, &shared.agent, &text, &attachments)).await;
+        SendOutcome::of(reply, || shared.state.lock().unwrap().times_shown(&text) > before)
+    }
+
+    /// Sends a message that was not sent again, in place of its turn. Its files are on the session's machine already.
+    pub async fn send_again(&self, turn: String) -> Result<SendOutcome, HubError> {
+        let shared = &self.shared;
+        let Some(held) = shared.state.lock().unwrap().not_sent(&turn) else { return Ok(SendOutcome::Held) };
+        let reply = shared.call("conversation.send", send_again_params(&shared.session, &shared.agent, &turn, &held)).await;
+        SendOutcome::of(gone_is_done(reply), || true)
+    }
+
+    /// Drops a message that was not sent.
+    pub async fn dismiss(&self, turn: String) -> Result<(), HubError> {
+        let mut params = self.shared.params();
+        params["item"] = json!(turn);
+        Ok(gone_is_done(self.shared.call("conversation.dismiss", params).await)?)
     }
 
     /// Puts a file on the session's machine (`conversation.attach`) and answers its absolute path there, to give `send` as an
@@ -348,7 +415,7 @@ impl Conversation {
 
     /// Asks the agent to stop its turn.
     pub async fn stop(&self) -> Result<(), HubError> {
-        self.shared.call("conversation.interrupt", self.shared.params()).await
+        Ok(self.shared.call("conversation.interrupt", self.shared.params()).await?)
     }
 
     /// Sets the model, the effort level or both (`conversation.model`): `model` is a `ChatModel.value`, `effort` a level of the model.
@@ -361,14 +428,14 @@ impl Conversation {
         if let Some(effort) = effort {
             params["effort"] = json!(effort);
         }
-        self.shared.call("conversation.model", params).await
+        Ok(self.shared.call("conversation.model", params).await?)
     }
 
     /// Sets the permission mode (`conversation.mode`): `mode` is a `ChatMode.value`. A working codex answers `conflict`.
     pub async fn set_mode(&self, mode: String) -> Result<(), HubError> {
         let mut params = self.shared.params();
         params["mode"] = json!(mode);
-        self.shared.call("conversation.mode", params).await
+        Ok(self.shared.call("conversation.mode", params).await?)
     }
 
     /// Moves the agent to its terminal (`conversation.switch`) and sends it `command` there once it is ready:
@@ -377,7 +444,7 @@ impl Conversation {
         let mut params = self.shared.params();
         params["view"] = json!("terminal");
         params["send"] = json!(command);
-        self.shared.call("conversation.switch", params).await
+        Ok(self.shared.call("conversation.switch", params).await?)
     }
 
     /// Reads the conversation again.
