@@ -101,7 +101,10 @@ struct ChatScreen: View {
                 pickMode: { mode in Task { await chat.setMode(mode) } }
             ) {
                 let text = draft
-                Task { if await chat.send(text) { draft = "" } }
+                Task {
+                    // Only the sent text goes: what the person typed while it was on its way stays in the draft.
+                    if await chat.send(text), draft.hasPrefix(text) { draft.removeFirst(text.count) }
+                }
             } stop: {
                 Task { await chat.stop() }
             }

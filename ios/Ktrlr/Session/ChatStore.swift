@@ -25,13 +25,15 @@ final class ChatStore {
     private(set) var answered: Set<String> = []
     private(set) var answering: String?
     let tray = AttachmentTray()
-    private var conversation: Conversation?
+    private var conversation: ConversationProtocol?
     private var session: String?
     private(set) var agent: String?
     var sessionID: String? { session }
     private var hub: HubStore?
     /// Moves on whenever the conversation on screen is dropped or replaced. Work that started under an older number is abandoned.
     private(set) var generation = 0
+    /// The send that set `sending`. Only that send clears the flag, so a send that ends after `close()` keeps Send disabled until it returns.
+    private var sendAttempt: UUID?
 
     func attach(session: String, agent: String, hub: HubStore) {
         if self.session != session || self.agent != agent { reset() }
@@ -45,6 +47,7 @@ final class ChatStore {
         close()
         view = nil
         sending = false
+        sendAttempt = nil
         stopping = false
         changing = false
         problem = nil
@@ -64,9 +67,7 @@ final class ChatStore {
                 opened.close()
                 return
             }
-            conversation = opened
-            view = opened.view()
-            phase = .ready
+            adopt(opened)
         } catch {
             guard mine == generation else { return }
             if case HubError.Failed(_, let message) = error {
@@ -81,7 +82,19 @@ final class ChatStore {
         generation += 1
         conversation?.close()
         conversation = nil
+        // A stop, change or answer still in flight belongs to the generation dropped here. Its cleanup skips the
+        // flags once the generation moves, so they clear now, or the controls stay disabled until the agent changes.
+        stopping = false
+        changing = false
+        answering = nil
         if phase == .loading || phase == .ready { phase = .idle }
+    }
+
+    /// Shows an open conversation. `open` calls it once the hub answers.
+    func adopt(_ opened: ConversationProtocol) {
+        conversation = opened
+        view = opened.view()
+        phase = .ready
     }
 
     func retry() async {
@@ -95,11 +108,14 @@ final class ChatStore {
     func send(_ text: String) async -> Bool {
         guard let conversation, !sending else { return false }
         let mine = generation
+        let attempt = UUID()
+        sendAttempt = attempt
         sending = true
         problem = nil
         tray.dismissProblem()
         defer {
-            if mine == generation {
+            if sendAttempt == attempt {
+                sendAttempt = nil
                 sending = false
                 tray.stopUploading()
             }
@@ -111,9 +127,10 @@ final class ChatStore {
                 guard mine == generation else { return false }
                 tray.setPath(item.id, path)
             }
+            let sent = tray.items.filter { $0.path != nil }.map(\.id)
+            // The daemon has the message from here on. The draft clears even when the screen moved on during the send.
             try await conversation.send(text: text, attachments: tray.paths)
-            guard mine == generation else { return false }
-            tray.clear()
+            for id in sent { tray.remove(id) }
             return true
         } catch {
             if mine == generation { problem = Self.words(error) }
