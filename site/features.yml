@@ -41,7 +41,7 @@ features:
   - { id: conversation-resume-past, area: Sessions, title: Resume a past conversation from the + menu's history picker, page: guides/sessions.md#resume-a-past-conversation, status: page, media: none, since: 0.1.302 }
   - { id: conversation-new, area: Sessions, title: Start a new conversation in the same place, page: guides/conversation-view.md#start-a-new-conversation, status: page, media: none, since: 0.1.243 }
   - { id: conversation-context, area: Sessions, title: Context window meter in the conversation composer, page: guides/conversation-view.md#write-a-message, status: page, media: none, since: 0.1.250 }
-  - { id: conversation-tracker, area: Chats, title: Message tracker in the conversation view (marks, jump, Alt+Up and Alt+Down), page: guides/conversation-view.md#find-a-message-again, status: page, media: none, since: 0.1.321 }
+  - { id: conversation-tracker, area: Chats, title: Message tracker in the conversation view (marks, jump, Alt+Up and Alt+Down), page: guides/conversation-view.md#find-a-message-again, status: page, media: none, since: 0.1.322 }
   - { id: conversation-history, area: Sessions, title: Recall sent messages with Up and Down in the conversation composer, page: guides/conversation-view.md#write-a-message, status: page, media: none, since: 0.1.269 }
   - { id: conversation-background-shells, area: Chats, title: Background shells in the conversation view (status, output, addresses, Stop), page: guides/conversation-view.md#watch-background-shells, status: page, media: none, since: 0.1.283 }
   - { id: conversation-shell, area: Sessions, title: Run a shell command from the conversation view (!), page: guides/conversation-view.md#run-a-shell-command, status: page, media: none, since: 0.1.235 }
