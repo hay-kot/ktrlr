@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Improvements
+
+- The marks for your messages beside a long Conversation View are short and faint until you point at them or reach them with Tab. Then they get as clear as before.
+
 ## [0.1.322] - 2026-12-17
 
 ### Sessions

@@ -1403,6 +1403,33 @@ fn every_theme_shows_the_question_cards_picked_row_and_key_chips_on_raised() {
     }
 }
 
+/// t-t349z6ep: the conversation's message marks at rest (`guide`, the current one partway to `dim`) can be found on the page in
+/// every theme, and the current one can be told from the others but stays under `dim`.
+#[test]
+fn every_theme_shows_the_resting_message_marks_faintly() {
+    use gpui::Interpolate as _;
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    let luminance = |c: Hsla| {
+        let c = c.to_rgb();
+        let ch = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+    };
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        let token = |name: &str| parse_hex(&t[name]).unwrap();
+        let on_page = |color: Hsla| {
+            let (a, b) = (luminance(color), luminance(token("surface")));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let current = Rgba::interpolate(token("guide").into(), token("dim").into(), crate::conversation_view::tracker::CURRENT_AT_REST);
+        let (mark, current, dim) = (on_page(token("guide")), on_page(current.into()), on_page(token("dim")));
+        assert!(mark >= 1.2, "{name}: a resting mark is {mark:.2}:1 on the page");
+        assert!(current >= mark * 1.08, "{name}: the current mark is {current:.2}:1 and the others {mark:.2}:1");
+        assert!(current <= dim * 0.92, "{name}: the current mark is {current:.2}:1 and dim {dim:.2}:1");
+    }
+}
+
 /// t-jkvjh7ls: a menu's or the palette's keyboard row (`selected`) is a neutral step in every preset, never the amber
 /// accent mixed over the background, which read as brown on dark and peach on light. It also stays apart from `hover`.
 #[test]

@@ -102,7 +102,7 @@ While a turn runs, **Stop** ends it. A light moves through the words of what run
 
 ## Find a message again
 
-A strip of marks at the left of the conversation has one mark for each message you sent. The bright one is where you are.
+A strip of marks at the left of the conversation has one mark for each message you sent. The marks are faint until you point at them. The bright one is where you are.
 
 - Point at a mark to see the message and the start of its answer. Click it to go there.
 - Press **Tab** until the strip has the keyboard, then use the arrow keys, **Home** and **End** to choose a message. **Enter** goes there, **Esc** returns to the message box.

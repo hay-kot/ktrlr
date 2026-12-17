@@ -2,6 +2,9 @@
 //! message the person sent, to see where they are in a long conversation and find a message again. The pointer or the
 //! arrow keys show a message and the start of its answer, a click or Enter goes there.
 //!
+//! At rest the marks are short and faint, so they don't pull the eye from the text (Hayden, t-t349z6ep). They get
+//! clear while the pointer or the keyboard is on the strip.
+//!
 //! It is not a panel: it takes no width from the conversation and is gone where the column leaves it no room.
 
 use super::*;
@@ -17,6 +20,10 @@ const WIDTH: f32 = 28.0;
 const STEP: f32 = 9.0;
 const LEAST_STEP: f32 = 5.0;
 const MARK: f32 = 2.0;
+/// How long a mark is at rest, and on a strip in use when it is neither the current nor the pointed one.
+const SHORT: f32 = 10.0;
+/// How far the current mark at rest is from the others (`guide`) to `dim`: it can just be told apart (Hayden, t-t349z6ep).
+pub(crate) const CURRENT_AT_REST: f32 = 0.5;
 /// The strip is at most this much of the feed's height, and takes the pointer this far past its ends.
 const SHARE: f32 = 0.7;
 const REACH: f32 = 6.0;
@@ -45,6 +52,32 @@ impl Tracker {
     pub(super) fn forget_jump(&mut self) {
         self.gone_to = None;
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mark {
+    Pointed,
+    Current,
+    Other,
+}
+
+impl Mark {
+    /// The mark's length and colour on a strip that is `clear` from 0 (at rest) to 1 (the pointer or the keyboard is on it).
+    fn look(self, clear: f32) -> (f32, Hsla) {
+        let (quiet, length, color) = match self {
+            Mark::Pointed => (c("guide"), 22.0, c("foreground")),
+            Mark::Current => (Rgba::interpolate(c("guide").into(), c("dim").into(), CURRENT_AT_REST).into(), 16.0, c("foreground")),
+            Mark::Other => (c("guide"), SHORT, c("dim")),
+        };
+        (f32::interpolate(SHORT, length, clear), Rgba::interpolate(quiet.into(), color.into(), clear).into())
+    }
+}
+
+/// A fade that ends after about `lasts` and turns around from where it is when the pointer comes and goes quickly.
+fn fade(lasts: std::time::Duration) -> SpringConfig {
+    // A critically damped spring is within 1% of its target after 6.6 / frequency.
+    let frequency = 6.6 / lasts.as_secs_f32();
+    SpringConfig::new(frequency * frequency, 2.0 * frequency, 1.0)
 }
 
 /// Where the marks sit on a strip `height` px tall.
@@ -196,21 +229,23 @@ impl ConversationView {
         true
     }
 
-    pub(super) fn tracker_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn tracker_strip(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let current = self.current_message();
         self.tracker.lit.set(current);
         let strip = self.strip()?;
         let top = px(self.strip_top(strip));
         let pointed = self.tracker.pointed.map(|at| at.min(strip.messages - 1));
         let (lit, under) = (current.map(|at| strip.mark_of(at)), pointed.map(|at| strip.mark_of(at)));
-        let marks = (0..strip.marks).map(|mark| {
-            let (width, color) = if under == Some(mark) {
-                (22.0, c("foreground"))
+        let in_use = pointed.is_some() || self.tracker.focus.is_focused(window);
+        let mark = move |mark: usize, clear: f32| {
+            let kind = if under == Some(mark) {
+                Mark::Pointed
             } else if lit == Some(mark) {
-                (16.0, c("foreground"))
+                Mark::Current
             } else {
-                (10.0, c("dim"))
+                Mark::Other
             };
+            let (width, color) = kind.look(clear);
             div()
                 .absolute()
                 .left_0()
@@ -220,7 +255,12 @@ impl ConversationView {
                 .rounded_full()
                 .bg(color)
                 .when(lit == Some(mark), |d| d.debug_selector(|| "conversation-tracker-current".into()))
-        });
+        };
+        let marks = div().absolute().inset_0().with_spring(
+            "conversation-tracker-marks",
+            SpringAnimation::new(fade(tokens::motion::SHORT)).to(if in_use { 1.0 } else { 0.0 }).with_epsilon(0.01),
+            move |d, clear: f32| d.children((0..strip.marks).map(|at| mark(at, clear.clamp(0.0, 1.0)))),
+        );
         let hit = div()
             .id("conversation-tracker")
             .debug_selector(|| "conversation-tracker".into())
@@ -263,7 +303,7 @@ impl ConversationView {
                     cx.stop_propagation();
                 }
             }))
-            .children(marks);
+            .child(marks);
         let card = pointed.and_then(|at| self.tracker_card(at, f32::from(top) + strip.y_of(strip.mark_of(at))));
         Some(div().absolute().inset_0().child(hit).children(card).into_any_element())
     }
@@ -419,6 +459,54 @@ mod tests {
         cx.simulate_mouse_move(point(px(700.0), px(300.0)), None, Modifiers::default());
         redraw(cx);
         assert!(cx.debug_bounds("conversation-tracker-card").is_none(), "the card goes with the pointer");
+    }
+
+    #[test]
+    fn marks_are_short_and_fainter_at_rest_than_on_a_strip_in_use() {
+        for mark in [Mark::Pointed, Mark::Current, Mark::Other] {
+            assert_eq!(mark.look(0.0).0, SHORT, "{mark:?}: no mark is longer than the others at rest");
+        }
+        let close = |drawn: Hsla, wanted: Rgba| {
+            let drawn = drawn.to_rgb();
+            (drawn.r - wanted.r).abs().max((drawn.g - wanted.g).abs()).max((drawn.b - wanted.b).abs()) < 0.005
+        };
+        for (mark, clear, token) in [(Mark::Pointed, 0.0, "guide"), (Mark::Other, 0.0, "guide"), (Mark::Pointed, 1.0, "foreground"), (Mark::Current, 1.0, "foreground"), (Mark::Other, 1.0, "dim")] {
+            assert!(close(mark.look(clear).1, c(token).to_rgb()), "{mark:?} at {clear} is {token}");
+        }
+        let between = Rgba::interpolate(c("guide").to_rgb(), c("dim").to_rgb(), CURRENT_AT_REST);
+        assert!(close(Mark::Current.look(0.0).1, between), "at rest the current mark is between the others and dim");
+        assert!(Mark::Pointed.look(1.0).0 > Mark::Current.look(1.0).0 && Mark::Current.look(1.0).0 > SHORT);
+    }
+
+    #[gpui::test]
+    fn the_strip_gets_clear_with_the_pointer_or_the_keyboard_and_rests_without(cx: &mut TestAppContext) {
+        let (view, cx) = pane("s-tracker-quiet", 30, 1400.0, cx);
+        let current = |cx: &mut VisualTestContext| {
+            for _ in 0..60 {
+                cx.executor().advance_clock(std::time::Duration::from_millis(16));
+                redraw(cx);
+            }
+            cx.debug_bounds("conversation-tracker-current").expect("one mark is the current one")
+        };
+        let (rest, strip) = (current(cx), cx.debug_bounds("conversation-tracker").unwrap());
+        assert_eq!(rest.size.width, z(SHORT));
+
+        cx.simulate_mouse_move(point(strip.center().x, strip.top() + px(2.0)), None, Modifiers::default());
+        let clear = current(cx);
+        assert_eq!(clear.size.width, z(16.0), "the pointer on another mark makes the whole strip clear");
+        assert_eq!((clear.origin, cx.debug_bounds("conversation-tracker")), (rest.origin, Some(strip)), "nothing moves");
+        cx.simulate_mouse_move(point(px(700.0), px(300.0)), None, Modifiers::default());
+        assert_eq!(current(cx), rest, "the strip rests when the pointer goes");
+
+        view.update_in(cx, |v, window, cx| window.focus(&v.tracker.focus, cx));
+        assert_eq!(current(cx), clear, "the keyboard makes it clear before an arrow is pressed");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(current(cx), rest);
+
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        view.update_in(cx, |v, window, cx| window.focus(&v.tracker.focus, cx));
+        redraw(cx);
+        assert_eq!(cx.debug_bounds("conversation-tracker-current"), Some(clear), "with reduced motion there is no fade");
     }
 
     #[gpui::test]

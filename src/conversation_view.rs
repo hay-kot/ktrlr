@@ -22,7 +22,7 @@ mod history;
 mod session_info;
 mod shells;
 mod todos;
-mod tracker;
+pub(crate) mod tracker;
 use crate::daemon;
 use crate::diff_view::data::RowKind;
 use crate::diff_view::inline::{self as inline_diff, Line};
@@ -3533,7 +3533,7 @@ impl Render for ConversationView {
                 .min_h_0()
                 .child(measured(&self.feed_height, |size| size.height))
                 .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_item_at(ix, window, cx))).size_full())
-                .children(self.tracker_strip(cx))
+                .children(self.tracker_strip(window, cx))
                 .child(feed_scrollbar(&self.list))
                 .children(self.jump_button(cx))
                 .into_any_element()
