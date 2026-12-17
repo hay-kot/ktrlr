@@ -53,6 +53,7 @@ fn run_output(command: &mut Command) -> io::Result<(Output, bool)> {
 pub struct Drain {
     bytes: Arc<Mutex<Vec<u8>>>,
     closed: mpsc::Receiver<()>,
+    ended: bool,
 }
 
 impl Drain {
@@ -79,14 +80,22 @@ impl Drain {
             }
             let _ = done.send(());
         });
-        Drain { bytes, closed }
+        Drain { bytes, closed, ended: false }
+    }
+
+    /// Waits at most `limit` for the end of the stream, and tells whether it came. A process closes its pipes as it
+    /// exits, so this wakes a caller at the exit where a sleep would run on. A pipe that a grandchild holds stays open
+    /// after the exit, so the caller still has to look at the process itself.
+    pub fn wait(&mut self, limit: Duration) -> bool {
+        self.ended = self.ended || self.closed.recv_timeout(limit).is_ok();
+        self.ended
     }
 
     /// What the process wrote, and whether the pipe reached its end. Call it after the process ended: what
     /// it wrote is then already in the pipe, so waiting `PIPE_GRACE` for the end of the stream loses nothing.
     /// The reader thread of a pipe that stays open stays blocked until the other holder closes it.
-    pub fn finish(self) -> (Vec<u8>, bool) {
-        let closed = self.closed.recv_timeout(PIPE_GRACE).is_ok();
+    pub fn finish(mut self) -> (Vec<u8>, bool) {
+        let closed = self.wait(PIPE_GRACE);
         let bytes = self.bytes.lock().unwrap_or_else(|e| e.into_inner()).clone();
         (bytes, closed)
     }
@@ -120,6 +129,17 @@ mod tests {
         let (bytes, closed) = out.finish();
         assert_eq!((bytes.len(), closed), (1000, true));
         assert_eq!(err.finish().0, b"done\n");
+    }
+
+    #[test]
+    fn a_wait_ends_with_the_stream_and_finish_still_knows_it_closed() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let mut drain = Drain::start(Some(reader));
+        assert!(!drain.wait(Duration::from_millis(1)), "the writer still holds the pipe");
+        drop(writer);
+        assert!(drain.wait(Duration::from_secs(60)));
+        assert!(drain.wait(Duration::ZERO), "asking again still says it ended");
+        assert_eq!(drain.finish(), (Vec::new(), true));
     }
 
     #[test]

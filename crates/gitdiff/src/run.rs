@@ -111,13 +111,14 @@ impl Git {
         let mut child = spawn::spawn(&mut command).map_err(|e| GitError::Io(format!("cannot run git: {e}")))?;
         let tree = self.timeout.map(|_| spawn::tree::Tree::attach(&child));
         let stdout_cap = self.stdout_cap.map_or(usize::MAX, |cap| cap.saturating_add(1));
-        let out = spawn::Drain::start_capped(child.stdout.take(), stdout_cap);
+        let mut out = spawn::Drain::start_capped(child.stdout.take(), stdout_cap);
         let err = spawn::Drain::start_capped(child.stderr.take(), self.stderr_cap.unwrap_or(usize::MAX));
         let status = match self.timeout {
             None => child.wait().map_err(|e| GitError::Io(e.to_string()))?,
             Some(timeout) => {
                 let deadline = Instant::now() + timeout;
                 let mut pause = Duration::from_millis(1);
+                let mut closed_output = false;
                 loop {
                     match child.try_wait() {
                         Ok(Some(status)) => break status,
@@ -133,7 +134,16 @@ impl Git {
                             return Ok((Err(GitError::Timeout), closed));
                         }
                         Ok(None) => {
-                            std::thread::sleep(pause);
+                            // Git closes its output as it exits: wake then instead of sleeping on (t-syl0b7ik). It
+                            // can also close it early, or leave it to a hook that outlives it, so keep looking.
+                            if !closed_output && out.wait(pause) {
+                                closed_output = true;
+                                pause = Duration::from_micros(50);
+                                continue;
+                            }
+                            if closed_output {
+                                std::thread::sleep(pause);
+                            }
                             pause = (pause * 2).min(Duration::from_millis(20));
                         }
                         Err(e) => return Err(GitError::Io(e.to_string())),
