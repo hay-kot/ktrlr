@@ -6019,6 +6019,8 @@ fn sessions_on_github_share_one_pull_request_lookup_per_poll() {
 
     // Before the shared client every session ran its own `gh pr view`: 3 calls a poll.
     let log = h.paths.data_home.join("gh-pr-calls.log");
+    // Polls run one after the other, so once one asked for both branches, none that began before the third session still runs.
+    wait_until("a poll that knows all three sessions", || std::fs::read_to_string(&log).is_ok_and(|calls| calls.lines().any(|line| line == "call 2")));
     std::fs::remove_file(&log).unwrap();
     wait_until("two more polls", || pr_calls(&h) >= 2);
     let calls = std::fs::read_to_string(&log).unwrap();
