@@ -212,12 +212,7 @@ fn gh(dir: &Path, args: &[String]) {
     append(&dir.join("gh-args.log"), &format!("{joined}\n"));
     let mut out = io::stdout();
     if joined.contains("issueOrPullRequest") {
-        let lookup = dir.join("gh-lookup.json");
-        if lookup.exists() {
-            cat(&lookup, &mut out);
-        } else {
-            println!("{{\"data\":{{}}}}");
-        }
+        println!("{{\"data\":{{}}}}");
         return;
     }
     if joined.contains("latestReviews") {

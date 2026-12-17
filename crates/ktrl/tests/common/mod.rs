@@ -37,7 +37,7 @@ pub struct Scratch {
 /// 127.0.0.1:<port> here, which plays the machine's localhost. A host with `refuse` in its name
 /// fails as ssh does on a refused login.
 ///
-/// `gh` (in `bin/`, see `install_gh`) logs its arguments to `gh-args.log` beside it, prints `gh-lookup.json` for an `issueOrPullRequest` lookup
+/// `gh` (in `bin/`, see `install_gh`) logs its arguments to `gh-args.log` beside it, prints an empty answer for an `issueOrPullRequest` lookup
 /// and `gh-answer.json` for everything else.
 ///
 /// `run-env` is `env`: `-u NAME` and `KEY=VAL` arguments, then the program to replace itself with. `hostile-relay` is described in `hostile.rs`.
@@ -110,11 +110,6 @@ impl Scratch {
         std::fs::create_dir_all(self.path("bin")).unwrap();
         self.install_tool("bin/gh");
         self.set_gh_answer(answer);
-    }
-
-    /// What the stub `gh` prints for the lookup of the state of items the search no longer returns.
-    pub fn set_gh_lookup(&self, answer: &str) {
-        self.write_file("bin/gh-lookup.json", answer);
     }
 
     /// What the stub `gh` prints for the request of one pull request's reviewers and checks.
