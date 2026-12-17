@@ -2,24 +2,9 @@ import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
 import { loadUi } from "./ktrlr-ui";
+import { Element } from "./element-stub";
 
 // Exercise the shipped palette's handler with the pixel deltas from GPUI.
-class Element {
-  nodes: Element[] = [];
-  calls: Record<string, any[]> = {};
-  constructor() {
-    const proxy: Element = new Proxy(this, {
-      get: (target, key: string) => key in target ? (target as any)[key] : (...args: any[]) => {
-        if (key === "child") target.nodes.push(args[0]);
-        else if (key === "children") target.nodes.push(...args[0]);
-        else if (key === "when") { if (args[0]) args[1](proxy); }
-        else target.calls[key] = args;
-        return proxy;
-      },
-    });
-    return proxy;
-  }
-}
 const source = await readFile(new URL("../defaults/frame/palette/main.js", import.meta.url), "utf8");
 const element = () => new Element();
 let platform = "linux";
