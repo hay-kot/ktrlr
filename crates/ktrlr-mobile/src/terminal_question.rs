@@ -8,8 +8,11 @@
 //!
 //! One digit is one key, so a menu has at most nine options and a longer one is cut at nine.
 
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
 const SELECTORS: [char; 6] = ['❯', '>', '›', '▶', '→', '*'];
 const RULES: [char; 4] = ['─', '━', '═', '-'];
+const CORNERS: [char; 18] = ['╭', '╮', '╰', '╯', '┌', '┐', '└', '┘', '├', '┤', '┏', '┓', '┗', '┛', '╔', '╗', '╚', '╝'];
 /// Lines that may follow the last option: a blank line, a rule, a footer of key hints, a prompt.
 const TAIL_LINES: usize = 8;
 
@@ -139,6 +142,13 @@ fn is_rule(line: &str) -> bool {
     !line.is_empty() && line.chars().all(|c| RULES.contains(&c) || c.is_whitespace())
 }
 
+/// Whether the line is a rule or a box border with a title in it, such as `── Order ─────`.
+fn is_titled_rule(line: &str) -> bool {
+    let line = strip_frame(line).trim_matches(CORNERS);
+    let drawn = |c: &char| RULES.contains(c);
+    line.chars().take_while(drawn).count() >= 3 || line.chars().rev().take_while(drawn).count() >= 3
+}
+
 struct Menu {
     /// The line of the first option, and of the last thing that belongs to the menu.
     first: usize,
@@ -204,14 +214,20 @@ impl Menu {
 fn question_above(lines: &[&str], first: usize) -> Option<String> {
     let says_something = |line: &&str| !strip_frame(line).is_empty() && !is_rule(line);
     let last = lines[..first].iter().rposition(says_something)?;
-    let width = lines.iter().map(|l| l.trim_end().chars().count()).max().unwrap_or(0);
+    let width = lines.iter().map(|l| l.trim_end().width()).max().unwrap_or(0);
     let mut top = last;
-    while top > 0 && says_something(&lines[top - 1]) && wraps_into(lines[top - 1], lines[top], width) {
+    while top > 0 && says_something(&lines[top - 1]) && !is_titled_rule(lines[top - 1]) && wraps_into(lines[top - 1], lines[top], width) {
         top -= 1;
     }
-    let wrapped = lines[top + 1..=last].iter().map(|l| strip_frame(l));
-    let words: Vec<&str> = std::iter::once(without_mark(strip_frame(lines[top]))).chain(wrapped).collect();
-    Some(words.join(" ")).filter(|q| !q.is_empty())
+    let mut question = without_mark(strip_frame(lines[top])).to_owned();
+    for line in &lines[top + 1..=last] {
+        let text = strip_frame(line);
+        if !(question.ends_with(breaks_anywhere) && text.starts_with(breaks_anywhere)) {
+            question.push(' ');
+        }
+        question.push_str(text);
+    }
+    Some(question).filter(|q| !q.is_empty())
 }
 
 /// How far from the widest line's end an agent may wrap: it keeps room for a box border and padding.
@@ -228,21 +244,41 @@ fn wraps_into(line: &str, next: &str, width: usize) -> bool {
     let words = column_of(line, without_mark(text));
     let next_text = strip_frame(next);
     let next_start = column_of(next, next_text);
-    let next_end = next_start + next_text.chars().count();
-    let first_word = next_text.split_whitespace().next().map_or(0, |w| w.chars().count());
-    let end_with_word = start + text.chars().count() + 1 + first_word;
+    let next_end = next_start + next_text.width();
+    let end_with_word = start + text.width() + room_for_first_word(next_text);
     (next_start == start || next_start == words) && end_with_word > next_end.max(NARROWEST_TERMINAL) && end_with_word + WRAP_MARGIN > width
+}
+
+/// The columns a line needs free to take the first word of `text`, with the space before it.
+fn room_for_first_word(text: &str) -> usize {
+    match text.chars().next() {
+        Some(c) if breaks_anywhere(c) => c.width().unwrap_or(0),
+        _ => 1 + text.chars().take_while(|&c| !c.is_whitespace() && !breaks_anywhere(c)).filter_map(|c| c.width()).sum::<usize>(),
+    }
+}
+
+/// Chinese and Japanese text has no spaces, so a line of it can end after any character. Korean wraps at its spaces.
+fn breaks_anywhere(c: char) -> bool {
+    matches!(c, '\u{3000}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ff60}' | '\u{20000}'..='\u{3ffff}')
 }
 
 /// The column where `part`, a slice of `line`, starts.
 fn column_of(line: &str, part: &str) -> usize {
     let at = part.as_ptr() as usize - line.as_ptr() as usize;
-    line[..at].chars().count()
+    line[..at].width()
 }
 
-/// The text without the bullet or other mark before its first word.
+/// The text without the bullet or other mark before its first word, always a slice of `text` (`column_of` needs that). A mark has a space after it: the `#` of `#88` is part of the word.
 fn without_mark(text: &str) -> &str {
-    text.trim_start_matches(|c: char| !c.is_alphanumeric() && !"([{\"'".contains(c)).trim()
+    let mut rest = text.trim();
+    while !rest.is_empty() && !rest.starts_with(['(', '[', '{', '"', '\'']) {
+        let (word, after) = rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
+        if word.contains(char::is_alphanumeric) {
+            break;
+        }
+        rest = after.trim_start();
+    }
+    rest
 }
 
 #[cfg(test)]
@@ -520,6 +556,68 @@ Should search match aliases?
 2. no
 ";
         assert_eq!(question(paragraph), "Should search match aliases?", "a blank line ends the question");
+    }
+
+    #[test]
+    fn a_question_keeps_the_symbol_its_first_word_starts_with() {
+        for asked in ["#88 or #87?", "--force or --force-with-lease?", "`main` or `develop`?", "¿Cuál va primero?"] {
+            assert_eq!(question(&format!("{asked}\n1. a\n2. b\n")), asked);
+            assert_eq!(question(&format!("• {asked}\n  1. a\n  2. b\n")), asked, "a mark with a space after it still goes");
+        }
+        assert_eq!(question("? Pick a branch\n1. a\n2. b\n"), "Pick a branch");
+    }
+
+    #[test]
+    fn a_rule_with_a_label_above_the_question_stays_out() {
+        let asked = "Which of the two pull requests lands first?";
+        let long = "─".repeat(40);
+        for rule in [format!("── Order {long}"), format!("{long} Order ──"), format!("Order {long}"), format!("--- Order {}", "-".repeat(40))] {
+            assert_eq!(question(&format!("{rule}\n{asked}\n1. #87\n2. #88\n")), asked, "{rule}");
+        }
+        for title in [format!("╭─ Order {long}╮"), format!("┏━ Order {}┓", "━".repeat(40)), format!("├─ Order {long}┤")] {
+            assert_eq!(question(&format!("{title}\n│  {asked}     │\n│  1. #87\n│  2. #88\n")), asked, "{title}");
+        }
+    }
+
+    #[test]
+    fn a_line_of_symbols_above_the_question_stays_out() {
+        for symbols in ["✻", "…", "***", "· · ·", "⎿", "└──┘", "│ • │"] {
+            assert_eq!(question(&format!("{symbols}\nWhich lands first?\n1. #87\n2. #88\n")), "Which lands first?", "{symbols}");
+        }
+    }
+
+    #[test]
+    fn a_wrapped_question_without_spaces_keeps_all_its_lines() {
+        let japanese = "──────────────────────────────────────────────────
+検索は別名にも一致させるべきですか、それとも材料
+の名前だけにしますか?
+
+1. 両方
+2. 名前だけ
+";
+        assert_eq!(question(japanese), "検索は別名にも一致させるべきですか、それとも材料の名前だけにしますか?");
+    }
+
+    #[test]
+    fn a_wrapped_question_in_korean_keeps_all_its_lines() {
+        let korean = "──────────────────────────────────────────────────
+검색이 별칭에도 일치해야 합니까, 아니면 재료의
+이름에만 일치해야 합니까?
+
+1. 둘 다
+2. 이름만
+";
+        assert_eq!(question(korean), "검색이 별칭에도 일치해야 합니까, 아니면 재료의 이름에만 일치해야 합니까?");
+    }
+
+    #[test]
+    fn short_output_above_a_question_in_wide_characters_stays_out() {
+        let screen = "编译完成
+是否覆盖已安装的版本并且重新启动正在运行的所有后台服务和终端?
+1. 是
+2. 否
+";
+        assert_eq!(question(screen), "是否覆盖已安装的版本并且重新启动正在运行的所有后台服务和终端?");
     }
 
     #[test]
