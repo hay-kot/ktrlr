@@ -444,6 +444,11 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
                 }
                 let line: Vec<u8> = pending.drain(..=end).collect();
                 dropped += usize::from(!super::apply_line(inner, key, generation, &line));
+                if let (true, Some(hook)) = (replaying, &inner.options.replay_hook) {
+                    if let Ok(record) = serde_json::from_slice::<serde_json::Value>(&line) {
+                        hook(&record);
+                    }
+                }
                 applied += line.len() as u64;
                 link.applied.store(applied, Ordering::SeqCst);
                 if replaying && applied >= replay_to {

@@ -72,6 +72,33 @@ struct Fake {
     echo: Mutex<Sender<Vec<Change>>>,
     /// The daemon job (`DaemonOptions::before_job`) that panics while set: a poll's `<workflow>/<node>` or a schedule's `<workspace>/<schedule>`.
     panic_on: Mutex<Option<String>>,
+    /// The replay record (`DaemonOptions::replay_hook`) at which the next replay waits, once.
+    replay_hold: Mutex<Option<ReplayHold>>,
+}
+
+/// A replay waits right after the record with this method and id is applied: `held` says it got there, and it goes on
+/// when `release` gets a message.
+struct ReplayHold {
+    method: &'static str,
+    id: u64,
+    held: Sender<()>,
+    release: Receiver<()>,
+}
+
+impl Fake {
+    fn hold_replay(&self, record: &Value) {
+        let hold = {
+            let mut slot = self.replay_hold.lock().unwrap();
+            match slot.as_ref() {
+                Some(h) if record["method"].as_str() == Some(h.method) && record["id"].as_u64() == Some(h.id) => slot.take(),
+                _ => None,
+            }
+        };
+        if let Some(hold) = hold {
+            hold.held.send(()).ok();
+            hold.release.recv().ok();
+        }
+    }
 }
 
 struct Stream(Receiver<Vec<Change>>);
@@ -94,7 +121,18 @@ impl Fake {
                 feed.history.push(changes);
             }
         });
-        (Arc::new(Fake { core: Mutex::default(), feed, hold: AtomicBool::new(false), setup: Mutex::default(), echo: Mutex::new(tx.clone()), panic_on: Mutex::default() }), tx)
+        (
+            Arc::new(Fake {
+                core: Mutex::default(),
+                feed,
+                hold: AtomicBool::new(false),
+                setup: Mutex::default(),
+                echo: Mutex::new(tx.clone()),
+                panic_on: Mutex::default(),
+                replay_hold: Mutex::default(),
+            }),
+            tx,
+        )
     }
 
     fn terminals(&self) -> Vec<Terminal> {
@@ -307,6 +345,8 @@ impl Harness {
                 panic!("a test made {job} panic");
             }
         }));
+        let replay = Arc::clone(fake);
+        options.replay_hook = Some(Arc::new(move |record| replay.hold_replay(record)));
         options.machines = catalog.clone();
         // The tests against real agents drop this marker in `prepare`: a real agent keeps its conversations in its own folders.
         if !paths.data_home.join("real-agents").exists() {
@@ -10443,6 +10483,56 @@ fn a_codex_conversation_agent_survives_a_daemon_restart_mid_turn_and_an_answered
         });
         assert_eq!(kind(&error), "not_found", "nothing waits on the answered request");
     });
+}
+
+/// t-civhgm12: a replay that waits right after codex's approval request 102 (answered by the earlier daemon) shows no open
+/// approval and refuses an answer, and once the replay ends the still-open request 103 shows as open and takes its answer.
+#[cfg(unix)]
+#[test]
+fn a_replay_shows_an_answered_approval_settled_and_a_still_open_one_as_open() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let agent = executable(&h.dir.path().join("bin").join("codex"), PAUSING_CODEX);
+    let go = |n: u32| std::fs::write(format!("{}.go{n}", agent.display()), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "held", "path": h.folder("held"), "agent": agent.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let replied = |n: u32| move |v: &Value| v["status"] == "idle" && texts(v).contains(&format!("assistant: second {n}"));
+    let asking = |v: &Value| -> Vec<String> {
+        v["items"].as_array().unwrap().iter().filter(|i| i["tool"]["status"] == "asking").map(|i| i["tool"]["request"].as_str().unwrap_or_default().to_owned()).collect()
+    };
+    go(1);
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "101", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, replied(1));
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "102", "allow": true})).unwrap();
+    go(2);
+    conversation_until(&mut conn, &id, replied(2));
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked" && asking(v) == ["103"]);
+
+    let (held, reached) = std::sync::mpsc::channel();
+    let (release, waiting) = std::sync::mpsc::channel();
+    *h.fake.replay_hold.lock().unwrap() = Some(ReplayHold { method: "item/commandExecution/requestApproval", id: 102, held, release: waiting });
+    h.restart();
+    let mut conn = h.conn();
+    // A stuck replay fails the test here instead of hanging it.
+    reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the replay reaches the answered approval");
+    let during = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!((during["status"].clone(), asking(&during).len()), (json!("working"), 0), "a replay shows no approval as open: {during}");
+    let refused = conn.call("conversation.answer", json!({"session": id, "request": "102", "allow": true})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "an answer during the replay is refused, not sent: {refused}");
+    release.send(()).unwrap();
+
+    let open = conversation_until(&mut conn, &id, |v| v["status"] == "blocked" && asking(v) == ["103"]);
+    assert_eq!(asking(&open), ["103"], "the approval that is still open shows once the replay ends: {open}");
+    let gone = conn.call("conversation.answer", json!({"session": id, "request": "102", "allow": true})).unwrap_err();
+    assert_eq!(kind(&gone), "not_found", "the answered approval stays closed after the replay: {gone}");
+    conn.call("conversation.answer", json!({"session": id, "request": "103", "allow": true})).unwrap();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the agent's host to end", || conversation_hosts(&h, bare(&id)).is_empty());
 }
 
 /// Restarts the daemon in the middle of a PAUSING stub's second turn: the turn goes on, every message and tool call shows once, the agent's

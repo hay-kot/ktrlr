@@ -193,6 +193,9 @@ pub type ConfigHook = Arc<dyn Fn(&Config) + Send + Sync>;
 /// See [`DaemonOptions::before_job`].
 pub type JobHook = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// See [`DaemonOptions::replay_hook`].
+pub type ReplayHook = Arc<dyn Fn(&serde_json::Value) + Send + Sync>;
+
 pub struct DaemonOptions {
     pub paths: Paths,
     /// Lines a subscriber may have queued before it counts as behind.
@@ -246,6 +249,10 @@ pub struct DaemonOptions {
     /// (`<workspace>/<schedule>`), on the thread that runs it. Production: unset. Tests panic in it, to check that one job that fails
     /// leaves the others running and shows as its problem.
     pub before_job: Option<JobHook>,
+    /// Called on the conversation thread after each record of a replay (a hosted agent's log from before this daemon
+    /// started) is applied, and before the next one. Production: unset. Tests block in it to look at the conversation
+    /// between two records of the replay.
+    pub replay_hook: Option<ReplayHook>,
     /// Whether the daemon's watchers (config files, `file.watch`, Drive, inbox workflows, plugins, agent workspaces) also take the
     /// OS's file events (FSEvents, inotify). They see every change through their once-a-second look anyway; the events only make
     /// it sooner. Tests turn them off to prove the look alone sees a change, because a loaded macOS can deliver FSEvents minutes late.
@@ -278,6 +285,7 @@ impl DaemonOptions {
             conversation_compact_after: 8 * 1024 * 1024,
             migrate_workflows: std::env::var("KTRLR_WORKFLOW_MIGRATE").map_or(true, |mode| mode != "manual"),
             before_job: None,
+            replay_hook: None,
             file_events: true,
         }
     }
