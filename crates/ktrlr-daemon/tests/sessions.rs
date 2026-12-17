@@ -12370,6 +12370,65 @@ fn a_pi_run_nobody_sent_reads_working_mid_replay() {
     wait_until("the pi host to end", || conversation_hosts(&h, bare(&id)).is_empty());
 }
 
+/// A `codex app-server` whose turn "auto run" starts with no turn/start from ktrlr, as a turn of codex's own does: it starts
+/// when `$0.auto` exists and completes when `$0.autodone` does. Its first turn completes at once.
+#[cfg(unix)]
+const AUTO_CODEX: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+(
+  while [ ! -e "$0.auto" ]; do sleep 0.05; done
+  printf '{"method":"turn/started","params":{"turn":{"id":"tu-auto"}}}\n'
+  printf '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"a-auto","text":"auto run","completedAtMs":9}}}\n'
+  while [ ! -e "$0.autodone" ]; do sleep 0.05; done
+  printf '{"method":"turn/completed","params":{"turn":{"id":"tu-auto","status":"completed"}}}\n'
+) &
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th-a","turns":[]}}}\n' "$id" ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"tu-1"}}}\n' "$id"
+      printf '{"method":"turn/started","params":{"turn":{"id":"tu-1"}}}\n'
+      printf '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"a-1","text":"first 1","completedAtMs":1}}}\n'
+      printf '{"method":"turn/completed","params":{"turn":{"id":"tu-1","status":"completed"}}}\n' ;;
+  esac
+done
+"#;
+
+/// A codex turn that ktrlr did not send is in progress until it completes, live and in a replay. The replay holds right
+/// after the turn's text: the view must say working there.
+#[cfg(unix)]
+#[test]
+fn a_codex_turn_nobody_sent_reads_working_mid_replay() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let agent = executable(&h.dir.path().join("bin").join("codex"), AUTO_CODEX);
+    let flag = |name: &str| std::fs::write(format!("{}.{name}", agent.display()), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "codex-auto", "path": h.folder("codex-auto"), "agent": agent.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: first 1".to_owned()));
+    flag("auto");
+    conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: auto run".to_owned()));
+
+    let (held, reached) = std::sync::mpsc::channel();
+    let (release, waiting) = std::sync::mpsc::channel();
+    let is_auto_run = |r: &Value| r["method"].as_str() == Some("item/completed") && r["params"]["item"]["text"].as_str() == Some("auto run");
+    *h.fake.replay_hold.lock().unwrap() = Some(ReplayHold { matches: Box::new(is_auto_run), held, release: waiting });
+    h.restart();
+    let mut conn = h.conn();
+    reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the replay reaches the turn's text");
+    let during = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!(during["status"], "working", "a replay of a turn still in progress shows it working: {during}");
+    release.send(()).unwrap();
+
+    flag("autodone");
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: auto run".to_owned()));
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the codex host to end", || conversation_hosts(&h, bare(&id)).is_empty());
+}
+
 #[test]
 fn a_pi_session_takes_its_history_from_pis_session_file_runs_in_rpc_mode_and_moves_back_to_its_terminal() {
     let h = Harness::start();
