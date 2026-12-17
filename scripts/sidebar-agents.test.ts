@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
+import { locked, modFunction } from "./mod-function";
 
 const source = (await readFile(new URL("../defaults/mods/sidebar/agents.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
@@ -44,7 +45,7 @@ function load(globals: Record<string, unknown> = {}) {
     ...globals,
   };
   if (globals.agents) { bindings.allAgents = globals.agents; delete bindings.agents; }
-  const exported = new Function(...Object.keys(bindings), `${source}; return { AgentList, clean, labelsFor };`)(...Object.values(bindings));
+  const exported = modFunction(bindings, `${source}; return { AgentList, clean, labelsFor };`);
   return { ...exported, writes };
 }
 
@@ -302,7 +303,7 @@ async function sidebarSection(host: Record<string, unknown>) {
 for (const part of ["agents", "terminals"]) test(`the ${part} section reads each list from the app once per render`, async () => {
   const program = { name: "Claude", key: "claude", agent: true };
   const reads: Record<string, number> = {};
-  const list = (name: string, rows: unknown[]) => () => { reads[name] = (reads[name] ?? 0) + 1; return structuredClone(rows); };
+  const list = (name: string, rows: unknown[]) => () => { reads[name] = (reads[name] ?? 0) + 1; return locked(structuredClone(rows)); };
   const section = await sidebarSection({
     View: class {}, Rename: class { init() {} editing() { return false; } }, SIDEBAR: { id: "sidebar" }, DEFAULT_SIDEBAR_WIDTH: 268,
     div: element, svg: element, image: element, h_flex: element, v_flex: element,

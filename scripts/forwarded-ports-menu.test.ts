@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
+import { modFunction } from "./mod-function";
 
 type Item = { label: string; icon?: string; hint?: string; heading?: string; tip?: string; action?: () => unknown };
 
@@ -29,7 +30,7 @@ async function machineMenu(forwards: unknown[], listening: Record<string, unknow
     coreMachines: async () => [], PALETTE: [], markFill: () => "", formatShortcut: () => "", agentMenu: () => [], agentsMenu: () => [],
     canAuto: () => false, groupedSections: () => [], isAuto: () => false, moveSection() {}, moveTarget: () => null, sidebarSections: () => [], toggleAuto() {}, toggleSection() {},
   };
-  const { SidebarMenu } = new Function(...Object.keys(bindings), `${text}\nreturn { SidebarMenu };`)(...Object.values(bindings));
+  const { SidebarMenu } = modFunction(bindings, `${text}\nreturn { SidebarMenu };`);
   const pending: Promise<unknown>[] = [];
   const cx = { focus_handle: () => ({ focus() {} }), notify() {}, spawn: (task: (cx: unknown) => Promise<unknown>) => pending.push(task(cx)) };
   const menu = new SidebarMenu({ menu: "machines" }, cx);

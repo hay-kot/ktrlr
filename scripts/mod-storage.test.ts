@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
+import { modFunction } from "./mod-function";
 
 const anything: any = new Proxy(function () {}, { get: () => anything, apply: () => anything });
 
@@ -16,7 +17,7 @@ async function load(file: string, exports: string, extra: Record<string, unknown
     localStorage: { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value), removeItem: (key: string) => data.delete(key) },
     ...extra,
   };
-  return new Function(...Object.keys(globals), `${source}; return ${exports};`)(...Object.values(globals));
+  return modFunction(globals, `${source}; return ${exports};`);
 }
 
 const cx = { timer: { every() {} } };

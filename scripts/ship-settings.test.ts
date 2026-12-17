@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { Element } from "./element-stub";
 import { shellStub } from "./shell-stub";
+import { modFunction } from "./mod-function";
 
 // Renders the ship-settings dialog without a window, against a fake daemon.
 
@@ -27,7 +28,7 @@ async function dialog(answer: (input: Record<string, unknown>) => Reply) {
     daemonCall: async (method: string, input: Record<string, unknown>): Promise<Reply> => { expect(method).toBe("session.ship"); calls.push(input); return answer(input); },
     closeOverlay: (id: string) => closed.push(id), props: () => ({ session: "box/s-1", overlay: "o1" }), spaces: () => [], theme: () => ({}), shell: () => shellStub(),
   };
-  const Dialog = new Function(...Object.keys(values), source)(...Object.values(values));
+  const Dialog = modFunction(values, source);
   const view = new Dialog();
   view.init(null, cx);
   await settle();

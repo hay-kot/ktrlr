@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { Element } from "./element-stub";
 import { shellStub } from "./shell-stub";
 import { loadUi } from "./ktrlr-ui";
+import { modFunction } from "./mod-function";
 
 // Renders the open-pr dialog without a window, against a fake daemon.
 
@@ -46,7 +47,7 @@ async function dialog(ship: Record<string, unknown> | null, replies: Record<stri
     theme: () => ({}), shell: () => shellStub(),
     agentOf: (await loadUi({ focused: () => null, panes: () => [], spaces: () => [{ id: "box/s-1", agent: "claude" }] })).agentOf,
   };
-  const Dialog = new Function(...Object.keys(values), source)(...Object.values(values));
+  const Dialog = modFunction(values, source);
   const view = new Dialog();
   view.init(null, cx);
   return { view, calls, closed, toasts, cx, settle, space, title: fields[0], body: fields[1], tick: () => tick!(cx), render: () => view.render(cx) as Element };

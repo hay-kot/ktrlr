@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
 import { loadUi } from "./ktrlr-ui";
+import { modFunction } from "./mod-function";
 
 type Item = { label: string; icon?: string; action?: () => void };
 type Pane = { pane: string; tab: string; terminal: string | null; pinned?: boolean };
@@ -23,7 +24,7 @@ async function sessionMenu(options: Record<string, unknown>, spaces: unknown[] =
     formatShortcut: (await loadUi()).formatShortcut, agentMenu: (await loadUi()).agentMenu, agentsMenu: (await loadUi()).agentsMenu,
     moveSection() {}, moveTarget: () => null, sidebarSections: () => [], toggleSection() {},
   };
-  const { SidebarMenu } = new Function(...Object.keys(bindings), `${text}\nreturn { SidebarMenu };`)(...Object.values(bindings));
+  const { SidebarMenu } = modFunction(bindings, `${text}\nreturn { SidebarMenu };`);
   const pending: Promise<unknown>[] = [];
   const cx = { focus_handle: () => ({ focus() {} }), notify() {}, spawn: (task: (cx: unknown) => Promise<unknown>) => pending.push(task(cx)) };
   const menu = new SidebarMenu({ menu: "space", ...options }, cx);
@@ -90,7 +91,7 @@ async function menuItems(target: { tab: string; target: Record<string, unknown> 
     terminals: () => [{ address: "t1", labels: {} }, { address: "t2", labels: {} }], spaces: () => [{ id: "terminals", tabs: [{ id: "tab1" }, { id: "tab2" }] }],
     panes: () => panes, viewKinds: () => [], features: () => [], setShared() {}, shared: () => null, formatShortcut: (await loadUi()).formatShortcut, agentMenu: (await loadUi()).agentMenu, agentsMenu: (await loadUi()).agentsMenu,
   };
-  const { items } = new Function(...Object.keys(bindings), `${text}\nreturn { items };`)(...Object.values(bindings));
+  const { items } = modFunction(bindings, `${text}\nreturn { items };`);
   // Headings and submenus group the rows; the pin items are plain rows.
   return (items(target) as unknown[]).filter(Array.isArray) as [string, string, Record<string, unknown>][];
 }

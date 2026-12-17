@@ -3097,6 +3097,10 @@ export default class Branches extends View {
 ```
 
 Rules:
+- `spaces()`, `panes()` and `agents()` are locked, rows and nested values too: all
+  mods read the same copy. An edit in place (`push()`, `row.x = ...`) throws a
+  TypeError; `sort()` throws only once a row has to move, so it can seem to work.
+  Copy first: `[...agents()].sort(...)`, `{ ...session, label }`. `filter()` and `map()` already return a new array.
 - `main.js` default-exports a class extending `View`. `init(props, cx)` runs
   once; `render(cx)` describes the UI and runs again after `cx.notify()` and
   whenever Ktrlr's live data changes (spaces, agents, terminals, focus,

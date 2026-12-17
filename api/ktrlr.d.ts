@@ -211,123 +211,123 @@ export type Status = "working" | "blocked" | "done" | "idle";
  * Remote space/tab/pane ids have a machine/ prefix; labels on that machine omit it.
  * Selection, focus, zoom and settled state belong to this screen only. */
 export interface TabInfo {
-  id: string;
+  readonly id: string;
   /** Position in its space, from 1. */
-  index: number;
+  readonly index: number;
   /** Its name, or its position ("2") when nobody named it. */
-  name: string;
+  readonly name: string;
   /** Someone named it (tab.rename, tab.new {name}). The default name "shell" is not a name: show the lead pane's `display` instead. */
-  named: boolean;
+  readonly named: boolean;
   /** The name a tab bar shows, computed by the app: the tab's name when someone gave one, else its lead pane's `display`
    *  (first agent, else first pane), else its program's name, else "Terminal". An agent's live session title replaces it
    *  when the tab is unnamed or carries the program's name. Draw this; do not rebuild it from `panes()`. */
-  label: string;
+  readonly label: string;
   /** The one its space shows. */
-  active: boolean;
+  readonly active: boolean;
   /** Most urgent agent status in it, or null. */
-  status: Status | null;
-  panes: number;
-  zoomed: boolean;
+  readonly status: Status | null;
+  readonly panes: number;
+  readonly zoomed: boolean;
   /** Put away on this screen (tab.settle): lists hide it or fold it; it keeps running and comes back
    *  when shown or when an agent in it needs the person. */
-  settled: boolean;
+  readonly settled: boolean;
   /** ms since the epoch, or null. */
-  settled_at: number | null;
+  readonly settled_at: number | null;
   /** An agent opened something in it that this screen has not shown yet (drive.show). Clears when the tab is shown. */
-  unseen: boolean;
+  readonly unseen: boolean;
   /** When something in it last changed state (null: nothing since the app started). */
-  changed_at: number | null;
+  readonly changed_at: number | null;
   /** Since when an agent in it has been working, or null. */
-  working_since: number | null;
+  readonly working_since: number | null;
   /** Set when the tab is one view pane (Tasks): its kind, title, icon name and the
    *  svg to draw (`svg(view.svg)`, see `ViewKind.svg`). Open one with `tab.new { view }`. */
-  view?: { kind: string; title: string; icon: string; svg: string };
+  readonly view?: { readonly kind: string; readonly title: string; readonly icon: string; readonly svg: string };
 }
 
 export interface SpaceInfo {
-  id: string;
-  index: number;
+  readonly id: string;
+  readonly index: number;
   /** Its name, or where its first terminal is now (repo, else folder, "~" at home)
    *  when nobody named it. */
-  name: string;
+  readonly name: string;
   /** Someone named it (space.rename, space.new {name}). */
-  named: boolean;
+  readonly named: boolean;
   /** What people call it: a session's name for a session's space, else `name`.
    *  Show this, not `id` or `name`, wherever a person reads it. */
-  title: string;
+  readonly title: string;
   /** The session's repo (`owner/repo`, or the checkout's repo folder), null outside git or for a plain space. */
-  repo: string | null;
+  readonly repo: string | null;
   /** Where its new terminals start (on its machine; empty: that machine's home). */
-  folder: string;
+  readonly folder: string;
   /** The machine it lives on (`hc machine ls`), null for this one. */
-  machine: string | null;
+  readonly machine: string | null;
   /** Its machine's space for plain terminals (id `terminals`): no session owns
    *  them, and the sidebar lists them under Terminals, not as a space. */
-  plain: boolean;
+  readonly plain: boolean;
   /** It is a ktrl daemon session's space (`ktrl session list`): the sessions
    *  tree lists it. The sidebar lists the terminals of every other space,
    *  plain or not, under Terminals. */
-  session: boolean;
+  readonly session: boolean;
   /** The shown page tab's filter (`page.filter`) can list its terminals (its machine and
    *  `kind:`); each pane's `listed` says which it does. Always true for a session's space,
    *  whose rows the sessions tree filters. */
-  listed: boolean;
+  readonly listed: boolean;
   /** The git branch of the terminal it shows first, else the session's, if any. */
-  branch: string | null;
+  readonly branch: string | null;
   /** The shown space. */
-  active: boolean;
+  readonly active: boolean;
   /** Most urgent agent status in it (blocked > done > working > idle), or null. */
-  status: Status | null;
-  tabs: TabInfo[];
+  readonly status: Status | null;
+  readonly tabs: readonly TabInfo[];
   /** The session's mark color (`session.color`): a theme token such as "ansi6", or "#rrggbb". */
-  color: string | null;
+  readonly color: string | null;
   /** How the session notifies: "default", "always" or "mute" (`session.notify`). */
-  notify: "default" | "always" | "mute";
+  readonly notify: "default" | "always" | "mute";
   /** The session's agent that changed last, by its name: the one a click on its row opens and a call that names no agent of it acts on. Null for a plain space and a session with no agent running. */
-  agent: string | null;
+  readonly agent: string | null;
   /** Each agent of a session or chat that is not closed, oldest first, with what a person can do with it. Empty for a plain space. */
-  agents: { name: string; actions: AgentAction[] }[];
+  readonly agents: readonly { readonly name: string; readonly actions: readonly AgentAction[] }[];
   /** The session or chat is in the Pinned list (`pin.add`, `pin.remove`). */
-  pinned: boolean;
+  readonly pinned: boolean;
   /** A ktrl daemon session's state: "active", or "stopped" (`session.stop`); null for a plain space. */
-  sessionState: "active" | "stopped" | null;
+  readonly sessionState: "active" | "stopped" | null;
   /** A ktrl daemon session's kind, "code" or "chat"; null for a plain space. */
-  kind: "code" | "chat" | null;
+  readonly kind: "code" | "chat" | null;
   /** Commands this session's kind does not support, such as "session.recycle" on a chat
    *  ("command:arg" where an argument decides, as "session.open:agent"). The app and the
    *  daemon refuse them; menus leave them out. Empty for a plain space. */
-  refuses: string[];
+  readonly refuses: readonly string[];
   /** A ktrl daemon session's checkout: changed, staged and untracked entries, and commits
    *  ahead of and behind its upstream (null without one), and lines added and removed in
    *  tracked files since the branch left the default branch. Null for a chat, a folder outside
    *  git or a plain space. Its session's daemon reads it every few seconds. */
-  git: { dirty: number; ahead: number | null; behind: number | null; additions: number; deletions: number;
+  readonly git: { readonly dirty: number; readonly ahead: number | null; readonly behind: number | null; readonly additions: number; readonly deletions: number;
     /** The default branch the base counts compare with, null without an origin copy. */
-    base: string | null;
+    readonly base: string | null;
     /** Commits on origin's `base` that HEAD lacks, as of the last fetch. */
-    behind_base: number;
+    readonly behind_base: number;
     /** Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push. */
-    ahead_base: number;
+    readonly ahead_base: number;
     /** Commits on HEAD that no remote-tracking branch has: what a push sends. Unlike `ahead`, it leaves out commits origin
      *  has already, such as main merged in after a push. Absent without origin's copy of `base`, or from an older daemon. */
-    unpushed?: number;
+    readonly unpushed?: number;
     /** The one git step due: "commit", "push", "catch_up" or "up_to_date". Absent from an older daemon: unknown. */
-    next?: "commit" | "push" | "catch_up" | "up_to_date" } | null;
+    readonly next?: "commit" | "push" | "catch_up" | "up_to_date" } | null;
   /** The pull request of the session's branch, from its forge (`forges` in daemon.json):
    *  `checks` null when it has none. Null when the branch has no pull request or the forge
    *  can't be read. `additions` and `deletions` are the pull request's own line counts. */
-  pr: { number: number; url: string; state: "open" | "merged" | "closed"; draft: boolean; checks: "passing" | "failing" | "pending" | null; title: string; additions: number; deletions: number } | null;
+  readonly pr: { readonly number: number; readonly url: string; readonly state: "open" | "merged" | "closed"; readonly draft: boolean; readonly checks: "passing" | "failing" | "pending" | null; readonly title: string; readonly additions: number; readonly deletions: number } | null;
   /** The session's ship settings as its daemon resolved them (`ship` in daemon.json, its rules, `ktrl session ship`), with the
    *  pull request title and body its agent drafted (`ktrl pr draft`) until the pull request opens. Null for a plain space, a
    *  chat and before the daemon's first pull request read. Every setting is off by default. */
-  ship: { checks: "off" | "notify" | "agent"; reviews: "off" | "notify" | "agent";
-    conflicts: "off" | "notify" | "catch_up" | "agent"; max_fix_rounds: number; draft_pr?: { title: string; body: string }; fix_rounds: number } | null;
+  readonly ship: { readonly checks: "off" | "notify" | "agent"; readonly reviews: "off" | "notify" | "agent";
+    readonly conflicts: "off" | "notify" | "catch_up" | "agent"; readonly max_fix_rounds: number; readonly draft_pr?: { readonly title: string; readonly body: string }; readonly fix_rounds: number } | null;
   /** A ktrl daemon session's tags (`session.update --tag`); empty for a plain space. */
-  tags: string[];
+  readonly tags: readonly string[];
   /** What a tab bar's + makes in a space made for one view kind (a workflow's or an inbox's):
    *  `run(command, {})`, which is that kind's own create flow. Null elsewhere: a terminal in a
    *  plain space, the new-tab menu in a session. */
-  new: { kind: string; title: string; icon: string; svg: string; command: string } | null;
+  readonly new: { readonly kind: string; readonly title: string; readonly icon: string; readonly svg: string; readonly command: string } | null;
 }
 
 /** A kind of view a pane can show (Tasks, ...), from the features that are on. */
@@ -356,8 +356,13 @@ export function viewKinds(space?: string): ViewKind[];
  * Loading ends after the first read, including failures; unavailable includes offline cores. */
 export function machines(): { name: string | null; layout: "loading" | "ready" | "unavailable" }[];
 
-/** Spaces in order. Mods re-render when they change. */
-export function spaces(): SpaceInfo[];
+/** Spaces in order. Mods re-render when they change.
+ *
+ *  `spaces()`, `panes()` and `agents()` each give every mod the same locked list: the array, its rows and
+ *  everything in them. An edit in place (`push()`, `row.name = ...`) throws a TypeError; `sort()` throws only once
+ *  a row has to move, so it can seem to work on a short or sorted list. Copy what you want to change: `[...agents()].sort(...)`, `{ ...space, label: "mine" }`. A copy is one level deep, so copy a
+ *  nested list too before you edit it. `filter()` and `map()` already give you a new array. */
+export function spaces(): readonly SpaceInfo[];
 
 /** How a terminal shows, from the app's program table (programs.json): the agent's own
  *  report, else the program it runs. Draw `icon` with `svg(icon)` in a color when `tint`
@@ -365,16 +370,16 @@ export function spaces(): SpaceInfo[];
  *  on it, for layouts that want one. */
 export interface Program {
   /** The table's key, e.g. "claude", "nvim", "shell", "program" (not listed), "agent". */
-  key: string;
+  readonly key: string;
   /** For people: "Claude", "Neovim", "zsh", or the process name. */
-  name: string;
+  readonly name: string;
   /** A path in the home folder, e.g. "icons/nvim.svg". */
-  icon: string | null;
-  tint: boolean;
-  tile: string | null;
-  color: string | null;
-  shell: boolean;
-  agent: boolean;
+  readonly icon: string | null;
+  readonly tint: boolean;
+  readonly tile: string | null;
+  readonly color: string | null;
+  readonly shell: boolean;
+  readonly agent: boolean;
 }
 
 /** One thing a person can do with one agent of a session or chat. The app lists them per agent, in menu order, and every menu that
@@ -382,59 +387,60 @@ export interface Program {
  *  with `run(command, args)`. */
 export interface AgentAction {
   /** Which action: "view", "new", "history", "switch", "interrupt", "close", "notify-default", "notify-always", "notify-mute". */
-  id: string;
-  label: string;
+  readonly id: string;
+  readonly label: string;
   /** An icon name of the app's set (`icons/ui/<icon>.svg`). */
-  icon: string;
+  readonly icon: string;
   /** Its group, for a menu that puts a rule or a heading between groups: "conversation", "agent" or "notify". */
-  group: "conversation" | "agent" | "notify";
-  command: string;
+  readonly group: "conversation" | "agent" | "notify";
+  readonly command: string;
   /** Always names the agent: `session` and `agent`, and `pane` when a pane shows it. */
-  args: Record<string, unknown>;
+  readonly args: Readonly<Record<string, unknown>>;
   /** A notify mode that is the agent's own now. */
-  checked: boolean;
+  readonly checked: boolean;
   /** Why it can't act right now (show it faded, with this as its tooltip); null when it can. */
-  disabled: string | null;
+  readonly disabled: string | null;
 }
 
 export interface AgentInfo {
-  address: string;
+  readonly address: string;
   /** Empty (as is `tab`) for an agent of a daemon session or chat this window has no pane for: `pane.focus {terminal}` shows its session. */
-  pane: string;
-  space: string;
-  space_name: string;
-  tab: string;
-  tab_index: number;
-  tab_name: string;
+  readonly pane: string;
+  readonly space: string;
+  readonly space_name: string;
+  readonly tab: string;
+  readonly tab_index: number;
+  readonly tab_name: string;
   /** "done" means it finished while you weren't looking; it becomes "idle" once you look
    *  (here or on another Ktrlr client). */
-  status: Status;
+  readonly status: Status;
   /** Epoch milliseconds when the agent's reported state last changed.
    *  Looking at a done agent leaves this alone. Null if the core omits the initial
    *  time (as with older cores for remote agents). */
-  since: number | null;
+  readonly since: number | null;
   /** What the agent reported (OSC 7501 `app`), e.g. "claude-code", "pi", "codex". */
-  app: string | null;
-  program: Program;
+  readonly app: string | null;
+  readonly program: Program;
   /** The terminal's title. */
-  title: string;
+  readonly title: string;
   /** Its pane's name (`pane.rename`), or null. */
-  pane_name: string | null;
+  readonly pane_name: string | null;
   /** Higher = changed more recently. */
-  seq: number;
+  readonly seq: number;
   /** Pinned with `pin.add {terminal}`. The daemon keeps pins, by machine, for every client of it. */
-  pinned: boolean;
+  readonly pinned: boolean;
   /** How this agent notifies by its own flag: "default" (its session's mode), "always" or "mute" (`agent.notify`). */
-  notify: "default" | "always" | "mute";
+  readonly notify: "default" | "always" | "mute";
   /** The agent's name in its session (`claude`, `pi-2`), null for an agent of a plain terminal. */
-  agent: string | null;
+  readonly agent: string | null;
   /** What a person can do with this agent (`AgentAction`); null for an agent of a plain terminal. */
-  agent_actions: AgentAction[] | null;
-  focused: boolean;
+  readonly agent_actions: readonly AgentAction[] | null;
+  readonly focused: boolean;
 }
 
-/** Terminals whose program reports a status (agents), in space, tab, pane order. Live. */
-export function agents(): AgentInfo[];
+/** Terminals whose program reports a status (agents), in space, tab, pane order. Live.
+ *  Locked: copy before you edit (see `spaces()`). */
+export function agents(): readonly AgentInfo[];
 
 /** History scroll as Ghostty reports it, read fresh by panes().
  *  Rows from the top of retained history; `from_bottom` is 0 at the end.
@@ -442,74 +448,75 @@ export function agents(): AgentInfo[];
  *  Mods refresh only on transitions between end/history/alternate screen,
  *  not on scrolling or output within one of those states that only changes the numbers. */
 export interface PaneScroll {
-  total: number;
-  offset: number;
-  len: number;
-  from_bottom: number;
+  readonly total: number;
+  readonly offset: number;
+  readonly len: number;
+  readonly from_bottom: number;
 }
 
 export interface PaneInfo {
-  pane: string;
+  readonly pane: string;
   /** null for a mod pane (`pane.split {mod}`) or a view pane: then `mod` or
    *  `view` names it, and only those, pane, tab, title, name, focused, zoomed,
    *  movable and pinned are set (and `icon` for a view). A mod pane of a kind its
    *  mod.json declares has both `mod` and `view`, and the kind's title and icon. */
-  terminal: string | null;
-  mod?: string;
+  readonly terminal: string | null;
+  readonly mod?: string;
   /** A view pane's kind (`viewKinds()`), such as `tasks`; its title is the kind's. */
-  view?: string;
+  readonly view?: string;
   /** A view pane's icon name, as `viewKinds()` gives it. */
-  icon?: string | null;
+  readonly icon?: string | null;
   /** A view pane's svg, as `viewKinds()` gives it: draw it with `svg(svg)`. */
-  svg?: string | null;
-  tab: string;
+  readonly svg?: string | null;
+  readonly tab: string;
   /** The terminal's title (what the program set), or the mod's name. */
-  title: string;
+  readonly title: string;
   /** The name someone gave it (`pane.rename`), or null. */
-  name: string | null;
+  readonly name: string | null;
   /** A terminal's name in the sidebar: a rename, else its program when not the shell, else its folder (`~` for home). */
-  display?: string;
+  readonly display?: string;
   /** What the sessions tree calls a session's terminal (`shell`, `codex`, `shell-2`); null outside a session. */
-  label?: string | null;
+  readonly label?: string | null;
   /** A quiet second label when another terminal's `display` reads the same: its parent folder or machine. */
-  detail?: string | null;
+  readonly detail?: string | null;
   /** A terminal's tags (`tag.edit terminal <address>`), in order. */
-  tags?: string[];
+  readonly tags?: readonly string[];
   /** The shown page tab's filter lists this terminal: always true in a session's space,
    *  whose rows the sessions tree filters. */
-  listed?: boolean;
+  readonly listed?: boolean;
   /** Its live folder, and the git branch there. */
-  cwd: string | null;
-  branch: string | null;
+  readonly cwd: string | null;
+  readonly branch: string | null;
   /** Agent status if the program reports one, else null. */
-  status: Status | null;
-  app: string | null;
-  program: Program;
-  focused: boolean;
-  zoomed: boolean;
+  readonly status: Status | null;
+  readonly app: string | null;
+  readonly program: Program;
+  readonly focused: boolean;
+  readonly zoomed: boolean;
   /** The app's top-center grip can rearrange this pane. False when zoomed or alone. */
-  movable: boolean;
+  readonly movable: boolean;
   /** The terminal is in the Pinned list (`pin.add {terminal}`); false for a mod or view pane. */
-  pinned: boolean;
+  readonly pinned: boolean;
   /** On an agent's pane: the conversation it holds, for a tooltip (its first message, quoted, and when it was last
    *  used, or "New conversation"). Null when ktrlr knows no conversation for it. */
-  conversation_tip?: string | null;
+  readonly conversation_tip?: string | null;
   /** On an agent's pane: what a person can do with its agent, the list every agent menu shows. Null on a pane that is no agent's. */
-  agent_actions?: AgentAction[] | null;
+  readonly agent_actions?: readonly AgentAction[] | null;
   /** The session whose space holds an agent's pane. */
-  space?: string;
+  readonly space?: string;
   /** The agent's name in its session (`claude`, `pi-2`) on an agent's pane; null on a terminal that is no agent. */
-  agent?: string | null;
+  readonly agent?: string | null;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
-  scroll?: PaneScroll | null;
+  readonly scroll?: PaneScroll | null;
   /** Solid program background as #rrggbb under an opted-in header, including
    *  the pane's veil. Null when the app draws the usual header. Live. */
-  program_background: string | null;
+  readonly program_background: string | null;
 }
 
 /** Every pane in every tab. A pane header mod finds its own with
- *  `panes().find((p) => p.pane === props().pane)`. Live. */
-export function panes(): PaneInfo[];
+ *  `panes().find((p) => p.pane === props().pane)`. Live.
+ *  Locked: copy before you edit (see `spaces()`). */
+export function panes(): readonly PaneInfo[];
 
 /** Sets the navigation order for agent.next, agent.prev and agent.select.
  *  Call when rendering the list. The last order stays in memory until another call or app restart.

@@ -2,6 +2,7 @@ import { test, expect } from "bun:test";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
 import { loadUi } from "./ktrlr-ui";
+import { modFunction } from "./mod-function";
 
 // Lightweight element descriptions: execute conditional builders and retain text,
 // without running input callbacks or pretending to exercise native GPUI layout.
@@ -42,7 +43,7 @@ test("a failed agent check keeps cached launchable agents and shows an error ins
       daemonCall: async () => ({ ok: true, result: { listable: ["claude"] } }), openOverlay: () => "o2",
       div: element, svg: element, image: element, h_flex: element, v_flex: element,
     };
-    const NewMenu = new Function(...Object.keys(globals), `${menuSource}; return NewMenu;`)(...Object.values(globals));
+    const NewMenu = modFunction(globals, `${menuSource}; return NewMenu;`);
     const menu = new NewMenu();
     let task: Promise<void>;
     menu.init({}, { focus_handle: () => ({ focus() {} }), spawn: (run: (cx: unknown) => Promise<void>) => { task = run({ notify() {} }); } });
@@ -71,7 +72,7 @@ test("the agent menu lists only installed agents", async () => {
       daemonCall: async () => ({ ok: true, result: { listable: ["claude"] } }), openOverlay: () => "o2",
     div: element, svg: element, image: element, h_flex: element, v_flex: element,
   };
-  const NewMenu = new Function(...Object.keys(globals), `${menuSource}; return NewMenu;`)(...Object.values(globals));
+  const NewMenu = modFunction(globals, `${menuSource}; return NewMenu;`);
   const menu = new NewMenu();
   let task: Promise<void>;
   menu.init({}, { focus_handle: () => ({ focus() {} }), spawn: (run: (cx: unknown) => Promise<void>) => { task = run({ notify() {} }); } });
@@ -106,7 +107,7 @@ async function newMenu(menuProps: Record<string, unknown>, plain = false, own: R
     theme: () => ({ selected: "selected", hover: "hover" }), props: () => ({ overlay: "o1", ...menuProps }), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [{ pane: "p1", tab: "tab1" }],
     div: element, svg: element, image: element, h_flex: element, v_flex: element,
   };
-  const NewMenu = new Function(...Object.keys(globals), `${menuSource}; return NewMenu;`)(...Object.values(globals));
+  const NewMenu = modFunction(globals, `${menuSource}; return NewMenu;`);
   const menu = new NewMenu();
   let task: Promise<void>;
   menu.init({}, { focus_handle: () => ({ focus() {} }), spawn: (run: (cx: unknown) => Promise<void>) => { task = run({ notify() {} }); } });

@@ -3,7 +3,7 @@
 
 use crate::{layout::Node, links};
 use gpui::App;
-use ktrlr_shell::{Capabilities, ExecuteGrant, HostError, HostModule, HostObject, HostValue, NetworkGrant};
+use ktrlr_shell::{Capabilities, ExecuteGrant, HostError, HostModule, HostObject, HostValue, NetworkGrant, SharedValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -1516,31 +1516,72 @@ fn read_value(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Sna
 
 fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot) -> &Value) -> HostValue {
     REVISIONS.with_borrow(|r| reads.borrow_mut().record(key, r));
-    SNAPSHOT.with(|s| {
-        let snapshot = s.borrow();
-        if key != "panes" {
-            return to_host(f(&snapshot));
-        }
-        // Output and resizing change these numbers without invalidating mods.
-        let mut panes = snapshot.panes.clone();
-        for pane in panes.as_array_mut().into_iter().flatten() {
-            let id = pane["pane"].as_str().unwrap_or_default();
-            let background = snapshot.program_backgrounds.get(id).map(|&crate::vt::Rgb(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"));
-            pane["program_background"] = json!(background);
-        }
-        ktrlr_shell::with_current_app(|cx| {
-            PANE_VIEWS.with_borrow(|views| {
-                for pane in panes.as_array_mut().into_iter().flatten() {
-                    let id = pane["pane"].as_str().unwrap_or_default();
-                    let view = views.get(&format!("{id}#swap")).and_then(|v| v.upgrade()).or_else(|| views.get(id).and_then(|v| v.upgrade()));
-                    if let Some(view) = view {
-                        pane["scroll"] = view.read(cx).scroll_metrics().map(|m| m.json()).unwrap_or(Value::Null);
-                    }
-                }
-            });
-        });
-        to_host(&panes)
+    SNAPSHOT.with(|s| to_host(f(&s.borrow())))
+}
+
+/// Records the read and answers with the revision the value has now.
+fn read_revision(reads: &RefCell<LiveReads>, key: &'static str) -> HostValue {
+    REVISIONS.with_borrow(|r| {
+        reads.borrow_mut().record(key, r);
+        HostValue::Number(r.get(key).copied().unwrap_or(0) as f64)
     })
+}
+
+/// A list all mods read from one locked copy until it is published again.
+fn shared_reader(reads: Rc<RefCell<LiveReads>>, key: &'static str, f: fn(&Snapshot) -> &Value) -> impl Fn(&ktrlr_shell::HostArguments) -> Result<SharedValue, HostError> {
+    move |_| Ok(SharedValue::new(key, read_revision(&reads, key), move || SNAPSHOT.with_borrow(|s| to_host(f(s)))))
+}
+
+/// `panes()`: output and resizing move the scroll numbers without a new revision, so they are part of the version.
+/// The program background is not: every change to it counts a revision.
+fn shared_panes(reads: &RefCell<LiveReads>) -> SharedValue {
+    let revision = read_revision(reads, "panes");
+    let scrolls = pane_scrolls();
+    let version = HostValue::Array(vec![revision, to_host(&Value::Object(scrolls.clone()))]);
+    SharedValue::new("panes", version, move || {
+        SNAPSHOT.with_borrow(|snapshot| {
+            let mut panes = snapshot.panes.clone();
+            for pane in panes.as_array_mut().into_iter().flatten() {
+                let id = pane["pane"].as_str().unwrap_or_default();
+                let background = snapshot.program_backgrounds.get(id).map(|&crate::vt::Rgb(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"));
+                let scroll = scrolls.get(id).cloned();
+                pane["program_background"] = json!(background);
+                if let Some(scroll) = scroll {
+                    pane["scroll"] = scroll;
+                }
+            }
+            to_host(&panes)
+        })
+    })
+}
+
+/// Where each pane with an attached terminal view is scrolled to, null on the alternate screen.
+fn pane_scrolls() -> serde_json::Map<String, Value> {
+    ktrlr_shell::with_current_app(|cx| {
+        PANE_VIEWS.with_borrow(|views| {
+            scrolls_by_pane(views.iter().filter_map(|(slot, view)| {
+                let view = view.upgrade()?;
+                Some((slot.as_str(), view.read(cx).scroll_metrics().map_or(Value::Null, |m| m.json())))
+            }))
+        })
+    })
+    .unwrap_or_default()
+}
+
+/// A terminal shown in a pane in place of its own (`<pane>#swap`) answers for the pane, in whatever order the slots come.
+fn scrolls_by_pane<'a>(slots: impl IntoIterator<Item = (&'a str, Value)>) -> serde_json::Map<String, Value> {
+    let mut scrolls = serde_json::Map::new();
+    for (slot, scroll) in slots {
+        match slot.strip_suffix("#swap") {
+            Some(pane) => {
+                scrolls.insert(pane.to_owned(), scroll);
+            }
+            None => {
+                scrolls.entry(slot).or_insert(scroll);
+            }
+        }
+    }
+    scrolls
 }
 
 fn terminal_rows(args: &ktrlr_shell::HostArguments) -> ktrlr_shell::HostResult {
@@ -2227,7 +2268,7 @@ fn module(inst: Instance, copy: u64, dir: &Path) -> HostModule {
             }
             Ok(HostValue::Null)
         })
-        .function("spaces", reader(reads.clone(), "spaces", |s| &s.spaces))
+        .shared_function("spaces", shared_reader(reads.clone(), "spaces", |s| &s.spaces))
         .function("machines", reader(reads.clone(), "machines", |s| &s.machines))
         .function("workspaces", reader(reads.clone(), "workspaces", |s| &s.workspaces))
         .function("notifications", reader(reads.clone(), "notifications", |s| &s.notifications))
@@ -2241,8 +2282,11 @@ fn module(inst: Instance, copy: u64, dir: &Path) -> HostModule {
             }
             Ok(daemon_call_future(method, input))
         })
-        .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
-        .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
+        .shared_function("agents", shared_reader(reads.clone(), "agents", |s| &s.agents))
+        .shared_function("panes", {
+            let reads = reads.clone();
+            move |_| Ok(shared_panes(&reads))
+        })
         .function("setAgentOrder", |a| {
             AGENT_ORDER.with(|s| *s.borrow_mut() = strings(a.get(0)));
             Ok(HostValue::Null)
@@ -3468,14 +3512,55 @@ mod tests {
         std::thread::spawn(|| {
             publish_panes(json!([{"pane":"p1"}, {"pane":"p2"}]));
             assert!(publish_pane_program_background("p1", Some(crate::vt::Rgb(24, 87, 149))));
-            let panes = read(&RefCell::new(LiveReads::default()), "panes", |s| &s.panes);
             assert_eq!(
-                panes,
+                shared_panes(&RefCell::new(LiveReads::default())).into_value(),
                 to_host(&json!([
                     {"pane":"p1", "program_background":"#185795"},
                     {"pane":"p2", "program_background":null},
                 ]))
             );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_swapped_in_terminal_gives_its_panes_scroll_numbers_in_either_order() {
+        let own = ("p1", json!({"total": 10}));
+        let swapped_in = ("p1#swap", json!({"total": 90}));
+        let other = ("p2", Value::Null);
+        for slots in [[own.clone(), swapped_in.clone(), other.clone()], [other, swapped_in, own]] {
+            assert_eq!(Value::Object(scrolls_by_pane(slots)), json!({"p1": {"total": 90}, "p2": null}));
+        }
+    }
+
+    #[test]
+    fn each_change_to_a_shared_list_gives_it_a_new_version() {
+        std::thread::spawn(|| {
+            let reads = Rc::new(RefCell::new(LiveReads::default()));
+            let version = |list: &str| match list {
+                "spaces" => shared_reader(reads.clone(), "spaces", |s| &s.spaces)(&Default::default()).unwrap().version().clone(),
+                "agents" => shared_reader(reads.clone(), "agents", |s| &s.agents)(&Default::default()).unwrap().version().clone(),
+                _ => shared_panes(&reads).version().clone(),
+            };
+            type Change = (&'static str, fn() -> bool);
+            let changes: [Change; 6] = [
+                ("spaces", || publish_spaces(json!([{"id":"s1"}]))),
+                ("agents", || publish_agents(json!([{"address":"t1"}]))),
+                ("panes", || publish_panes(json!([{"pane":"p1"}]))),
+                ("panes", || publish_pane_program_background("p1", Some(crate::vt::Rgb(24, 87, 149)))),
+                ("panes", || publish_program_backgrounds(HashMap::from([("p1".into(), crate::vt::Rgb(173, 55, 79))]))),
+                ("panes", || publish_pane_program_background("p1", None)),
+            ];
+            for (i, (list, change)) in changes.into_iter().enumerate() {
+                let before = version(list);
+                assert_eq!(before, version(list), "change {i}: a read alone keeps the copy");
+                assert!(change(), "change {i}");
+                assert_ne!(before, version(list), "change {i} to {list}");
+                let after = version(list);
+                assert!(!change(), "change {i} a second time moves nothing");
+                assert_eq!(after, version(list), "change {i} a second time");
+            }
         })
         .join()
         .unwrap();

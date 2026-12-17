@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { Element } from "./element-stub";
 import { shellStub } from "./shell-stub";
 import { loadUi } from "./ktrlr-ui";
+import { modFunction } from "./mod-function";
 
 // Renders the sidebar's Terminals rows without a window and drives their handlers.
 
@@ -56,7 +57,7 @@ async function list() {
     spaces: () => world.spaces, panes: () => world.panes, run: (...args: unknown[]) => ran.push(args),
     openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({ drag: "drag" }), scopeOf: () => [],
   };
-  const TerminalRows = new Function(...Object.keys(values), await source("terminals.js", "TerminalRows"))(...Object.values(values));
+  const TerminalRows = modFunction(values, await source("terminals.js", "TerminalRows"));
   const rows = new TerminalRows();
   rows.init();
   const row = (pane: string, rail = false) => rows.rows({}, rail).find((r: Element) => r.calls.id[0] === `plain-${pane}`) as Element;

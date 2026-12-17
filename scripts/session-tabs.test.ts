@@ -3,6 +3,7 @@ import { Element } from "./element-stub";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
 import { loadUi } from "./ktrlr-ui";
+import { modFunction } from "./mod-function";
 
 // Renders the shipped session tab bar without a window and clicks its +.
 
@@ -41,7 +42,7 @@ async function tabBar(space: Record<string, unknown> | null) {
   };
   const plus = (await source("new.js", "")).replace(/^export function/gm, "function");
   Object.assign(values, new Function("run", "openOverlay", `${plus}; return { newTab, newMenu, newTip };`)(values.run, values.openOverlay));
-  const SessionTabs = new Function(...Object.keys(values), await source("main.js", "SessionTabs"))(...Object.values(values));
+  const SessionTabs = modFunction(values, await source("main.js", "SessionTabs"));
   const view = new SessionTabs();
   view.init();
   return { view, ran, opened, render: () => view.render() as Element };

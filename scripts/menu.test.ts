@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
 import { loadUi } from "./ktrlr-ui";
+import { modFunction } from "./mod-function";
 
 type Action = { id: string; label: string; icon: string; group: string; command: string; args: Record<string, unknown>; checked: boolean; disabled: string | null };
 type Pane = { pane: string; tab: string; terminal: string | null; view?: string; agent_actions?: Action[] | null };
@@ -20,7 +21,7 @@ async function loadMenu(over: Record<string, unknown> = {}) {
     panes: () => [], viewKinds: () => [], setShared() {}, shared: () => null, pages: () => [], views: () => ({}),
     formatShortcut: ui.formatShortcut, agentMenu: ui.agentMenu, ...over,
   };
-  return new Function(...Object.keys(bindings), `${source}\nreturn { items, rows, Menu };`)(...Object.values(bindings));
+  return modFunction(bindings, `${source}\nreturn { items, rows, Menu };`);
 }
 
 // The menu mod's items for a pane ("pane") or a tab ("tab") target.
@@ -108,7 +109,7 @@ test("a key hint shows only on the item that does what the key does", async () =
     terminals: () => [], spaces: () => [], panes: () => [], viewKinds: () => [], setShared() {}, shared: () => null, pages: () => [], views: () => ({}),
     features: () => [], formatShortcut: (await loadUi()).formatShortcut,
   };
-  const { shortcut } = new Function(...Object.keys(bindings), `${source}\nreturn { shortcut };`)(...Object.values(bindings));
+  const { shortcut } = modFunction(bindings, `${source}\nreturn { shortcut };`);
   const cmdD = shortcut("pane.split", { direction: "right", pane: "p1" });
   expect(cmdD).not.toBe("");
   expect(shortcut("pane.split", { direction: "right", pane: "p1", view: "diff" })).toBe("");
@@ -127,7 +128,7 @@ test("a tab menu offers Duplicate, Close other tabs, Close tabs to the right and
       terminals: () => [], spaces: () => [{ id: "s-1", tabs: tabs.map((t) => ({ id: t })) }], panes: () => [], viewKinds: () => [], setShared() {},
       shared: (k: string) => (k === "tabs.closed" ? closed : null), pages: () => [], views: () => ({}), formatShortcut: (await loadUi()).formatShortcut, agentMenu: (await loadUi()).agentMenu,
     };
-    const { items } = new Function(...Object.keys(bindings), `${source}\nreturn { items };`)(...Object.values(bindings));
+    const { items } = modFunction(bindings, `${source}\nreturn { items };`);
     const list = items({ tab: "tab", target: { id, space: "s-1" } }) as [string, string, Record<string, unknown>, boolean, string | false][];
     return Object.fromEntries(list.filter(Array.isArray).map((i) => [i[0], { command: i[1], args: i[2], disabled: i[4] || false }]));
   };

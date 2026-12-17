@@ -213,8 +213,8 @@ describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
     ).toBe(true);
 
     const mutatedReal = releasedKtrlr.replace(
-      "export interface PaneInfo {\n  pane: string;",
-      "export interface PaneInfo {\n  pane: string | null;",
+      "export interface PaneInfo {\n  readonly pane: string;",
+      "export interface PaneInfo {\n  readonly pane: string | null;",
     );
     expect(mutatedReal).not.toBe(releasedKtrlr);
     const realReport = checkApiCompatibility(releasedKit, releasedKtrlr, releasedKit, mutatedReal);
@@ -472,7 +472,7 @@ describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
   });
 
   test("fails when an optional property is removed from an output interface (PaneInfo.scroll?)", () => {
-    const removedScroll = releasedKtrlr.replace("  scroll?: PaneScroll | null;", "");
+    const removedScroll = releasedKtrlr.replace("  readonly scroll?: PaneScroll | null;", "");
     expect(removedScroll).not.toBe(releasedKtrlr);
     const report = checkApiCompatibility(releasedKit, releasedKtrlr, releasedKit, removedScroll);
     expect(report.ok).toBe(false);

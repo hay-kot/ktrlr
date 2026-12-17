@@ -362,9 +362,50 @@ impl From<&str> for HostError {
 /// What a host function returns.
 pub type HostResult = Result<HostValue, HostError>;
 
+/// A value every script reads from one locked copy. See [`HostModule::shared_function`].
+pub struct SharedValue {
+    pub(crate) key: &'static str,
+    version: HostValue,
+    build: Box<dyn FnOnce() -> HostValue>,
+}
+
+impl SharedValue {
+    /// `key` names the value across every module of a runtime, so two modules
+    /// that answer with the same key share one copy. `version` must differ
+    /// whenever `build` would answer differently: while it stays equal, scripts
+    /// keep the copy they have and `build` does not run.
+    pub fn new(key: &'static str, version: impl Into<HostValue>, build: impl FnOnce() -> HostValue + 'static) -> Self {
+        Self { key, version: version.into(), build: Box::new(build) }
+    }
+
+    pub fn version(&self) -> &HostValue {
+        &self.version
+    }
+
+    /// The value itself, made now.
+    pub fn into_value(self) -> HostValue {
+        (self.build)()
+    }
+}
+
+/// What a synchronous function answers the engine with.
+pub(crate) enum HostAnswer {
+    Plain(HostValue),
+    Shared(SharedValue),
+}
+
+impl HostAnswer {
+    fn into_value(self) -> HostValue {
+        match self {
+            Self::Plain(value) => value,
+            Self::Shared(shared) => shared.into_value(),
+        }
+    }
+}
+
 /// `Rc` rather than `Box` because the registry is handed out by clone on every
 /// call — see [`modules`] — and a boxed closure cannot be shared that way.
-type HostFunction = Rc<dyn Fn(&HostArguments) -> HostResult>;
+type HostFunction = Rc<dyn Fn(&HostArguments) -> Result<HostAnswer, HostError>>;
 
 /// The work an asynchronous host function hands back.
 ///
@@ -457,7 +498,23 @@ impl HostModule {
         self.components.remove(&name);
         self.async_functions.remove(&name);
         self.cancellation_values.remove(&name);
-        self.functions.insert(name, Rc::new(body));
+        self.functions.insert(name, Rc::new(move |arguments| body(arguments).map(HostAnswer::Plain)));
+        self
+    }
+
+    /// Registers one function whose answer all scripts of a runtime share.
+    ///
+    /// A plain [`Self::function`] makes each caller a copy of its own, which is
+    /// wasted work when many scripts read the same large list in one frame. Here
+    /// the first call after a change builds the value and every later call gets
+    /// that same object, locked through every level: a write throws a
+    /// `TypeError` in the script that tried it and reaches no other script.
+    pub fn shared_function(mut self, name: impl Into<String>, body: impl Fn(&HostArguments) -> Result<SharedValue, HostError> + 'static) -> Self {
+        let name = name.into();
+        self.components.remove(&name);
+        self.async_functions.remove(&name);
+        self.cancellation_values.remove(&name);
+        self.functions.insert(name, Rc::new(move |arguments| body(arguments).map(HostAnswer::Shared)));
         self
     }
 
@@ -702,6 +759,10 @@ impl HostModule {
     /// Calls one synchronous function, reporting an unknown name against what
     /// this module actually provides.
     pub fn call(&self, function: &str, arguments: &HostArguments) -> HostResult {
+        self.answer(function, arguments).map(HostAnswer::into_value)
+    }
+
+    pub(crate) fn answer(&self, function: &str, arguments: &HostArguments) -> Result<HostAnswer, HostError> {
         let Some(body) = self.functions.get(function) else {
             return Err(self.no_such_function(function));
         };
@@ -804,7 +865,12 @@ impl HostModules {
 
     /// Resolves and calls in one step. Reached through [`dispatch`], which adds
     /// the re-entry guard.
-    pub(crate) fn call(&self, module: &str, function: &str, arguments: &HostArguments) -> HostResult {
+    pub(crate) fn answer(&self, module: &str, function: &str, arguments: &HostArguments) -> Result<HostAnswer, HostError> {
+        self.get(module)?.answer(function, arguments)
+    }
+
+    #[cfg(test)]
+    fn call(&self, module: &str, function: &str, arguments: &HostArguments) -> HostResult {
         self.get(module)?.call(function, arguments)
     }
 }
@@ -846,7 +912,7 @@ pub(crate) fn modules() -> Rc<HostModules> {
 /// which the module header explains is not allowed. Reporting it is the whole
 /// value here; the alternative is a re-entrant render pass that fails somewhere
 /// else entirely.
-pub(crate) fn dispatch(module: &str, function: &str, arguments: &HostArguments) -> HostResult {
+pub(crate) fn dispatch(module: &str, function: &str, arguments: &HostArguments) -> Result<HostAnswer, HostError> {
     if IN_CALL.with(Cell::get) {
         return Err(HostError::new(format!(
             "`{module}.{function}` was reached from inside another host call: \
@@ -856,7 +922,7 @@ pub(crate) fn dispatch(module: &str, function: &str, arguments: &HostArguments) 
 
     let registry = modules();
     let _guard = CallGuard::enter();
-    registry.call(module, function, arguments)
+    registry.answer(module, function, arguments)
 }
 
 /// Starts an asynchronous call, under the same guard.
@@ -1037,6 +1103,10 @@ mod tests {
         modules.insert(HostModule::new("workspace").function("second", |_| Ok(HostValue::Null)));
 
         assert_eq!(modules.get("workspace").unwrap().function_names(), vec!["second"]);
+    }
+
+    fn dispatch(module: &str, function: &str, arguments: &HostArguments) -> HostResult {
+        super::dispatch(module, function, arguments).map(HostAnswer::into_value)
     }
 
     #[test]

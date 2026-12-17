@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
+import { modFunction } from "./mod-function";
 
 // Builds the session status bar's action buttons without a window, recording each call.
 class Element {
@@ -30,7 +31,7 @@ async function statusBar() {
     daemonCall: async () => ({ ok: false }), spaces: () => [], machines: () => [], run: (...args: unknown[]) => ran.push(args),
     theme: () => ({}), layoutOptions: () => ({}), setSectionEmpty() {}, settings: () => ({}), shell: () => shellStub(), openOverlay() {},
   };
-  const { SessionStatus, diffChip, gitStep, branchChip } = new Function(...Object.keys(values), text)(...Object.values(values));
+  const { SessionStatus, diffChip, gitStep, branchChip } = modFunction(values, text);
   const button = (action: Record<string, unknown>) =>
     SessionStatus.prototype.actionButton.call({}, {}, { id: "local/s-1" }, { type: "shell", inputs: [], icon: null, statusbar_label: true, ...action }) as Element;
   return { ran, button, diffChip, gitStep, branchChip };

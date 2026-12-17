@@ -228,7 +228,13 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
     let seed = values.remove("sharedSeed").unwrap_or(Value::Null);
     let release_notes = values.remove("releaseNotes").unwrap_or(json!([]));
     for (name, value) in values {
-        module = module.function(name, move |_| Ok(to_host(&value)));
+        module = match ["spaces", "panes", "agents"].into_iter().find(|list| *list == name) {
+            Some(list) => module.shared_function(list, move |_| {
+                let rows = to_host(&value);
+                Ok(SharedValue::new(list, rows.clone(), move || rows))
+            }),
+            None => module.function(name, move |_| Ok(to_host(&value))),
+        };
     }
     let shared = calls.clone();
     module = module.function("shared", move |a| {
@@ -341,6 +347,88 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
     }
     let module = super::shared_components(module);
     if settings_frame { module.declarations(super::settings_frame_declarations()) } else { module.declarations(DECLARATIONS) }
+}
+
+/// One copy of the lists serves every mod, so an edit has to fail in the mod that tries it and stay unseen by the others.
+#[gpui::test]
+fn a_mod_that_edits_a_shared_list_fails_and_the_others_see_it_unchanged(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let root = |name: &str, source: &str| {
+        let root = staged.0.join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("main.js"), source).unwrap();
+        root
+    };
+    let editor = root(
+        "editor",
+        r#"
+import { View, div } from 'gpui-kit';
+import { agents, panes, spaces } from 'ktrlr';
+const edits = {
+  row: () => { spaces()[0].title = 'edited'; },
+  nested: () => { spaces()[0].tabs[0].name = 'edited'; },
+  nestedList: () => { spaces()[0].tabs.push({ id: 'edited' }); },
+  sort: () => { panes().sort((a, b) => a.pane < b.pane ? 1 : -1); },
+  push: () => { agents().push({ address: 'edited' }); },
+  field: () => { agents()[0].program.name = 'edited'; },
+};
+const attempt = edit => { try { edit(); return 'no error'; } catch (e) { return e.name; } };
+export default class Editor extends View {
+  render() {
+    globalThis.__editorLists = [spaces(), panes(), agents()];
+    const copy = [...panes()].sort((a, b) => a.pane < b.pane ? 1 : -1)[0].pane + ' ' + { ...spaces()[0], title: 'mine' }.title;
+    return div().child(Object.entries(edits).map(([name, edit]) => name + ' ' + attempt(edit)).join(', ') + ', copy ' + copy);
+  }
+}
+"#,
+    );
+    let reader = root(
+        "reader",
+        r#"
+import { View, div } from 'gpui-kit';
+import { agents, panes, spaces } from 'ktrlr';
+export default class Reader extends View {
+  render() {
+    const lists = [spaces(), panes(), agents()];
+    const same = globalThis.__editorLists?.every((list, i) => list === lists[i]);
+    return div().child(JSON.stringify(lists)).child('same copy: ' + same);
+  }
+}
+"#,
+    );
+    let values = fixture(true, Value::Null, Value::Null);
+    publish_spaces(values["spaces"].clone());
+    publish_panes(values["panes"].clone());
+    publish_agents(values["agents"].clone());
+    let policy = |name: &str, copy| super::with_ui_module(Policy::new()).with_host_module(super::module(Instance { name: name.into(), props: Value::Null }, copy, &staged.0)).unwrap();
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|_, _| Empty);
+    window
+        .update(cx, |_, window, cx| {
+            let mut editor = DescriptionSession::load(runtime.clone(), &editor, policy("editor", 901), window, cx).unwrap();
+            let mut reader = DescriptionSession::load(runtime.clone(), &reader, policy("reader", 902), window, cx).unwrap();
+            let before = reader.describe(window, cx).unwrap();
+            assert!(before.contains("Remote task") && before.contains("same copy: undefined"), "{before}");
+            let tree = editor.describe(window, cx).unwrap();
+            for edit in ["row", "nested", "nestedList", "sort", "push", "field"] {
+                assert!(tree.contains(&format!("{edit} TypeError")), "{edit}: {tree}");
+            }
+            assert!(tree.contains("copy p2 mine"), "a copy is the mod's own: {tree}");
+            let after = reader.describe(window, cx).unwrap();
+            assert_eq!(after.replace("same copy: true", "same copy: undefined"), before);
+            assert!(after.contains("same copy: true"), "both mods read one copy: {after}");
+
+            publish_spaces(json!([{"id":"s9","title":"Renamed","tabs":[]}]));
+            let moved = reader.describe(window, cx).unwrap();
+            assert!(moved.contains("Renamed"), "a published change shows at once: {moved}");
+        })
+        .unwrap();
+    for publish in [publish_spaces, publish_panes, publish_agents] {
+        publish(json!([]));
+    }
+    window.update(cx, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui::test]

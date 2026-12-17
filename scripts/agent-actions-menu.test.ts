@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
 import { loadUi } from "./ktrlr-ui";
+import { modFunction } from "./mod-function";
 
 type Item = { label: string; icon?: string; command?: string; hint?: string; picture?: unknown; disabled?: string; action?: () => void };
 
@@ -20,7 +21,7 @@ async function sidebarMenu(options: Record<string, unknown>, spaces: unknown[] =
     formatShortcut: (await loadUi()).formatShortcut, agentMenu: (await loadUi()).agentMenu, agentsMenu: (await loadUi()).agentsMenu,
     moveSection() {}, moveTarget: () => null, sidebarSections: () => [], toggleSection() {},
   };
-  const { SidebarMenu } = new Function(...Object.keys(bindings), `${text}\nreturn { SidebarMenu };`)(...Object.values(bindings));
+  const { SidebarMenu } = modFunction(bindings, `${text}\nreturn { SidebarMenu };`);
   const pending: Promise<unknown>[] = [];
   const cx = { focus_handle: () => ({ focus() {} }), notify() {}, spawn: (task: (cx: unknown) => Promise<unknown>) => pending.push(task(cx)) };
   const menu = new SidebarMenu(options, cx);

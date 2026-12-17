@@ -9,8 +9,7 @@ import { CHEVRON, ROW_BUTTON, ROW_ICON } from "./icons.js";
 const TEXT = shell().text;
 const RADIUS = shell().radius;
 
-/** The agents on the machines the shown Code tab is scoped to: every agent with no scope.
- *  Each call copies the whole list into the script, so a render reads it once and passes it on. */
+/** The agents on the machines the shown Code tab is scoped to: every agent with no scope. */
 export function agents() {
   const scope = scopeOf();
   const list = allAgents();

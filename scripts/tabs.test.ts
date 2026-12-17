@@ -3,6 +3,7 @@ import { Element } from "./element-stub";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
 import { loadUi } from "./ktrlr-ui";
+import { modFunction } from "./mod-function";
 
 // Exercise the shipped tab bar's (sheet-tabs) wheel handler without a window or a core.
 type Handler = (event: unknown) => void;
@@ -19,7 +20,7 @@ const values: Record<string, unknown> = {
   window: () => null, shared: () => null, layout: () => null, settings: () => ({ zoom: 1 }), modEnabled: () => true,
   localStorage: { getItem: (key: string) => store[key] ?? null, setItem(key: string, value: string) { store[key] = value; } },
 };
-const Tabs = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(values));
+const Tabs = modFunction(values, source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"));
 
 let now = 1_000_000;
 function wheel() {
@@ -101,7 +102,7 @@ test("opening an agent from the new-tab menu starts the tab unnamed, so its labe
       launches.push(args);
     },
   };
-  const Menu = new Function(...Object.keys(globals), menuSource.replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "return class NewMenu"))(...Object.values(globals));
+  const Menu = modFunction(globals, menuSource.replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "return class NewMenu"));
   const menu = new Menu();
   menu.agents = [{ ...claude.program, run: ["claude"], installed: true }];
   const root: Element = menu.render();

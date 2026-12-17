@@ -1,6 +1,7 @@
 import { test, expect, spyOn } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
+import { modFunction } from "./mod-function";
 
 const source = (await readFile(new URL("../defaults/mods/sidebar/spaces.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
@@ -44,7 +45,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     daemonCall,
     watchFolder: watch,
   };
-  const exports = new Function(...Object.keys(bindings), `${source}; return { SpaceList, markFill, PALETTE, movesRepoInfo };`)(...Object.values(bindings));
+  const exports = modFunction(bindings, `${source}; return { SpaceList, markFill, PALETTE, movesRepoInfo };`);
   const SpaceList = exports.SpaceList;
   const cx = { timer: { every() {} }, notify() {}, spawn(fn: (cx: unknown) => Promise<unknown>) { tasks.push(fn(cx)); } };
   const make = (stored = storage) => {

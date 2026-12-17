@@ -13,8 +13,7 @@ const RADIUS = shell().radius;
 
 // Terminals no session owns: the panes of every space that is not a daemon session's
 // that the shown page tab's filter lists (`listed` on the space and the pane), in tab
-// order so a drag's drop position matches the tab bar. Each call copies every space and pane
-// into the script, so a render reads it once and passes it on.
+// order so a drag's drop position matches the tab bar.
 export function plainTerminals() {
   const all = panes().filter(p => p.terminal);
   return spaces().filter(s => !s.session && s.listed !== false).flatMap(s => s.tabs.flatMap(tab => {

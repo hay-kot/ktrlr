@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
 import { loadUi } from "./ktrlr-ui";
+import { modFunction } from "./mod-function";
 
 type Item = [string, string, Record<string, unknown>, boolean?];
 
@@ -15,7 +16,7 @@ async function menuItems(target: { tab: string; target: Record<string, unknown> 
     terminals: () => [], spaces: () => [], panes: () => [], viewKinds: () => [], setShared() {}, shared: () => null,
     pages: () => pages, views: () => views, formatShortcut: (await loadUi()).formatShortcut,
   };
-  const { items, menuIcon } = new Function(...Object.keys(bindings), `${text}\nreturn { items, menuIcon };`)(...Object.values(bindings));
+  const { items, menuIcon } = modFunction(bindings, `${text}\nreturn { items, menuIcon };`);
   return { items: items(target) as Item[], menuIcon };
 }
 

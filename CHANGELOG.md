@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- The window does about 40% less work for the frame in which an agent starts or stops working, measured with 30 sessions open.
+
 ### Chats
 
 #### Features
@@ -13,6 +19,12 @@
 - In the Conversation View a light moves through the words of what the agent does now. It replaces the extra spinners on tool calls, and stays off when your system asks for reduced motion.
 - The line for a group of tool calls starts with what they did and ends with the time and the number that failed. Finished calls no longer show a check each, and MCP tools read as "server: tool".
 - A command without a description shows in monospace in the Conversation View, like a command that has one.
+
+### Plugins
+
+#### Improvements
+
+- Breaking for mod authors: `spaces()`, `panes()` and `agents()` now give every mod the same locked list, rows and nested values included. A mod that edits one in place, such as with `agents().sort(...)` or `space.label = ...`, gets a TypeError (`sort` only once a row has to move). Copy first: `[...agents()].sort(...)`, `{ ...space, label }`. In TypeScript the lists are now `readonly`.
 
 ## [0.1.321] - 2026-12-17
 

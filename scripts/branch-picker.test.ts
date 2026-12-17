@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { Element } from "./element-stub";
 import { shellStub } from "./shell-stub";
 import { loadUi } from "./ktrlr-ui";
+import { modFunction } from "./mod-function";
 
 // Renders the shipped branch popup without a window, against a fake daemon.
 
@@ -57,7 +58,7 @@ async function picker(list: Record<string, unknown>, switched: Reply = { ok: tru
     theme: () => ({}), shell: () => shellStub(), settings: () => ({}),
     agentOf: (await loadUi({ focused: () => null, panes: () => [], spaces: () => [{ id: "box/s-1", agent: given.agent }] })).agentOf,
   };
-  const Picker = new Function(...Object.keys(values), source)(...Object.values(values));
+  const Picker = modFunction(values, source);
   const view = new Picker();
   view.init(null, cx);
   await settle();

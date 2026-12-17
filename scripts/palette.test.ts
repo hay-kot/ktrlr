@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
 import { loadUi } from "./ktrlr-ui";
 import { Element } from "./element-stub";
+import { modFunction } from "./mod-function";
 
 // Exercise the shipped palette's handler with the pixel deltas from GPUI.
 const source = await readFile(new URL("../defaults/frame/palette/main.js", import.meta.url), "utf8");
@@ -60,7 +61,7 @@ const body = source
   .replace("export async function paletteMods", "async function paletteMods");
 const { formatShortcut } = await loadUi();
 Object.assign(values, { formatShortcut });
-const { Palette, modPalettes, paletteMods, keyOf, keyIndex, entries } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, paletteMods, keyOf, keyIndex, entries };`)(...Object.values(values));
+const { Palette, modPalettes, paletteMods, keyOf, keyIndex, entries } = modFunction(values, `${body}\nreturn { Palette, modPalettes, paletteMods, keyOf, keyIndex, entries };`);
 function find(root: Element, id: string): Element | undefined {
   if (root?.calls?.id?.[0] === id) return root;
   for (const child of root?.nodes ?? []) {

@@ -682,6 +682,8 @@ pub struct ShellRuntime {
     templates: RefCell<Vec<Option<Rc<crate::spec::Template>>>>,
     /// The template being discovered, while one is. See [`template`].
     discovery: RefCell<Option<template::Discovery>>,
+    /// The current copy of each [`SharedValue`](crate::SharedValue) by its key, with the version it was made from.
+    shared_values: RefCell<HashMap<&'static str, (HostValue, Persistent<Value<'static>>)>>,
     /// Retained state created by this runtime's scripts, and only this one's.
     /// Declared before `context` for the same reason `callbacks` is: releasing
     /// an entity can run script destructors.
@@ -785,6 +787,7 @@ impl Drop for ShellRuntime {
         // released after its runtime aborts the process.
         scheduler::shutdown(self);
         self.callbacks.borrow_mut().clear();
+        self.shared_values.borrow_mut().clear();
         // Each holds a `Persistent` view class, which must be released while
         // the context is still alive — and the panel registry keeps a second
         // reference to every one of them in an `App` global that outlives this,
@@ -1022,6 +1025,7 @@ impl ShellRuntime {
             arena: RefCell::new(SpecArena::new()),
             templates: RefCell::new(Vec::new()),
             discovery: RefCell::new(None),
+            shared_values: RefCell::new(HashMap::new()),
             entities: RefCell::new(entities),
             pending_nested: RefCell::new(VecDeque::new()),
             flushing_nested: Cell::new(false),

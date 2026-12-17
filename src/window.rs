@@ -25473,6 +25473,101 @@ export default class Probe extends View {
     }
 
     #[test]
+    fn panes_give_the_current_scroll_numbers_without_a_redraw() {
+        in_own_process("pane_scroll_numbers");
+    }
+
+    /// Output at the end of the history moves `scroll.total` and redraws no mod, so only the read itself can notice.
+    #[gpui::test]
+    fn pane_scroll_numbers(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_scroll_numbers") {
+            return;
+        }
+        let probe = r#"import { View, div } from "gpui-kit";
+import { nextCommand, panes, setShared } from "ktrlr";
+
+export default class Probe extends View {
+  init(_, cx) {
+    cx.spawn(async () => {
+      for (;;) {
+        await nextCommand();
+        setShared("probe.scroll", { ...panes().find(p => p.pane === "pa").scroll, renders: this.renders });
+      }
+    });
+  }
+  render() {
+    this.renders = (this.renders ?? 0) + 1;
+    panes();
+    return div();
+  }
+}
+"#;
+        let (view, cx) = open_window(
+            cx,
+            "scroll-probe",
+            probe,
+            json!({
+                "id": "root", "type": "row", "children": [
+                    {"id": "main", "type": "block", "content": {"panes": "active"}},
+                    {"id": "probe", "type": "block", "content": {"mod": "scroll-probe"}}
+                ]
+            }),
+        );
+        let pane = cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+                this.live.insert("t1".into(), json!({"address": "t1"}));
+                this.sync(window, cx);
+                this.terms["pa"].view.clone()
+            })
+        });
+        type Pane = gpui::Entity<crate::terminal::TerminalView>;
+        let print = |cx: &mut gpui::VisualTestContext, pane: &Pane, lines: usize| {
+            pane.update(cx, |term, cx| term.ingest_test_output("\r\nhistory".repeat(lines).as_bytes(), cx));
+            cx.executor().advance_clock(std::time::Duration::from_millis(40));
+            cx.run_until_parked();
+        };
+        let read = |cx: &mut gpui::VisualTestContext, pane: &Pane| {
+            assert!(crate::mods::send_command("scroll-probe", "read"));
+            cx.run_until_parked();
+            let seen = crate::mods::shared("probe.scroll").unwrap();
+            let now = pane.update(cx, |term, _| term.scroll_metrics().unwrap().json());
+            for key in ["total", "offset", "len", "from_bottom"] {
+                assert_eq!(seen[key].as_f64(), now[key].as_f64(), "{key}: {seen}");
+            }
+            seen
+        };
+        print(cx, &pane, 60);
+        let before = read(cx, &pane);
+        print(cx, &pane, 5);
+        let after = read(cx, &pane);
+        assert_eq!(after["total"].as_u64(), before["total"].as_u64().map(|total| total + 5));
+        // The first read's setShared draws the mod once; the output must not.
+        assert_eq!(after["renders"].as_u64(), before["renders"].as_u64().map(|renders| renders + 1), "the output drew the mod");
+
+        let swapped_in = cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.live.insert("t2".into(), json!({"address": "t2"}));
+                this.swapped.insert("pa".into(), "t2".into());
+                this.sync(window, cx);
+                this.terms["pa#swap"].view.clone()
+            })
+        });
+        print(cx, &swapped_in, 90);
+        let shown = read(cx, &swapped_in);
+        assert_ne!(shown["total"], after["total"], "the two terminals differ");
+        drop(swapped_in);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.swapped.remove("pa");
+                this.sync(window, cx);
+            })
+        });
+        assert_eq!(read(cx, &pane)["total"], after["total"], "the pane's own terminal is back");
+    }
+
+    #[test]
     fn pane_background_tracks_the_drawable_alternate_screen() {
         in_own_process("pane_background");
     }
