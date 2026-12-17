@@ -375,7 +375,6 @@ mod tests {
         });
     }
 
-    /// A run on a daemon whose stream the test cuts: lines reach the app only through `run.logs` or the events the test sends.
     #[gpui::test]
     fn a_failed_read_waits_for_news_and_does_not_loop(cx: &mut gpui::TestAppContext) {
         use crate::daemon;
@@ -404,6 +403,7 @@ mod tests {
         assert_eq!(*calls.lock().unwrap(), 2, "news retries once");
     }
 
+    /// A run on a daemon whose stream the test cuts: lines reach the app only through `run.logs` or the events the test sends.
     #[gpui::test]
     fn an_open_view_reads_what_a_run_wrote_and_how_it_ended_while_the_stream_was_away(cx: &mut gpui::TestAppContext) {
         use crate::daemon;
