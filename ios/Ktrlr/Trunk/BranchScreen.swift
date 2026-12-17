@@ -179,7 +179,7 @@ struct BranchScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close the branch")
                 .accessibilityIdentifier("branch-close")
-            BranchPanel(session: session, parts: parts(session), shown: shown?.id, machine: devices.label(of: session.machine), choose: choose)
+            BranchPanel(session: session, parts: parts(session), shown: shown?.id, machine: devices.label(of: session.machine), place: sessionPlace(snapshot: store.snapshot, session: session), choose: choose)
         }
         .transition(.opacity)
     }
@@ -198,7 +198,7 @@ struct BranchScreen: View {
                     Image(systemName: "ellipsis").foregroundStyle(theme.color("muted"))
                 }
             }
-            .frame(width: 44, height: 44)
+            .frame(width: 48, height: 48)
             .contentShape(Rectangle())
         }
         .accessibilityLabel("Session actions")

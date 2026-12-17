@@ -2,7 +2,7 @@ import XCTest
 
 /// The tree against a scratch hub that has the sessions named in the environment (a repo session, its lane, and one outside
 /// that lane): the tree renders, a lane in the filter menu narrows it, a tap opens the session's terminal under a header of at least
-/// 44 pt, an edge swipe goes back, and Settings lists the hub's machines.
+/// 48 pt, an edge swipe goes back, and Settings lists the hub's machines.
 /// Needs TEST_RUNNER_KTRLR_POKE_DAEMON, _CORE, TEST_RUNNER_POKE_SHOT_DIR, TEST_RUNNER_POKE_SESSION (the session that opens a
 /// terminal), TEST_RUNNER_POKE_OTHER_SESSION (one outside the lane) and TEST_RUNNER_POKE_LANE (a tag of the first one); skipped
 /// without them. Every wait is on something the app shows, never on time.
@@ -44,7 +44,7 @@ final class SessionsUITests: XCTestCase {
 
         row.tap()
         let title = app.waitForBranchTitle(session)
-        XCTAssertGreaterThanOrEqual(title.frame.height, 44, "the header is a target of at least 44 pt")
+        XCTAssertGreaterThanOrEqual(title.frame.height, 48, "the header is a target of at least 48 pt")
         let terminal = app.descendants(matching: .any)["terminal"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 60), "the session's terminal opens")
         try save(app, shots, "session-terminal.png")

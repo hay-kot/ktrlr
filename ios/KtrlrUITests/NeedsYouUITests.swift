@@ -65,7 +65,7 @@ final class NeedsYouUITests: XCTestCase {
         try waitForText("continued", in: terminalElement(app))
         app.goBack()
 
-        try waitFor(needYou, "label CONTAINS '0' AND isEnabled == false AND isSelected == false", "nothing needs you once both are answered, and the mode ends by itself")
+        try waitFor(needYou, "label == 'Nothing needs you' AND isEnabled == false AND isSelected == false", "nothing needs you once both are answered, and the mode ends by itself")
         XCTAssertTrue(app.buttons["session-\(trust)"].exists, "the tree is back")
         try save(app, shots, "needs-you-empty.png")
     }

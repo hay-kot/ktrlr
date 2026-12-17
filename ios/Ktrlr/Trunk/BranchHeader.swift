@@ -33,7 +33,7 @@ struct BranchHeader<Actions: View>: View {
             names
             if !opened, hasOtherParts || showAsking != nil {
                 Button { showAsking?() } label: {
-                    AskMark().frame(width: 44, height: 44).contentShape(Rectangle())
+                    AskMark().frame(width: 48, height: 48).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Another part needs you")
@@ -44,13 +44,13 @@ struct BranchHeader<Actions: View>: View {
                 .accessibilityHidden(showAsking == nil)
             }
             if let isOpen {
-                Button { isOpen.wrappedValue.toggle() } label: { icon(opened ? "chevron.up" : "chevron.down", width: 36) }
+                Button { isOpen.wrappedValue.toggle() } label: { icon(opened ? "chevron.up" : "chevron.down") }
                     .buttonStyle(.plain)
                     .accessibilityHidden(true)
             }
             actions
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: 48)
         // Two names share one row, so past this size they would shorten to a few letters. As in the system's own bars, a long press shows
         // them large instead.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -74,7 +74,7 @@ struct BranchHeader<Actions: View>: View {
             }
         }
         .offset(x: offset)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
         .contentShape(Rectangle())
         .clipped()
         .accessibilityShowsLargeContentViewer { Text([title, detail].compactMap { $0 }.joined(separator: ", ")) }
@@ -96,11 +96,11 @@ struct BranchHeader<Actions: View>: View {
         }
     }
 
-    private func icon(_ symbol: String, width: CGFloat = 44) -> some View {
+    private func icon(_ symbol: String) -> some View {
         Image(systemName: symbol)
             .font(.body.weight(.medium))
             .foregroundStyle(theme.color("muted"))
-            .frame(width: width, height: 44)
+            .frame(width: 48, height: 48)
             .contentShape(Rectangle())
     }
 }
@@ -187,6 +187,8 @@ struct BranchPanel: View {
     let parts: [TreePart]
     let shown: String?
     let machine: String
+    /// Its repository or workspace.
+    let place: String
     let choose: (String) -> Void
 
     /// More parts than this scroll inside the branch.
@@ -237,10 +239,6 @@ struct BranchPanel: View {
     }
 
     @State private var contentHeight: CGFloat = 0
-
-    private var place: String {
-        session.repo.isEmpty ? (session.workspace?.split(separator: "/").last.map(String.init) ?? "") : session.repo
-    }
 }
 
 extension PullRequest {

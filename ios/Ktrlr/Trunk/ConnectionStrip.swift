@@ -27,9 +27,11 @@ struct ConnectionNotice: Equatable {
     }
 }
 
-/// One line over the bar about what cannot be reached. Its room is always kept, so no row moves when a link goes or comes. A tap opens the
-/// whole error.
+/// One line over the bar about what cannot be reached. It lies over the end of the list, which keeps room for it, so no row moves when a
+/// link goes or comes. A tap opens the whole error.
 struct ConnectionStrip: View {
+    static let height: CGFloat = 48
+
     @Environment(HubStore.self) private var store
     @Environment(DeviceManager.self) private var devices
     @Environment(\.theme) private var theme
@@ -40,36 +42,31 @@ struct ConnectionStrip: View {
     }
 
     var body: some View {
-        let notice = notice
-        Button { showsDetail = true } label: {
-            Text(notice?.text ?? " ")
-                .font(.footnote)
-                .foregroundStyle(theme.color("muted"))
-                .lineLimit(1)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(TallTarget(above: 16))
+        Group {
+            if let notice {
+                Button { showsDetail = true } label: {
+                    Text(notice.text)
+                        .font(.footnote)
+                        .foregroundStyle(theme.color("muted"))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(.horizontal, 16)
+                        .frame(maxWidth: .infinity, minHeight: Self.height, maxHeight: Self.height, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!notice.hasDetail)
+                .background(theme.color("section_header"))
+                .overlay(alignment: .top) { Hairline() }
+                .accessibilityHint(notice.hasDetail ? "Shows the error" : "")
+                .accessibilityIdentifier("connection-strip")
+                .transition(.opacity)
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(notice?.hasDetail != true)
-        .overlay(alignment: .top) { Hairline() }
-        .overlay(alignment: .bottom) { Hairline() }
-        .accessibilityHidden(notice == nil)
-        .accessibilityHint(notice?.hasDetail == true ? "Shows the error" : "")
-        .accessibilityIdentifier("connection-strip")
+        .animation(.default, value: notice)
         .sheet(isPresented: $showsDetail) {
             ConnectionSheet().presentationDetents([.medium, .large])
         }
-    }
-}
-
-/// The strip is lower than a finger needs, so its target reaches up over the end of the list.
-private struct TallTarget: Shape {
-    let above: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        Path(CGRect(x: rect.minX, y: rect.minY - above, width: rect.width, height: rect.height + above))
     }
 }
 

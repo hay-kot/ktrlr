@@ -16,7 +16,7 @@ final class NewSessionModelTests: XCTestCase {
 
     /// A connected store over a fake hub that has the hub and one linked machine.
     private func rig(sessions: [Session] = []) async -> (FakeHub, HubStore) {
-        let snapshot = Snapshot(asOfMs: 1, sessions: sessions, machines: [machine("local"), machine("box")], looseTerminals: [], needsYou: [])
+        let snapshot = Snapshot(asOfMs: 1, sessions: sessions, machines: [machine("local"), machine("box")], looseTerminals: [], workspaces: [], needsYou: [])
         let hub = FakeHub(snapshot: snapshot, link: .connected(kex: "k", postQuantum: false))
         hub.choices = ["local": choices("local", repos: [api, web]), "box": choices("box", repos: [RepoChoice(machine: "box", label: "acme/api", remote: api.remote, path: "/srv/api")])]
         let store = hub.makeStore()
@@ -24,7 +24,7 @@ final class NewSessionModelTests: XCTestCase {
     }
 
     private func push(_ hub: FakeHub, _ sessions: [Session]) async {
-        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 2, sessions: sessions, machines: hub.current.machines, looseTerminals: [], needsYou: []))
+        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 2, sessions: sessions, machines: hub.current.machines, looseTerminals: [], workspaces: [], needsYou: []))
         await flush()
     }
 

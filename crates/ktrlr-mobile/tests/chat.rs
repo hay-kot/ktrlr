@@ -85,9 +85,9 @@ impl Daemon {
         self.answer(&hello, json!({"generation": ktrlr_proto::GENERATION, "version": "9.9.9", "methods": [], "features": []})).await;
     }
 
-    /// The first snapshot's five reads: a working session raises no more.
+    /// The first snapshot's six reads: a working session raises no more.
     async fn reads(&mut self) {
-        for _ in 0..5 {
+        for _ in 0..6 {
             let request = self.request().await;
             let result = match request["method"].as_str().unwrap() {
                 "session.list" => {
@@ -95,6 +95,7 @@ impl Daemon {
                 }
                 "machine.list" => json!({"machines": [{"name": "local", "link": "connected"}]}),
                 "terminal.list" => json!({"terminals": []}),
+                "workspace.list" => json!({"workspaces": []}),
                 "ask.list" => json!({"asks": []}),
                 "notification.list" => json!({"notifications": []}),
                 other => panic!("unexpected call {other}"),
@@ -449,7 +450,7 @@ async fn a_new_link_and_a_lost_events_notice_read_the_conversation_again() {
     rig.events.send(notification("missed", json!({"seq": 9, "snapshot": {"machine": "local"}}))).await;
     // The hub reads its lists again, and the open conversation with them.
     let mut shown = false;
-    for _ in 0..8 {
+    for _ in 0..9 {
         let request = rig.calls.request().await;
         let method = request["method"].as_str().unwrap().to_owned();
         let result = match method.as_str() {
@@ -462,6 +463,7 @@ async fn a_new_link_and_a_lost_events_notice_read_the_conversation_again() {
             }
             "machine.list" => json!({"machines": []}),
             "terminal.list" => json!({"terminals": []}),
+            "workspace.list" => json!({"workspaces": []}),
             "ask.list" => json!({"asks": []}),
             "notification.list" => json!({"notifications": []}),
             other => panic!("unexpected {other}"),

@@ -48,6 +48,7 @@ struct Replies {
     sessions: Value,
     machines: Value,
     terminals: Value,
+    workspaces: Result<Value, ktrlr_proto::RpcError>,
     asks: Value,
     notifications: Value,
     /// What `terminal.read` answers for a blocked terminal.
@@ -64,6 +65,7 @@ fn replies(sessions: Vec<Value>) -> Replies {
         sessions: json!({"sessions": sessions, "machines": [{"name": "local", "state": "connected"}]}),
         machines: json!({"machines": [{"name": "local", "link": "connected"}]}),
         terminals: json!({"terminals": [{"address": "t9", "argv": ["htop"], "state": "live", "machine": "local"}]}),
+        workspaces: Ok(json!({"workspaces": [{"id": "local/workspace/ops:desk", "name": "Desk"}]})),
         asks: json!({"asks": []}),
         notifications: json!({"notifications": []}),
         screen: String::new(),
@@ -105,13 +107,18 @@ impl Daemon {
         vec![hello, subscribe]
     }
 
-    /// The reads of a snapshot, without the hello and subscribe of a new link: the three lists, the asks and the plugin
+    /// The reads of a snapshot, without the hello and subscribe of a new link: the three lists, the workspaces, the asks and the plugin
     /// notifications, and a screen for each blocked terminal.
     async fn handshake_reads(&mut self, replies: &Replies) -> Vec<Value> {
         let mut seen = Vec::new();
         let blocked = replies.sessions["sessions"].as_array().unwrap().iter().flat_map(|s| s["terminals"].as_array().unwrap().iter()).filter(|t| t["status"] == "blocked").count();
-        for _ in 0..5 + blocked {
+        for _ in 0..6 + blocked {
             let request = self.request().await;
+            if request["method"] == "workspace.list" {
+                self.send(reply(request["id"].clone(), replies.workspaces.clone())).await;
+                seen.push(request);
+                continue;
+            }
             let result = match request["method"].as_str().unwrap() {
                 "session.list" => replies.sessions.clone(),
                 "machine.list" => replies.machines.clone(),
@@ -187,7 +194,7 @@ async fn it_connects_reads_everything_and_pushes_the_first_snapshot() {
     let (calls, events) = daemon.handshake(&replies(vec![session("local/s-1", "api work", "blocked")])).await;
     assert_eq!(calls[0]["method"], "hello");
     assert_eq!(events[0]["method"], "hello");
-    assert_eq!(events[1]["params"], json!({"topics": ["sessions", "machines", "notifications"]}));
+    assert_eq!(events[1]["params"], json!({"topics": ["sessions", "machines", "notifications", "workspaces"]}));
     assert!(calls.iter().all(|request| request["method"] != "events.subscribe"), "the calls connection never subscribes: the daemon would stop answering it");
 
     let snapshot = rig.heard.snapshot(|_| true).await;
@@ -224,6 +231,34 @@ async fn events_update_add_and_delete_sessions_in_the_snapshot() {
     recycled["state"] = json!("recycled");
     daemon.events.event("session.updated", recycled).await;
     rig.heard.snapshot(|s| s.sessions.is_empty()).await;
+}
+
+#[tokio::test]
+async fn workspace_names_come_with_the_snapshot_follow_the_daemon_and_outlive_a_failed_read() {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    daemon.handshake(&replies(vec![])).await;
+    let named = |s: &ktrlr_mobile::model::Snapshot| s.workspaces.iter().map(|w| format!("{}={}", w.id, w.name)).collect::<Vec<_>>();
+    assert_eq!(named(&rig.heard.snapshot(|_| true).await), ["local/workspace/ops:desk=Desk"]);
+
+    let rows = json!([{"id": "local/workspace/ops:desk", "name": "Front desk"}, {"id": "local/workspace/ops:lab", "name": "Lab"}]);
+    daemon.events.event("workspace.changed", json!({"machine": "local", "ids": ["local/workspace/ops:desk"], "workspaces": rows})).await;
+    let renamed = rig.heard.snapshot(|s| s.workspaces.len() == 2).await;
+    assert_eq!(named(&renamed), ["local/workspace/ops:desk=Front desk", "local/workspace/ops:lab=Lab"]);
+
+    let on_box = json!([{"id": "box/workspace/ops:desk", "name": "Box desk"}]);
+    daemon.events.event("workspace.changed", json!({"machine": "box", "ids": ["box/workspace/ops:desk"], "workspaces": on_box})).await;
+    rig.heard.snapshot(|s| s.workspaces.len() == 3).await;
+    let left = json!([{"id": "local/workspace/ops:lab", "name": "Lab"}]);
+    daemon.events.event("workspace.changed", json!({"machine": "local", "ids": ["local/workspace/ops:desk"], "workspaces": left})).await;
+    let kept = ["box/workspace/ops:desk=Box desk", "local/workspace/ops:lab=Lab"];
+    assert_eq!(named(&rig.heard.snapshot(|s| s.workspaces.len() == 2).await), kept, "a deleted one goes, another machine's stays");
+
+    let failing = Replies { workspaces: Err(ktrlr_proto::RpcError::new(ErrorKind::Unavailable, "busy")), ..replies(vec![session("local/s-1", "api work", "idle")]) };
+    daemon.events.send(notification("missed", json!({"seq": 9, "snapshot": {"machine": "local"}}))).await;
+    daemon.calls.handshake_reads(&failing).await;
+    assert_eq!(named(&rig.heard.snapshot(|s| s.sessions.len() == 1).await), kept);
 }
 
 #[tokio::test]

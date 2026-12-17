@@ -17,6 +17,7 @@ final class StatusTableTests: XCTestCase {
         XCTAssertEqual(StatusTable.linkEntry("connecting").label, "Connecting")
         for word in ["offline", "host_key", "not_installed", "incompatible", "something_new"] {
             XCTAssertEqual(StatusTable.linkEntry(word).label, "Offline", word)
+            XCTAssertEqual(StatusTable.linkEntry(word).token, "danger", word)
         }
     }
 

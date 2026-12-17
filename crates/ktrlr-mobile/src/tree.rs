@@ -1,11 +1,12 @@
-//! The app's one tree: machine, then repository or workspace, then session, then its parts. Pure, so the structure is table-tested
-//! without a hub. Swift keeps only what the person folded, typed and opened last.
+//! The app's one tree: section, then machine, then repository or workspace, then session, then its parts. Pure, so the structure is
+//! table-tested without a hub. Swift keeps only what the person folded, typed and opened last.
 //!
-//! Machines come first because a person looks for work where it runs: the hub, then the others A-Z, offline ones last with the hub's
-//! last copy of their rows. Inside a machine the desktop sidebar's order holds (`src/sessions/tree.rs`): repositories A-Z in natural
-//! order, then workspaces, then folders outside git, running sessions before stopped ones.
+//! The sections are the desktop sidebar's (Chats, Sessions, Terminals), and inside one its order holds (`src/sessions/tree.rs`): the hub,
+//! then the other machines A-Z, offline ones last with the hub's last copy of their rows; repositories or workspaces A-Z in natural order,
+//! folders outside git last; running sessions before stopped ones, which fold behind one row. Unlike the desktop, a repository or
+//! workspace with nothing running comes after all that have something running.
 
-use crate::model::{self, LooseTerminal, Session, SessionAgent, SessionTerminal, Snapshot};
+use crate::model::{self, LooseTerminal, Session, SessionAgent, SessionTerminal, Snapshot, WorkspaceName};
 use crate::needs_you::{NeedsYouItem, NeedsYouSource};
 use crate::new_session::HUB_MACHINE;
 use std::cmp::Ordering;
@@ -54,27 +55,25 @@ pub struct TreeLoose {
     pub asks: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum GroupKind {
-    Repo,
-    Workspace,
-    /// Code sessions in a folder outside git.
-    Folders,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
+pub enum SectionKind {
+    Chats,
+    Sessions,
     /// Terminals that no session owns.
-    NoSession,
+    Terminals,
 }
 
+/// A repository, a workspace, or the folders outside git.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct TreeGroup {
-    /// Stable across refreshes, for list identity: `box/repo:acme/api`, `local/no-session`.
+    /// Stable across refreshes, for list identity and folds: `box/repo:acme/api`.
     pub id: String,
-    pub kind: GroupKind,
     pub label: String,
-    pub sessions: Vec<TreeSession>,
-    /// Filled only in the `NoSession` group.
-    pub loose: Vec<TreeLoose>,
+    pub running: Vec<TreeSession>,
+    pub stopped: Vec<TreeSession>,
 }
 
+/// What one machine has in a section.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct TreeMachine {
     /// `local` is the hub itself.
@@ -82,6 +81,18 @@ pub struct TreeMachine {
     /// Its rows are the hub's last copy.
     pub offline: bool,
     pub groups: Vec<TreeGroup>,
+    /// Filled only in the Terminals section, which has no groups.
+    pub loose: Vec<TreeLoose>,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct TreeSection {
+    pub kind: SectionKind,
+    /// Its sessions or terminals, stopped ones included, as the desktop's headings count.
+    pub count: u32,
+    /// Whether the machines need their names over their rows: as soon as a row is not on the hub, as on the desktop.
+    pub names_machines: bool,
+    pub machines: Vec<TreeMachine>,
 }
 
 /// One choice of the filter menu: the token a tap writes into the field, and how many rows it leaves.
@@ -138,58 +149,51 @@ fn natural(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// A chat's workspace as a heading: the folder name, whether the daemon gave a name or an absolute path.
-fn workspace_label(workspace: &str) -> String {
-    workspace.trim_end_matches('/').rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or(workspace).to_owned()
+/// A chat's workspace as a heading: the name its hub gives it, else its key (`box/workspace/homelab` is `homelab`), as on the desktop.
+fn workspace_label(workspace: &str, names: &[WorkspaceName]) -> String {
+    if let Some(named) = names.iter().find(|w| w.id == workspace && !w.name.is_empty()) {
+        return named.name.clone();
+    }
+    match workspace.trim_end_matches('/').rsplit('/').next() {
+        Some(key) if !key.is_empty() => key.to_owned(),
+        _ => "No workspace".into(),
+    }
 }
 
-fn running_first(a: &TreeSession, b: &TreeSession) -> Ordering {
-    let (a, b) = (&a.session, &b.session);
-    (a.state == "stopped").cmp(&(b.state == "stopped")).then_with(|| natural(&a.name, &b.name)).then_with(|| a.id.cmp(&b.id))
+/// Where a session belongs, in words: its repository, or a chat's workspace. Empty for a folder outside git.
+#[uniffi::export]
+pub fn session_place(snapshot: &Snapshot, session: &Session) -> String {
+    match &session.workspace {
+        Some(workspace) if session.kind == "chat" => workspace_label(workspace, &snapshot.workspaces),
+        _ => session.repo.clone(),
+    }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-enum Place {
-    Repo(String),
-    Workspace(String),
-    Folders,
-    NoSession,
+fn is_stopped(session: &Session) -> bool {
+    session.state == "stopped"
+}
+
+fn by_name(a: &TreeSession, b: &TreeSession) -> Ordering {
+    natural(&a.session.name, &b.session.name).then_with(|| a.session.id.cmp(&b.session.id))
+}
+
+/// The group of a session: its stable key on its machine, its heading, and whether it sorts after the named ones.
+struct Place {
+    key: String,
+    label: String,
+    last: bool,
 }
 
 impl Place {
-    fn of(session: &Session) -> Place {
-        match (session.repo.as_str(), session.workspace.as_deref()) {
-            ("", Some(workspace)) if session.kind == "chat" => Place::Workspace(workspace_label(workspace)),
-            ("", _) => Place::Folders,
-            (repo, _) => Place::Repo(repo.to_owned()),
+    fn of(session: &Session, names: &[WorkspaceName]) -> Place {
+        if session.kind == "chat" {
+            let workspace = session.workspace.as_deref().unwrap_or_default();
+            return Place { key: format!("workspace:{workspace}"), label: workspace_label(workspace, names), last: false };
         }
-    }
-
-    fn rank(&self) -> u8 {
-        match self {
-            Place::Repo(_) => 0,
-            Place::Workspace(_) => 1,
-            Place::Folders => 2,
-            Place::NoSession => 3,
+        match session.repo.as_str() {
+            "" => Place { key: "folders".into(), label: "Other folders".into(), last: true },
+            repo => Place { key: format!("repo:{repo}"), label: repo.into(), last: false },
         }
-    }
-
-    fn label(&self) -> &str {
-        match self {
-            Place::Repo(name) | Place::Workspace(name) => name,
-            Place::Folders => "Other folders",
-            Place::NoSession => "No session",
-        }
-    }
-
-    fn group(&self, machine: &str) -> TreeGroup {
-        let (key, kind) = match self {
-            Place::Repo(name) => (format!("repo:{name}"), GroupKind::Repo),
-            Place::Workspace(name) => (format!("workspace:{name}"), GroupKind::Workspace),
-            Place::Folders => ("folders".to_owned(), GroupKind::Folders),
-            Place::NoSession => ("no-session".to_owned(), GroupKind::NoSession),
-        };
-        TreeGroup { id: format!("{machine}/{key}"), kind, label: self.label().to_owned(), sessions: Vec::new(), loose: Vec::new() }
     }
 }
 
@@ -265,6 +269,13 @@ fn tokens(text: &str) -> Vec<String> {
         tokens.push(token);
     }
     tokens
+}
+
+/// Whether the filter looks for particular rows, by words or a tag. What it finds then shows even inside a fold.
+#[uniffi::export]
+pub fn filter_seeks(query: String) -> bool {
+    let query = Query::parse(&query);
+    !query.words.is_empty() || !query.tags.is_empty()
 }
 
 /// The plain words of the filter field, for the marks on what they match.
@@ -382,16 +393,16 @@ pub fn opening_part(session: &Session, asked: Option<String>, last: Option<Strin
 }
 
 /// The tree under what the filter field says. A match on a session, or on the repository or workspace it sits in, keeps all its parts;
-/// a match on a part keeps that part alone, under its session. Empty groups and machines are left out.
+/// a match on a part keeps that part alone, under its session. Empty groups, machines and sections are left out.
 #[uniffi::export]
-pub fn trunk(snapshot: &Snapshot, query: String) -> Vec<TreeMachine> {
+pub fn trunk(snapshot: &Snapshot, query: String) -> Vec<TreeSection> {
     let query = Query::parse(&query);
-    let mut machines: BTreeMap<String, Vec<(Place, TreeGroup)>> = BTreeMap::new();
+    let mut sections: BTreeMap<SectionKind, BTreeMap<String, Branches>> = BTreeMap::new();
 
     for session in snapshot.sessions.iter().filter(|s| query.takes(s)) {
-        let place = Place::of(session);
+        let place = Place::of(session, &snapshot.workspaces);
         let mut parts = parts_of(session, &snapshot.needs_you);
-        let missing = query.missing_in(&[&session.name, place.label()]);
+        let missing = query.missing_in(&[&session.name, &place.label]);
         if !missing.is_empty() {
             parts.retain(|part| missing.iter().all(|word| part.name.to_lowercase().contains(word)));
             if parts.is_empty() {
@@ -399,43 +410,54 @@ pub fn trunk(snapshot: &Snapshot, query: String) -> Vec<TreeMachine> {
             }
         }
         let asks = snapshot.needs_you.iter().any(|item| item.session.as_deref() == Some(session.id.as_str()));
-        group_of(&mut machines, &session.machine, place).sessions.push(TreeSession { session: session.clone(), parts, asks });
+        let kind = if session.kind == "chat" { SectionKind::Chats } else { SectionKind::Sessions };
+        let machine = sections.entry(kind).or_default().entry(session.machine.clone()).or_default();
+        let id = format!("{}/{}", session.machine, place.key);
+        let group = &mut machine.groups.entry(id.clone()).or_insert_with(|| (place.last, TreeGroup { id, label: place.label, running: Vec::new(), stopped: Vec::new() })).1;
+        let rows = if is_stopped(session) { &mut group.stopped } else { &mut group.running };
+        rows.push(TreeSession { session: session.clone(), parts, asks });
     }
     for terminal in &snapshot.loose_terminals {
         let wanted = query.shows("terminals") && query.tags.is_empty() && query.on_machine(&terminal.machine) && query.missing_in(&[&terminal.name]).is_empty();
         if wanted {
             let asks = snapshot.needs_you.iter().any(|item| item.session.is_none() && item.terminal.as_deref() == Some(terminal.address.as_str()));
-            group_of(&mut machines, &terminal.machine, Place::NoSession).loose.push(TreeLoose { terminal: terminal.clone(), asks });
+            sections.entry(SectionKind::Terminals).or_default().entry(terminal.machine.clone()).or_default().loose.push(TreeLoose { terminal: terminal.clone(), asks });
         }
     }
+    sections.into_iter().map(|(kind, machines)| section(kind, machines, snapshot)).collect()
+}
 
-    let mut tree: Vec<TreeMachine> = machines
+/// A machine's rows while they are collected. A group carries whether it sorts last.
+#[derive(Default)]
+struct Branches {
+    groups: BTreeMap<String, (bool, TreeGroup)>,
+    loose: Vec<TreeLoose>,
+}
+
+fn section(kind: SectionKind, machines: BTreeMap<String, Branches>, snapshot: &Snapshot) -> TreeSection {
+    let mut machines: Vec<TreeMachine> = machines
         .into_iter()
-        .map(|(name, mut groups)| {
-            groups.sort_by(|(a, _), (b, _)| a.rank().cmp(&b.rank()).then_with(|| natural(a.label(), b.label())));
+        .map(|(name, Branches { groups, loose })| {
+            let mut groups: Vec<(bool, TreeGroup)> = groups.into_values().collect();
+            groups.sort_by(|(a_last, a), (b_last, b)| {
+                let rank = |last: &bool, group: &TreeGroup| (group.running.is_empty(), *last);
+                rank(a_last, a).cmp(&rank(b_last, b)).then_with(|| natural(&a.label, &b.label)).then_with(|| a.id.cmp(&b.id))
+            });
             let mut groups: Vec<TreeGroup> = groups.into_iter().map(|(_, group)| group).collect();
             for group in &mut groups {
-                group.sessions.sort_by(running_first);
+                group.running.sort_by(by_name);
+                group.stopped.sort_by(by_name);
             }
-            let offline = snapshot.machines.iter().any(|m| m.name == name && m.stale) || groups.iter().flat_map(|g| &g.sessions).any(|s| s.session.stale);
-            TreeMachine { name, offline, groups }
+            let offline = snapshot.machines.iter().any(|m| m.name == name && m.stale) || snapshot.sessions.iter().any(|s| s.machine == name && s.stale);
+            TreeMachine { name, offline, groups, loose }
         })
         .collect();
-    tree.sort_by(|a, b| {
+    machines.sort_by(|a, b| {
         let hub = |m: &TreeMachine| m.name != HUB_MACHINE;
         a.offline.cmp(&b.offline).then_with(|| hub(a).cmp(&hub(b))).then_with(|| natural(&a.name, &b.name))
     });
-    tree
-}
-
-fn group_of<'a>(machines: &'a mut BTreeMap<String, Vec<(Place, TreeGroup)>>, machine: &str, place: Place) -> &'a mut TreeGroup {
-    let groups = machines.entry(machine.to_owned()).or_default();
-    let at = groups.iter().position(|(p, _)| *p == place).unwrap_or_else(|| {
-        let group = place.group(machine);
-        groups.push((place, group));
-        groups.len() - 1
-    });
-    &mut groups[at].1
+    let count = machines.iter().map(|m| m.loose.len() + m.groups.iter().map(|g| g.running.len() + g.stopped.len()).sum::<usize>()).sum::<usize>() as u32;
+    TreeSection { kind, count, names_machines: machines.iter().any(|m| m.name != HUB_MACHINE), machines }
 }
 
 /// Names by use, most used first, under the spelling met first.
@@ -452,7 +474,7 @@ fn counted(names: impl Iterator<Item = String>) -> Vec<(String, u32)> {
 #[uniffi::export]
 pub fn filter_choices(snapshot: &Snapshot) -> FilterChoices {
     let of_kind = |chat: bool| snapshot.sessions.iter().filter(|s| (s.kind == "chat") == chat).count() as u32;
-    let show = [("Sessions", "sessions", of_kind(false)), ("Chats", "chats", of_kind(true)), ("Terminals", "terminals", snapshot.loose_terminals.len() as u32)];
+    let show = [("Chats", "chats", of_kind(true)), ("Sessions", "sessions", of_kind(false)), ("Terminals", "terminals", snapshot.loose_terminals.len() as u32)];
     let machines = counted(snapshot.sessions.iter().map(|s| s.machine.clone()).chain(snapshot.loose_terminals.iter().map(|t| t.machine.clone())));
     let choices = |key: &str, names: Vec<(String, u32)>| names.into_iter().map(|(name, count)| FilterChoice { token: token(key, &name), label: name, count }).collect::<Vec<_>>();
     FilterChoices {
@@ -514,36 +536,74 @@ mod tests {
         Snapshot { sessions, ..Snapshot::default() }
     }
 
-    /// `machine > group: session[part,part]`, one line per group.
+    /// `Section machine > group: session[part,part] (stopped)`, one line per group, and one per machine's loose terminals.
     fn outline(snapshot: &Snapshot, query: &str) -> Vec<String> {
         let session = |s: &TreeSession| {
             let parts: Vec<&str> = s.parts.iter().map(|p| p.name.as_str()).collect();
             if parts.is_empty() { s.session.name.clone() } else { format!("{}[{}]", s.session.name, parts.join(",")) }
         };
-        trunk(snapshot, query.into())
-            .iter()
-            .flat_map(|m| m.groups.iter().map(move |g| (m, g)))
-            .map(|(m, g)| {
-                let rows: Vec<String> = g.sessions.iter().map(session).chain(g.loose.iter().map(|l| l.terminal.name.clone())).collect();
-                format!("{} > {}: {}", m.name, g.label, rows.join(" "))
-            })
-            .collect()
+        let mut lines = Vec::new();
+        for section in trunk(snapshot, query.into()) {
+            for machine in &section.machines {
+                let place = format!("{:?} {}", section.kind, machine.name);
+                for group in &machine.groups {
+                    let rows: Vec<String> = group.running.iter().map(session).chain(group.stopped.iter().map(|s| format!("({})", session(s)))).collect();
+                    lines.push(format!("{place} > {}: {}", group.label, rows.join(" ")));
+                }
+                if !machine.loose.is_empty() {
+                    lines.push(format!("{place}: {}", machine.loose.iter().map(|l| l.terminal.name.as_str()).collect::<Vec<_>>().join(" ")));
+                }
+            }
+        }
+        lines
+    }
+
+    fn htop() -> LooseTerminal {
+        LooseTerminal { address: "t9".into(), name: "htop".into(), machine: "local".into(), status: None }
     }
 
     #[test]
-    fn machines_hold_repositories_then_workspaces_then_folders_then_loose_terminals() {
+    fn chats_sessions_and_terminals_are_sections_and_an_empty_one_is_left_out() {
         let mut all = snapshot(vec![
             code("local/1", "scratch", ""),
-            chat("local/2", "pm", "/home/demo/agents/homelab"),
+            chat("local/2", "pm", "local/workspace/homelab"),
             code("local/3", "tags", "acme/Recipes-10"),
             code("local/4", "alias", "acme/recipes-2"),
             code("box/5", "sync", "acme/recipes-2"),
         ]);
-        all.loose_terminals = vec![LooseTerminal { address: "t9".into(), name: "htop".into(), machine: "local".into(), status: None }];
+        all.loose_terminals = vec![htop()];
         assert_eq!(
             outline(&all, ""),
-            ["local > acme/recipes-2: alias", "local > acme/Recipes-10: tags", "local > homelab: pm", "local > Other folders: scratch", "local > No session: htop", "box > acme/recipes-2: sync"]
+            [
+                "Chats local > homelab: pm",
+                "Sessions local > acme/recipes-2: alias",
+                "Sessions local > acme/Recipes-10: tags",
+                "Sessions local > Other folders: scratch",
+                "Sessions box > acme/recipes-2: sync",
+                "Terminals local: htop"
+            ]
         );
+        let sections = trunk(&all, String::new());
+        assert_eq!(sections.iter().map(|s| (s.count, s.names_machines)).collect::<Vec<_>>(), [(1, false), (4, true), (1, false)], "only a section with another machine's rows names machines");
+        assert!(trunk(&snapshot(Vec::new()), String::new()).is_empty());
+    }
+
+    #[test]
+    fn a_chats_heading_is_its_workspaces_name_and_two_of_one_name_stay_apart() {
+        let mut all = snapshot(vec![
+            chat("local/1", "lead", "local/workspace/orchestration:orchestration"),
+            chat("local/2", "notes", "local/workspace/a:desk"),
+            chat("local/3", "todo", "local/workspace/b:desk"),
+            chat("local/4", "lost", ""),
+        ]);
+        let name = |id: &str, name: &str| WorkspaceName { id: format!("local/workspace/{id}"), name: name.into() };
+        assert_eq!(outline(&all, "")[2], "Chats local > No workspace: lost");
+        assert_eq!(outline(&all, "")[3], "Chats local > orchestration:orchestration: lead", "the key, until the hub names it");
+        all.workspaces = vec![name("orchestration:orchestration", "Orchestrator"), name("a:desk", "Desk"), name("b:desk", "Desk")];
+        assert_eq!(outline(&all, ""), ["Chats local > Desk: notes", "Chats local > Desk: todo", "Chats local > No workspace: lost", "Chats local > Orchestrator: lead"]);
+        assert_eq!(outline(&all, "orchestrator"), ["Chats local > Orchestrator: lead"], "the filter finds the shown name");
+        assert_eq!(session_place(&all, &all.sessions[0]), "Orchestrator");
+        assert_eq!(session_place(&all, &code("local/5", "api", "acme/api")), "acme/api");
     }
 
     #[test]
@@ -553,15 +613,40 @@ mod tests {
         let mut all = snapshot(vec![old, code("box/2", "b", "acme/api"), code("local/3", "a", "acme/api")]);
         all.machines = vec![Machine { name: "attic".into(), stale: true, ..Machine::default() }];
         let tree = trunk(&all, String::new());
-        assert_eq!(tree.iter().map(|m| (m.name.as_str(), m.offline)).collect::<Vec<_>>(), [("local", false), ("box", false), ("attic", true)]);
+        assert_eq!(tree[0].machines.iter().map(|m| (m.name.as_str(), m.offline)).collect::<Vec<_>>(), [("local", false), ("box", false), ("attic", true)]);
     }
 
     #[test]
-    fn stopped_sessions_sit_after_running_ones_and_names_sort_naturally() {
-        let mut stopped = code("local/1", "a-first", "acme/api");
-        stopped.state = "stopped".into();
-        let all = snapshot(vec![stopped, code("local/2", "job-10", "acme/api"), code("local/3", "job-2", "acme/api")]);
-        assert_eq!(outline(&all, ""), ["local > acme/api: job-2 job-10 a-first"]);
+    fn stopped_sessions_sit_apart_from_running_ones_and_names_sort_naturally() {
+        let stopped = |id: &str, name: &str| Session { state: "stopped".into(), ..code(id, name, "acme/api") };
+        let all = snapshot(vec![stopped("local/1", "a-first"), code("local/2", "job-10", "acme/api"), code("local/3", "job-2", "acme/api"), stopped("local/4", "Old-2")]);
+        assert_eq!(outline(&all, ""), ["Sessions local > acme/api: job-2 job-10 (a-first) (Old-2)"]);
+        assert_eq!(outline(&all, "old"), ["Sessions local > acme/api: (Old-2)"]);
+        assert_eq!(trunk(&all, String::new())[0].count, 4, "the band counts stopped sessions too");
+    }
+
+    #[test]
+    fn a_repository_with_something_running_comes_before_those_with_only_stopped_sessions() {
+        let stopped = |id: &str, repo: &str| Session { state: "stopped".into(), ..code(id, "old", repo) };
+        let all = snapshot(vec![
+            stopped("local/1", "acme/api"),
+            code("local/2", "tmp", ""),
+            stopped("local/3", "acme/web"),
+            code("local/4", "new", "acme/web"),
+            stopped("local/5", "acme/docs"),
+            code("local/6", "new", "acme/cli"),
+        ]);
+        assert_eq!(
+            outline(&all, ""),
+            ["Sessions local > acme/cli: new", "Sessions local > acme/web: new (old)", "Sessions local > Other folders: tmp", "Sessions local > acme/api: (old)", "Sessions local > acme/docs: (old)"]
+        );
+    }
+
+    #[test]
+    fn words_and_tags_look_for_rows_and_a_kind_or_a_machine_does_not() {
+        for (query, seeks) in [("", false), ("show:chats", false), ("machine:box", false), ("tag:", false), ("tag:lane", true), ("show:chats pm", true)] {
+            assert_eq!(filter_seeks(query.into()), seeks, "{query}");
+        }
     }
 
     #[test]
@@ -598,7 +683,7 @@ mod tests {
         let asking = |items: Vec<NeedsYouItem>| {
             let all = Snapshot { needs_you: items, ..snapshot(vec![session.clone()]) };
             let tree = trunk(&all, String::new());
-            let row = &tree[0].groups[0].sessions[0];
+            let row = &tree[0].machines[0].groups[0].running[0];
             (row.asks, row.parts.iter().filter(|p| p.asks).map(|p| p.name.clone()).collect::<Vec<_>>())
         };
         assert_eq!(asking(vec![item(Some("local/1"), Some("claude"), None)]), (true, vec!["claude".to_owned()]));
@@ -658,8 +743,11 @@ mod tests {
             with(code("box/3", "Dark mode", "acme/planner"), &["shell"]),
         ]);
         all.loose_terminals = vec![LooseTerminal { address: "t9".into(), name: "tail api.log".into(), machine: "local".into(), status: None }];
-        assert_eq!(outline(&all, "LOG"), ["local > acme/recipes: Trim noisy log lines[shell,ci]", "local > No session: tail api.log", "box > acme/planner: Weekly plan sync[worker logs]"]);
-        assert_eq!(outline(&all, "planner shell"), ["box > acme/planner: Dark mode[shell] Weekly plan sync[shell]"], "words match across the repository and the part");
+        assert_eq!(
+            outline(&all, "LOG"),
+            ["Sessions local > acme/recipes: Trim noisy log lines[shell,ci]", "Sessions box > acme/planner: Weekly plan sync[worker logs]", "Terminals local: tail api.log"]
+        );
+        assert_eq!(outline(&all, "planner shell"), ["Sessions box > acme/planner: Dark mode[shell] Weekly plan sync[shell]"], "words match across the repository and the part");
         assert!(outline(&all, "saffron").is_empty());
     }
 
@@ -668,16 +756,16 @@ mod tests {
         let mut tagged = code("local/1", "api", "acme/api");
         tagged.tags = vec!["On Hold".into(), "release".into()];
         let mut all = snapshot(vec![tagged, code("box/2", "web", "acme/web"), chat("local/3", "pm", "homelab")]);
-        all.loose_terminals = vec![LooseTerminal { address: "t9".into(), name: "htop".into(), machine: "local".into(), status: None }];
+        all.loose_terminals = vec![htop()];
         assert_eq!(filter_words("machine:box Log tag:\"on hold\"".into()), ["log"]);
         let cases: [(&str, &[&str]); 7] = [
-            ("machine:box", &["box > acme/web: web"]),
-            ("tag:\"on hold\"", &["local > acme/api: api"]),
+            ("machine:box", &["Sessions box > acme/web: web"]),
+            ("tag:\"on hold\"", &["Sessions local > acme/api: api"]),
             ("tag:release machine:box", &[]),
-            ("show:chats", &["local > homelab: pm"]),
-            ("show:terminals", &["local > No session: htop"]),
-            ("show:sessions web", &["box > acme/web: web"]),
-            ("machine: web", &["box > acme/web: web"]),
+            ("show:chats", &["Chats local > homelab: pm"]),
+            ("show:terminals", &["Terminals local: htop"]),
+            ("show:sessions web", &["Sessions box > acme/web: web"]),
+            ("machine: web", &["Sessions box > acme/web: web"]),
         ];
         for (query, want) in cases {
             assert_eq!(outline(&all, query), want, "{query}");
@@ -692,11 +780,11 @@ mod tests {
         b.tags = vec!["lane".into()];
         let all = snapshot(vec![a, b, chat("local/3", "pm", "homelab"), code("Ünal/4", "c", "acme/api")]);
         let choices = filter_choices(&all);
-        assert_eq!(choices.show.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Sessions", "Chats"], "nothing behind Terminals");
+        assert_eq!(choices.show.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Chats", "Sessions"], "in the order of the bands, nothing behind Terminals");
         assert_eq!(choices.tags.iter().map(|c| (c.label.as_str(), c.count)).collect::<Vec<_>>(), [("Lane", 2), ("5\" pipe", 1), ("7\"", 1), ("On Hold", 1)]);
         for choice in choices.show.iter().chain(&choices.machines).chain(&choices.tags) {
-            let found: usize = trunk(&all, choice.token.clone()).iter().flat_map(|m| &m.groups).map(|g| g.sessions.len() + g.loose.len()).sum();
-            assert_eq!(found, choice.count as usize, "{}", choice.token);
+            let found: u32 = trunk(&all, choice.token.clone()).iter().map(|s| s.count).sum();
+            assert_eq!(found, choice.count, "{}", choice.token);
         }
         assert!(filter_choices(&snapshot(vec![code("local/1", "a", "acme/api")])).machines.is_empty(), "one machine is no choice");
     }

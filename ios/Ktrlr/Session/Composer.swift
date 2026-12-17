@@ -38,7 +38,7 @@ struct Composer: View {
     var alwaysExpanded = false
 
     private static let buttonSize: CGFloat = 36
-    private static let controlsHeight: CGFloat = 44
+    private static let controlsHeight: CGFloat = 48
     private static let chipHeight: CGFloat = 32
     private static let edge: CGFloat = 16
     private static let modelKeeps = 6
@@ -77,16 +77,16 @@ struct Composer: View {
                 .foregroundStyle(theme.color("foreground"))
                 .frame(minHeight: expanded ? 52 : 0, alignment: .topLeading)
                 .padding(.leading, 18)
-                .padding(.trailing, expanded ? 18 : 18 + Self.controlsHeight)
+                .padding(.trailing, expanded ? 18 : 14 + Self.controlsHeight)
                 .padding(.top, 16)
-                .padding(.bottom, expanded ? 6 : 16)
+                .padding(.bottom, expanded ? 4 : 16)
             if expanded {
                 chips
                     .transition(.opacity.combined(with: .offset(y: 8)))
             }
         }
             .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
-            .overlay(alignment: .bottomTrailing) { primaryButton.padding(expanded ? 8 : 6) }
+            .overlay(alignment: .bottomTrailing) { primaryButton.padding(expanded ? 6 : 4) }
             .background(theme.color("raised"), in: RoundedRectangle(cornerRadius: corner, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous).stroke(theme.color("panel_border"), lineWidth: 0.5))
             .shadow(color: theme.color("shadow").opacity(0.18), radius: 10, y: 3)
@@ -144,10 +144,10 @@ struct Composer: View {
             if pickers.showsMode { modeChip.layoutPriority(1) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, Self.edge - 2)
-        .padding(.trailing, 8 + Self.controlsHeight + 6)
+        .padding(.leading, Self.edge - 10)
+        .padding(.trailing, 10 + Self.controlsHeight)
         .frame(height: Self.controlsHeight)
-        .padding(.bottom, 8)
+        .padding(.bottom, 6)
         .disabled(!enabled || changing)
         .opacity(changing ? 0.55 : 1)
     }
@@ -164,7 +164,11 @@ struct Composer: View {
                 .foregroundStyle(theme.color("dim"))
                 .frame(width: Self.chipHeight, height: Self.chipHeight)
                 .background(theme.color("surface"), in: Circle())
+                .frame(width: Self.controlsHeight, height: Self.controlsHeight)
+                .contentShape(Rectangle())
         }
+        // The circle is smaller than its target: the next chip stands as far from the circle as from the one after it.
+        .padding(.trailing, (Self.chipHeight - Self.controlsHeight) / 2)
         .disabled(sending)
         .accessibilityLabel("Attach")
         .accessibilityIdentifier("chat-attach")
@@ -233,6 +237,8 @@ struct Composer: View {
         .padding(.horizontal, 14)
         .frame(height: Self.chipHeight)
         .background(theme.color("surface"), in: Capsule())
+        .frame(height: Self.controlsHeight)
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder
@@ -267,7 +273,7 @@ struct Composer: View {
             }
         }
         .frame(width: Self.buttonSize, height: Self.buttonSize)
-        .frame(width: 44, height: 44)
+        .frame(width: Self.controlsHeight, height: Self.controlsHeight)
         .contentShape(Rectangle())
     }
 }
@@ -321,6 +327,7 @@ private struct AttachmentChip: View {
                 .font(.system(size: 18))
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(theme.color("foreground"), theme.color("raised"))
+                .contentShape(Rectangle().inset(by: -15))
         }
         .buttonStyle(.plain)
         .offset(x: 6, y: -6)

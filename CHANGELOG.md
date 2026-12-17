@@ -6,7 +6,7 @@
 
 #### Features
 
-- The iPhone app is now one tree: machines, repositories, sessions, and each session's agents and terminals. It replaces the tabs, the filter chips and the list by status. The bar at the bottom filters the tree, cuts it down to the questions that need you, and starts a session or terminal. Settings and machines are behind the gear.
+- The iPhone app is now one tree in the desktop sidebar's sections: Chats, Sessions and Terminals, with each session's agents and terminals under it. Tap a section to fold it. Stopped sessions wait behind one row per repository. The tree replaces the tabs, the filter chips and the list by status. The bar at the bottom filters the tree, cuts it down to the questions that need you, and starts a session or terminal. Settings and machines are behind the gear beside it.
 - Every chat and terminal in the iPhone app has one row at the top that names it and its session. Tap the names to see the session's other agents and terminals, or swipe the row to go to the next one. An amber mark there means another one asks, and a tap goes to its question.
 
 #### Improvements

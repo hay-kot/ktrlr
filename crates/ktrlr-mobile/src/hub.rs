@@ -314,7 +314,7 @@ impl Inner {
         let setup = async {
             let (client, call_notices) = self.open_client("calls").await?;
             let (events, notices) = self.open_client("events").await?;
-            events.subscribe(vec![Topic::Sessions, Topic::Machines, Topic::Notifications]).await.map_err(|e| format!("cannot follow the hub: {}", e.message))?;
+            events.subscribe(vec![Topic::Sessions, Topic::Machines, Topic::Notifications, Topic::Workspaces]).await.map_err(|e| format!("cannot follow the hub: {}", e.message))?;
             *self.evidence.lock().unwrap() = Evidence::default();
             let mut snapshot = read_all(&client).await.map_err(|e| e.to_string())?;
             self.complete(&client, &mut snapshot, Dirty::ALL).await;
@@ -401,7 +401,7 @@ impl Inner {
         Ok(())
     }
 
-    /// Fills `snapshot.needs_you`: reads what `dirty` names and what a blocked terminal or conversation still lacks, and derives
+    /// Fills what the lists do not say, the workspace names and `snapshot.needs_you`: reads what `dirty` names and what a blocked terminal or conversation still lacks, and derives
     /// the items. A read that fails or times out keeps what the hub had; the next change tries it again.
     async fn complete(&self, client: &RpcClient, snapshot: &mut Snapshot, dirty: Dirty) {
         let patience = self.options.probe_timeout;
@@ -410,9 +410,15 @@ impl Inner {
         if dirty.requests {
             evidence.requests.clear();
         }
-        let (asks, approvals) = tokio::join!(async { if dirty.asks { call("ask.list", json!({})).await } else { None } }, async {
-            if dirty.approvals { call("notification.list", json!({"unread": true, "kind": "mod"})).await } else { None }
-        },);
+        let (workspaces, asks, approvals) =
+            tokio::join!(async { if dirty.workspaces { call("workspace.list", json!({})).await } else { None } }, async { if dirty.asks { call("ask.list", json!({})).await } else { None } }, async {
+                if dirty.approvals { call("notification.list", json!({"unread": true, "kind": "mod"})).await } else { None }
+            },);
+        match workspaces {
+            Some(Ok(reply)) => snapshot.workspaces = model::decode_workspace_names(&reply),
+            _ if dirty.workspaces => snapshot.workspaces = self.state.lock().unwrap().snapshot.workspaces.clone(),
+            _ => {}
+        }
         if let Some(Ok(reply)) = asks {
             evidence.asks = needs_you::decode_asks(&reply);
         }
@@ -444,10 +450,11 @@ struct Dirty {
     asks: bool,
     approvals: bool,
     requests: bool,
+    workspaces: bool,
 }
 
 impl Dirty {
-    const ALL: Dirty = Dirty { asks: true, approvals: true, requests: true };
+    const ALL: Dirty = Dirty { asks: true, approvals: true, requests: true, workspaces: true };
 }
 
 /// The op and params that carry one answer.
@@ -495,7 +502,7 @@ async fn read_all(client: &RpcClient) -> Result<Snapshot, HubError> {
     let (sessions, statuses) = model::decode_sessions(&sessions).map_err(|e| bad("session.list", e))?;
     let machines = model::merge_machines(&machines, &statuses).map_err(|e| bad("machine.list", e))?;
     let loose_terminals: Vec<LooseTerminal> = model::loose_terminals(&sessions, &terminals);
-    Ok(Snapshot { as_of_ms: 0, sessions, machines, loose_terminals, needs_you: Vec::new() })
+    Ok(Snapshot { as_of_ms: 0, sessions, machines, loose_terminals, ..Snapshot::default() })
 }
 
 #[derive(Debug, PartialEq)]
@@ -547,6 +554,18 @@ fn apply_event(snapshot: &mut Snapshot, kind: &Value, data: &Value, dirty: &mut 
             let before = snapshot.sessions.len();
             snapshot.sessions.retain(|s| data["id"].as_str() != Some(s.id.as_str()));
             if snapshot.sessions.len() == before { Applied::Unchanged } else { Applied::Changed }
+        }
+        "workspace.changed" => {
+            let Some(machine) = data["machine"].as_str() else { return Applied::Reread };
+            let names = model::decode_workspace_names(data);
+            // The event carries all workspaces of its machine, so one that it leaves out is deleted.
+            let (old, mut workspaces): (Vec<_>, Vec<_>) = snapshot.workspaces.iter().cloned().partition(|w| w.id.split('/').next() == Some(machine));
+            if old.len() == names.len() && names.iter().all(|name| old.contains(name)) {
+                return Applied::Unchanged;
+            }
+            workspaces.extend(names);
+            snapshot.workspaces = workspaces;
+            Applied::Changed
         }
         // A link change moves a machine's rows between live and cached, which only session.list says.
         "machine.updated" | "machine.removed" => Applied::Reread,

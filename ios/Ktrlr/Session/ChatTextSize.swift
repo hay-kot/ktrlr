@@ -87,7 +87,8 @@ struct CopyButton: View {
                 .font(.footnote)
                 .foregroundStyle(copied ? theme.color("foreground") : theme.color("dim"))
                 .frame(width: 44, height: 32, alignment: alignment)
-                .contentShape(Rectangle())
+                // Reaches past its line, which stays low so the copy mark does not push the text apart.
+                .contentShape(Rectangle().inset(by: -8))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Copy")

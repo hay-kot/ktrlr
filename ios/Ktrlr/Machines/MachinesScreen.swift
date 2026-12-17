@@ -57,6 +57,7 @@ struct MachineRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                .opacity(link.word == "offline" ? 0.7 : 1)
                 Spacer()
                 Text(link.label ?? "")
                     .font(.caption.weight(.semibold))
@@ -74,7 +75,6 @@ struct MachineRow: View {
             }
         }
         .padding(.vertical, 2)
-        .opacity(link.word == "offline" ? 0.7 : 1)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("machine-\(machine.name)")
     }

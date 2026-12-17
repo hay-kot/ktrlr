@@ -6,9 +6,14 @@ extension StatusTable {
         word.flatMap { agentWords[$0] }.flatMap { agent[$0] }
     }
 
-    /// A machine's link state word from `machine.list` as the link status it shows.
+    /// A machine's link state word from `machine.list` as the link status it shows. Offline has the danger colour here and not the
+    /// table's grey: Hayden wants a machine's state clear at a glance on the phone, and amber means that something needs you.
     static func linkEntry(_ word: String) -> StatusEntry {
-        link[linkWords[word] ?? "offline"] ?? StatusEntry(word: "offline", token: "dim", label: "Offline", tone: nil, rank: nil)
+        let shown = linkWords[word] ?? "offline"
+        guard shown != "offline", let entry = link[shown] else {
+            return StatusEntry(word: "offline", token: "danger", label: link["offline"]?.label ?? "Offline", tone: nil, rank: nil)
+        }
+        return entry
     }
 }
 

@@ -87,9 +87,11 @@ ktrlr do phone.pair '{"machine": "box"}'
 
 ### Find your way in the iPhone app
 
-The iPhone app is one tree: machines, repositories, sessions, and each session's agents and terminals.
+The iPhone app is one tree with the sections of the desktop sidebar: **Chats**, **Sessions** and **Terminals**. Each session's agents and terminals are under it.
 
 - Tap a session to open the agent or terminal you used last in it. Tap an agent or terminal to open that one.
+- Tap a section to fold it.
+- Stopped sessions are behind a row such as **4 stopped**. Tap it to see them.
 - The row at the top of a chat or terminal names it and its session. Tap the names to see the session's other agents and terminals, or swipe the row sideways to go to the next one.
 - An amber mark means that something waits for your answer. Tap **need you** at the bottom to see only those questions.
 - Type in **Filter** to search, or tap the funnel to pick a machine, a tag or a kind.

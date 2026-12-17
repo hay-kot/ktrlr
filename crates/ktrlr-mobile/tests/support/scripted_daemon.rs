@@ -17,6 +17,7 @@ pub fn answer(method: &str) -> Value {
         "machine.list" => json!({"machines": [{"name": "local", "link": "connected"}]}),
         "terminal.list" => json!({"terminals": []}),
         "daemon.paths" => json!({"machine": "local", "version": "9.9.9", "home": "/var/tmp", "groups": []}),
+        "workspace.list" => json!({"workspaces": []}),
         "ask.list" => json!({"asks": []}),
         "notification.list" => json!({"notifications": []}),
         other => panic!("unexpected call {other}"),

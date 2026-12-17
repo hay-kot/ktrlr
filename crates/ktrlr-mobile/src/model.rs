@@ -136,12 +136,22 @@ pub struct LooseTerminal {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct WorkspaceName {
+    /// `<machine>/workspace/<key>`, as `Session.workspace` names it.
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct Snapshot {
     /// When the hub's state was last read, in Unix milliseconds. 0 before any read and no cache.
     pub as_of_ms: i64,
     pub sessions: Vec<Session>,
     pub machines: Vec<Machine>,
     pub loose_terminals: Vec<LooseTerminal>,
+    /// The names of the machines' workspaces, for the chats in them. A cache written before the field existed reads it as empty.
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceName>,
     /// Everything that needs the person, newest first. A cache written before the field existed reads it as empty.
     #[serde(default)]
     pub needs_you: Vec<crate::needs_you::NeedsYouItem>,
@@ -396,6 +406,12 @@ pub(crate) fn command_name(terminal: &Value) -> String {
         (Some(program), _) => program,
         _ => terminal["address"].as_str().unwrap_or_default().to_owned(),
     }
+}
+
+/// The names in a `workspace.list` reply or a `workspace.changed` event.
+pub fn decode_workspace_names(reply: &Value) -> Vec<WorkspaceName> {
+    let text = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
+    reply["workspaces"].as_array().into_iter().flatten().map(|row| WorkspaceName { id: text(row, "id"), name: text(row, "name") }).filter(|w| !w.id.is_empty()).collect()
 }
 
 /// Live terminals of `terminal.list` that no listed session owns.

@@ -153,7 +153,7 @@ func machine(_ name: String, link: String = "connected") -> Machine {
     Machine(name: name, link: link, error: nil, lastSeenMs: nil, version: nil, target: nil, stale: false, asOfMs: nil)
 }
 
-let emptySnapshot = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], needsYou: [])
+let emptySnapshot = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], workspaces: [], needsYou: [])
 
 func session(_ id: String, name: String, status: String? = nil, repo: String = "acme/api", machine: String = "local", tags: [String] = [], stale: Bool = false, state: String = "active", refuses: [String] = []) -> Session {
     Session(id: id, name: name, machine: machine, kind: "code", state: state, status: status, repo: repo, workspace: nil, branch: nil, tags: tags, terminals: [], agents: [], pr: nil, refuses: refuses, updatedMs: 0, stale: stale)
@@ -240,7 +240,7 @@ final class HubStoreTests: XCTestCase {
     }
 
     func testAColdStartShowsTheCachedSnapshotAsStaleUntilTheHubConnects() {
-        let cached = Snapshot(asOfMs: 1_700_000_000_000, sessions: [session("local/s-1", name: "kept")], machines: [], looseTerminals: [], needsYou: [])
+        let cached = Snapshot(asOfMs: 1_700_000_000_000, sessions: [session("local/s-1", name: "kept")], machines: [], looseTerminals: [], workspaces: [], needsYou: [])
         let store = store(FakeHub(snapshot: cached))
         XCTAssertTrue(store.hasData)
         XCTAssertFalse(store.isLive, "cached data is shown faded, not as live")
@@ -264,8 +264,8 @@ final class HubStoreTests: XCTestCase {
     func testSnapshotsReplaceTheStateInTheOrderTheyArrive() async {
         let hub = FakeHub()
         let store = store(hub)
-        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 1, sessions: [session("local/s-1", name: "first")], machines: [], looseTerminals: [], needsYou: []))
-        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 2, sessions: [session("local/s-1", name: "second")], machines: [], looseTerminals: [], needsYou: []))
+        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 1, sessions: [session("local/s-1", name: "first")], machines: [], looseTerminals: [], workspaces: [], needsYou: []))
+        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 2, sessions: [session("local/s-1", name: "second")], machines: [], looseTerminals: [], workspaces: [], needsYou: []))
         await flush()
         XCTAssertEqual(store.snapshot.sessions.map(\.name), ["second"])
         XCTAssertEqual(store.snapshot.asOfMs, 2)
@@ -310,7 +310,7 @@ final class HubStoreTests: XCTestCase {
     private func connected(_ hub: FakeHub, items: [NeedsYouItem]) async -> HubStore {
         let store = store(hub)
         hub.listener?.onLink(link: .connected(kex: "k", postQuantum: false))
-        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 1, sessions: [], machines: [], looseTerminals: [], needsYou: items))
+        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 1, sessions: [], machines: [], looseTerminals: [], workspaces: [], needsYou: items))
         await flush()
         return store
     }
@@ -323,7 +323,7 @@ final class HubStoreTests: XCTestCase {
         await store.answer(one, option: 1)
         XCTAssertEqual(hub.answered, [.terminalDigit(terminal: "t1", digit: 2)])
         XCTAssertEqual(store.answerStates["terminal:t1"], .sent(option: 1))
-        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 2, sessions: [], machines: [], looseTerminals: [], needsYou: []))
+        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 2, sessions: [], machines: [], looseTerminals: [], workspaces: [], needsYou: []))
         await flush()
         XCTAssertTrue(store.answerStates.isEmpty, "the state goes with the item")
     }

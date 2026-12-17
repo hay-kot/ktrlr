@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// What the phone remembers about the tree: which branches the person folded or opened, and the part of each session they used last.
+/// What the phone remembers about the tree: what the person folded or opened, and the part of each session they used last.
 @MainActor @Observable
 final class TrunkMemory {
     static let foldsKey = "trunk.folds"
@@ -17,13 +17,13 @@ final class TrunkMemory {
         parts = defaults.dictionary(forKey: Self.partsKey) as? [String: String] ?? [:]
     }
 
-    /// Running sessions start open and stopped ones folded, until the person says otherwise.
-    func isFolded(session: String, stopped: Bool) -> Bool {
-        folds[session] ?? stopped
+    /// `key` is a session's id, `section:<title>` or `stopped:<group id>`. `byDefault` holds until the person says otherwise.
+    func isFolded(_ key: String, byDefault: Bool = false) -> Bool {
+        folds[key] ?? byDefault
     }
 
-    func setFolded(_ folded: Bool, session: String) {
-        folds[session] = folded
+    func setFolded(_ folded: Bool, _ key: String) {
+        folds[key] = folded
         defaults.set(folds, forKey: Self.foldsKey)
     }
 

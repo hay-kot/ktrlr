@@ -52,6 +52,15 @@ struct Connector: Shape {
     }
 }
 
+/// Where the rows of the tree start. Each level stands further in than the one it belongs to.
+enum TreeInset {
+    /// Headings, and the end of every row.
+    static let edge: CGFloat = 16
+    static let session: CGFloat = 28
+    /// A stopped session, under the row that folds it.
+    static let stopped: CGFloat = 40
+}
+
 /// One agent or terminal under its session, in the tree and in the open branch.
 struct PartRow: View {
     @Environment(\.theme) private var theme
@@ -59,27 +68,30 @@ struct PartRow: View {
     let part: TreePart
     let isLast: Bool
     var isSelected = false
+    /// Where the name of its session starts.
+    var inset: CGFloat = TreeInset.edge
+    var ink = "foreground"
     var words: [String] = []
 
     var body: some View {
         HStack(spacing: 10) {
             PartIcon(program: part.program)
             Text(highlighted(part.name, words: words, theme: theme))
-                .font(.body.weight(isSelected ? .semibold : .regular))
-                .foregroundStyle(theme.color("foreground"))
+                .font(.callout.weight(isSelected ? .semibold : .regular))
+                .foregroundStyle(theme.color(ink))
                 .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
             Spacer(minLength: 8)
             if part.asks { AskMark() }
         }
-        .padding(.leading, 44)
-        .padding(.trailing, 16)
+        .padding(.leading, inset + 28)
+        .padding(.trailing, TreeInset.edge)
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .background(alignment: .leading) {
             Connector(isLast: isLast)
                 .stroke(theme.color("dim"), lineWidth: 1)
                 .frame(width: 14)
-                .padding(.leading, 22)
+                .padding(.leading, inset + 6)
         }
         .background(isSelected ? theme.color("selected") : .clear)
         .contentShape(Rectangle())
@@ -117,34 +129,136 @@ struct TreeRowStyle: ButtonStyle {
     }
 }
 
-/// A machine's band over its part of the tree.
-struct MachineBand: View {
+/// A section of the tree: a band across the screen that stays at the top while its rows scroll, with a tap to fold them.
+struct SectionBand: View {
+    @Environment(\.theme) private var theme
+    let title: String
+    let count: Int
+    let isOpen: Bool
+    /// Nil while the filter decides what shows.
+    var toggle: (() -> Void)?
+
+    var body: some View {
+        Button { withAnimation(.snappy(duration: 0.2)) { toggle?() } } label: {
+            HStack(spacing: 10) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(theme.color("foreground"))
+                Spacer(minLength: 8)
+                Text("\(count)")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(theme.color("muted"))
+                FoldArrow(isOpen: isOpen).opacity(toggle == nil ? 0 : 1)
+            }
+            .lineLimit(1)
+            .padding(.horizontal, TreeInset.edge)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(TreeRowStyle())
+        .disabled(toggle == nil)
+        .textCase(nil)
+        .background(theme.color("section_header"))
+        // The line above lies on the one below the last band, so two folded bands share one.
+        .overlay(alignment: .top) { Hairline().offset(y: -0.5) }
+        .overlay(alignment: .bottom) { Hairline() }
+        .listRowInsets(EdgeInsets())
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityLabel("\(title), \(count)")
+        .accessibilityValue(isOpen ? "Open" : "Folded")
+        .accessibilityIdentifier("section-\(title)")
+    }
+}
+
+/// The arrow of a fold at the end of its row: down while open, right while folded, as on the desktop.
+struct FoldArrow: View {
+    @Environment(\.theme) private var theme
+    let isOpen: Bool
+
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(theme.color("muted"))
+            .rotationEffect(.degrees(isOpen ? 90 : 0))
+            .accessibilityHidden(true)
+    }
+}
+
+/// The quiet row that folds the stopped sessions of a repository or workspace. One with nothing running is this row alone, with its name,
+/// so it does not read as a heading over running work.
+struct StoppedRow: View {
+    @Environment(\.theme) private var theme
+    var place: AttributedString?
+    let stopped: String
+    let isOpen: Bool
+    /// Nil while the filter holds it open.
+    var toggle: (() -> Void)?
+
+    var body: some View {
+        Button { withAnimation(.snappy(duration: 0.2)) { toggle?() } } label: {
+            HStack(spacing: 10) {
+                if let place {
+                    Text(place).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 8)
+                }
+                Text(stopped).lineLimit(1).fixedSize()
+                FoldArrow(isOpen: isOpen).opacity(toggle == nil ? 0 : 1)
+                if place == nil { Spacer(minLength: 0) }
+            }
+            .font(.footnote)
+            .foregroundStyle(theme.color("muted"))
+            .padding(.leading, place == nil ? TreeInset.session : TreeInset.edge)
+            .padding(.trailing, TreeInset.edge)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(TreeRowStyle())
+        .disabled(toggle == nil)
+        .accessibilityLabel([place.map { String($0.characters) }, stopped].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue(isOpen ? "Open" : "Folded")
+    }
+}
+
+/// A machine's name over its rows, only where a section has rows of another machine than the hub.
+struct MachineHeading: View {
     @Environment(\.theme) private var theme
     let name: String
     var isOffline = false
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Text(name)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(theme.color(isOffline ? "dim" : "foreground"))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(theme.color("foreground"))
             if isOffline {
+                let entry = StatusTable.linkEntry("offline")
+                StatusMark(entry: entry, size: 12)
                 Text("offline")
                     .font(.footnote)
-                    .foregroundStyle(theme.color("muted"))
+                    .foregroundStyle(theme.color(entry.token))
             }
         }
-        .textCase(nil)
         .lineLimit(1)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 7)
+        .padding(.horizontal, TreeInset.edge)
+        .padding(.top, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.color("section_header"))
-        .overlay(alignment: .bottom) { Hairline() }
-        .listRowInsets(EdgeInsets())
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isHeader)
         .accessibilityLabel(isOffline ? "\(name), offline" : name)
+    }
+}
+
+extension Text {
+    /// A repository's or workspace's name over its sessions.
+    func groupHeading(_ theme: Theme) -> some View {
+        font(.footnote.weight(.semibold))
+            .foregroundStyle(theme.color("muted"))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, TreeInset.edge)
+            .padding(.top, 14)
+            .padding(.bottom, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -169,6 +283,8 @@ extension View {
         listStyle(.plain)
             .listSectionSpacing(0)
             .contentMargins(.top, 0, for: .scrollContent)
+            // Room for the connection strip, kept also without it, so it never covers the last row and nothing moves when it comes.
+            .contentMargins(.bottom, ConnectionStrip.height, for: .scrollContent)
             .scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, 1)
             .environment(\.defaultMinListHeaderHeight, 1)

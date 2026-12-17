@@ -221,7 +221,7 @@ private struct Transcript: View {
                             chat.showEarlier()
                         }
                         .font(.footnote.weight(.medium))
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: 48)
                         .accessibilityIdentifier("chat-earlier")
                     }
                     ForEach(view.rows, id: \.id) { item in
@@ -308,7 +308,7 @@ private struct Transcript: View {
                     } label: {
                         Image(systemName: "arrow.down")
                             .font(.subheadline.weight(.semibold))
-                            .frame(width: 44, height: 44)
+                            .frame(width: 48, height: 48)
                             .foregroundStyle(theme.color("foreground"))
                             .background(theme.color("raised"), in: Circle())
                             .overlay(alignment: .topTrailing) {

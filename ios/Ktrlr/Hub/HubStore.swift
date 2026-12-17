@@ -302,7 +302,7 @@ final class HubStore {
         }
     }
 
-    private static let emptySnapshotValue = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], needsYou: [])
+    private static let emptySnapshotValue = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], workspaces: [], needsYou: [])
 
     fileprivate func apply(snapshot: Snapshot) {
         self.snapshot = snapshot

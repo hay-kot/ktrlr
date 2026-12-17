@@ -128,7 +128,7 @@ private struct MarkdownCode: View {
                     .font(.caption)
                     .foregroundStyle(theme.color("dim"))
                     .padding(.horizontal, 8)
-                    .frame(minHeight: 32, alignment: .leading)
+                    .frame(minHeight: 48, alignment: .leading)
                     .accessibilityIdentifier("chat-code-more")
             }
         }

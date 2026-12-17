@@ -31,6 +31,11 @@ final class LifecycleUITests: XCTestCase {
         XCTAssertFalse(folder.label.contains("stopped"), "nothing stopped yet")
         try save(app, shots, "lifecycle-stop-confirm.png")
         confirmStop.tap()
+        // A stopped session goes behind its repository's fold.
+        let fold = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'stopped-'")).firstMatch
+        XCTAssertTrue(fold.waitForExistence(timeout: 60), "the stopped session has left the running ones")
+        fold.tap()
+        XCTAssertTrue(folder.waitForExistence(timeout: 30), "the fold opens on it")
         try waitFor(folder, "label CONTAINS 'stopped'", "the row says stopped once the daemon's event arrives")
 
         folder.press(forDuration: 1.2)
