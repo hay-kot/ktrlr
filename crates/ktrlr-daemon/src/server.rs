@@ -146,7 +146,9 @@ impl Daemon {
         }
         // Last: a stuck call may hold the state for good, and then this thread stays here with nothing left to lose.
         CALL.with_borrow(|call| call.iter().for_each(|call| call.changes.store(false, Ordering::SeqCst)));
-        inner.state().hub.close();
+        let mut state = inner.state();
+        crate::conversation::close_inputs(inner, &mut state);
+        state.hub.close();
     }
 }
 
@@ -268,7 +270,9 @@ fn talk(inner: &Arc<Inner>, connection: u64, stream: &Stream, call: &Call) -> io
             let held = ktrlr_proto::held_reply(&method, &params).is_some();
             let started = Instant::now();
             call.changes.store(!only_reads(&method), Ordering::SeqCst);
+            let running = inner.running_ops.begin(&method, &params, &id, client.as_deref());
             let outcome = dispatch(inner, caller.as_ref(), from_hub, &method, params);
+            drop(running);
             if !matches!(outcome, Outcome::Stop) {
                 call.changes.store(false, Ordering::SeqCst);
             }

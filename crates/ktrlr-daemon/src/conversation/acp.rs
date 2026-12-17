@@ -799,6 +799,10 @@ impl FoldApi for Fold {
         }
     }
 
+    fn holds_messages(&self) -> bool {
+        !self.queued.is_empty()
+    }
+
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
         match self.session.clone().filter(|_| !self.loading) {
             Some(session) => vec![self.prompt(&session, text, attachments)],

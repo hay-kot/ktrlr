@@ -535,6 +535,10 @@ impl FoldApi for Fold {
         }
     }
 
+    fn holds_messages(&self) -> bool {
+        !self.queued.is_empty()
+    }
+
     /// A message from the person: a new turn, or queued until the thread is known and its history is in.
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
         match self.thread.clone().filter(|_| !self.paging) {

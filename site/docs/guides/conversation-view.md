@@ -78,6 +78,19 @@ Type in the box at the bottom. Its placeholder names the agent and the marks bel
 - The ring under the box shows how much of the agent's context window the conversation uses. Hover it for the tokens, such as 117k of 1M. It shows once the agent reports its usage, after the first answer for Claude and Codex. It takes the warning colour from 80%.
 - The mode chip under the box, such as **Default**, picks the permission mode. <kbd>Shift</kbd>+<kbd>Tab</kbd> steps through the everyday modes, never into one that skips approvals. A mode that skips approvals, such as **Bypass permissions**, shows a struck shield in the warning colour and sits last in the menu, under a divider.
 
+### When a message is not sent
+
+An agent can stop reading its messages. When a large message, such as one with an image, gets stuck, Ktrlr waits 15 seconds, or three minutes for an agent that is still starting. Then **Working** ends and your message shows **Not sent** with the reason. Hover the reason to see what happened to the agent.
+
+Ktrlr cannot tell that an agent did not read a short message. If the chat stays on **Working**, press **Stop**: the message comes back as **Not sent**.
+
+- **Send again** sends it with its files. If Ktrlr ended the agent, this starts it again where it left off.
+- **Dismiss** removes it.
+
+Ktrlr never sends the message again on its own. It keeps the message across a restart of the agent or the app, until you send it, dismiss it, or recycle or delete the session.
+
+If an agent does not react to **Stop** within about 10 seconds, Ktrlr ends it. Your next message starts it again.
+
 ### Run a shell command
 
 Start the reply with `!` to run a shell command, such as `!git status`. It does not go to the agent.
@@ -218,6 +231,7 @@ Right-click an agent's pane and pick **New conversation**. The agent starts agai
 | `ktrl conversation switch <session> conversation\|terminal` | Switch the agent's view. |
 | `ktrl conversation new <session>` | Start a new conversation in the same place. The old one stays saved. |
 | `ktrl conversation send <session> "text"` | Send a message. `--attach <path>` adds a file. |
+| `ktrl conversation dismiss <session> <item>` | Remove a message that was not sent. `show` lists its id, and `send --replaces <item>` sends it again. |
 | `ktrl conversation shell <session> "command"` | Run a shell command in the session's folder, as `!` in the reply does. |
 | `ktrl conversation answer <session> <request> --allow` | Allow a tool that asks. Without `--allow`, decline it. |
 | `ktrl conversation interrupt <session>` | Stop a running shell command, else the current turn. |

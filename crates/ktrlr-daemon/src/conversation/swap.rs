@@ -117,7 +117,8 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
     if let Some(handoff) = handoff {
         let sent = match (view, address) {
             (AgentView::Conversation, _) => {
-                send(inner, ConversationSendIn { session: session.id.clone(), terminal: Some(name.clone()), agent: None, text: handoff.text, attachments: Vec::new(), start: false }).map(drop)
+                send(inner, ConversationSendIn { session: session.id.clone(), terminal: Some(name.clone()), agent: None, text: handoff.text, attachments: Vec::new(), start: false, replaces: None })
+                    .map(drop)
             }
             (AgentView::Terminal, Some(address)) => {
                 send_when_ready(inner, address, handoff.text);

@@ -61,6 +61,7 @@ const BY_SESSION: &[&str] = &[
     "conversation.send",
     "conversation.shell",
     "conversation.answer",
+    "conversation.dismiss",
     "conversation.interrupt",
     "conversation.mode",
     "conversation.attach",

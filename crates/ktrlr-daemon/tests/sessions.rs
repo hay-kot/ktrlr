@@ -364,6 +364,11 @@ impl Harness {
         if paths.data_home.join("compact-at-once").exists() {
             options.conversation_compact_after = 1;
         }
+        // A test of an agent that does not react writes how long the daemon waits for it (`patience`).
+        if let Ok(text) = std::fs::read_to_string(paths.data_home.join("agent-patience")) {
+            let ms: Vec<Duration> = text.split(' ').map(|n| Duration::from_millis(n.parse().unwrap())).collect();
+            options.agent_patience = ktrlr_daemon::AgentPatience { reads: ms[0], starts: ms[1], takes_stop: ms[2], stops: ms[3] };
+        }
         // A test that wants to run `workflow.migrate` itself drops this marker in `prepare`.
         options.migrate_workflows = !paths.data_home.join("manual-migration").exists();
         options.file_events = !paths.data_home.join("no-file-events").exists();
@@ -10769,7 +10774,7 @@ fn a_restart_keeps_a_shell_row_in_place_and_ends_a_record_the_old_daemon_cut_off
     conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
     conversation_until(&mut conn, &id, replied(3));
     let lines = std::fs::read_to_string(format!("{}.lines", claude.display())).unwrap();
-    assert!(lines.lines().any(|l| l == r#"{"type":"control_request","reque"#), "the cut record ended as a line of its own: {lines}");
+    assert!(lines.lines().any(|l| l.trim_end() == r#"{"type":"control_request","reque"#), "the cut record ended as a line of its own: {lines}");
     let three = lines.lines().find(|l| l.contains("three")).expect("the third message reached claude");
     assert!(serde_json::from_str::<Value>(three).is_ok(), "the next record is whole: {three}");
 }
@@ -12292,14 +12297,15 @@ done
 "#;
 
 /// A `pi --mode rpc` whose run n streams "first n", waits for the file `$0.go<n>`, then streams "second n" and
-/// settles. It echoes each prompt as pi does, and records its arguments.
+/// settles. It echoes each prompt as pi does, and records its arguments. Only a line with its end is a prompt: pi drops
+/// a torn one.
 #[cfg(unix)]
 const PAUSING_PI: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$0.args"
 n=0
 while IFS= read -r line; do
   case "$line" in
-    *'"type":"prompt"'*)
+    *'"type":"prompt"'*'}')
       n=$((n + 1))
       printf '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}\n'
       printf '{"type":"agent_start"}\n'
@@ -12365,6 +12371,341 @@ fn a_pi_conversation_agent_survives_a_daemon_restart_mid_run_and_shows_each_item
     assert_eq!(texts(&after).len(), want.len() + 3, "the taken-over pi takes new messages: {after}");
     conn.call("session.stop", json!({"session": id})).unwrap();
     wait_until("the pi host to end", || conversation_hosts(&h, bare(&id)).is_empty());
+}
+
+/// A `pi --mode rpc` that stops reading its stdin while the file `$0.deaf` exists, as a hung agent does, and one that says
+/// nothing at all before `$0.cold` goes, as a slow start does. Otherwise it answers each whole prompt with "heard n", and
+/// drops a torn one as pi does.
+#[cfg(unix)]
+const DEAF_PI: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+while [ -e "$0.cold" ]; do sleep 0.05; done
+printf '%s\n' '{"id":"state-1","type":"response","command":"get_state","success":true,"data":{}}'
+while [ -e "$0.deaf" ]; do sleep 0.05; done
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*'}')
+      n=$((n + 1))
+      printf '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}\n'
+      printf '{"type":"agent_start"}\n'
+      printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"heard %s"}],"stopReason":"stop","timestamp":%s1}}\n' "$n" "$n"
+      printf '{"type":"agent_settled","aborted":false}\n' ;;
+  esac
+done
+"#;
+
+/// A session whose pi does not read its stdin, in the conversation view, and an image larger than any pipe holds.
+#[cfg(unix)]
+fn deaf_pi(h: &Harness, name: &str) -> (String, PathBuf, String) {
+    let mut conn = h.conn();
+    let folder = h.folder(name);
+    let pi = executable(&h.dir.path().join("bin/pi"), DEAF_PI);
+    std::fs::write(format!("{}.deaf", pi.display()), "").unwrap();
+    let view = create(&mut conn, json!({"name": name, "path": folder, "agent": pi.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let image = h.dir.path().join("big.png");
+    std::fs::write(&image, [b"\x89PNG\r\n\x1a\n".as_slice(), &vec![7u8; 2 * 1024 * 1024]].concat()).unwrap();
+    (id, pi, image.to_string_lossy().into_owned())
+}
+
+/// How long the next daemon waits for an agent, in milliseconds (`AgentPatience`): to read, to start, to take a stop, to stop.
+#[cfg(unix)]
+fn patience(paths: &Paths, reads: u64, starts: u64, takes_stop: u64, stops: u64) {
+    std::fs::write(paths.data_home.join("agent-patience"), format!("{reads} {starts} {takes_stop} {stops}")).unwrap();
+}
+
+/// Longer than any test waits, so only something else can end that wait.
+#[cfg(unix)]
+const NEVER: u64 = 3_600_000;
+
+/// Sends `text` with the image from a connection of its own, since the call may wait. Answers where its reply comes.
+#[cfg(unix)]
+fn send_aside(h: &Harness, id: &str, text: &str, image: &str) -> std::sync::mpsc::Receiver<Result<Value, Value>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (socket, params) = (h.paths.socket.clone(), json!({"session": id, "text": text, "attachments": [image]}));
+    std::thread::spawn(move || tx.send(Conn::greeted(&socket).call("conversation.send", params)));
+    rx
+}
+
+/// The messages that were not sent, as (item id, text, attachments).
+#[cfg(unix)]
+fn unsent(view: &Value) -> Vec<(String, String, Value)> {
+    let items = view["items"].as_array().unwrap().iter().filter(|i| i["not_sent"].is_object());
+    items.map(|i| (i["id"].as_str().unwrap().to_owned(), i["not_sent"]["text"].as_str().unwrap_or_default().to_owned(), i["not_sent"].get("attachments").cloned().unwrap_or(json!([])))).collect()
+}
+
+/// The unsent message goes again in its own place, reaches the agent, and cannot go a second time.
+#[cfg(unix)]
+fn send_again(conn: &mut Conn, id: &str, pi: &Path) {
+    let _ = std::fs::remove_file(format!("{}.deaf", pi.display()));
+    let shown = conversation_until(conn, id, |v| unsent(v).len() == 1);
+    let (item, text, attachments) = unsent(&shown).remove(0);
+    let again = json!({"session": id, "text": text, "attachments": attachments, "replaces": item});
+    conn.call("conversation.send", again.clone()).unwrap();
+    let done = conversation_until(conn, id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: heard 1".to_owned()));
+    assert!(unsent(&done).is_empty(), "{done}");
+    assert_eq!(texts(&done).iter().filter(|t| *t == "user: look").count(), 1, "the message shows once: {done}");
+    assert_eq!(done["error"], Value::Null, "{done}");
+    assert_eq!(kind(&conn.call("conversation.send", again).unwrap_err()), "not_found", "it does not go twice");
+}
+
+/// t-j330meef: an agent that stopped reading its stdin blocked the send of an image for good. The chat stayed on
+/// Working, and nothing said that the message had not gone.
+#[cfg(unix)]
+#[test]
+fn a_message_the_agent_never_reads_ends_working_and_can_go_again() {
+    let h = Harness::start_seeded(|paths, _| patience(paths, 500, NEVER, NEVER, NEVER));
+    let (id, pi, image) = deaf_pi(&h, "deaf-send");
+    let mut conn = h.conn();
+    let sent = conn.call("conversation.send", json!({"session": id, "text": "look", "attachments": [image]}));
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "stopped" && !unsent(v).is_empty());
+    assert!(!texts(&view).iter().any(|t| t.contains("Interrupted")), "no turn began, so none was cut off: {view}");
+    assert!(view["error"].as_str().is_some_and(|e| e.contains("stopped reading")), "{view}");
+    let kept = unsent(&view);
+    assert_eq!((kept[0].1.as_str(), &kept[0].2), ("look", &json!([image])));
+    let row = view["items"].as_array().unwrap().iter().find(|i| i["not_sent"].is_object()).unwrap();
+    assert_eq!(row["not_sent"]["hint"], view["error"], "the row says what the error says: {view}");
+    // The call answers after 3 seconds whatever the agent does, so on a loaded machine it can be too early to say.
+    if let Err(error) = sent {
+        assert_eq!((kind(&error), error["data"]["detail"]["not_sent"].as_str()), ("unavailable", Some(kept[0].0.as_str())));
+    }
+    send_again(&mut conn, &id, &pi);
+}
+
+/// Stop waited behind the stuck send for the same stdin, so it did nothing.
+#[cfg(unix)]
+#[test]
+fn stop_works_while_a_send_is_stuck() {
+    let h = Harness::start_seeded(|paths, _| patience(paths, NEVER, NEVER, 200, NEVER));
+    let (id, pi, image) = deaf_pi(&h, "deaf-stop");
+    let mut conn = h.conn();
+    let sent = send_aside(&h, &id, "look", &image);
+    conversation_until(&mut conn, &id, |v| v["status"] == "working");
+    let stopping = conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    assert_eq!(stopping["activity"], "Stopping", "the stop answers at once: {stopping}");
+    conversation_until(&mut conn, &id, |v| v["status"] == "stopped");
+    let _ = sent.recv().expect("the send that waited ends too");
+    send_again(&mut conn, &id, &pi);
+}
+
+/// A short message fits in the pipe, so its send works, but the agent never takes it nor the stop.
+#[cfg(unix)]
+#[test]
+fn stop_ends_an_agent_that_does_not_react_and_gives_the_message_back() {
+    let h = Harness::start_seeded(|paths, _| patience(paths, NEVER, NEVER, NEVER, 200));
+    let (id, pi, _) = deaf_pi(&h, "deaf-short");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "look"})).unwrap();
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "stopped");
+    send_again(&mut conn, &id, &pi);
+}
+
+/// The other ways out of a stuck chat: each frees the send and keeps the person's message.
+#[cfg(unix)]
+#[test]
+fn every_way_out_of_a_stuck_send_keeps_the_message() {
+    for way in ["terminal", "close", "stop"] {
+        let h = Harness::start_seeded(|paths, _| patience(paths, NEVER, NEVER, NEVER, NEVER));
+        let (id, pi, image) = deaf_pi(&h, way);
+        let mut conn = h.conn();
+        let sent = send_aside(&h, &id, "look", &image);
+        conversation_until(&mut conn, &id, |v| v["status"] == "working");
+        match way {
+            "terminal" => {
+                conn.call("conversation.switch", json!({"session": id, "view": "terminal", "force": true})).unwrap();
+                conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+            }
+            "close" => {
+                conn.call("conversation.close", json!({"session": id})).unwrap();
+                conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": pi.to_string_lossy()})).unwrap();
+                conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+            }
+            _ => {
+                conn.call("session.stop", json!({"session": id})).unwrap();
+                conn.call("session.start", json!({"session": id})).unwrap();
+            }
+        }
+        let _ = sent.recv().expect(way);
+        send_again(&mut conn, &id, &pi);
+    }
+}
+
+/// A hosted agent outlives the daemon, and its pipe is still full of the torn record: the next daemon starts all the
+/// same, says the message did not go, and ends the agent once it is clear that it reads nothing.
+#[cfg(unix)]
+#[test]
+fn a_chat_stuck_on_a_send_recovers_with_a_daemon_restart() {
+    let mut h = Harness::start_seeded(|paths, _| patience(paths, NEVER, NEVER, NEVER, NEVER));
+    let (id, pi, image) = deaf_pi(&h, "deaf-restart");
+    let sent = send_aside(&h, &id, "look", &image);
+    conversation_until(&mut h.conn(), &id, |v| v["status"] == "working");
+    let dir = conversation_hosts(&h, bare(&id)).remove(0).0;
+    wait_until("the record to be on its way", || std::fs::read_to_string(dir.join("noted")).unwrap_or_default().contains("\"sent\""));
+    h.restart_after(|paths| patience(paths, 500, NEVER, NEVER, NEVER));
+    drop(sent);
+    let mut conn = h.conn();
+    let back = conversation_until(&mut conn, &id, |v| v["status"] == "stopped" && !unsent(v).is_empty());
+    assert_eq!(unsent(&back)[0].1, "look");
+    h.restart();
+    let mut conn = h.conn();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    send_again(&mut conn, &id, &pi);
+}
+
+/// A session whose pi prints nothing and reads nothing yet, and an image larger than any pipe holds.
+#[cfg(unix)]
+fn cold_pi(h: &Harness, name: &str) -> (String, PathBuf, String) {
+    let mut conn = h.conn();
+    let folder = h.folder(name);
+    let pi = executable(&h.dir.path().join("bin/pi"), DEAF_PI);
+    std::fs::write(format!("{}.cold", pi.display()), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": name, "path": folder, "agent": pi.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let image = h.dir.path().join("big.png");
+    std::fs::write(&image, vec![7u8; 2 * 1024 * 1024]).unwrap();
+    (id, pi, image.to_string_lossy().into_owned())
+}
+
+/// Hayden, t-j330meef: pi's cold start on a loaded Mac takes longer than the read limit, and the first bytes of a big image
+/// go into the pipe's buffer with nobody reading. The limit must not end a pi that only starts slowly.
+#[cfg(unix)]
+#[test]
+fn a_pi_that_is_slow_to_start_gets_its_message_and_is_not_ended() {
+    let h = Harness::start_seeded(|paths, _| patience(paths, 200, NEVER, NEVER, NEVER));
+    let (id, pi, image) = cold_pi(&h, "cold");
+    let mut conn = h.conn();
+    let sent = conn.call("conversation.send", json!({"session": id, "text": "look", "attachments": [image]})).unwrap();
+    assert_eq!(sent["status"], "working", "the call answers while pi starts: {sent}");
+    // timing: several read limits pass, and nothing may happen in them.
+    std::thread::sleep(Duration::from_secs(1));
+    let waiting = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!((waiting["status"].as_str(), unsent(&waiting).len()), (Some("working"), 0), "{waiting}");
+    std::fs::remove_file(format!("{}.cold", pi.display())).unwrap();
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: heard 1".to_owned()));
+    assert!(unsent(&done).is_empty(), "{done}");
+    let started = std::fs::read_to_string(format!("{}.args", pi.display())).unwrap();
+    assert_eq!(started.lines().count(), 1, "the same pi all along: {started}");
+}
+
+/// A start that never ends is bounded too, also for a short message that fits in the pipe.
+#[cfg(unix)]
+#[test]
+fn a_pi_that_never_starts_gives_the_message_back() {
+    let h = Harness::start_seeded(|paths, _| patience(paths, 100, 400, NEVER, NEVER));
+    let (id, pi, _) = cold_pi(&h, "frozen");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "look"})).unwrap();
+    let back = conversation_until(&mut conn, &id, |v| v["status"] == "stopped" && !unsent(v).is_empty());
+    assert!(back["error"].as_str().is_some_and(|e| e.contains("did not start")), "{back}");
+    std::fs::remove_file(format!("{}.cold", pi.display())).unwrap();
+}
+
+/// The process can end at any point of a send, also between its start and the message. However the two fall, the chat does
+/// not stay on Working, and the words are in the answer's error or in a not-sent row.
+#[cfg(unix)]
+#[test]
+fn a_message_to_a_pi_that_ends_at_once_never_leaves_the_chat_working() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let pi = executable(&h.dir.path().join("bin/pi"), "#!/bin/sh\nexit 0\n");
+    let id = create_id(&mut conn, json!({"name": "brief", "path": h.folder("brief"), "agent": pi.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    for _ in 0..10 {
+        let before = unsent(&conn.call("conversation.show", json!({"session": id})).unwrap()).len();
+        let sent = conn.call("conversation.send", json!({"session": id, "text": "look"}));
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "stopped");
+        assert!(sent.is_err() || unsent(&view).len() == before + 1, "{view}");
+    }
+}
+
+/// Codex and the ACP agents get a message only once their thread is open, so until then nothing is on its way to them. One
+/// that never answers its first request gives the message back too.
+#[cfg(unix)]
+#[test]
+fn a_message_held_for_an_agent_that_never_starts_comes_back() {
+    for program in ["codex", "gemini"] {
+        let h = Harness::start_seeded(|paths, _| patience(paths, 100, 400, NEVER, NEVER));
+        let mut conn = h.conn();
+        let agent = executable(&h.dir.path().join("bin").join(program), "#!/bin/sh\nexec sleep 600\n");
+        let id = create_id(&mut conn, json!({"name": program, "path": h.folder(program), "agent": agent.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conn.call("conversation.send", json!({"session": id, "text": "look"})).unwrap();
+        let back = conversation_until(&mut conn, &id, |v| v["status"] == "stopped" && !unsent(v).is_empty());
+        assert_eq!(unsent(&back)[0].1, "look", "{program}");
+    }
+}
+
+/// The unsent messages hold a person's words: only the owner reads them, and they go when they are sent, dismissed, or
+/// their session is recycled.
+#[cfg(unix)]
+#[test]
+fn unsent_messages_are_private_and_go_when_they_are_done_with() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start_seeded(|paths, _| patience(paths, 300, NEVER, NEVER, NEVER));
+    let (id, pi, image) = deaf_pi(&h, "kept");
+    let mut conn = h.conn();
+    let folder = h.paths.data_home.join("unsent-messages").join(bare(&id));
+    let kept = || std::fs::read_dir(&folder).map(|files| files.map(|f| f.unwrap().path()).collect::<Vec<_>>()).unwrap_or_default();
+    let fail = |conn: &mut Conn| {
+        std::fs::write(format!("{}.deaf", pi.display()), "").unwrap();
+        // A pi that is still starting makes the call answer first, so the view tells when the message came back.
+        let _ = conn.call("conversation.send", json!({"session": id, "text": "look", "attachments": [image]}));
+        unsent(&conversation_until(conn, &id, |v| unsent(v).len() == 1)).remove(0).0
+    };
+    let item = fail(&mut conn);
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(&folder), kept().iter().map(|f| mode(f)).collect::<Vec<_>>()), (0o700, vec![0o600]));
+    let view = conn.call("conversation.dismiss", json!({"session": id, "item": item})).unwrap();
+    assert_eq!(view["session"], id.as_str());
+    assert!(unsent(&conn.call("conversation.show", json!({"session": id})).unwrap()).is_empty());
+    assert!(kept().is_empty(), "dismissed");
+    assert_eq!(kind(&conn.call("conversation.dismiss", json!({"session": id, "item": item})).unwrap_err()), "not_found");
+
+    fail(&mut conn);
+    assert_eq!(kept().len(), 1);
+    send_again(&mut conn, &id, &pi);
+    assert!(kept().is_empty(), "sent");
+
+    // This pi reads, so a new one has to take its place to be deaf again.
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    std::fs::write(format!("{}.deaf", pi.display()), "").unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    fail(&mut conn);
+    assert_eq!(kept().len(), 1);
+    conn.call("session.recycle", json!({"session": id, "force": true})).unwrap();
+    assert!(!folder.exists(), "recycled");
+}
+
+/// An agent may read nothing while its turn runs. A message that does not go in then is given back, but the turn is not
+/// the message's to end, and the torn line does not spoil the next one.
+#[cfg(unix)]
+#[test]
+fn a_message_that_does_not_go_in_leaves_the_running_turn_alone() {
+    let h = Harness::start_seeded(|paths, _| patience(paths, 500, NEVER, NEVER, NEVER));
+    let mut conn = h.conn();
+    let folder = h.folder("busy");
+    let pi = executable(&h.dir.path().join("bin/pi"), PAUSING_PI);
+    let go = |n: u32| std::fs::write(format!("{}.go{n}", pi.display()), "").unwrap();
+    let id = create(&mut conn, json!({"name": "busy", "path": folder, "agent": pi.to_string_lossy()})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: first 1".to_owned()));
+    let image = h.dir.path().join("big.png");
+    std::fs::write(&image, vec![7u8; 2 * 1024 * 1024]).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "look", "attachments": [image]})).ok();
+    let view = conversation_until(&mut conn, &id, |v| !unsent(v).is_empty());
+    assert_eq!(view["status"], "working", "{view}");
+    go(1);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: second 1".to_owned()));
+    go(2);
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: second 2".to_owned()));
+    let started = std::fs::read_to_string(format!("{}.args", pi.display())).unwrap();
+    assert_eq!(started.lines().count(), 1, "the same pi all along: {started}");
 }
 
 /// A `pi --mode rpc` whose run "auto run" starts with no prompt from ktrlr, as a run of pi's own does: it starts when

@@ -186,6 +186,18 @@ pub(crate) trait Fold: Send {
     /// send back.
     fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>);
 
+    /// Whether messages wait in the fold because the agent is not ready for them: `send` answered no records for them,
+    /// and a later `apply` does.
+    fn holds_messages(&self) -> bool {
+        false
+    }
+
+    /// Whether `record` answers one of ours, which shows that the agent reads its input. What it says unasked while it
+    /// starts does not. This is JSON-RPC's shape.
+    fn is_reply(&self, record: &Value) -> bool {
+        record.get("method").is_none() && record.get("id").is_some()
+    }
+
     /// The records that send the person's text.
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value>;
 
@@ -282,7 +294,7 @@ pub(super) fn todo_steps(input: &Value) -> Vec<TodoStep> {
 
 /// An empty item of `kind`: the starting point every fold fills in with struct update syntax.
 pub(super) fn item(id: impl Into<String>, kind: ItemKind) -> Item {
-    Item { id: id.into(), kind, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None }
+    Item { id: id.into(), kind, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None, not_sent: None }
 }
 
 /// Sets the kind and the todo list of `item`'s tool call from the agent's own tool names and input. Run wherever a

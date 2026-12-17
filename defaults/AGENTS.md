@@ -3905,7 +3905,11 @@ unavailable (exit 5) with the reason and both paths.
   --data <base64>` puts one there and answers its path, up to 8 MiB a call;
   `--append <path>` adds a part to that file, up to 1 GiB, and `--unpack` on
   the last part makes a tar a folder of its name), and the
-  text may then be empty. A tool that asks has `status` asking and a
+  text may then be empty. The answer does not say that the agent read the
+  message. One the agent never took stays as an item with
+  `not_sent` (why, its text and attachments): `send ... --replaces <item>` sends
+  it again, `ktrl conversation dismiss <session> <item>` drops it, and nothing
+  sends it on its own. A tool that asks has `status` asking and a
   `request`: `ktrl conversation answer <session> <request> --allow`, or without
   `--allow` (and `--message "why"`) to decline it; pi never asks. `ktrl
   conversation shell <session> "command"` is a person's `!command` in the

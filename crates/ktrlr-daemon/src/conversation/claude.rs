@@ -1543,6 +1543,10 @@ impl FoldApi for Fold {
         (changed, signal, Vec::new())
     }
 
+    fn is_reply(&self, record: &Value) -> bool {
+        record["type"] == "control_response"
+    }
+
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
         vec![user_message(text, attachments)]
     }

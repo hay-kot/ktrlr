@@ -1212,7 +1212,7 @@ impl Op for SessionSend {
         guidance: "Type text into the session's agent (or the named terminal) and press enter, or press keys. \
                    An agent that is blocked gets no text unless force is set: it is waiting on a person. \
                    With wait the answer comes when the agent finishes the turn, so an orchestrator can send, wait, then session.read. \
-                   A session in the conversation view has no agent terminal: its agent gets the text as a conversation message, and esc or ctrl+c interrupts it.",
+                   In the conversation view the agent gets the text as a message (an answer does not mean that it read it), and esc or ctrl+c interrupts it.",
     };
     type In = SessionSendIn;
     type Out = SentOut;

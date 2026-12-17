@@ -277,6 +277,7 @@ impl Catalog {
                 info::<agent::conversation::ConversationSend>(),
                 info::<agent::conversation::ConversationShell>(),
                 info::<agent::conversation::ConversationAnswer>(),
+                info::<agent::conversation::ConversationDismiss>(),
                 info::<agent::conversation::ConversationInterrupt>(),
                 info::<agent::conversation::ConversationMode>(),
                 info::<agent::conversation::ConversationModel>(),

@@ -13,6 +13,7 @@ use std::time::Instant;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 
 use crate::conversation_attachments::{self as attach, Chips};
@@ -215,6 +216,8 @@ pub struct ConversationView {
     load: ui::Load<()>,
     /// The last failed call, shown above the composer until the next one.
     error: Option<String>,
+    /// Not-sent rows whose Send again or Dismiss is on its way: a second click does nothing.
+    resolving: HashSet<String>,
     /// Thumbnails by image id, asked for the first time each is drawn.
     images: std::collections::HashMap<String, crate::conversation_image::Loaded>,
     /// The loads of `images`, by id. They end with the view, which takes the images still queued off the queue.
@@ -780,14 +783,7 @@ impl ConversationView {
             _ => {}
         });
         // The pane is drawn cached: it draws again only when its own conversation or its session's name moved.
-        let watch = daemon::watch_view(cx, |this: &mut Self, cx| {
-            if this.read_again() {
-                this.load(cx);
-            }
-            if this.sync_list() | this.sync_name() {
-                cx.notify();
-            }
-        });
+        let watch = daemon::watch_view(cx, |this: &mut Self, cx| this.follow_daemon(cx));
         let composer_focus = composer.read(cx).focus_handle(cx);
         let this = cx.entity().downgrade();
         let keys = cx.intercept_keystrokes({
@@ -907,6 +903,7 @@ impl ConversationView {
             jump_shown: std::cell::Cell::new(false),
             load: ui::Load::Loading,
             error: None,
+            resolving: HashSet::new(),
             images: std::collections::HashMap::new(),
             image_loads: std::collections::HashMap::new(),
             pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))),
@@ -1202,24 +1199,82 @@ impl ConversationView {
 
     /// Calls a `conversation.*` op off the main thread; it answers the conversation's view.
     fn call(&mut self, method: &'static str, params: Value, cx: &mut Context<Self>) {
+        self.call_for(method, params, None, cx);
+    }
+
+    /// Like `call`, for an action on one transcript row: the row counts as busy until the daemon answers, and an
+    /// answer that the row is gone is no error, because the daemon already dealt with it.
+    fn call_for(&mut self, method: &'static str, params: Value, row: Option<String>, cx: &mut Context<Self>) {
         let params = self.params(params);
         cx.spawn(async move |this, cx| {
-            let reply = cx.background_executor().spawn(async move { daemon::call(method, params).map_err(|e| e.message) }).await;
-            let _ = this.update(cx, |this, cx| this.take_reply(reply, cx));
+            let reply = cx.background_executor().spawn(async move { daemon::call(method, params) }).await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(row) = row else { return this.take_reply(reply, cx) };
+                this.resolving.remove(&row);
+                match reply {
+                    Err(e) if e.data.kind == ErrorKind::NotFound => cx.notify(),
+                    reply => this.take_reply(reply, cx),
+                }
+            });
         })
         .detach();
     }
 
-    fn take_reply(&mut self, reply: Result<Value, String>, cx: &mut Context<Self>) {
+    fn take_reply(&mut self, reply: Result<Value, RpcError>, cx: &mut Context<Self>) {
         match reply {
             Ok(reply) => {
                 daemon::update_conversation_view(&self.session, &self.agent, reply);
                 self.sync_list();
                 self.error = None;
             }
-            Err(message) => self.error = Some(message),
+            Err(e) => self.error = failure_notice(&e),
         }
         cx.notify();
+    }
+
+    /// How many of the person's messages in the chat hold these words.
+    fn times_shown(&self, message: &str) -> usize {
+        daemon::with_conversation(&self.session, &self.agent, |c| {
+            c.map_or(0, |c| c.items.iter().filter(|item| item["kind"] == "user" && item["text"].as_str().is_some_and(|text| text.contains(message))).count())
+        })
+    }
+
+    fn follow_daemon(&mut self, cx: &mut Context<Self>) {
+        if self.read_again() {
+            self.load(cx);
+        }
+        let moved = self.sync_list();
+        if moved {
+            self.clear_timeout_notice();
+        }
+        if moved | self.sync_name() {
+            cx.notify();
+        }
+    }
+
+    fn clear_timeout_notice(&mut self) {
+        if self.error.as_deref() == Some(NO_ANSWER_NOTICE) {
+            self.error = None;
+        }
+    }
+
+    /// Marks a not-sent row busy. False when it already is, so a second click does nothing.
+    fn begin_row_action(&mut self, row: &str) -> bool {
+        self.resolving.insert(row.to_owned())
+    }
+
+    fn send_again(&mut self, row: &str, not_sent: &Value, cx: &mut Context<Self>) {
+        if self.begin_row_action(row) {
+            self.call_for("conversation.send", send_again_params(row, not_sent), Some(row.to_owned()), cx);
+            cx.notify();
+        }
+    }
+
+    fn dismiss_not_sent(&mut self, row: &str, cx: &mut Context<Self>) {
+        if self.begin_row_action(row) {
+            self.call_for("conversation.dismiss", json!({ "item": row }), Some(row.to_owned()), cx);
+            cx.notify();
+        }
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1254,19 +1309,17 @@ impl ConversationView {
         }
         self.unknown_warned = None;
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
-        if self.files.is_empty() {
-            self.call("conversation.send", attach::send_params(&message, &[]), cx);
-            return;
-        }
         let paths: Vec<std::path::PathBuf> = self.files.take().into_iter().map(|chip| chip.path).collect();
         self.file_thumbs.clear();
         self.send_with_files(message, paths, window, cx);
     }
 
     /// Sends the files to the session's machine one by one, then the message with their paths there. A failure puts
-    /// the message and the chips back, so nothing the person wrote or picked is lost.
+    /// the message and the chips back, so nothing the person wrote or picked is lost, unless the chat has the
+    /// message.
     fn send_with_files(&mut self, message: String, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
+        let shown_before = self.times_shown(&message);
         let base = self.params(json!({}));
         let saving: Vec<_> = paths.iter().filter_map(|path| self.saving.get(path).cloned()).collect();
         cx.spawn_in(window, async move |this, cx| {
@@ -1278,7 +1331,7 @@ impl ConversationView {
                         for saved in saving {
                             let _ = saved.recv().await;
                         }
-                        let uploaded = paths.iter().map(|path| attach::upload(&session, path)).collect::<Result<Vec<_>, _>>()?;
+                        let uploaded = paths.iter().map(|path| attach::upload(&session, path)).collect::<Result<Vec<_>, _>>().map_err(|e| RpcError::new(ErrorKind::Invalid, e))?;
                         let mut params = attach::send_params(&message, &uploaded);
                         params["session"] = base["session"].clone();
                         for field in ["agent", "terminal"] {
@@ -1286,12 +1339,13 @@ impl ConversationView {
                                 params[field] = name.clone();
                             }
                         }
-                        daemon::call("conversation.send", params).map_err(|e| e.message)
+                        daemon::call("conversation.send", params)
                     }
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if reply.is_err() {
+                let shown = this.times_shown(&message) > shown_before;
+                if reply.as_ref().is_err_and(|e| words_are_lost(e, shown)) {
                     this.restore(message, paths, window, cx);
                 }
                 this.take_reply(reply, cx);
@@ -1503,6 +1557,62 @@ impl ConversationView {
         cx.notify();
     }
 
+    /// Under a message the agent never read: why, and the two things to do about it. The buttons fade while a click
+    /// is on its way and keep their place.
+    fn not_sent_row(&self, id: &str, not_sent: &Value, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.resolving.contains(id);
+        let reason = not_sent["reason"].as_str().unwrap_or_default();
+        let hint = not_sent["hint"].as_str().map(str::to_owned);
+        let (again, dismiss) = (not_sent.clone(), id.to_owned());
+        let row = id.to_owned();
+        div()
+            .id(SharedString::from(format!("conversation-not-sent-{id}")))
+            .debug_selector({
+                let selector = format!("conversation-not-sent-{id}");
+                move || selector.clone()
+            })
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(z(space::STACK))
+            .child(
+                div()
+                    .id(SharedString::from(format!("conversation-not-sent-reason-{id}")))
+                    .text_size(z(tokens::text::DETAIL))
+                    .text_color(ui::danger())
+                    .when_some(hint, |d, hint| d.tooltip(ui::tip(hint)))
+                    .child(format!("Not sent: {reason}")),
+            )
+            .child(
+                div()
+                    .debug_selector({
+                        let selector = format!("conversation-send-again-{id}");
+                        move || selector.clone()
+                    })
+                    .child(
+                        Button::new(SharedString::from(format!("conversation-send-again-{id}")), "Send again", ButtonKind::Secondary)
+                            .compact()
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| this.send_again(&row, &again, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .debug_selector({
+                        let selector = format!("conversation-dismiss-{id}");
+                        move || selector.clone()
+                    })
+                    .child(
+                        Button::new(SharedString::from(format!("conversation-dismiss-{id}")), "Dismiss", ButtonKind::Secondary)
+                            .compact()
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| this.dismiss_not_sent(&dismiss, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_item(&mut self, item: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let id = text_owned(item, "id");
         let images = item["images"].as_array().cloned().unwrap_or_default();
@@ -1516,6 +1626,7 @@ impl ConversationView {
                     .gap(z(space::STACK))
                     .when(!images.is_empty(), |d| d.child(self.thumbnails(&id, &images, cx)))
                     .when(!segments.is_empty(), |d| d.child(self.bubble(&id, segments, window, cx)))
+                    .children(item.get("not_sent").filter(|n| n.is_object()).map(|not_sent| self.not_sent_row(&id, not_sent, cx)))
                     .into_any_element()
             }
             "event" => self.render_event(&id, item, cx),
@@ -2945,6 +3056,51 @@ fn user_words(id: String, words: String) -> crate::markdown::Body {
     crate::markdown::Body::new(id, words).hard_breaks(true).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation))
 }
 
+/// What the person sees when the daemon did not answer in time. The call may still have gone through.
+const NO_ANSWER_NOTICE: &str = "Ktrlr did not hear back in time. It may still have worked, so check the chat before you try again.";
+
+/// No answer from the daemon, or to the daemon from the session's machine. The client gives a read that ran out of time no
+/// kind of its own, so that one is told by its kind and the start of its words.
+fn is_no_answer(e: &RpcError) -> bool {
+    let hub_waited = e.data.detail.as_ref().is_some_and(|detail| detail["may_have_applied"] == true);
+    hub_waited || (e.data.kind == ErrorKind::Unavailable && e.message.starts_with("the daemon did not answer in time"))
+}
+
+/// The daemon keeps a message it could not deliver as a not-sent row and names the row here.
+fn kept_as_row(e: &RpcError) -> bool {
+    e.data.detail.as_ref().is_some_and(|detail| detail.get("not_sent").is_some())
+}
+
+/// The words of a failed send go back to the composer, unless the chat has them: in a not-sent row, or, when the call got no
+/// answer, as a message that is on its way (`shown`).
+fn words_are_lost(e: &RpcError, shown: bool) -> bool {
+    !kept_as_row(e) && !(is_no_answer(e) && shown)
+}
+
+/// What a failed call says above the composer, none when the not-sent row says it already.
+fn failure_notice(e: &RpcError) -> Option<String> {
+    if kept_as_row(e) {
+        None
+    } else if is_no_answer(e) {
+        Some(NO_ANSWER_NOTICE.to_owned())
+    } else {
+        Some(e.message.clone())
+    }
+}
+
+/// The agent's own error above the composer, none when a not-sent row already says it.
+fn agent_error<'a>(view: &'a Value, items: &[Value]) -> Option<&'a str> {
+    view["error"].as_str().filter(|error| !items.iter().any(|item| item["not_sent"]["hint"].as_str() == Some(error)))
+}
+
+/// Sends a not-sent row's message again in place of the row. The files were uploaded the first time.
+fn send_again_params(row: &str, not_sent: &Value) -> Value {
+    let attachments: Vec<String> = not_sent["attachments"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect();
+    let mut params = attach::send_params(not_sent["text"].as_str().unwrap_or_default(), &attachments);
+    params["replaces"] = json!(row);
+    params
+}
+
 /// A part of the person's message: their words, or a block they pasted.
 #[derive(Debug, PartialEq)]
 enum Segment {
@@ -3538,9 +3694,10 @@ impl Render for ConversationView {
                 .children(self.jump_button(cx))
                 .into_any_element()
         };
-        let error = self.error.clone().or_else(|| view["error"].as_str().map(str::to_owned));
+        let error = self.error.clone().or_else(|| daemon::with_conversation(&self.session, &self.agent, |c| agent_error(&view, c.map_or(&[], |c| &c.items)).map(str::to_owned)));
         let can_write = writable(&view);
-        let error = error.map(|error| div().flex_none().px(padding).py(z(space::STACK)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error));
+        let error = error
+            .map(|error| div().debug_selector(|| "conversation-error".into()).flex_none().px(padding).py(z(space::STACK)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error));
         let composer_area = div()
             .id("conversation-composer-area")
             .debug_selector(|| "conversation-composer-area".into())
@@ -4248,6 +4405,122 @@ mod tests {
         });
     }
 
+    fn no_answer() -> super::RpcError {
+        super::RpcError::new(super::ErrorKind::Unavailable, "the daemon did not answer in time; it may still do the work")
+    }
+
+    fn kept_as_row() -> super::RpcError {
+        let mut e = super::RpcError::new(super::ErrorKind::Unavailable, "the agent is not reading");
+        e.data.detail = Some(json!({"not_sent": "u9"}));
+        e
+    }
+
+    fn not_sent_view<'a>(session: &str, cx: &'a mut gpui::TestAppContext) -> (gpui::Entity<super::ConversationView>, &'a mut gpui::VisualTestContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let held = json!({"id": "u9", "kind": "user", "text": "Add limits", "not_sent": {"reason": "The agent stopped reading.", "text": "Add limits", "attachments": ["/srv/a.png"]}});
+        daemon::set_conversation(session, "claude", json!({"view": "conversation", "agent": "claude", "status": "idle", "items": [held]}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session, "agent": "claude"}), window, cx));
+            Pane(view)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn a_message_the_agent_never_read_shows_why_with_send_again_and_dismiss(cx: &mut gpui::TestAppContext) {
+        let (_view, cx) = not_sent_view("s-not-sent-row-test", cx);
+        redraw(cx);
+        let row = cx.debug_bounds("conversation-not-sent-u9").expect("the not-sent line under the message");
+        let again = cx.debug_bounds("conversation-send-again-u9").expect("Send again");
+        let dismiss = cx.debug_bounds("conversation-dismiss-u9").expect("Dismiss");
+        assert!(row.contains(&again.origin) && row.contains(&dismiss.origin), "both buttons sit in the line");
+    }
+
+    #[gpui::test]
+    fn a_failure_a_row_shows_is_not_said_again_above_the_composer(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        let (session, ended) = ("s-said-once-test", "The agent stopped reading messages, so Ktrlr ended it.");
+        let (view, cx) = not_sent_view(session, cx);
+        let mut shown_with = |error: &str, hint: serde_json::Value| {
+            let held = json!({"id": "u9", "kind": "user", "text": "Add limits", "not_sent": {"reason": "r", "hint": hint, "text": "Add limits"}});
+            daemon::set_conversation(session, "claude", json!({"view": "conversation", "agent": "claude", "status": "stopped", "error": error, "items": [held]}));
+            view.update(cx, |_, cx| cx.notify());
+            redraw(cx);
+            cx.debug_bounds("conversation-error").is_some()
+        };
+        assert!(!shown_with(ended, json!(ended)), "the row says it");
+        assert!(shown_with("pi: command not found", json!(ended)), "another error still shows");
+        assert!(shown_with(ended, json!(null)), "a row with no hint does not hide it");
+    }
+
+    #[test]
+    fn send_again_sends_the_text_and_files_in_place_of_the_row() {
+        let held = json!({"reason": "r", "text": "Add limits", "attachments": ["/srv/a.png", "/srv/b.txt"]});
+        let params = super::send_again_params("u9", &held);
+        assert_eq!((params["text"].clone(), params["attachments"].clone(), params["replaces"].clone()), (json!("Add limits"), json!(["/srv/a.png", "/srv/b.txt"]), json!("u9")));
+        assert!(super::send_again_params("u9", &json!({"reason": "r"})).get("attachments").is_none(), "no files, no list");
+    }
+
+    #[gpui::test]
+    fn a_row_takes_one_click_at_a_time(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = not_sent_view("s-not-sent-once-test", cx);
+        view.update(cx, |view, cx| {
+            let held = json!({"reason": "r", "text": "Add limits"});
+            view.send_again("u9", &held, cx);
+            assert!(view.resolving.contains("u9"), "the first click is on its way");
+            assert!(!view.begin_row_action("u9"), "a second click does nothing");
+            view.dismiss_not_sent("u9", cx);
+        });
+    }
+
+    #[gpui::test]
+    fn a_failed_send_puts_the_words_back_unless_the_chat_has_them(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = not_sent_view("s-failed-send-test", cx);
+        view.update_in(cx, |view, window, cx| {
+            view.composer.update(cx, |s, cx| s.set_value("Add limits", window, cx));
+            view.send(window, cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |view, _, cx| {
+            assert_eq!(view.composer.read(cx).value().to_string(), "Add limits", "a send that failed gives the words back");
+            assert!(view.error.is_some());
+        });
+        let plain = super::RpcError::new(super::ErrorKind::Internal, "boom");
+        assert!(super::words_are_lost(&plain, true) && super::failure_notice(&plain).as_deref() == Some("boom"));
+        assert!(!super::words_are_lost(&kept_as_row(), false) && super::failure_notice(&kept_as_row()).is_none(), "the row has them and says why");
+        assert!(!super::words_are_lost(&no_answer(), true), "the chat shows the message");
+        assert!(super::words_are_lost(&no_answer(), false), "nothing else has the words");
+        let mut far = super::RpcError::new(super::ErrorKind::Unavailable, "box did not answer in 15 s; the change may have applied");
+        far.data.detail = Some(json!({"op_id": "k", "may_have_applied": true}));
+        assert_eq!(super::failure_notice(&far).as_deref(), Some(super::NO_ANSWER_NOTICE));
+        view.read_with(cx, |view, _| assert_eq!((view.times_shown("Add limits"), view.times_shown("Other")), (1, 0)));
+    }
+
+    #[gpui::test]
+    fn a_missing_answer_is_said_in_plain_words_and_clears_on_the_next_event(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        let session = "s-no-answer-test";
+        let (view, cx) = not_sent_view(session, cx);
+        view.update(cx, |view, cx| view.take_reply(Err(no_answer()), cx));
+        view.read_with(cx, |view, _| assert_eq!(view.error.as_deref(), Some(super::NO_ANSWER_NOTICE)));
+        assert!(!super::NO_ANSWER_NOTICE.contains("daemon did not answer in time"));
+        let event = |id: &str| {
+            json!({"seq": 1, "machine": "local", "type": "conversation.item",
+            "data": {"session": session, "machine": "local", "agent_name": "claude", "item": {"id": id, "kind": "assistant", "text": "Hi."}}})
+        };
+        daemon::apply_event_for_test(event("a1"));
+        view.update(cx, |view, cx| view.follow_daemon(cx));
+        view.read_with(cx, |view, _| assert_eq!(view.error, None, "an event for the chat clears it"));
+
+        view.update(cx, |view, cx| view.take_reply(Err(super::RpcError::new(super::ErrorKind::Internal, "boom")), cx));
+        daemon::apply_event_for_test(event("a2"));
+        view.update(cx, |view, cx| view.follow_daemon(cx));
+        view.read_with(cx, |view, _| assert_eq!(view.error.as_deref(), Some("boom"), "other errors stay"));
+    }
+
     fn redraw(cx: &mut gpui::VisualTestContext) {
         for _ in 0..3 {
             cx.run_until_parked();
@@ -4687,7 +4960,8 @@ mod tests {
         type_text(&view, cx, "/clear");
         assert!(menu_open(&view, cx), "the command menu opens");
         assert!(completion_key(&view, cx, "enter"));
-        assert_eq!(composer_text(&view, cx), "", "sent, not only picked");
+        assert!(view.read_with(cx, |view, _| view.error.is_some()), "sent, not only picked: no daemon answers, so the call failed");
+        assert_eq!(composer_text(&view, cx), "/clear", "and a failed send gives the words back");
         assert!(!menu_open(&view, cx));
     }
 
@@ -4699,7 +4973,8 @@ mod tests {
         let highlighted = view.read_with(cx, |view, _| view.completion.as_ref().map(|c| c.rows[c.at].insert.clone()));
         assert_eq!(highlighted.as_deref(), Some("/clear"));
         assert!(completion_key(&view, cx, "enter"));
-        assert_eq!(composer_text(&view, cx), "");
+        assert!(view.read_with(cx, |view, _| view.error.is_some()), "sent: no daemon answers, so the call failed");
+        assert_eq!(composer_text(&view, cx), "/clear", "and a failed send gives the words back");
     }
 
     /// t-45hou29k: Tab completes without sending and leaves the cursor after a space, so arguments follow.

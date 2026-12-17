@@ -20,7 +20,7 @@ pub(super) fn socket_path_len(socket: &Path) -> usize {
 }
 
 /// Windows has no modes; the run folder sits in the user's own profile.
-pub(super) fn create_private_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(path)
 }
 

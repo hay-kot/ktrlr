@@ -89,6 +89,7 @@ pub mod rules;
 mod rules_copy;
 mod rules_handlers;
 mod run_service;
+mod running_ops;
 mod scheduler;
 mod ship;
 mod surface;
@@ -122,6 +123,7 @@ use sessions::SessionStore;
 pub use agent_sessions::session_handlers;
 pub use agent_workspaces::workspace_handlers;
 pub use config::Config;
+pub use conversation::AgentPatience;
 pub use drive::drive_handlers;
 pub use events::{EventHub, Subscription, snapshot};
 pub use logging::{LogHandle, init_logging};
@@ -244,6 +246,8 @@ pub struct DaemonOptions {
     /// that start up to the send (claude and pi, `conversation::host`). The replay after a restart then reads only the
     /// log since. Tests shorten it.
     pub conversation_compact_after: u64,
+    /// How long the daemon waits for a conversation agent that does not read its input or does not stop. Tests shorten it.
+    pub agent_patience: AgentPatience,
     /// Whether the daemon turns old `inbox/*.yaml` sheets into workflows at start. `KTRLR_WORKFLOW_MIGRATE=manual` turns it off, so
     /// `workflow.migrate` (with `--dry-run`) can print the plan first.
     pub migrate_workflows: bool,
@@ -285,6 +289,7 @@ impl DaemonOptions {
             tea_config: std::env::home_dir().unwrap_or_default().join(".config/tea/config.yml"),
             pr_poll: Duration::from_secs(60),
             conversation_compact_after: 8 * 1024 * 1024,
+            agent_patience: AgentPatience::default(),
             migrate_workflows: std::env::var("KTRLR_WORKFLOW_MIGRATE").map_or(true, |mode| mode != "manual"),
             before_job: None,
             replay_hook: None,
@@ -410,6 +415,8 @@ struct Inner {
     /// Where `serve` listens, so `stop` can wake `accept` by connecting.
     socket: Mutex<Option<PathBuf>>,
     connections: Mutex<server::Connections>,
+    /// The ops that run now, for the log (`hang_watch`).
+    pub(crate) running_ops: running_ops::RunningOps,
     debug_stats: debug_stats::Stats,
     /// Dropping it stops the watch and, with it, the reload thread.
     /// Set once the daemon exists, so every change the watch reports (also one made while the watch starts) runs the full change path.
@@ -536,6 +543,7 @@ impl Daemon {
             git_check_due: Default::default(),
             socket: Mutex::new(None),
             connections: Mutex::default(),
+            running_ops: running_ops::RunningOps::default(),
             debug_stats: debug_stats::Stats::default(),
             config_watcher: Mutex::new(None),
             forwards: Default::default(),

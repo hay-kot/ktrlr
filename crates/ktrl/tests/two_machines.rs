@@ -5773,6 +5773,34 @@ fn two_machines_conversation_interrupt() {
     wait_for("the remote claude to read the interrupt", || c.remote_stdin().contains(r#""subtype":"interrupt""#));
 }
 
+/// A message the box's claude ended on comes back through the hub as not sent. The local session with the same id holds no
+/// such item, so a dismiss that works ran on the box.
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_dismiss() {
+    // It says nothing first: claude prints its init record when a turn begins, so that would mean it has the message.
+    let ends_on_a_message = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in *'"type":"user"'*) exit 0 ;; esac
+done
+"#;
+    let c = Conversations::with_agent("claude", ends_on_a_message);
+    let unsent = |view: &Value| view["items"].as_array().unwrap().iter().find(|i| i["not_sent"].is_object()).cloned();
+    c.switch("conversation");
+    // The call fails when claude ends before it answers, and the message is kept either way.
+    c.f.machines.local.run(&["conversation", "send", &Fixture::qualified(), "make a file"]);
+    let item = unsent(&c.until(|v| unsent(v).is_some())).unwrap();
+    assert_eq!(item["not_sent"]["text"], "make a file", "{item}");
+    let id = item["id"].as_str().unwrap();
+
+    let dismissed = c.ktrl("dismiss", &[&Fixture::qualified(), id]);
+    assert_eq!((dismissed["session"].as_str(), dismissed["machine"].as_str()), (Some("box/s-same0001"), Some(REMOTE)), "{dismissed}");
+    let there = c.f.machines.remote.json(&["conversation", "show", SAME_ID]);
+    assert!(unsent(&there).is_none(), "the box dropped it: {there}");
+    let again = c.f.machines.local.run(&["conversation", "dismiss", &Fixture::qualified(), id]);
+    assert_eq!(again.status.code(), Some(3), "the box's own not_found comes back: {}", stderr(&again));
+}
+
 /// Only the box's session is in its conversation view: the local session with the same id would refuse the command
 /// with `conflict`, so a run proves the hub sent it to the box.
 #[cfg(unix)]

@@ -495,6 +495,10 @@ impl FoldApi for Fold {
         out
     }
 
+    fn is_reply(&self, record: &Value) -> bool {
+        record["type"] == "response"
+    }
+
     /// Applies one record: the ids of the items it changed, what the runtime has to do, and the records to write back.
     fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
         let mut replies = Vec::new();

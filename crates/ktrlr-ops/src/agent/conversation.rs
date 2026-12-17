@@ -388,6 +388,26 @@ pub struct Item {
     /// that call, not in the main transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Set on a message of the person's that the agent never took: why, and what to send again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_sent: Option<NotSent>,
+}
+
+/// A message that did not reach the agent. To send it again, call `conversation.send` with this text and these
+/// attachments and the item's id in `replaces`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NotSent {
+    /// Why, in words for the person.
+    pub reason: String,
+    /// What became of the agent when the failure ended it, and what a new send does. The conversation's `error` says the
+    /// same, so a client that shows this leaves that out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// The files that went with it, as absolute paths on the session's machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 /// How a client shows one permission mode.
@@ -602,6 +622,11 @@ pub struct ConversationSendIn {
     #[arg(long)]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub start: bool,
+    /// The id of an item with `not_sent`: this message takes its place. Fails with kind not_found when the conversation
+    /// holds no such item, so a message that is already on its way again does not go twice.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
 }
 
 impl Validate for ConversationSendIn {
@@ -637,7 +662,11 @@ impl Op for ConversationSend {
                    attachments are files on the session's machine, each an absolute path of a file that exists. The agent's own CLI takes them its own way: \
                    claude gets the paths in the prompt text, as its own paste does (it reads an image from a path); codex gets an image as a localImage input item and any other file as a path in the text; \
                    pi gets an image as an image on the prompt and any other file as a path in the text. \
-                   Fails with kind conflict when the session is in the terminal view. Answers the conversation view without items.",
+                   Fails with kind conflict when the session is in the terminal view. \
+                   The call answers once the message is in the agent's input (at once when the agent's thread is still opening and the daemon holds the message), or after 3 seconds. None of these says that the agent read it: watch the conversation's status and items for that. \
+                   A message fails when the agent takes nothing of it for 15 seconds (3 minutes while it starts). A short one fits in the input of an agent that stopped reading, and stays on working until conversation.interrupt. An unsent message stays in the conversation as an item with not_sent (why, the text and the attachments), \
+                   a failure known in time has kind unavailable and names it in detail.not_sent, and the agent's process ends unless an earlier turn still runs. To send it again, pass that item's id in replaces, or drop it with conversation.dismiss; nothing sends it again on its own. \
+                   Answers the conversation view without items.",
     };
     type In = ConversationSendIn;
     type Out = ConversationView;
@@ -1181,6 +1210,49 @@ impl Op for ConversationPast {
     type Out = ConversationPastOut;
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationDismissIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+    /// The id of an item with `not_sent`.
+    #[arg(index = 2)]
+    pub item: String,
+}
+
+names_agent!(ConversationDismissIn);
+
+impl Validate for ConversationDismissIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        self.agent_name().map(drop)
+    }
+}
+
+pub struct ConversationDismiss;
+
+impl Op for ConversationDismiss {
+    const SPEC: Spec = Spec {
+        name: "conversation.dismiss",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Drop a message that was not sent from the conversation view (experimental)",
+        guidance: "Drop an item with not_sent, for a message nobody wants to send again. Its text goes for good. Fails with kind not_found when the conversation holds no such item. \
+                   To send the message again instead, call conversation.send with replaces. Answers the conversation view without items.",
+    };
+    type In = ConversationDismissIn;
+    type Out = ConversationView;
+}
+
 pub struct ConversationInterrupt;
 
 impl Op for ConversationInterrupt {
@@ -1190,7 +1262,8 @@ impl Op for ConversationInterrupt {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Stop the agent's current turn in the conversation view (experimental)",
-        guidance: "Ask the agent to stop its turn; the process keeps the conversation. A running conversation.shell command is stopped instead, and the turn keeps going. \
+        guidance: "Ask the agent to stop its turn; the process keeps the conversation. An agent that does not take the stop in 3 seconds, or does not end its turn in 10, has its process ended: \
+                   the conversation stays, and the next message starts the agent again where it left off. The call answers at once, with activity Stopping until the turn ends. A running conversation.shell command is stopped instead, and the turn keeps going. \
                    Does nothing when neither runs. Answers the conversation view without items.",
     };
     type In = ConversationRef;

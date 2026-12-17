@@ -39,6 +39,7 @@ pub(crate) fn start(inner: &Arc<Inner>) {
             if inner.stopping.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
             }
+            inner.running_ops.report(Instant::now());
             let available = match inner.state.try_lock() {
                 Ok(_) | Err(TryLockError::Poisoned(_)) => true,
                 Err(TryLockError::WouldBlock) => false,

@@ -19,8 +19,23 @@ pub(crate) fn temporary_beside(path: &Path) -> PathBuf {
 /// Writes `bytes` beside `path` and renames them over it, so a reader finds the old file or the new one, never part of one.
 /// A failed write removes its temporary file.
 pub(crate) fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    replace(path, |temporary| std::fs::write(temporary, bytes))
+}
+
+/// `write_atomic` for a file only its owner may read, from its first byte on.
+pub(crate) fn write_atomic_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace(path, |temporary| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        std::io::Write::write_all(&mut options.open(temporary)?, bytes)
+    })
+}
+
+fn replace(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
     let temporary = temporary_beside(path);
-    std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, path)).inspect_err(|_| {
+    write(&temporary).and_then(|()| std::fs::rename(&temporary, path)).inspect_err(|_| {
         let _ = std::fs::remove_file(&temporary);
     })
 }

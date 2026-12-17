@@ -16,7 +16,7 @@ pub(super) fn socket_path_len(socket: &Path) -> usize {
 
 /// Makes the folder, or narrows one that exists, to 0700. A folder another user owns (`KTRLR_SOCKET` in a shared place) keeps
 /// its mode: changing it is not ours to do, and the socket's own mode still protects the socket.
-pub(super) fn create_private_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     let meta = std::fs::metadata(path)?;

@@ -27,6 +27,10 @@
 #### Fixes
 
 - A chat in the iPhone app keeps following an answer when a large piece of it arrives at once. Before, it stopped there and you had to tap the arrow.
+- A chat no longer stays on Working when its agent stops reading a large message, such as one with an image. The message shows as Not sent, with the reason, and you can send it again or dismiss it. Ktrlr never sends it again on its own. An agent that is only slow to start gets three minutes.
+- Stop works while a message is stuck. An agent that does not react to it is ended, and your next message starts it where it left off.
+- A daemon restart no longer hangs on an agent that stopped reading.
+- The daemon log names a call that is still running after 10 seconds. Before, a call that never ended left nothing there.
 
 ## [0.1.323] - 2026-12-17
 

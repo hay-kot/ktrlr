@@ -19,7 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ktrlr_ops::agent::conversation::Item;
 use sessions::AgentState;
 
-use super::{Agent, ConvKey};
+use super::input::{AgentInput, Pipe};
+use super::{Agent, ConvKey, Draft};
 use crate::{Inner, agent_rows};
 
 /// What a daemon needs to find a hosted agent again, written beside it once it runs.
@@ -60,46 +61,9 @@ pub(super) fn read_kept(dir: &Path) -> Option<Kept> {
     serde_json::from_slice(&std::fs::read(dir.join("kept.json")).ok()?).ok()
 }
 
-/// A hosted agent's input: the FIFO, with each record also kept in the notes (`Link::note_sent`).
-pub(super) struct Input {
-    fifo: std::fs::File,
-    link: Link,
-}
-
-impl Input {
-    pub(super) fn new(fifo: std::fs::File, link: Link) -> Input {
-        Input { fifo, link }
-    }
-}
-
-impl std::io::Write for Input {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.fifo.write(buf)
-    }
-
-    /// The runtime writes each record whole with one `write_all` (`write_record`), so this is where a record is
-    /// noted, before it goes: its replies can only come after.
-    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
-        let record = serde_json::from_slice(buf).ok();
-        let noted = record.is_some();
-        if let Some(record) = record {
-            self.link.note_sent(record);
-        }
-        self.fifo.write_all(buf)?;
-        if noted {
-            self.link.note_wrote();
-        }
-        Ok(())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.fifo.flush()
-    }
-}
-
 /// A hosted agent that just started.
 pub(super) struct Started {
-    pub stdin: Input,
+    pub stdin: AgentInput,
     pub pid: u32,
     pub link: Link,
 }
@@ -115,7 +79,7 @@ pub(super) struct Link {
 
 /// What the daemon did that the agent's log does not hold, kept with the log offset it came at, so a replay puts it
 /// back there: an item the daemon made itself (the person's message), or a record it sent the agent.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Noted {
     at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,6 +89,15 @@ struct Noted {
     /// The record noted just before went into the FIFO whole.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     wrote: bool,
+    /// What the person sent, beside its `item`: a message with a draft and no `message` note never reached the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    draft: Option<Draft>,
+    /// The item of the person's message that the record of this `wrote` completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    /// The item of a message that was given back as not sent, so it is no part of what a replay brings back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gone: Option<String>,
 }
 
 impl Link {
@@ -156,15 +129,20 @@ impl Link {
         }
     }
 
-    /// Keeps `item` for a later daemon's replay. Best effort: a lost note costs that daemon one bubble, not the turn.
-    pub(super) fn note(&self, item: &Item) {
-        self.note_at(item, self.applied());
-    }
-
-    /// Keeps `item` for a later daemon's replay at log offset `at`: a row that took a while to finish (a `!command`)
+    /// Keeps `item` for a later daemon's replay at log offset `at`. Best effort: a lost note costs that daemon one row, not the turn. A row that took a while to finish (a `!command`)
     /// goes back where it started.
     pub(super) fn note_at(&self, item: &Item, at: u64) {
-        self.keep(Noted { at, item: Some(item.clone()), sent: None, wrote: false });
+        self.keep(&Noted { at, item: Some(item.clone()), ..Noted::default() });
+    }
+
+    /// Keeps the person's message `item` with what it takes to send it again.
+    pub(super) fn note_message(&self, item: &Item, draft: &Draft) {
+        self.keep(&Noted { at: self.applied(), item: Some(item.clone()), draft: Some(draft.clone()), ..Noted::default() });
+    }
+
+    /// Keeps that the message `id` was given back to the person.
+    pub(super) fn note_gone(&self, id: &str) {
+        self.keep(&Noted { at: self.applied(), gone: Some(id.to_owned()), ..Noted::default() });
     }
 
     /// How much of the agent's log the daemon has applied.
@@ -174,21 +152,23 @@ impl Link {
 
     /// Keeps a record sent to the agent for a later daemon's replay, at the offset the fold had applied when it was
     /// made: a codex reply names its request only by id, so the replay needs the request to make sense of it.
-    fn note_sent(&self, record: serde_json::Value) {
-        self.keep(Noted { at: self.noting_offset(), item: None, sent: Some(record), wrote: false });
+    pub(super) fn note_sent(&self, record: &serde_json::Value, at: u64) {
+        self.keep(&Noted { at, sent: Some(record.clone()), ..Noted::default() });
     }
 
-    fn note_wrote(&self) {
-        self.keep(Noted { at: self.noting_offset(), item: None, sent: None, wrote: true });
+    /// Keeps that the record noted last went in whole, and with it the person's message `message`.
+    pub(super) fn note_wrote(&self, at: u64, message: Option<&str>) {
+        self.keep(&Noted { at, wrote: true, message: message.map(str::to_owned), ..Noted::default() });
     }
 
-    fn noting_offset(&self) -> u64 {
+    /// The offset a record made now is noted at. Taken on the thread that makes it, since a reply's is the reader's own.
+    pub(super) fn noting_offset(&self) -> u64 {
         REPLY_OFFSET.with(Cell::get).unwrap_or_else(|| self.applied())
     }
 
-    fn keep(&self, noted: Noted) {
+    fn keep(&self, noted: &Noted) {
         use std::io::Write;
-        let mut line = serde_json::to_vec(&noted).expect("a note is JSON");
+        let mut line = serde_json::to_vec(noted).expect("a note is JSON");
         line.push(b'\n');
         let written = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join("noted")).and_then(|mut f| f.write_all(&line));
         if let Err(e) = written {
@@ -328,7 +308,9 @@ pub(super) fn start(inner: &Inner, key: &ConvKey, agent: Agent, argv: &[String],
     let meta = Meta { session: key.session.clone(), terminal: Some(key.agent.clone()), agent: agent.as_str().to_owned(), pid, history_id: history.0, history_len: history.1, replay_from: 0 };
     write_meta(&dir, &meta)?;
     let link = Link::new(dir, 0);
-    Ok(Started { stdin: Input::new(stdin, link.clone()), pid, link })
+    let stdin = Pipe::new(stdin).and_then(|pipe| AgentInput::new(pipe, Some(link.clone()), false, inner.options.agent_patience.input()));
+    let stdin = stdin.inspect_err(|_| end(pid))?;
+    Ok(Started { stdin, pid, link })
 }
 
 #[cfg(not(unix))]
@@ -441,7 +423,13 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
     let catch_up = |noted: &mut std::collections::VecDeque<Noted>, upto: Option<u64>| {
         while let Some(next) = noted.front().filter(|n| upto.is_none_or(|at| n.at <= at)) {
             if let Some(item) = &next.item {
-                super::restore_item(inner, key, generation, item);
+                super::restore_item(inner, key, generation, item, next.draft.as_ref());
+            }
+            if let Some(id) = &next.message {
+                super::message_arrived(inner, key, generation, id);
+            }
+            if let Some(id) = &next.gone {
+                super::message_gone(inner, key, generation, id);
             }
             if let Some(record) = &next.sent {
                 super::replay_sent(inner, key, generation, record);
@@ -530,7 +518,9 @@ fn err_tail(dir: &Path) -> String {
 pub(super) struct Found {
     pub meta: Meta,
     pub link: Link,
-    pub stdin: Input,
+    pub stdin: AgentInput,
+    /// The last daemon stopped inside a record, so its pipe may hold the start of a line.
+    pub torn: bool,
     /// The log's length when found: what came before is a replay.
     pub replay_to: u64,
 }
@@ -575,15 +565,17 @@ pub(crate) fn reattach_all(inner: &Arc<Inner>) {
             continue;
         }
         let found = own(&dir).and_then(|()| {
-            let mut fifo = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("in"))?;
-            if cut_mid_record(&dir) {
-                // A newline ends the cut record as one bad line the agent drops, instead of a bad start on the next one.
+            let fifo = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("in"))?;
+            // A newline ends the cut record as one bad line the agent drops, instead of a bad start on the next one. The
+            // input writes it: the pipe can still be full of that record, and a wait here would hold up the daemon's start.
+            let torn = cut_mid_record(&dir);
+            if torn {
                 tracing::warn!(session = %meta.session, agent = %meta.agent, "the last daemon stopped while it sent the agent a record; ending that line");
-                std::io::Write::write_all(&mut fifo, b"\n")?;
             }
             let replay_to = std::fs::metadata(dir.join("out"))?.len();
             let link = Link::new(dir.clone(), meta.replay_from);
-            Ok(Found { meta: meta.clone(), stdin: Input::new(fifo, link.clone()), link, replay_to })
+            let stdin = AgentInput::new(Pipe::new(fifo)?, Some(link.clone()), torn, inner.options.agent_patience.input())?;
+            Ok(Found { meta: meta.clone(), stdin, torn, link, replay_to })
         });
         let taken = found.map_err(|e| e.to_string()).and_then(|found| super::reattach(inner, found));
         if let Err(e) = taken {
