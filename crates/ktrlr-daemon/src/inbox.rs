@@ -102,7 +102,7 @@ pub fn inbox_handlers(router: &mut Router) {
 pub(crate) struct InboxState {
     pub(crate) store: InboxStore,
     /// The last good version of each workflow, by id.
-    workflows: BTreeMap<String, Workflow>,
+    workflows: Counted<BTreeMap<String, Workflow>>,
     /// Why the newest text of a workflow file was refused.
     errors: BTreeMap<String, String>,
     /// The input whose value on this machine would fix a refused workflow, by id. Only an id in `errors` reads it.
@@ -120,13 +120,38 @@ pub(crate) struct InboxState {
     /// By start node address: the turn its start threads take (`workflow_starts`).
     start_turns: BTreeMap<String, Arc<Mutex<()>>>,
     /// How many times each workflow was loaded, so the poller knows when to compile its scripts again.
-    generations: BTreeMap<String, u64>,
+    generations: Counted<BTreeMap<String, u64>>,
     /// What each source returned in its last poll, by source address, for `workflow.preview`. The settings it was polled with come first.
     snapshots: BTreeMap<String, (String, Vec<Value>)>,
     /// Where each workflow file in force or refused was read from, by id.
-    files: BTreeMap<String, WorkflowFile>,
+    files: Counted<BTreeMap<String, WorkflowFile>>,
     /// The inbox each plugin's `plugin.yaml` keys are bound to on this machine, by plugin and key (`plugin_bindings`).
-    bound: BTreeMap<String, BTreeMap<String, String>>,
+    bound: Counted<BTreeMap<String, BTreeMap<String, String>>>,
+    /// The polled sources, and the `wiring` they were worked out at.
+    planned: Option<([u64; 5], Arc<Vec<Job>>)>,
+}
+
+/// A value that counts each time it was borrowed for a change, so what is worked out from it is worked out again only then, and a new
+/// place that changes it cannot forget to say so.
+#[derive(Default)]
+struct Counted<T> {
+    value: T,
+    changes: u64,
+}
+
+impl<T> std::ops::Deref for Counted<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> std::ops::DerefMut for Counted<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.changes += 1;
+        &mut self.value
+    }
 }
 
 /// One workflow file the loader read.
@@ -172,7 +197,7 @@ impl InboxState {
     pub(crate) fn new(store: InboxStore) -> Self {
         InboxState {
             store,
-            workflows: BTreeMap::new(),
+            workflows: Counted::default(),
             input_errors: BTreeMap::new(),
             errors: BTreeMap::new(),
             read_text: BTreeMap::new(),
@@ -181,10 +206,11 @@ impl InboxState {
             notify_errors: BTreeMap::new(),
             start_errors: BTreeMap::new(),
             start_turns: BTreeMap::new(),
-            generations: BTreeMap::new(),
+            generations: Counted::default(),
             snapshots: BTreeMap::new(),
-            files: BTreeMap::new(),
-            bound: BTreeMap::new(),
+            files: Counted::default(),
+            bound: Counted::default(),
+            planned: None,
         }
     }
 
@@ -245,23 +271,30 @@ impl InboxState {
     }
 
     /// The deliver nodes a source reaches, each with the inbox it fills: None when the inbox is missing, unbound or on another machine.
-    fn deliveries(&self, workflow: &Workflow, source: &str) -> Vec<(String, Option<String>)> {
-        workflow
-            .deliveries_of(source)
-            .into_iter()
-            .filter_map(|node| match &node.kind {
-                NodeKind::Deliver(deliver) => Some((node.id.clone(), self.local_target(&workflow.id, deliver).ok().filter(|id| self.has_inbox(id)))),
+    fn deliveries(&self, workflow: &Workflow, source: &str) -> Result<Vec<(String, Option<String>)>, InboxError> {
+        let mut reached = Vec::new();
+        for node in workflow.deliveries_of(source) {
+            let NodeKind::Deliver(deliver) = &node.kind else { continue };
+            let target = match self.local_target(&workflow.id, deliver) {
+                Ok(id) if self.store.has_inbox(&id)? => Some(id),
                 _ => None,
-            })
-            .collect()
+            };
+            reached.push((node.id.clone(), target));
+        }
+        Ok(reached)
+    }
+
+    /// Everything `sync_sources` reads, as change counts.
+    fn wiring(&self) -> [u64; 5] {
+        [self.workflows.changes, self.generations.changes, self.files.changes, self.bound.changes, self.store.wiring_changes()]
     }
 
     /// Replaces the inboxes this machine bound each plugin's keys to. True when that changed.
     pub(crate) fn set_bound(&mut self, bound: BTreeMap<String, BTreeMap<String, String>>) -> bool {
-        if self.bound == bound {
+        if *self.bound == bound {
             return false;
         }
-        self.bound = bound;
+        *self.bound = bound;
         true
     }
 }
@@ -740,7 +773,7 @@ fn sources_of(inbox_state: &InboxState, workflow: &Workflow, inbox: Option<&str>
         .iter()
         .filter(|node| matches!(node.kind, NodeKind::Source(_)))
         .filter(|node| {
-            let fed: Vec<String> = inbox_state.deliveries(workflow, &node.id).into_iter().filter_map(|(_, inbox)| inbox).collect();
+            let fed: Vec<String> = inbox_state.deliveries(workflow, &node.id).unwrap_or_default().into_iter().filter_map(|(_, inbox)| inbox).collect();
             let notifies = inbox.is_none() && (!workflow.notifies_of(&node.id).is_empty() || !workflow.starts_of(&node.id).is_empty());
             notifies || (!fed.is_empty() && inbox.is_none_or(|wanted| fed.iter().any(|target| target == wanted)))
         })
@@ -837,7 +870,7 @@ fn reload(inner: &Arc<Inner>) {
 
     let gone: Vec<String> = {
         let mut state = inner.state();
-        state.inbox.files = present.iter().map(|found| (found.id.clone(), found.file.clone())).collect();
+        *state.inbox.files = present.iter().map(|found| (found.id.clone(), found.file.clone())).collect();
         let known = state.inbox.read_text.keys().chain(state.inbox.workflows.keys()).chain(state.inbox.errors.keys());
         let mut gone: Vec<String> = known.filter(|id| !present.iter().any(|found| found.id == **id)).cloned().collect();
         gone.sort();
@@ -1750,6 +1783,7 @@ fn watch_folder(folder: &Path, signals: Sender<Signal>) -> Option<notify::Recomm
 
 // ---- poller ------------------------------------------------------------------
 
+#[derive(Clone)]
 struct Job {
     address: String,
     /// `<workflow>/<node>` for the exec and cron items it makes: the original's workflow id for a plugin copy.
@@ -1770,15 +1804,27 @@ struct Job {
 
 /// Brings the source statuses in line with the workflows: a source that is new or whose settings, wiring or inboxes changed polls at
 /// once, and one that left is forgotten. Returns the polled sources, each with the inboxes it feeds. A source with no deliver node
-/// that reaches an existing inbox and no notify node has nothing to deliver, so it is not polled.
-fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
+/// that reaches an existing inbox and no notify node has nothing to deliver, so it is not polled. The poller asks on every turn, so the
+/// answer is kept until something it was read from changes; one that a failed store read went into is not kept.
+fn sync_sources(inbox: &mut InboxState) -> Arc<Vec<Job>> {
+    let wiring = inbox.wiring();
+    if let Some((at, jobs)) = &inbox.planned
+        && *at == wiring
+    {
+        return jobs.clone();
+    }
     let mut jobs = Vec::new();
+    let mut read_all = true;
     for workflow in inbox.workflows.values() {
         for node in &workflow.nodes {
             let NodeKind::Source(source) = &node.kind else {
                 continue;
             };
-            let reached = inbox.deliveries(workflow, &node.id);
+            let reached = inbox.deliveries(workflow, &node.id).unwrap_or_else(|e| {
+                tracing::warn!(error = %e, workflow = %workflow.id, "cannot read the inboxes a workflow delivers to");
+                read_all = false;
+                Vec::new()
+            });
             let deliveries: Vec<(String, String)> = reached.iter().filter_map(|(node, target)| Some((node.clone(), target.clone()?))).collect();
             let notifies: Vec<_> = workflow.notifies_of(&node.id).into_iter().map(|(node, notify)| (&node.id, notify)).collect();
             let starts: Vec<_> = workflow.starts_of(&node.id).into_iter().map(|(node, start)| (&node.id, start)).collect();
@@ -1790,6 +1836,7 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
                 Ok(scope) => format!("{scope}/{}", node.id),
                 Err(e) => {
                     tracing::warn!(error = %e, workflow = %workflow.id, "cannot read the workflow's item scope; it keys its own");
+                    read_all = false;
                     address.clone()
                 }
             };
@@ -1805,6 +1852,8 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
         }
     }
     inbox.sources.retain(|address, _| jobs.iter().any(|job| job.address == *address));
+    let jobs = Arc::new(jobs);
+    inbox.planned = read_all.then(|| (wiring, jobs.clone()));
     jobs
 }
 
@@ -1814,7 +1863,7 @@ fn due(state: &mut State, runs: &dyn Fn(&str) -> bool) -> (Vec<Job>, Duration) {
     let now = Instant::now();
     let mut wait = LONGEST_NAP;
     let mut due = Vec::new();
-    for mut job in sync_sources(&mut state.inbox) {
+    for job in sync_sources(&mut state.inbox).iter() {
         if !runs(&job.workflow.id) {
             if let Some(status) = state.inbox.sources.get_mut(&job.address) {
                 status.force = true;
@@ -1825,6 +1874,7 @@ fn due(state: &mut State, runs: &dyn Fn(&str) -> bool) -> (Vec<Job>, Duration) {
         let status = state.inbox.sources.get_mut(&job.address).expect("sync_sources made the status");
         let ready = status.force || status.started.is_none_or(|started| now.duration_since(started) >= job.source.interval());
         if ready {
+            let mut job = job.clone();
             job.refresh = std::mem::take(&mut status.refresh);
             job.after_off = std::mem::take(&mut status.was_off);
             status.force = false;
@@ -2529,6 +2579,40 @@ mod tests {
         inbox.store.delete_inbox(&gone).unwrap();
         let routes = inbox.existing_routes(vec![(gone, vec!["i1".into()]), (kept.clone(), vec!["i1".into()])]);
         assert_eq!(routes, [(kept, vec!["i1".to_owned()])]);
+    }
+
+    #[test]
+    fn the_polled_sources_are_worked_out_again_only_when_something_they_come_from_changed() {
+        let mut inbox = InboxState::in_memory();
+        let target = inbox.store.create_inbox("Mine", None, 1).unwrap().id;
+        let text = format!(
+            "name: Work\nnodes:\n  - {{id: daily, type: cron, schedule: '0 9 * * *'}}\n  - {{id: here, type: deliver, inbox: {target}}}\n  - {{id: keyed, type: deliver, inbox: $inbox.mine}}\nwires:\n  - {{from: daily, to: here}}\n  - {{from: daily, to: keyed}}\n"
+        );
+        let addresses = |jobs: &[Job]| jobs.iter().map(|job| job.address.clone()).collect::<Vec<_>>();
+        assert!(sync_sources(&mut inbox).is_empty());
+
+        inbox.workflows.insert("lab:work".into(), workflow::parse("lab:work", &text).unwrap());
+        let first = sync_sources(&mut inbox);
+        assert_eq!(addresses(&first), ["lab:work/daily"]);
+        inbox.store.kv_commit("lab:work", &[("node".into(), "k".into(), Some("v".into()), None)]).unwrap();
+        assert!(Arc::ptr_eq(&first, &sync_sources(&mut inbox)), "nothing the sources come from changed");
+
+        let file = WorkflowFile { path: "/lab/workflows/work.yaml".into(), shown: String::new(), plugin: Some("lab".into()), writable: true };
+        inbox.files.insert("lab:work".into(), file);
+        let other = inbox.store.create_inbox("Other", None, 1).unwrap().id;
+        assert!(inbox.set_bound(BTreeMap::from([("lab".to_owned(), BTreeMap::from([("mine".to_owned(), other.clone())]))])));
+        let bound = sync_sources(&mut inbox);
+        assert_eq!(bound[0].deliveries, [("here".to_owned(), target.clone()), ("keyed".to_owned(), other.clone())]);
+
+        inbox.store.share_scope("lab:work", "ops:work").unwrap();
+        assert_eq!(sync_sources(&mut inbox)[0].scope, "ops:work/daily");
+        *inbox.generations.entry("lab:work".into()).or_default() += 1;
+        assert_eq!(sync_sources(&mut inbox)[0].generation, 1);
+
+        inbox.store.delete_inbox(&target).unwrap();
+        inbox.store.delete_inbox(&other).unwrap();
+        assert!(sync_sources(&mut inbox).is_empty());
+        assert!(inbox.sources.is_empty());
     }
 
     #[test]

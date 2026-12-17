@@ -25,6 +25,12 @@
 
 - The sidebar no longer checks a repository again when only git's internal files changed, and Files and Changes ignore git's object store. ktrlr starts fewer git processes.
 
+### Workflows
+
+#### Improvements
+
+- The daemon uses less CPU while your workflows wait for their next run.
+
 ## [0.1.320] - 2026-12-17
 
 ### Sessions

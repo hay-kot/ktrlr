@@ -354,6 +354,8 @@ impl std::fmt::Display for Cursor {
 
 pub struct InboxStore {
     conn: Connection,
+    /// Raised by every write to the inboxes that exist or to `workflow_scopes`.
+    wiring_changes: u64,
 }
 
 const ITEM_COLUMNS: &str = "id, machine, key_kind, key_scope, key_id, title, url, kind, state, payload, first_seen_at, last_event_at, lifecycle, archived_at, archived_actor, archived_reason";
@@ -361,12 +363,18 @@ const ITEM_COLUMNS: &str = "id, machine, key_kind, key_scope, key_id, title, url
 impl InboxStore {
     pub fn open(path: &Path) -> Result<Self, InboxError> {
         let conn = ktrlr_kernel::db::open(path, MIGRATIONS)?;
-        Ok(InboxStore { conn })
+        Ok(InboxStore { conn, wiring_changes: 0 })
     }
 
     pub fn open_in_memory() -> Result<Self, InboxError> {
         let conn = ktrlr_kernel::db::open_in_memory(MIGRATIONS)?;
-        Ok(InboxStore { conn })
+        Ok(InboxStore { conn, wiring_changes: 0 })
+    }
+
+    /// Differs from an earlier answer when `has_inbox` or `workflow_scope` may answer differently since. It can move when they do
+    /// not: a write that failed counts too.
+    pub fn wiring_changes(&self) -> u64 {
+        self.wiring_changes
     }
 
     /// Writes what a source saw and classifies the change against what was stored. A thing whose title, link, kind, state and payload are
@@ -692,6 +700,7 @@ impl InboxStore {
         {
             return Err(no_folder(folder));
         }
+        self.wiring_changes += 1;
         let id = new_inbox_id();
         let position: i64 = self.conn.query_row("SELECT COALESCE(MAX(position) + 1, 0) FROM inboxes WHERE machine = ?", params![LOCAL], |row| row.get(0))?;
         self.conn.execute("INSERT INTO inboxes (machine, id, title, folder, position, created_at) VALUES (?, ?, ?, ?, ?, ?)", params![LOCAL, id, title, folder, position, now])?;
@@ -736,6 +745,7 @@ impl InboxStore {
     /// Deletes an inbox with its memberships and its seen mark, in one transaction. The items stay in the store: other inboxes may hold
     /// them, and an item that no inbox holds is archived or pruned like any other.
     pub fn delete_inbox(&mut self, id: &str) -> Result<(), InboxError> {
+        self.wiring_changes += 1;
         let tx = self.conn.transaction()?;
         if tx.execute("DELETE FROM inboxes WHERE machine = ? AND id = ?", params![LOCAL, id])? == 0 {
             return Err(no_inbox(id));
@@ -775,6 +785,7 @@ impl InboxStore {
     /// Rewrites the ids of a sheet-shaped store in one transaction: the folders and inboxes the sheets named become records, and the
     /// memberships, marks, exec item scopes and `kv` rows move to the new ids. Items and events stay as they are.
     pub fn apply_migration(&mut self, migration: &Migration, now: i64) -> Result<(), InboxError> {
+        self.wiring_changes += 1;
         let tx = self.conn.transaction()?;
         for folder in &migration.folders {
             tx.execute("INSERT OR IGNORE INTO folders (machine, id, name, parent, position) VALUES (?, ?, ?, ?, ?)", params![LOCAL, folder.id, folder.name, folder.parent, folder.position])?;
@@ -843,6 +854,7 @@ impl InboxStore {
         if from == to {
             return Ok(0);
         }
+        self.wiring_changes += 1;
         let tx = self.conn.transaction()?;
         let held: i64 = tx.query_row(
             "SELECT (SELECT COUNT(*) FROM items WHERE key_kind IN ('exec', 'cron') AND substr(key_scope, 1, length(?1) + 1) = ?1 || '/')
@@ -888,6 +900,7 @@ impl InboxStore {
         if scope == copy {
             return self.forget_scope(copy);
         }
+        self.wiring_changes += 1;
         self.conn.execute("INSERT OR REPLACE INTO workflow_scopes (workflow, scope) VALUES (?, ?)", params![copy, scope])?;
         Ok(())
     }
@@ -909,6 +922,7 @@ impl InboxStore {
 
     /// Forgets what `share_scope` recorded for `workflow`.
     pub fn forget_scope(&mut self, workflow: &str) -> Result<(), InboxError> {
+        self.wiring_changes += 1;
         self.conn.execute("DELETE FROM workflow_scopes WHERE workflow = ?", params![workflow])?;
         Ok(())
     }
