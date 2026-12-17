@@ -3397,7 +3397,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             let theme = |background: &str| json!({"background": background, "foreground": "#808080", "selection": "#404040", "ansi": vec!["#000000"; 16]});
             let light = |name: &str| {
-                crate::settings::publish_theme_files(crate::settings::read_theme_files());
+                crate::settings::publish_theme_files(crate::settings::read_theme_files(Duration::from_secs(60)));
                 let list = from_host(&themes_for_mods());
                 list.as_array().unwrap().iter().find(|t| t["name"] == name).map(|t| t["light"].clone())
             };

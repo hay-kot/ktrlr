@@ -379,10 +379,10 @@ fn main() {
             }
             mods::finish_shared();
             window::finish_view_saves();
-            window::layout_files::finish(std::time::Duration::from_secs(2));
-            if let Err(e) = settings::save_person_changes() {
-                tracing::warn!("cannot write settings.json: {e}");
-            }
+            let disk = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            window::layout_files::finish(disk.saturating_duration_since(std::time::Instant::now()));
+            // Another disk can hold settings.json, so it gets a moment also when the layouts used up the time.
+            settings::finish_person_changes(disk.saturating_duration_since(std::time::Instant::now()).max(std::time::Duration::from_millis(250)));
             let _ = update::apply();
             async {}
         })

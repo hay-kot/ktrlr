@@ -75,6 +75,8 @@ enum Job {
     Layout { name: String, text: String, before: String, overwrite: bool },
     /// None removes the file.
     Clicks { text: Option<String> },
+    /// A small file of the app's own; None removes it.
+    Own { text: Option<String> },
 }
 
 /// The jobs of each file that has a running thread.
@@ -128,6 +130,15 @@ fn run(path: &Path, job: Job) {
             };
             lock(&WRITTEN).push(Written { name, text, before, result });
         }
+        Job::Own { text } => {
+            let ok = match text {
+                Some(text) => super::write_atomic(path, &text),
+                None => std::fs::remove_file(path).is_ok() || !path.exists(),
+            };
+            if !ok {
+                tracing::warn!("cannot write {}", path.display());
+            }
+        }
         Job::Clicks { text } => {
             let ok = match text {
                 Some(text) => {
@@ -149,6 +160,11 @@ fn run(path: &Path, job: Job) {
 pub(super) fn write_layout(name: &str, text: &str, before: &str, overwrite: bool) {
     layout_facts::writing(name, text);
     queue(super::layout_path(name), Job::Layout { name: name.to_owned(), text: text.to_owned(), before: before.to_owned(), overwrite });
+}
+
+/// Queues `text` for the small file `name` in the app's home; None removes it.
+pub(super) fn write_own(name: &str, text: Option<String>) {
+    queue(super::file(name), Job::Own { text });
 }
 
 /// The layout writes that ended since the last call.

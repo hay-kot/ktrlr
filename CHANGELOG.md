@@ -29,6 +29,7 @@
 
 - Restart to update no longer freezes the window while the new version is checked and put in place.
 - Zooming, picking a theme and saving a file in ktrlr's config folder no longer make the window wait for the disk. The change shows at once and `settings.json` is written right after. An edit you make to the file by hand at the same moment stays.
+- Saving, deleting or giving an icon to a saved view no longer makes the window wait for the disk, and quitting no longer waits for a disk that does not answer.
 
 ## [0.1.319] - 2026-12-17
 

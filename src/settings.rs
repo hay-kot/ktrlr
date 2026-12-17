@@ -12,7 +12,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// A terminal palette, as ktrlr shipped them.
 #[derive(Clone)]
@@ -280,7 +281,7 @@ pub fn install_themes() {
     for (name, text) in THEMES {
         install_theme(&theme_path(name), name, text);
     }
-    publish_theme_files(read_theme_files());
+    publish_theme_files(read_theme_files(THEMES_START_LIMIT));
 }
 
 /// Each file in `themes/` by theme name.
@@ -289,9 +290,58 @@ pub type ThemeFiles = BTreeMap<String, String>;
 /// What drawing and input use, so neither opens a file there. The window reads the folder again when it changes.
 static THEME_FILES: std::sync::RwLock<Option<std::sync::Arc<ThemeFiles>>> = std::sync::RwLock::new(None);
 
-pub fn read_theme_files() -> ThemeFiles {
+/// How long a process waits for its first look at the themes: a start without the person's theme is worse than a late one.
+const THEMES_START_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 10 });
+
+/// The theme files that are being read, and whether a reader gave up on each.
+static THEME_READS: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+
+static LATE_THEMES: std::sync::LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = std::sync::LazyLock::new(|| async_channel::bounded(1));
+
+/// Says when a theme file has answered that `read_theme_files` gave up on: read them again then.
+pub fn late_themes() -> async_channel::Receiver<()> {
+    LATE_THEMES.1.clone()
+}
+
+/// Reads the folder of themes; blocking, for at most `limit`. Each file has a thread of its own, since one can be a link
+/// to a place that never answers. Such a file keeps its last known text, and is not read again until that read ends.
+pub fn read_theme_files(limit: Duration) -> ThemeFiles {
     let entries = std::fs::read_dir(crate::mods::app_dir().join("themes")).into_iter().flatten().flatten();
-    entries.filter_map(|e| Some((e.file_name().to_str()?.strip_suffix(".json")?.to_owned(), std::fs::read_to_string(e.path()).ok()?))).collect()
+    let names: Vec<String> = entries.filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".json")?.to_owned())).collect();
+    let reads = || THEME_READS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (answer, answers) = std::sync::mpsc::channel();
+    for name in &names {
+        if let Some(late) = reads().get_mut(name) {
+            *late = true;
+            continue;
+        }
+        reads().insert(name.clone(), false);
+        let (name, answer) = (name.clone(), answer.clone());
+        std::thread::spawn(move || {
+            let text = std::fs::read_to_string(theme_path(&name)).ok();
+            let mut reads = THEME_READS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if reads.remove(&name) == Some(true) {
+                let _ = LATE_THEMES.0.try_send(());
+            } else {
+                let _ = answer.send((name, text));
+            }
+        });
+    }
+    drop(answer);
+    let deadline = Instant::now() + limit;
+    let mut read = BTreeMap::new();
+    while let Ok((name, text)) = answers.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        read.insert(name, text);
+    }
+    for (name, late) in reads().iter_mut() {
+        if !std::mem::replace(late, true) {
+            tracing::warn!(theme = name, limit_ms = limit.as_millis() as u64, "a theme file does not answer; its last known colors stay");
+        }
+    }
+    // What answered between the last wait and the marks above.
+    read.extend(answers.try_iter());
+    let known = THEME_FILES.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or_default();
+    names.into_iter().filter_map(|name| read.remove(&name).unwrap_or_else(|| known.get(&name).cloned()).map(|text| (name, text))).collect()
 }
 
 /// Makes `files` the themes there are; true when that changed.
@@ -309,7 +359,7 @@ pub fn theme_files() -> std::sync::Arc<ThemeFiles> {
     if let Some(files) = THEME_FILES.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
         return files;
     }
-    let files = read_theme_files();
+    let files = read_theme_files(THEMES_START_LIMIT);
     THEME_FILES.write().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| files.into()).clone()
 }
 
@@ -1590,7 +1640,9 @@ pub fn load_person() -> Result<Person, String> {
         let _ = crate::persist::write_atomic(&p, serde_json::to_string_pretty(&Person::default()).unwrap() + "\n");
     }
     let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-    parse_person(&text)
+    let person = parse_person(&text)?;
+    *KNOWN_PERSON.lock().unwrap() = Some(person.clone().into());
+    Ok(person)
 }
 
 #[derive(Default, Deserialize)]
@@ -1662,39 +1714,81 @@ fn migrate_sound_files(person: &mut Person, text: &str) {
     person.sounds.file = ["blocked", "done"].iter().filter_map(|key| raw.pointer(&format!("/sounds/{key}")).and_then(serde_json::Value::as_str)).find(|path| !path.is_empty()).map(str::to_owned);
 }
 
-type PersonChange = Box<dyn Fn(&mut Person) + Send>;
+struct PersonChange {
+    change: Box<dyn Fn(&mut Person) + Send>,
+    /// What settings.json held when a write of this change failed.
+    failed_on: Option<Arc<Person>>,
+}
 
 static PERSON_CHANGES: Mutex<Vec<PersonChange>> = Mutex::new(Vec::new());
+
+/// What settings.json held when it was last read or written.
+static KNOWN_PERSON: Mutex<Option<Arc<Person>>> = Mutex::new(None);
+
+/// The settings one by one. Each saved view is one of its own, so an edit of one leaves a change of another alone.
+fn person_parts(person: &Person) -> BTreeMap<String, serde_json::Value> {
+    let Ok(serde_json::Value::Object(mut parts)) = serde_json::to_value(person) else { return BTreeMap::new() };
+    let views = parts.remove("views").unwrap_or_default();
+    let views = views
+        .as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(kind, views)| views.as_array().into_iter().flatten().map(move |view| (format!("views.{kind}.{}", view["id"].as_str().unwrap_or_default()), view.clone())));
+    parts.into_iter().chain(views).collect()
+}
+
+/// Which of `changes` to make in a file that holds `file`. Not one whose write failed when the same setting in the file has
+/// changed since: that edit is newer. A change goes as a whole, so queue unrelated settings one by one.
+fn still_wanted(changes: &[PersonChange], file: &Person) -> Vec<bool> {
+    let now = person_parts(file);
+    let mut earlier: Option<(Arc<Person>, Person)> = None;
+    let wanted = |queued: &PersonChange| {
+        let Some(base) = &queued.failed_on else { return true };
+        // On top of the changes that failed with it: one that only takes an earlier one back changes nothing by itself.
+        let before = earlier.take().filter(|(on, _)| Arc::ptr_eq(on, base)).map_or_else(|| (**base).clone(), |(_, person)| person);
+        let mut after = before.clone();
+        (queued.change)(&mut after);
+        let (held, before, changed) = (person_parts(base), person_parts(&before), person_parts(&after));
+        earlier = Some((base.clone(), after));
+        before.keys().chain(changed.keys()).all(|key| before.get(key) == changed.get(key) || now.get(key) == held.get(key))
+    };
+    changes.iter().map(wanted).collect()
+}
 
 /// What settings.json holds after a save: the parsed file and its text.
 pub type SavedPerson = (Person, String);
 
 /// Adds a change for the next `save_person_changes`.
 pub fn queue_person_change(change: impl Fn(&mut Person) + Send + 'static) {
-    PERSON_CHANGES.lock().unwrap().push(Box::new(change));
+    PERSON_CHANGES.lock().unwrap().push(PersonChange { change: Box::new(change), failed_on: None });
 }
 
 /// Makes the queued changes in settings.json, in order, on what the file holds now: an edit by hand or by another writer stays.
 /// Waits for a save that runs, so when it returns every change queued before is written. Answers with the last save. A file
-/// that does not parse stays as it is, and its changes are dropped. After a failed write they wait for the next save.
+/// that does not parse stays as it is, and its changes are dropped. After a failed write they wait for the next save, which
+/// leaves out those that a newer edit of the file overrules.
 pub fn save_person_changes() -> std::io::Result<Option<SavedPerson>> {
     static LAST: Mutex<Option<SavedPerson>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let changes = std::mem::take(&mut *PERSON_CHANGES.lock().unwrap());
+    let mut changes = std::mem::take(&mut *PERSON_CHANGES.lock().unwrap());
     if changes.is_empty() {
         return Ok(last.clone());
     }
     *last = None;
     let mut saved = None;
     let mut broken = false;
+    let mut held = None;
     let written = edit_person_file(&path(), |raw| {
         let raw = raw.unwrap_or("{}");
         let mut person = parse_person(raw).map_err(|e| {
             broken = true;
             std::io::Error::other(e)
         })?;
-        for change in &changes {
-            change(&mut person);
+        held = Some(Arc::new(person.clone()));
+        for (queued, wanted) in changes.iter().zip(still_wanted(&changes, &person)) {
+            if wanted {
+                (queued.change)(&mut person);
+            }
         }
         let text = person_text(&person, raw)?;
         saved = Some((parse_person(&text).map_err(std::io::Error::other)?, text.clone()));
@@ -1702,37 +1796,44 @@ pub fn save_person_changes() -> std::io::Result<Option<SavedPerson>> {
     });
     if let Err(e) = written {
         if !broken {
+            let held = held.or_else(|| KNOWN_PERSON.lock().unwrap().clone());
+            for queued in &mut changes {
+                queued.failed_on = queued.failed_on.take().or_else(|| held.clone());
+            }
             PERSON_CHANGES.lock().unwrap().splice(0..0, changes);
         }
         return Err(e);
     }
+    *KNOWN_PERSON.lock().unwrap() = saved.as_ref().map(|(person, _)| person.clone().into());
     *last = saved;
     Ok(last.clone())
 }
 
-/// `person` as read from the file, with the changes that still wait to be written to it.
+/// Saves the queued changes before the app ends, and waits for at most `limit`: a disk that does not answer must not hold the quit.
+pub fn finish_person_changes(limit: Duration) {
+    let (done, saved) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(save_person_changes().map(drop)));
+    match saved.recv_timeout(limit) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("cannot write settings.json: {e}"),
+        Err(_) => tracing::warn!("settings.json does not answer; its last changes are not saved"),
+    }
+}
+
+/// `person` as just read from the file, with the changes that still wait to be written to it. Forgets those that a newer edit
+/// of the file overrules.
 pub fn with_queued_changes(mut person: Person) -> Person {
-    for change in PERSON_CHANGES.lock().unwrap().iter() {
-        change(&mut person);
+    let mut changes = PERSON_CHANGES.lock().unwrap();
+    let mut wanted = still_wanted(&changes, &person).into_iter();
+    changes.retain(|_| wanted.next() == Some(true));
+    for queued in changes.iter() {
+        (queued.change)(&mut person);
     }
     person
 }
 
 pub fn write_person(person: &Person) -> std::io::Result<()> {
     edit_person_file(&path(), |raw| person_text(person, raw.unwrap_or("{}")).map(Some))
-}
-
-/// Writes `views` into settings.json and leaves every other key as it is.
-pub fn write_views(views: &crate::views::Views) -> std::io::Result<()> {
-    edit_person_file(&path(), |previous| {
-        let mut raw: serde_json::Map<String, serde_json::Value> = serde_json::from_str(previous.unwrap_or("{}"))?;
-        if views.is_empty() {
-            raw.remove("views");
-        } else {
-            raw.insert("views".into(), serde_json::to_value(views)?);
-        }
-        Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
-    })
 }
 
 pub fn clear_wsl() -> std::io::Result<()> {
@@ -2158,6 +2259,19 @@ mod tests {
 
         let overrides = BTreeMap::from([("dim".into(), "#123456".into())]);
         assert_eq!(resolve(&PAPER, &overrides)["dim"], "#123456");
+    }
+
+    #[test]
+    fn a_change_that_failed_gives_way_to_a_newer_edit_of_the_same_setting() {
+        let person = |raw: &str| serde_json::from_str::<Person>(raw).unwrap();
+        let base = Arc::new(person(r#"{"zoom":1,"views":{"tasks":[{"id":"a","name":"A"},{"id":"b","name":"B"}]}}"#));
+        let failed = |change: fn(&mut Person)| PersonChange { change: Box::new(change), failed_on: Some(base.clone()) };
+        let mut changes = vec![failed(|p| p.zoom = 1.5), failed(|p| p.zoom = 1.0), failed(|p| p.session_age_days = 9), failed(|p| p.views.delete("tasks", "a").unwrap_or_default())];
+        assert_eq!(still_wanted(&changes, &base), [true; 4], "the file is as it was");
+        let edited = person(r#"{"zoom":2,"views":{"tasks":[{"id":"a","name":"A"},{"id":"b","name":"Mine"}]}}"#);
+        assert_eq!(still_wanted(&changes, &edited), [false, false, true, true], "zoom goes both ways, and view b is not view a");
+        changes.push(PersonChange { change: Box::new(|p| p.zoom = 1.2), failed_on: None });
+        assert_eq!(still_wanted(&changes, &edited).last(), Some(&true), "a change made after the edit counts");
     }
 
     #[test]

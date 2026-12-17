@@ -895,6 +895,8 @@ pub struct AppWindow {
     person_changes: u64,
     /// A change of the person's is not in settings.json yet, so the file is older than `person`.
     person_saving: bool,
+    /// A change of the saved views is in the save that runs.
+    views_saving: bool,
     catalog_pending: bool,
     catalog_adopt: bool,
     /// Links into a plugin whose folder did not answer are still to be taken over.
@@ -1255,6 +1257,7 @@ impl AppWindow {
             after_themes: (false, false),
             person_changes: 0,
             person_saving: false,
+            views_saving: false,
             catalog_pending: false,
             catalog_adopt: false,
             catalog_adopt_late: false,
@@ -1430,6 +1433,15 @@ impl AppWindow {
             true
         });
         settings::install_themes();
+        let late = settings::late_themes();
+        cx.spawn_in(window, async move |this, cx| {
+            while late.recv().await.is_ok() {
+                if this.update_in(cx, |this, window, cx| this.check_themes(window, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         crate::launch_log::mark("ctor_themes", "");
         crate::programs::install_icons();
         crate::launch_log::mark("ctor_icons", "");
@@ -1879,6 +1891,14 @@ impl AppWindow {
         self.save_person(async {}, window, cx);
     }
 
+    /// Changes the saved views in settings.json, and shows the tabs this changed. A write that fails shows a toast: the
+    /// command has answered by then.
+    fn write_views(&mut self, change: impl Fn(&mut crate::views::Views) + Send + 'static, tabs: crate::pages::Tabs, window: &mut Window, cx: &mut Context<Self>) {
+        self.views_saving = true;
+        self.write_person(move |person| change(&mut person.views), window, cx);
+        self.show_view_tabs(tabs, window, cx);
+    }
+
     fn save_person(&mut self, ready: impl std::future::Future<Output = ()> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         self.person_changes += 1;
         self.person_saving = true;
@@ -1896,6 +1916,7 @@ impl AppWindow {
                     return;
                 }
                 this.person_saving = false;
+                let views = std::mem::take(&mut this.views_saving);
                 match saved {
                     Ok(Some((person, text))) => {
                         this.watched.settings = Some(stamp_of(text.as_bytes()));
@@ -1905,6 +1926,7 @@ impl AppWindow {
                         }
                     }
                     Ok(None) => {}
+                    Err(e) if views => this.command_error("saved_view", &format!("couldn't write settings.json: {e}"), window, cx),
                     Err(e) => tracing::warn!("cannot write settings.json: {e}"),
                 }
                 this.check_config(window, cx);
@@ -1947,8 +1969,9 @@ impl AppWindow {
         if !self.theme_look.begin() {
             return;
         }
+        let limit = self.catalog_limit;
         cx.spawn_in(window, async move |this, cx| {
-            let files = cx.background_executor().spawn(async { settings::read_theme_files() }).await;
+            let files = cx.background_executor().spawn(async move { settings::read_theme_files(limit) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let again = this.theme_look.end();
                 if settings::publish_theme_files(files) {
@@ -2340,25 +2363,24 @@ impl AppWindow {
     /// Writes `layout.error` for what the layout file leaves out: options it can't use, and old words in a layout
     /// outside the app home, which still load (`renamed`, one note each).
     fn report_skipped_layout_options(&self, layout: &Node, renamed: &[String]) {
-        let path = file("layout.error");
         let skipped: Vec<_> = layout.skipped_options().collect();
         let mut lines: Vec<String> = renamed.to_vec();
         if !skipped.is_empty() {
             lines.push(format!("layouts/{}.json: {}", self.layout_name, skipped.join("; ")));
         }
         if lines.is_empty() {
-            let _ = std::fs::remove_file(path);
+            layout_files::write_own("layout.error", None);
         } else {
             let message = lines.join("\n") + "\n";
             tracing::warn!("{}", message.trim_end());
-            let _ = std::fs::write(path, message);
+            layout_files::write_own("layout.error", Some(message));
         }
     }
 
     fn report_layout(&self, message: &str) {
         let name = &self.layout_name;
         tracing::warn!("layouts/{name}.json not applied: {message}");
-        let _ = std::fs::write(file("layout.error"), format!("layouts/{name}.json was not applied: {message}\n"));
+        layout_files::write_own("layout.error", Some(format!("layouts/{name}.json was not applied: {message}\n")));
     }
 
     /// The view blocks of `kind` (id and props): the panes of every tab and the
@@ -5075,7 +5097,7 @@ impl AppWindow {
             }
         }
         if saved {
-            write_atomic(&file("seen.json"), &serde_json::to_string(&self.seen).unwrap_or_default());
+            layout_files::write_own("seen.json", serde_json::to_string(&self.seen).ok());
         }
     }
 
@@ -10618,7 +10640,7 @@ impl AppWindow {
                     return self.fail(e);
                 }
                 let shown = tabs.active.as_deref() == Some(page.as_str());
-                self.put_views(self.person.views.clone(), tabs, window, cx);
+                self.show_view_tabs(tabs, window, cx);
                 if shown && let Some(sections) = view.and_then(|v| v.sections) {
                     self.show_sections(&sections, window, cx);
                     self.focus_shown_page(window, cx);
@@ -10663,15 +10685,12 @@ impl AppWindow {
                     Err(e) if new && name.is_none() => return self.fail(format!("{e}: pass name for a new view")),
                     Err(e) => return self.fail(e),
                 };
-                if let Err(e) = crate::settings::write_views(&views) {
-                    return self.fail(format!("couldn't write settings.json: {e}"));
-                }
                 let after = views.get(&tab.kind, &id).cloned().expect("just saved");
                 if let Some(before) = before {
                     tabs.follow_view(&tab.kind, &before, &after);
                 }
                 let _ = tabs.set_view(&page, Some(&id));
-                self.put_views(views, tabs, window, cx);
+                self.write_views(move |views| views.put(&tab.kind, after.clone()), tabs, window, cx);
                 self.answer(Ok(json!({ "id": id })));
                 return;
             }
@@ -10692,28 +10711,23 @@ impl AppWindow {
                     Some(Value::String(icon)) => Some(icon.as_str()),
                     Some(other) => return self.fail(format!("icon is a name or null, not {other}")),
                 };
-                let mut views = self.person.views.clone();
-                if let Err(e) = views.set_icon(&tab.kind, &view, icon) {
+                if let Err(e) = self.person.views.clone().set_icon(&tab.kind, &view, icon) {
                     return self.fail(e);
                 }
-                if let Err(e) = crate::settings::write_views(&views) {
-                    return self.fail(format!("couldn't write settings.json: {e}"));
-                }
-                self.put_views(views, tabs, window, cx);
+                let icon = icon.map(str::to_owned);
+                // Not there any more: someone deleted the view in the file.
+                self.write_views(move |views| _ = views.set_icon(&tab.kind, &view, icon.as_deref()), tabs, window, cx);
                 return;
             }
             "saved_view.delete" => {
                 let (Some(kind), Some(id)) = (Self::arg(a, "kind"), Self::arg(a, "id")) else { return self.fail("saved_view.delete needs kind and id") };
-                let mut views = self.person.views.clone();
-                if let Err(e) = views.delete(kind, id) {
+                if let Err(e) = self.person.views.clone().delete(kind, id) {
                     return self.fail(e);
-                }
-                if let Err(e) = crate::settings::write_views(&views) {
-                    return self.fail(format!("couldn't write settings.json: {e}"));
                 }
                 let mut tabs = crate::pages::load(&crate::pages::kinds());
                 tabs.forget_view(kind, id);
-                self.put_views(views, tabs, window, cx);
+                let (kind, id) = (kind.to_owned(), id.to_owned());
+                self.write_views(move |views| _ = views.delete(&kind, &id), tabs, window, cx);
                 return;
             }
             "tasks.open" => {
@@ -12171,7 +12185,7 @@ impl AppWindow {
             }
         }
         if seen_renamed {
-            write_atomic(&file("seen.json"), &serde_json::to_string(&self.seen).unwrap_or_default());
+            layout_files::write_own("seen.json", serde_json::to_string(&self.seen).ok());
         }
         for (old, new) in &adopted.layouts {
             layout_files::clicks_moved(old, new);
@@ -12300,7 +12314,7 @@ impl AppWindow {
             self.option_projection_dirty = true;
         }
         if self.seen.len() != seen_before {
-            write_atomic(&file("seen.json"), &serde_json::to_string(&self.seen).unwrap_or_default());
+            layout_files::write_own("seen.json", serde_json::to_string(&self.seen).ok());
         }
         if !retry.is_empty() || !unloaded.is_empty() || added || removed || view_changed || layout_changed || self.unseen_link_handlers().next().is_some() {
             self.sync(window, cx);
@@ -12677,11 +12691,8 @@ impl AppWindow {
         }
     }
 
-    /// Takes saved views at once, before the settings watcher sees the file, and shows the tabs
-    /// they changed.
-    fn put_views(&mut self, views: crate::views::Views, tabs: crate::pages::Tabs, window: &mut Window, cx: &mut Context<Self>) {
-        crate::views::publish(&views);
-        self.person.views = views;
+    /// Keeps `tabs`, and shows in each what its saved view says.
+    fn show_view_tabs(&mut self, tabs: crate::pages::Tabs, window: &mut Window, cx: &mut Context<Self>) {
         crate::pages::save(&tabs);
         for t in tabs.open.iter().filter(|t| t.kind == crate::tasks_view::PAGE) {
             if let Some(view) = self.tasks_views.get(&t.id) {
@@ -19411,11 +19422,10 @@ mod tests {
         cx.run_until_parked();
         let resumed = ("session.open".to_owned(), json!({ "session": "c-1", "terminal": "agent", "agent": "pi", "resume": "p-1" }));
         let started = ("session.open".to_owned(), json!({ "session": "c-1", "terminal": "agent" }));
-        assert_eq!(
-            fake.calls.lock().unwrap().as_slice(),
-            [resumed, started, ("session.stop".to_owned(), json!({ "session": "c-1" }))],
-            "the agent starts and the history resume reached the daemon, then the chat's stop"
-        );
+        let mut calls = fake.calls.lock().unwrap().clone();
+        // Each start is a background call of its own, so either can be first.
+        calls[..2].sort_by_key(|(_, args)| args.get("resume").is_none());
+        assert_eq!(calls, [resumed, started, ("session.stop".to_owned(), json!({ "session": "c-1" }))], "the agent starts and the history resume reached the daemon, then the chat's stop");
         assert!(fake.risked.lock().unwrap().is_empty());
     }
 
@@ -20807,7 +20817,10 @@ mod tests {
             this.run("run.cancel", json!({ "id": "r-1" }), window, cx);
         });
         cx.run_until_parked();
-        assert_eq!(fake.calls.lock().unwrap().as_slice(), [("run.retry".to_owned(), json!({ "run": "r-2" })), ("run.cancel".to_owned(), json!({ "run": "r-1" }))]);
+        let mut calls = fake.calls.lock().unwrap().clone();
+        // Each is a background call of its own, so either can be first.
+        calls.sort_by_key(|(name, _)| name != "run.retry");
+        assert_eq!(calls, [("run.retry".to_owned(), json!({ "run": "r-2" })), ("run.cancel".to_owned(), json!({ "run": "r-1" }))]);
     }
 
     #[test]
@@ -21372,6 +21385,8 @@ mod tests {
             let reply = this.run_as("saved_view.save", json!({ "id": one }), false, window, cx);
             assert_eq!(reply, json!({ "id": "orch" }), "Save updates the tab's view");
         });
+        assert_eq!(saved()["tasks"][0]["query"], "tag:orchestrator", "nothing is written on this thread");
+        cx.run_until_parked();
         assert_eq!(saved()["tasks"][0]["query"], "tag:orchestrator is:assigned", "written to settings.json");
         assert_eq!(saved()["code"][0]["id"], "watched", "the other views stay");
         assert_eq!(shown(&one)["view"]["edited"], false);
@@ -21382,11 +21397,13 @@ mod tests {
             assert!(this.run_as("saved_view.icon", json!({ "id": one }), false, window, cx)["error"].is_string(), "an agent names the icon");
             assert!(this.run_as("saved_view.icon", json!({ "id": one, "icon": "board" }), false, window, cx).get("error").is_none());
         });
+        cx.run_until_parked();
         assert_eq!(saved()["tasks"][0]["icon"], "board", "written to settings.json");
         assert_eq!((shown(&one)["icon"].clone(), shown(&two)["icon"].clone()), (json!("board"), json!("board")), "every tab on the view shows it");
         view.update_in(cx, |this, window, cx| {
             assert!(this.run_as("saved_view.icon", json!({ "id": one, "icon": null }), false, window, cx).get("error").is_none());
         });
+        cx.run_until_parked();
         assert_eq!(shown(&one)["icon"], "tasks", "null puts the page's own icon back");
         assert!(saved()["tasks"][0].get("icon").is_none());
         view.update_in(cx, |this, window, cx| {
@@ -21394,13 +21411,48 @@ mod tests {
             let reply = this.run_as("saved_view.save", json!({ "id": two, "new": true, "name": "Other work" }), false, window, cx);
             assert_eq!(reply, json!({ "id": "other-work" }), "Save as makes a view from the tab");
         });
+        cx.run_until_parked();
         assert_eq!(shown(&two)["title"], "Other work");
         assert_eq!(saved()["tasks"][1], json!({ "id": "other-work", "name": "Other work", "query": "tag:other", "mode": "board" }));
         view.update_in(cx, |this, window, cx| {
             assert!(this.run_as("saved_view.delete", json!({ "kind": "tasks", "id": "other-work" }), false, window, cx).get("error").is_none());
         });
+        cx.run_until_parked();
         assert_eq!((shown(&two)["view"].clone(), shown(&two)["query"].clone()), (json!(null), json!("tag:other")), "a deleted view's tab keeps its query");
         assert_eq!(saved()["tasks"].as_array().map(Vec::len), Some(1));
+        // Two views saved while another setting is on its way to the disk, and one that someone adds by hand.
+        let mut by_hand: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(crate::settings::path()).unwrap()).unwrap();
+        by_hand["views"]["tasks"].as_array_mut().unwrap().push(json!({ "id": "theirs", "name": "Theirs", "query": "tag:theirs" }));
+        std::fs::write(crate::settings::path(), by_hand.to_string()).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("app.zoom_in", json!({}), false, window, cx);
+            for name in ["First", "Second"] {
+                assert!(this.run_as("saved_view.save", json!({ "id": two, "new": true, "name": name }), false, window, cx)["id"].is_string());
+            }
+        });
+        cx.run_until_parked();
+        let ids = |views: &serde_json::Value| views["tasks"].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(ids(&saved()), ["orch", "theirs", "first", "second"], "no view is lost");
+        assert_eq!(ids(&serde_json::to_value(view.update(cx, |this, _| this.person.views.clone())).unwrap()), ids(&saved()));
+        view.update_in(cx, |this, window, cx| {
+            for id in ["theirs", "first", "second"] {
+                this.run_as("saved_view.delete", json!({ "kind": "tasks", "id": id }), false, window, cx);
+            }
+        });
+        // A file that cannot be used keeps no view: the person hears of it.
+        cx.run_until_parked();
+        let good = std::fs::read_to_string(crate::settings::path()).unwrap();
+        std::fs::write(crate::settings::path(), "{ broken").unwrap();
+        let toasts = view.update(cx, |this, _| this.overlays.len());
+        view.update_in(cx, |this, window, cx| _ = this.run_as("saved_view.save", json!({ "id": two, "new": true, "name": "Nowhere" }), false, window, cx));
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |this, _| this.overlays.len()), toasts + 1);
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("overlay.close", json!({}), false, window, cx);
+            this.run_as("saved_view.apply", json!({ "id": two }), false, window, cx);
+        });
+        std::fs::write(crate::settings::path(), good).unwrap();
+        view.update_in(cx, |this, window, cx| this.reload_config(window, cx));
         // Option B: the switcher puts a view in the tab, or shows everything again.
         view.update_in(cx, |this, window, cx| {
             this.run_as("page.select", json!({ "id": two }), false, window, cx);
@@ -21561,6 +21613,7 @@ mod tests {
             this.run_as("saved_view.apply", json!({ "id": first, "view": "watched" }), false, window, cx);
             assert_eq!(shown(this), ["sessions", "agents"], "Save kept the sections the tab showed");
         });
+        cx.run_until_parked();
         let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(crate::settings::path()).unwrap()).unwrap();
         assert_eq!(saved["views"]["code"][0]["sections"], json!(["sessions", "agents"]));
     }
@@ -22595,6 +22648,35 @@ export default class Pill extends View {
         cx.run_until_parked();
         assert_eq!(saved()["session_age_days"], json!(9), "the next save writes it too");
 
+        // The disk refuses two settings, and then someone edits one of them by hand.
+        let refuse = |cx: &mut gpui::VisualTestContext, change: fn(&mut settings::Person)| {
+            let good = text();
+            std::fs::remove_file(settings::path()).unwrap();
+            std::fs::create_dir(settings::path()).unwrap();
+            view.update_in(cx, |this, window, cx| this.write_person(change, window, cx));
+            cx.run_until_parked();
+            std::fs::remove_dir(settings::path()).unwrap();
+            std::fs::write(settings::path(), good).unwrap();
+        };
+        refuse(cx, |p| p.session_age_days = 11);
+        refuse(cx, |p| p.terminal_scroll_speed = 3.0);
+        let mut by_hand = saved();
+        by_hand["session_age_days"] = json!(5);
+        std::fs::write(settings::path(), by_hand.to_string()).unwrap();
+        files_changed(cx, &["settings.json"]);
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |this, _| (this.person.session_age_days, this.person.terminal_scroll_speed)), (5, 3.0), "the newer edit shows, and the other setting stays");
+        run(cx, "app.zoom_reset");
+        cx.run_until_parked();
+        assert_eq!((&saved()["session_age_days"], &saved()["terminal_scroll_speed"]), (&json!(5), &json!(3.0)), "and the next save keeps both");
+
+        // The disk does not answer when the app quits.
+        let (answer, silent) = std::sync::mpsc::channel::<()>();
+        settings::queue_person_change(move |_| _ = silent.recv());
+        settings::finish_person_changes(std::time::Duration::from_millis(50));
+        answer.send(()).unwrap();
+        settings::save_person_changes().unwrap();
+
         std::fs::write(settings::path(), "{ broken").unwrap();
         run(cx, "app.zoom_in");
         cx.run_until_parked();
@@ -22610,6 +22692,7 @@ export default class Pill extends View {
         assert!(!settings::theme_exists("dusk"), "no theme is read on this thread");
         cx.run_until_parked();
         assert_eq!(settings::get().theme, "dusk");
+        super::layout_files::finish(std::time::Duration::from_secs(60));
         assert!(!home.join("layout.error").exists(), "the setting waits for its theme");
         std::fs::write(home.join("themes/late.json"), theme("#111111")).unwrap();
         settings::learn_theme("late");
@@ -22625,6 +22708,62 @@ export default class Pill extends View {
         files_changed(cx, &["fonts/Mine.ttf"]);
         cx.run_until_parked();
         assert_eq!(settings::fonts_added(), fonts + 1, "a font loads once");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_theme_file_that_never_answers_holds_up_no_edit() {
+        in_own_process("silent_theme_file");
+    }
+
+    /// t-9hiljo3j: edits of settings.json wait for the themes, so a dead theme file held them back until a restart. The FIFO
+    /// here answers when the test writes to it.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn silent_theme_file(cx: &mut gpui::TestAppContext) {
+        use crate::settings;
+        use serde_json::json;
+        use std::io::Write as _;
+        if !running_alone("silent_theme_file") {
+            return;
+        }
+        // The reader of the dead file wakes the window from its own thread.
+        cx.executor().allow_parking();
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", json!({"id":"sessions","type":"block","content":{"view":"sessions"}}));
+        cx.run_until_parked();
+        let theme = |background: &str| json!({"background": background, "foreground": "#808080", "selection": "#404040", "ansi": vec!["#000000"; 16]}).to_string();
+        let themes = crate::mods::app_dir().join("themes");
+        let edit = |cx: &mut gpui::VisualTestContext, path: &str| {
+            view.update_in(cx, |this, window, cx| this.files_changed(vec![path.into()], window, cx));
+        };
+        let far = themes.join("far.json");
+        std::fs::write(&far, theme("#111111")).unwrap();
+        edit(cx, "themes/far.json");
+        cx.run_until_parked();
+
+        std::fs::remove_file(&far).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&far).status().unwrap().success());
+        std::fs::write(themes.join("near.json"), theme("#222222")).unwrap();
+        std::fs::write(settings::path(), r#"{"theme":"near","session_age_days":4}"#).unwrap();
+        view.update(cx, |this, _| this.catalog_limit = std::time::Duration::from_millis(200));
+        edit(cx, "themes/near.json");
+        edit(cx, "settings.json");
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |this, _| this.person.session_age_days), 4, "the edit does not wait for the dead file");
+        assert_eq!(settings::theme_files().get("near"), Some(&theme("#222222")), "nor does another theme");
+        assert_eq!(settings::theme_files().get("far"), Some(&theme("#111111")), "which keeps its last known colors");
+
+        let mut late = std::fs::OpenOptions::new().write(true).open(&far).unwrap();
+        std::fs::remove_file(&far).unwrap();
+        std::fs::write(&far, theme("#333333")).unwrap();
+        late.write_all(theme("#333333").as_bytes()).unwrap();
+        drop(late);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while settings::theme_files().get("far") != Some(&theme("#333333")) {
+            assert!(std::time::Instant::now() < deadline, "the late answer never showed");
+            cx.run_until_parked();
+            std::thread::yield_now();
+        }
     }
 
     #[test]
@@ -22798,12 +22937,10 @@ export default class Pill extends View {
         switch("newer", cx);
         // For the refresh after the switch, whose read of the folder stops at the dead one.
         view.update(cx, |this, _| this.catalog_limit = std::time::Duration::from_millis(50));
-        let writers = std::thread::spawn(move || {
-            answer(&newer);
-            answer(&older);
-        });
+        // One thread each: the window reads the two in either order, and a write waits for its reader.
+        let writers = [newer, older].map(|path| std::thread::spawn(move || answer(&path)));
         cx.run_until_parked();
-        writers.join().unwrap();
+        writers.into_iter().for_each(|writer| writer.join().unwrap());
         assert_eq!(shown(cx), "newer", "the layout opened last shows, whichever file answers last");
         switch("test", cx);
         cx.run_until_parked();
@@ -26708,6 +26845,7 @@ export default class Fixture extends View {
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["gap"], 8);
         assert_eq!(saved["link_handlers"], json!(["example"]));
+        super::layout_files::finish(std::time::Duration::from_secs(60));
         assert!(std::fs::read_to_string(&seen).unwrap().contains("links:example"));
 
         // Even with an unwritable seen marker, a removal must stick in this session.

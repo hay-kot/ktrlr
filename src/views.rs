@@ -162,6 +162,15 @@ impl Views {
         Ok((id, None))
     }
 
+    /// Puts `view` in place of the one with its id, or after the others.
+    pub fn put(&mut self, kind: &str, view: View) {
+        let Ok(views) = self.of_mut(kind) else { return };
+        match views.iter_mut().find(|v| v.id == view.id) {
+            Some(old) => *old = view,
+            None => views.push(view),
+        }
+    }
+
     /// Sets the icon a view's tabs show; None puts the page's own back.
     pub fn set_icon(&mut self, kind: &str, id: &str, icon: Option<&str>) -> Result<(), String> {
         if let Some(icon) = icon.filter(|icon| !is_icon(icon)) {
