@@ -2,8 +2,8 @@
 //! parsed hunks and rows, and whole-file context. A port of Hive's `gitstatus/changes.go`,
 //! `platform/git/changes.go` and `review/diff_rows.go`.
 //!
-//! Every read runs beside an agent that uses the same checkout, so nothing here writes under `.git` or holds
-//! `index.lock`: `git diff` runs on a scratch copy of the index (`with_scratch_index`).
+//! Every read runs beside an agent that uses the same checkout, so nothing here holds `index.lock` or writes under
+//! `.git`, apart from the objects of a snapshot: `git diff` runs on a scratch copy of the index (`with_scratch_index`).
 
 mod model;
 mod patch;
@@ -35,6 +35,8 @@ const BINARY_SNIFF_BYTES: usize = 8 << 10;
 const MAX_COMMITS: usize = 200;
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const DIFF_TIMEOUT: Duration = Duration::from_secs(15);
+/// `git add --all` hashes every changed and untracked file, so a large untracked folder takes a while.
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A context length past any file a read accepts, so every unchanged line is in the patch.
 const WHOLE_FILE_CONTEXT: &str = "--unified=1000000000";
 
@@ -108,6 +110,23 @@ impl<'a> Repo<'a> {
 
     fn resolve_commit(&self, rev: &str) -> Option<String> {
         self.read_text(&["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{rev}^{{commit}}")])
+    }
+
+    fn resolve_tree(&self, rev: &str) -> Option<String> {
+        self.read_text(&["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{rev}^{{tree}}")])
+    }
+
+    /// A tree of the checkout as it is now: every tracked file as it is on disk, and the untracked files git does not
+    /// ignore. The files go into the object store, which git writes safely beside other writers, and nothing else
+    /// changes: the index it adds to is a scratch copy, and no ref names the tree, so `git gc` drops it in time.
+    pub fn snapshot(&self) -> Result<String, GitError> {
+        self.read(&["rev-parse", "--git-dir"])?;
+        with_scratch_index(self.dir, |index| {
+            // No pathspec: `add --all` then covers the whole work tree, also from a session folder below the root.
+            run_git(self.dir, &strs(&["add", "--all"]), Some(index), SNAPSHOT_TIMEOUT, 64 << 10)?;
+            let out = run_git(self.dir, &strs(&["write-tree"]), Some(index), LIST_TIMEOUT, 4096)?;
+            Ok(String::from_utf8_lossy(&out.bytes).trim().to_owned())
+        })?
     }
 
     /// The empty tree in the repository's own hash. `hash-object` writes nothing without `-w`.
@@ -224,10 +243,18 @@ impl<'a> Repo<'a> {
                 let id = wanted.and_then(|rev| self.resolve_commit(rev)).or_else(|| self.resolve_commit("HEAD")).ok_or_else(|| GitError::Git("the checkout has no commits".into()))?;
                 let parent = format!("{id}^");
                 let from = if self.resolve_commit(&parent).is_some() { parent } else { self.empty_tree()? };
-                (Target { base: target.base, against: None, commit: Some(id.clone()) }, DiffRange { options: vec![], revs: vec![from, id], untracked: false })
+                (Target { base: target.base, commit: Some(id.clone()), ..Target::default() }, DiffRange { options: vec![], revs: vec![from, id], untracked: false })
+            }
+            Base::Turn => {
+                let from = target.from.as_deref().and_then(|id| self.resolve_tree(id));
+                let to = target.to.as_deref().and_then(|id| self.resolve_tree(id));
+                let (Some(from), Some(to)) = (from, to) else {
+                    return Err(GitError::Git("the snapshots of this turn are gone: git removes them a while after the turn".into()));
+                };
+                (Target { base: Base::Turn, from: Some(from.clone()), to: Some(to.clone()), ..Target::default() }, DiffRange { options: vec![], revs: vec![from, to], untracked: false })
             }
             Base::Branch => match &merge_base {
-                Ok(base) => (Target { base: Base::Branch, against: against.clone(), commit: None }, DiffRange { options: vec![], revs: vec![base.clone()], untracked: true }),
+                Ok(base) => (Target { base: Base::Branch, against: against.clone(), ..Target::default() }, DiffRange { options: vec![], revs: vec![base.clone()], untracked: true }),
                 Err(why) => {
                     fallback = Some(why.clone());
                     (Target { base: Base::Uncommitted, ..Target::default() }, DiffRange { options: vec![], revs: vec![head_rev], untracked: true })

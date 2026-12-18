@@ -144,7 +144,7 @@ fn a_merge_is_marked_and_shows_what_it_brought_into_the_branch() {
     assert_eq!(listed[0], ("merge side", true));
     assert_eq!(listed[3], ("first.txt", false), "a parent never comes before its child");
     assert!(!branch.more_commits);
-    let merge = read(&f.dir, &Target { base: Base::Commit, against: None, commit: Some(branch.commits[0].id.clone()) });
+    let merge = read(&f.dir, &Target { base: Base::Commit, against: None, commit: Some(branch.commits[0].id.clone()), ..Target::default() });
     assert_eq!(merge.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["side.txt"]);
 }
 
@@ -173,7 +173,7 @@ fn branch_against_a_chosen_ref() {
     git(&f.dir, &["add", "."]);
     git(&f.dir, &["commit", "-qm", "feature"]);
 
-    let chosen = Target { base: Base::Branch, against: Some("refs/heads/other".into()), commit: None };
+    let chosen = Target { base: Base::Branch, against: Some("refs/heads/other".into()), commit: None, ..Target::default() };
     let changes = read(&f.dir, &chosen);
     assert_eq!(changes.resolved, chosen);
     assert_eq!(paths(&changes), vec![("feature.txt", FileStatus::Added)]);
@@ -190,7 +190,7 @@ fn an_against_outside_heads_and_remotes_is_ignored() {
     git(&f.dir, &["add", "."]);
     git(&f.dir, &["commit", "-qm", "new"]);
     for against in ["--output=/tmp/x", "HEAD", "refs/tags/v1", "refs/heads/missing"] {
-        let changes = read(&f.dir, &Target { base: Base::Branch, against: Some(against.into()), commit: None });
+        let changes = read(&f.dir, &Target { base: Base::Branch, against: Some(against.into()), commit: None, ..Target::default() });
         assert_eq!(changes.resolved, target(Base::Branch), "{against}");
         assert_eq!(paths(&changes), vec![("new.txt", FileStatus::Added)]);
     }
@@ -262,11 +262,11 @@ fn last_commit_and_commit_show_one_commit_against_its_parent() {
     write(&f.dir, "dirty.txt", "ignored by commit reads\n");
 
     let last = read(&f.dir, &target(Base::LastCommit));
-    assert_eq!(last.resolved, Target { base: Base::LastCommit, against: None, commit: Some(second.clone()) });
+    assert_eq!(last.resolved, Target { base: Base::LastCommit, against: None, commit: Some(second.clone()), ..Target::default() });
     assert_eq!(paths(&last), vec![("keep.txt", FileStatus::Modified)]);
 
     let first = git(&f.dir, &["rev-parse", "HEAD~1"]);
-    let chosen = read(&f.dir, &Target { base: Base::Commit, against: None, commit: Some(first.clone()) });
+    let chosen = read(&f.dir, &Target { base: Base::Commit, against: None, commit: Some(first.clone()), ..Target::default() });
     assert_eq!(chosen.resolved.commit.as_deref(), Some(first.as_str()));
     assert_eq!(chosen.files.len(), 3, "the root commit shows as additions");
     assert!(chosen.files.iter().all(|f| f.status == FileStatus::Added));
@@ -278,7 +278,7 @@ fn a_commit_that_no_longer_resolves_reads_as_head() {
     let f = clone_of_origin();
     let head = git(&f.dir, &["rev-parse", "HEAD"]);
     for commit in ["0123456789012345678901234567890123456789", "--output=x", ""] {
-        let changes = read(&f.dir, &Target { base: Base::Commit, against: None, commit: Some(commit.into()) });
+        let changes = read(&f.dir, &Target { base: Base::Commit, against: None, commit: Some(commit.into()), ..Target::default() });
         assert_eq!(changes.resolved.commit.as_deref(), Some(head.as_str()), "{commit}");
     }
 }
@@ -543,4 +543,47 @@ fn a_submodule_is_a_change_when_its_commit_moves_and_not_for_an_edit_inside_it()
     assert_eq!(paths(&read(&f.dir, &target(Base::Uncommitted))), [("lib", FileStatus::Modified)]);
     git(&f.dir, &["add", "lib"]);
     assert_eq!(read(&f.dir, &target(Base::Uncommitted)).files[0].staged, Some(StageState::All));
+}
+
+#[test]
+fn a_turn_shows_what_changed_between_two_snapshots_and_leaves_the_index_alone() {
+    let f = clone_of_origin();
+    write(&f.dir, "left.txt", "untracked before the turn\n");
+    let repo = Repo::new(&f.dir);
+    let from = repo.snapshot().unwrap();
+    write(&f.dir, "keep.txt", "one\nTWO\nthree\n");
+    write(&f.dir, "src/new.rs", "fn main() {}\n");
+    std::fs::remove_file(f.dir.join("gone.txt")).unwrap();
+    write(&f.dir, ".gitignore", "target/\n");
+    write(&f.dir, "target/out.bin", "built\n");
+    let to = repo.snapshot().unwrap();
+
+    let turn = Target { base: Base::Turn, from: Some(from.clone()), to: Some(to.clone()), ..Target::default() };
+    let (changes, range) = repo.changes(&turn).unwrap();
+    assert_eq!(paths(&changes), vec![(".gitignore", FileStatus::Added), ("gone.txt", FileStatus::Deleted), ("keep.txt", FileStatus::Modified), ("src/new.rs", FileStatus::Added)]);
+    assert_eq!((file(&changes, "keep.txt").additions, file(&changes, "keep.txt").deletions), (1, 1));
+    assert_eq!(changes.resolved, turn);
+    let diffs = repo.file_diffs(&range, &changes.files, &["keep.txt".to_owned()]);
+    assert_eq!(diffs[0].state, FileState::Text);
+    assert!(diffs[0].hunks[0].rows.iter().any(|r| r.kind == RowKind::Addition && r.text == "TWO"));
+
+    assert_eq!(git(&f.dir, &["diff", "--cached", "--name-only"]), "", "nothing is staged in the real index");
+    assert_eq!(git(&f.dir, &["ls-files", "--others", "--exclude-standard"]), ".gitignore\nleft.txt\nsrc/new.rs", "the new files stay untracked");
+}
+
+#[test]
+fn a_turn_whose_snapshot_is_gone_says_so() {
+    let f = clone_of_origin();
+    let from = Repo::new(&f.dir).snapshot().unwrap();
+    let turn = Target { base: Base::Turn, from: Some(from), to: Some("0".repeat(40)), ..Target::default() };
+    match Repo::new(&f.dir).changes(&turn) {
+        Err(GitError::Git(why)) => assert!(why.contains("snapshots of this turn are gone"), "{why}"),
+        other => panic!("expected the snapshots to be gone, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_folder_outside_git_has_no_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(Repo::new(root.path()).snapshot(), Err(GitError::NotARepository));
 }

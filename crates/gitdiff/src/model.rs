@@ -20,6 +20,9 @@ pub enum Base {
     LastCommit,
     /// One commit (`commit`) against its first parent.
     Commit,
+    /// The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two
+    /// snapshots from `Repo::snapshot`.
+    Turn,
 }
 
 /// A diff to read: a base plus the optional ref or commit it needs.
@@ -34,6 +37,12 @@ pub struct Target {
     /// For `commit`: the commit to show. A commit that no longer exists reads as HEAD.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// For `turn`: the snapshot taken when the turn began.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// For `turn`: the snapshot taken when the turn ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
 }
 
 /// One commit of the branch.
