@@ -5198,7 +5198,7 @@ impl AppWindow {
             self.tell_term(&view, &address, cx);
             mods::track_pane_view(id.clone(), &view);
             let (block, addr) = (id.clone(), address.clone());
-            let sub = cx.subscribe_in(&view, window, move |this, _, ev: &TerminalEvent, window, cx| match ev {
+            let sub = cx.subscribe_in(&view, window, move |this, term, ev: &TerminalEvent, window, cx| match ev {
                 TerminalEvent::Peek(address) => this.peek_terminal(address, window, cx),
                 TerminalEvent::Link(click) => this.handle_link(&block, &addr, click, window, cx),
                 TerminalEvent::TitleChanged => this.publish(cx),
@@ -5210,6 +5210,7 @@ impl AppWindow {
                 TerminalEvent::Ended => this.terminal_ended(&block, window, cx),
                 TerminalEvent::ContextMenu(at) => this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }), Some(*at), window, cx),
                 TerminalEvent::Notice { title, body } => this.error_notice(title, body, window, cx),
+                TerminalEvent::RiskyPaste { text, why } => this.ask_paste(term, text.clone(), *why, window, cx),
             });
             if view.read(cx).has_ended() {
                 // An adopted replay can carry the end of the stream; its Ended went out before this subscription.
@@ -10116,8 +10117,8 @@ impl AppWindow {
             "terminal.copy" | "terminal.paste" | "terminal.paste_image" => {
                 if let Some(t) = self.focused_terminal(window, cx) {
                     t.view.update(cx, |v, cx| match name {
-                        "terminal.paste" => v.paste(cx),
-                        "terminal.paste_image" => v.paste_image(cx),
+                        "terminal.paste" => v.paste(person, cx),
+                        "terminal.paste_image" => v.paste_image(person, cx),
                         // A command, not a key: copy and leave the selection.
                         _ => {
                             let _ = v.copy(cx);
@@ -11079,6 +11080,23 @@ impl AppWindow {
             this.close_question(window, cx);
             if let crate::confirm::ConfirmEvent::Confirm = event {
                 this.run(&command, args.clone(), window, cx);
+            }
+        });
+        self.question = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    /// Shows what a risky paste would send, and pastes it into `term` when the person confirms.
+    fn ask_paste(&mut self, term: &Entity<TerminalView>, text: String, why: crate::terminal::paste_guard::Why, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::terminal::paste_guard;
+        let (lines, count) = paste_guard::shown(&text);
+        let (title, detail) = paste_guard::question(why, count);
+        let dialog = cx.new(|cx| crate::confirm::Confirm::new(title, detail, "Paste", false, cx).preview(lines, count));
+        let term = term.downgrade();
+        let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &crate::confirm::ConfirmEvent, window, cx| {
+            this.close_question(window, cx);
+            if let crate::confirm::ConfirmEvent::Confirm = event {
+                let _ = term.update(cx, |term, _| term.send_paste(paste_guard::without_last_break(&text)));
             }
         });
         self.question = Some((dialog, subscription));
@@ -21105,6 +21123,43 @@ mod tests {
         });
         cx.run_until_parked();
         view.update(cx, |this, _| assert!(this.model.space("p1").is_none(), "Confirm closes it"));
+    }
+
+    #[test]
+    fn a_risky_paste_asks_with_a_preview_and_pastes_only_on_confirm() {
+        in_own_process("risky_paste_flow");
+    }
+
+    #[gpui::test]
+    fn risky_paste_flow(cx: &mut gpui::TestAppContext) {
+        use crate::terminal::paste_guard::Why;
+        if !running_alone("risky_paste_flow") {
+            return;
+        }
+        let layout = serde_json::json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let term = view.update(cx, |_, cx| cx.new(|cx| crate::terminal::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)));
+        let ask = |cx: &mut gpui::VisualTestContext| {
+            let term = term.clone();
+            view.update_in(cx, |this, window, cx| {
+                this.ask_paste(&term, "echo a\nrm -rf x\n".into(), Why::Runs, window, cx);
+                let dialog = this.question.as_ref().expect("a risky paste asks").0.clone();
+                let dialog = dialog.read(cx);
+                assert_eq!(dialog.title(), "Paste 2 lines?");
+                assert_eq!(dialog.previewed(), Some((vec!["echo a", "rm -rf x"], 2)));
+                this.question.as_ref().unwrap().0.clone()
+            })
+        };
+        let dialog = ask(cx);
+        dialog.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Cancel));
+        cx.run_until_parked();
+        view.read_with(cx, |this, _| assert!(this.question.is_none()));
+        term.read_with(cx, |term, _| assert!(term.typed_before_attach().is_empty(), "Cancel pastes nothing"));
+
+        let dialog = ask(cx);
+        dialog.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
+        cx.run_until_parked();
+        term.read_with(cx, |term, _| assert_eq!(term.typed_before_attach(), b"echo a\rrm -rf x", "Confirm pastes it without its last line break"));
     }
 
     #[test]

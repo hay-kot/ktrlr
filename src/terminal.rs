@@ -2,6 +2,7 @@
 //! with GPUI, keys and mouse encoded by libghostty-vt and sent back.
 
 pub(crate) mod drag_paths;
+pub(crate) mod paste_guard;
 
 use crate::input_latency::{self, Phase, Surface, Trace};
 use crate::links;
@@ -119,6 +120,11 @@ pub enum TerminalEvent {
     Ended,
     /// Right-click where the program doesn't take the mouse: the pane menu.
     ContextMenu(Point<Pixels>),
+    /// A person's paste that would run something: the window asks first, then calls `send_paste`.
+    RiskyPaste {
+        text: String,
+        why: paste_guard::Why,
+    },
     /// Something the person asked for failed: an error toast.
     Notice {
         title: String,
@@ -1126,27 +1132,50 @@ impl TerminalView {
     }
 
     /// Text as a paste; copied files (Finder, a clipboard manager's image) as
-    /// if dropped; an image alone (a screenshot) as Ctrl+V pastes it.
-    pub fn paste(&mut self, cx: &mut Context<Self>) {
+    /// if dropped; an image alone (a screenshot) as Ctrl+V pastes it. `by_person`:
+    /// text that would run something asks first ([`Self::paste_text`]).
+    pub fn paste(&mut self, by_person: bool, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
         if let Some(paths) = copied_files(&item) {
             self.dropped(paths, cx);
         } else if let Some(text) = item.text() {
-            let bytes = self.grid.borrow().vt.paste_bytes(&text);
-            self.send(&bytes);
+            self.paste_text(text, by_person, cx);
         } else if item.entries().iter().any(|e| matches!(e, ClipboardEntry::Image(_))) {
-            self.paste_image(cx);
+            self.paste_image(by_person, cx);
         }
     }
 
+    /// A person's paste that would run lines or send keys the program did not
+    /// ask for raises `TerminalEvent::RiskyPaste` instead (`paste_protection`).
+    /// An agent's paste never waits on a question nobody sees.
+    pub fn paste_text(&mut self, text: String, by_person: bool, cx: &mut Context<Self>) {
+        if !(by_person && crate::settings::get().paste_protection) {
+            return self.send_paste(&text);
+        }
+        let bracketed = self.grid.borrow().vt.bracketed_paste();
+        match paste_guard::judge(&text, bracketed) {
+            paste_guard::Paste::Send(body) => self.send_paste(body),
+            paste_guard::Paste::Ask(why) => cx.emit(TerminalEvent::RiskyPaste { text, why }),
+        }
+    }
+
+    pub fn send_paste(&self, text: &str) {
+        let bytes = self.grid.borrow().vt.paste_bytes(text);
+        self.send(&bytes);
+    }
+
     /// Ctrl+V: a remote image, clipboard text on Windows, or the key itself.
-    pub fn paste_image(&mut self, cx: &mut Context<Self>) {
+    pub fn paste_image(&mut self, by_person: bool, cx: &mut Context<Self>) {
         if self.send_image(cx) {
             return;
         }
-        let text = if cfg!(windows) { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
-        let bytes = paste_image_fallback(&mut self.grid.borrow_mut().vt, text.as_deref());
-        if let Some(bytes) = bytes {
+        // Windows console programs expect the terminal to paste clipboard text.
+        if cfg!(windows)
+            && let Some(text) = cx.read_from_clipboard().and_then(|c| c.text())
+        {
+            return self.paste_text(text, by_person, cx);
+        }
+        if let Some(bytes) = ctrl_v_bytes(&mut self.grid.borrow_mut().vt) {
             self.send(&bytes);
         }
     }
@@ -2156,13 +2185,7 @@ fn fallback_icon(text: &str, font: &Font, ts: &gpui::TextSystem) -> Option<IconG
     icon_glyph(c)
 }
 
-fn paste_image_fallback(vt: &mut vt::Vt, text: Option<&str>) -> Option<Vec<u8>> {
-    // Windows console programs expect the terminal to paste clipboard text.
-    if cfg!(windows)
-        && let Some(text) = text
-    {
-        return Some(vt.paste_bytes(text));
-    }
+fn ctrl_v_bytes(vt: &mut vt::Vt) -> Option<Vec<u8>> {
     let keystroke = Keystroke::parse("ctrl-v").ok()?;
     key_bytes(vt, &KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
 }
@@ -3607,11 +3630,10 @@ impl Render for TerminalView {
                         // macOS has no PRIMARY selection, so an unclaimed middle-click does nothing.
                         #[cfg(target_os = "linux")]
                         if let Some(text) = _cx.read_from_primary().and_then(|item| item.text()).filter(|text| !text.is_empty()) {
-                            let bytes = this.grid.borrow().vt.paste_bytes(&text);
-                            this.send(&bytes);
+                            this.paste_text(text, true, _cx);
                         }
                         #[cfg(target_os = "windows")]
-                        this.paste(_cx);
+                        this.paste(true, _cx);
                     }
                 }),
             )
@@ -4513,7 +4535,7 @@ mod tests {
                             "terminal.copy" => {
                                 terminal.copy(cx);
                             }
-                            "terminal.paste" => terminal.paste(cx),
+                            "terminal.paste" => terminal.paste(true, cx),
                             _ => cx.propagate(),
                         });
                     }))
@@ -4652,7 +4674,7 @@ mod tests {
                     .key_context("Ktrlr")
                     .size_full()
                     .on_action(cx.listener(|this, action: &ktrlr_shell::action::ShellAction, _, cx| match action.id() {
-                        "terminal.paste" => this.0.update(cx, |terminal, cx| terminal.paste(cx)),
+                        "terminal.paste" => this.0.update(cx, |terminal, cx| terminal.paste(true, cx)),
                         "terminal.copy" => {
                             this.0.update(cx, |terminal, cx| terminal.copy(cx));
                         }
@@ -5463,6 +5485,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_persons_risky_paste_asks_and_an_agents_or_a_bracketed_one_goes(cx: &mut gpui::TestAppContext) {
+        use super::{TerminalEvent, paste_guard::Why};
+        use gpui::AppContext as _;
+        use std::{cell::RefCell, rc::Rc};
+        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx));
+        let asked: Rc<RefCell<Vec<(String, Why)>>> = Rc::default();
+        let seen = asked.clone();
+        cx.update(|cx| {
+            cx.subscribe(&terminal, move |_, ev: &TerminalEvent, _| {
+                if let TerminalEvent::RiskyPaste { text, why } = ev {
+                    seen.borrow_mut().push((text.clone(), *why));
+                }
+            })
+            .detach()
+        });
+        let paste = |text: &str, by_person: bool, cx: &mut gpui::TestAppContext| {
+            terminal.update(cx, |t, cx| {
+                t.typed_early.replace(Some(Vec::new()));
+                t.paste_text(text.into(), by_person, cx);
+                t.typed_before_attach()
+            })
+        };
+        let script = "echo a\nrm -rf x\n";
+
+        assert_eq!(paste("ls -la\n", true, cx), b"ls -la", "one line never asks and waits for Enter");
+        assert_eq!(paste(script, true, cx), b"", "a script into a shell waits for the answer");
+        assert_eq!(asked.borrow_mut().drain(..).collect::<Vec<_>>(), [(script.to_owned(), Why::Runs)]);
+        assert_eq!(paste(script, false, cx), b"echo a\rrm -rf x\r", "an agent's paste never asks");
+
+        terminal.update(cx, |t, _| t.grid.borrow_mut().vt.write(b"\x1b[?2004h"));
+        assert_eq!(paste(script, true, cx), [b"\x1b[200~".as_slice(), script.as_bytes(), b"\x1b[201~"].concat(), "an agent's prompt takes the lines as one paste");
+        assert_eq!(paste("a\x1b[201~b", true, cx), b"");
+        assert_eq!(asked.borrow_mut().drain(..).map(|(_, why)| why).collect::<Vec<_>>(), [Why::EndsPaste]);
+        terminal.update(cx, |t, _| t.grid.borrow_mut().vt.write(b"\x1b[?2004l"));
+
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.paste_protection = false;
+        crate::settings::set(settings);
+        assert_eq!(paste(script, true, cx), b"echo a\rrm -rf x\r", "paste_protection off pastes as is");
+        crate::settings::set((*original).clone());
+        assert!(asked.borrow().is_empty());
+    }
+
+    #[gpui::test]
     fn copy_on_select_can_be_turned_off(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
@@ -6250,14 +6317,11 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_v_clipboard_text_follows_platform_paste_convention() {
+    fn ctrl_v_without_an_image_is_the_key_itself() {
         let mut vt = Vt::new(20, 3, crate::vt::theme());
-        assert_eq!(super::paste_image_fallback(&mut vt, None).unwrap(), b"\x16");
         for bracketed in [false, true] {
             vt.write(if bracketed { b"\x1b[?2004h" } else { b"\x1b[?2004l" });
-            let bytes = super::paste_image_fallback(&mut vt, Some("paste-probe")).unwrap();
-            let expected = if cfg!(windows) { vt.paste_bytes("paste-probe") } else { vec![0x16] };
-            assert_eq!(bytes, expected);
+            assert_eq!(super::ctrl_v_bytes(&mut vt).unwrap(), b"\x16");
         }
     }
 

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- A paste of several lines or control keys into a shell, or any program that did not turn on bracketed paste, asks first and shows what it would send. A paste that holds the paste-end sequence always asks. One line never asks, and it lands without its line break, so it waits for Enter. Pasting into an agent's prompt does not ask. Set `paste_protection` to `false` in `settings.json` to turn it off.
+
 ### Chats
 
 #### Features

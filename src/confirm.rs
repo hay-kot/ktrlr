@@ -20,6 +20,8 @@ pub struct Confirm {
     detail: SharedString,
     primary: SharedString,
     danger: bool,
+    /// Text the answer acts on, shown as code: its first lines and how many it has in all.
+    preview: Option<(Vec<SharedString>, usize)>,
     focus: FocusHandle,
     _keys: Subscription,
 }
@@ -38,7 +40,13 @@ impl Confirm {
                 cx.stop_propagation();
             }
         });
-        Confirm { title: title.into(), detail: detail.into(), primary: primary.into(), danger, focus: cx.focus_handle(), _keys: keys }
+        Confirm { title: title.into(), detail: detail.into(), primary: primary.into(), danger, preview: None, focus: cx.focus_handle(), _keys: keys }
+    }
+
+    /// Shows `lines` in a code block under the detail, with a count of the rest of `total`.
+    pub fn preview(mut self, lines: Vec<String>, total: usize) -> Self {
+        self.preview = Some((lines.into_iter().map(Into::into).collect(), total));
+        self
     }
 
     #[cfg(test)]
@@ -50,6 +58,11 @@ impl Confirm {
     pub fn detail(&self) -> &str {
         &self.detail
     }
+
+    #[cfg(test)]
+    pub fn previewed(&self) -> Option<(Vec<&str>, usize)> {
+        self.preview.as_ref().map(|(lines, total)| (lines.iter().map(|l| l.as_ref()).collect(), *total))
+    }
 }
 
 impl Render for Confirm {
@@ -58,9 +71,12 @@ impl Render for Confirm {
             self.focus.focus(window, cx);
         }
         let weak = cx.entity().downgrade();
+        let mut dialog = Dialog::new("confirm-panel", self.title.clone(), Icon::Ban).child(div().text_size(z(tokens::text::FIELD)).text_color(c("muted")).child(self.detail.clone()));
+        if let Some((lines, total)) = &self.preview {
+            dialog = dialog.child(preview_block(lines, *total));
+        }
         div().id("confirm").absolute().inset_0().track_focus(&self.focus).child(
-            Dialog::new("confirm-panel", self.title.clone(), Icon::Ban)
-                .child(div().text_size(z(tokens::text::FIELD)).text_color(c("muted")).child(self.detail.clone()))
+            dialog
                 .actions(
                     Button::new("confirm-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(ConfirmEvent::Cancel))),
                     Button::new("confirm-primary", self.primary.clone(), ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(|_, _, _, cx| cx.emit(ConfirmEvent::Confirm))),
@@ -72,6 +88,24 @@ impl Render for Confirm {
                 }),
         )
     }
+}
+
+fn preview_block(lines: &[SharedString], total: usize) -> Div {
+    let more = total.saturating_sub(lines.len());
+    div()
+        .mt(z(10.0))
+        .flex()
+        .flex_col()
+        .p(z(10.0))
+        .rounded(z(tokens::radius::MD))
+        .border_1()
+        .border_color(c("border"))
+        .bg(c("code"))
+        .text_color(c("code_foreground"))
+        .font_family(crate::ui::mono())
+        .text_size(z(tokens::text::DETAIL))
+        .children(lines.iter().map(|line| div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(line.clone())))
+        .children((more > 0).then(|| div().mt(z(4.0)).text_color(c("muted")).font_family(crate::settings::get().ui_font_family.clone()).child(count(more, "more line"))))
 }
 
 fn key_answer(key: &str, modifiers: &Modifiers) -> Option<ConfirmEvent> {

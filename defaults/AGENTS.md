@@ -1993,6 +1993,12 @@ What's about the user, never a look:
   pastes clipboard text. Middle-click pastes the clipboard on Windows and does
   nothing on macOS. Programs that capture the mouse still receive middle-clicks.
   Hold Shift while dragging in programs that capture the mouse.
+- `paste_protection`: a person's paste asks first, showing what it sends,
+  when it would run lines or send control keys in a program that did not turn
+  on bracketed paste (a shell, not an agent's prompt), or when it holds the
+  paste-end sequence (default `true`). A single line never asks; without
+  bracketed paste it goes without its line break, so it waits for Enter. Set
+  `false` to paste everything as is. `ktrlr do terminal.paste` never asks.
 - `pane_scrollbars`: `false` hides the scroll position thumb at a terminal
   pane's right edge (default `true`). It shows only when the pane has
   scrollback — never on the alternate screen (editors, pagers) — and

@@ -686,7 +686,11 @@ pub const COMMANDS: &[Command] = &[
         &[req("keys"), opt("terminal")],
         "Send one key in keys.json syntax, such as ctrl-b, to a terminal (default: the focused one). It uses the program's current keyboard mode and goes through the same connection as typing. The terminal must have a view.",
     ),
-    cmd("terminal.paste", &[], "Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it)."),
+    cmd(
+        "terminal.paste",
+        &[],
+        "Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it). From a key or menu, a paste that would run lines asks first (settings.json paste_protection); from ktrlr do it never asks.",
+    ),
     cmd(
         "terminal.paste_image",
         &[],

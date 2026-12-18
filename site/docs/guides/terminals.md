@@ -96,6 +96,7 @@ To stay in the page tab on screen, use `space.select`, `tab.select` or `pane.foc
 
 - Drag to select. ktrlr copies the selection when you release the mouse. To stop that, set `copy_on_select` to `false` in `settings.json`. In a program that takes the mouse, hold <kbd>Shift</kbd> while you drag.
 - <kbd>Cmd</kbd>+<kbd>C</kbd> and <kbd>Cmd</kbd>+<kbd>V</kbd> copy and paste on macOS. On Linux, use <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd>. <kbd>Ctrl</kbd>+<kbd>V</kbd> pastes an image from the clipboard, also into a terminal on another machine.
+- A paste of several lines or control keys into a program that did not ask for bracketed paste (a shell, but not an agent's prompt) asks first and shows what it would send, because the shell runs each line as it arrives. A paste that holds the paste-end sequence always asks. One line never asks; it lands without its line break, so it waits for <kbd>Enter</kbd>. To paste without the question, set `paste_protection` to `false` in `settings.json`.
 - On macOS, <kbd>Cmd</kbd>+<kbd>A</kbd> selects the whole screen and scrollback (in vim and other full-screen programs, only that screen). Linux keeps <kbd>Ctrl</kbd>+<kbd>A</kbd> for the shell. To select all, bind `terminal.select_all` in `keys.json`.
 - <kbd>Cmd</kbd>+<kbd>F</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> on Linux) searches the screen and scrollback. <kbd>Enter</kbd> and <kbd>Shift</kbd>+<kbd>Enter</kbd> move between matches. <kbd>Esc</kbd> closes the find bar.
 
@@ -129,6 +130,7 @@ hc ls
 | --- | --- |
 | `keys.json` | Every key above. See [Keys and the palette](keys.md). |
 | `settings.json` `copy_on_select` | Copy a selection when you release the mouse (default `true`). |
+| `settings.json` `paste_protection` | Ask before a paste that would run lines in a shell (default `true`). |
 | `settings.json` `pane_scrollbars` | The scroll thumb at a terminal's right edge (default `true`). |
 | **Settings > Look** | Terminal font, weight, line height, cell width and scroll speed. |
 | **Settings > Look > Code options > Session status bar** | The bar under a session's panes. |

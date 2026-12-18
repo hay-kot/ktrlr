@@ -1785,6 +1785,10 @@ impl Vt {
         self.feed_search();
     }
 
+    pub fn bracketed_paste(&self) -> bool {
+        self.mode(BRACKETED_PASTE)
+    }
+
     /// Wraps pasted text the way the program asked (bracketed paste or not).
     pub fn paste_bytes(&self, text: &str) -> Vec<u8> {
         if self.mode(BRACKETED_PASTE) {

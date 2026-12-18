@@ -839,6 +839,9 @@ pub struct Person {
     /// Copy a mouse selection to the clipboard when the button is released.
     #[serde(skip_serializing_if = "is_true")]
     pub copy_on_select: bool,
+    /// Ask before a paste that would run lines or send keys in a program without bracketed paste.
+    #[serde(skip_serializing_if = "is_true")]
+    pub paste_protection: bool,
     /// Ask to update the machines `machine.list` marks outdated (the machine-update dialog).
     #[serde(skip_serializing_if = "is_true")]
     pub machine_update_prompt: bool,
@@ -1091,6 +1094,7 @@ impl Default for Person {
             ui_font: None,
             clipboard_write: true,
             copy_on_select: true,
+            paste_protection: true,
             machine_update_prompt: true,
             updates: AppUpdates::default(),
             pane_scrollbars: true,
@@ -1153,6 +1157,7 @@ pub struct Settings {
     pub terminal_opacity: f32,
     pub clipboard_write: bool,
     pub copy_on_select: bool,
+    pub paste_protection: bool,
     pub machine_update_prompt: bool,
     pub minimum_contrast: f32,
     pub option_as_alt: OptionAsAlt,
@@ -1205,6 +1210,7 @@ impl Default for Settings {
             terminal_opacity: 1.0,
             clipboard_write: true,
             copy_on_select: true,
+            paste_protection: true,
             machine_update_prompt: true,
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
@@ -1256,6 +1262,7 @@ impl Settings {
             notifications: person.notifications.clone(),
             clipboard_write: person.clipboard_write,
             copy_on_select: person.copy_on_select,
+            paste_protection: person.paste_protection,
             machine_update_prompt: person.machine_update_prompt,
             minimum_contrast: person.minimum_contrast,
             option_as_alt: person.option_as_alt,
@@ -2199,11 +2206,12 @@ mod tests {
         use super::*;
         let look = crate::layout::Look::default();
         type Field = fn(&Settings) -> bool;
-        let switches: [(&str, bool, Field); 5] = [
+        let switches: [(&str, bool, Field); 6] = [
             ("font_ligatures", false, |s| s.font_ligatures),
             ("terminal_rtl", false, |s| s.terminal_rtl),
             ("clipboard_write", true, |s| s.clipboard_write),
             ("copy_on_select", true, |s| s.copy_on_select),
+            ("paste_protection", true, |s| s.paste_protection),
             ("machine_update_prompt", true, |s| s.machine_update_prompt),
         ];
         for (key, default, field) in switches {
@@ -2541,6 +2549,7 @@ mod tests {
             ui_font: Some(String::new()),
             clipboard_write: false,
             copy_on_select: false,
+            paste_protection: false,
             machine_update_prompt: false,
             updates: AppUpdates { channel: Some(UpdateChannel::Dev), daily_count: Some(false) },
             editor: crate::editor::Editor::Zed,

@@ -1619,7 +1619,7 @@ Send one key in keys.json syntax, such as ctrl-b, to a terminal (default: the fo
 
 ## `terminal.paste`
 
-Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it).
+Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it). From a key or menu, a paste that would run lines asks first (settings.json paste_protection); from ktrlr do it never asks.
 
 No arguments.
 
