@@ -15,6 +15,7 @@ use crate::settings::Reader;
 /// A diagram's width before the body has been measured once.
 const FIRST_WIDTH: f32 = 480.0;
 type OpenDrive = Box<dyn Fn(super::doc_links::ContextLink, &mut App) + Send + Sync>;
+type OnSelect = std::rc::Rc<dyn Fn(Option<&gpui_base::TextViewSelection>, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct Body {
@@ -24,12 +25,13 @@ pub struct Body {
     long_form: Option<Reader>,
     machine: Option<String>,
     open_drive: Option<OpenDrive>,
+    on_select: Option<OnSelect>,
 }
 
 impl Body {
     /// `id` keys the text view's state, so it stays the same while the text is the same item.
     pub fn new(id: impl Into<SharedString>, source: impl Into<String>) -> Self {
-        Body { id: id.into(), source: source.into(), hard_breaks: false, long_form: None, machine: None, open_drive: None }
+        Body { id: id.into(), source: source.into(), hard_breaks: false, long_form: None, machine: None, open_drive: None, on_select: None }
     }
 
     /// The machine whose output the text is (`None` or `local`: this computer): a loopback link in it names that
@@ -47,6 +49,13 @@ impl Body {
 
     pub(crate) fn on_drive_link(mut self, open: impl Fn(super::doc_links::ContextLink, &mut App) + Send + Sync + 'static) -> Self {
         self.open_drive = Some(Box::new(open));
+        self
+    }
+
+    /// Hears each selection the person settles in the text, and `None` when it goes. Its `source_range` is a range
+    /// of the source this body was given, or `None` when the drawn text no longer maps onto it.
+    pub fn on_selection_change(mut self, handler: impl Fn(Option<&gpui_base::TextViewSelection>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(std::rc::Rc::new(handler));
         self
     }
 }
@@ -93,8 +102,17 @@ impl RenderOnce for Body {
             None => (source, None),
         };
         let view = TextView::markdown(self.id, source).selectable(true).markdown_extensions(fences::extensions(column, None, density)).shared_code_block_highlighter(super::highlight::fences());
+        // Marking glossary terms rewrites the source, so the view's ranges are no longer the caller's.
+        let remapped = terms.is_some() || self.hard_breaks;
         let view = match terms {
             Some(tips) => super::glossary::wire(view, tips),
+            None => view,
+        };
+        let view = match self.on_select {
+            Some(on_select) => view.on_selection_change(move |selection, window, cx| match selection {
+                Some(selection) if remapped => on_select(Some(&gpui_base::TextViewSelection { source_range: None, ..selection.clone() }), window, cx),
+                selection => on_select(selection, window, cx),
+            }),
             None => view,
         };
         let machine = self.machine;

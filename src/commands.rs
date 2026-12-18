@@ -144,6 +144,11 @@ pub const COMMANDS: &[Command] = &[
         "Experimental (feature conversation). Attach files of this computer to the message being written in a conversation pane (default: the focused one, else the only one), as a drop on the composer does: paths is a list of absolute paths. Each file shows as a badge above the text until the message is sent or its x removes it. A file over 8 MiB, a folder or a missing file is refused with the reason and the others are kept. Answers { attached, refused }.",
     ),
     cmd(
+        "conversation.quote",
+        &[opt("pane"), req("text"), opt("comment")],
+        "Experimental (feature conversation). Quote text in the message being written in a conversation pane (default: the focused one, else the only one), as the Quote button on a selection in a reply does: text shows as a card above the composer, with comment in its comment field when given. Send puts each quote first as a Markdown block quote with its comment under it, then the typed text. Answers { quotes }, how many cards wait.",
+    ),
+    cmd(
         "conversation.shells",
         &[opt("pane"), opt("shown")],
         "Experimental (feature conversation). Show or hide the background shells popover of a conversation pane (default: the focused one, else the only one), as a click on its shells chip does: shown true or false, else it toggles. It lists the shells and monitors the agent left running past the call that started them, with their last output lines, the addresses they printed, Stop and Dismiss. Answers { shown, shells: [{ call, title, status }] }.",

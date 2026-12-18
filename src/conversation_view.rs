@@ -21,6 +21,7 @@ use crate::conversation_completions as completions;
 use crate::conversation_draft as draft;
 mod context_meter;
 mod history;
+mod quotes;
 mod session_info;
 mod shells;
 mod todos;
@@ -172,6 +173,10 @@ pub struct ConversationView {
     history: history::History,
     /// Where the unsent words and files are kept, so a quit or a crash does not lose them.
     draft_file: std::path::PathBuf,
+    /// Quotes waiting in the composer, each with its comment field (t-aduul6pd).
+    quotes: Vec<QuoteCard>,
+    /// A settled selection in a reply, for the Quote button that floats at its end.
+    quote_pick: Option<QuotePick>,
     pending_send: bool,
     /// Whether the composer was empty when the pane last drew its send button.
     composer_empty: bool,
@@ -858,6 +863,10 @@ impl ConversationView {
                 let this = this.clone();
                 cx.defer(move |cx| {
                     let _ = this.update(cx, |view, cx| {
+                        // The button floats where the selection ended in the window; a scroll moves the text away.
+                        if view.quote_pick.take().is_some() {
+                            cx.notify();
+                        }
                         view.tracker.forget_jump();
                         if view.jump_wanted() != view.jump_shown.get() || view.tracker_moved() {
                             cx.notify();
@@ -884,6 +893,8 @@ impl ConversationView {
             composer,
             history: history::History::default(),
             draft_file: draft::path(&session_key, &agent_key),
+            quotes: Vec::new(),
+            quote_pick: None,
             pending_send: false,
             composer_empty: true,
             latency: Cell::new(None),
@@ -1286,13 +1297,14 @@ impl ConversationView {
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let field = self.composer.read(cx);
         let message = crate::tasks_view::without_newline_before(&field.value(), field.cursor()).trim().to_owned();
-        if message.is_empty() && self.files.is_empty() {
+        if message.is_empty() && self.files.is_empty() && self.quotes.is_empty() {
             return;
         }
         self.history.reset();
         if let Some(command) = shell_command(&message) {
-            if !self.files.is_empty() {
-                self.error = Some("A ! command runs without files. Remove them, or take out the ! to send them to the agent.".to_owned());
+            let with = if !self.files.is_empty() { Some("files") } else { (!self.quotes.is_empty()).then_some("quotes") };
+            if let Some(with) = with {
+                self.error = Some(format!("A ! command runs without {with}. Remove them, or take out the ! to send them to the agent."));
                 cx.notify();
                 return;
             }
@@ -1302,20 +1314,23 @@ impl ConversationView {
             self.call("conversation.shell", json!({ "command": command }), cx);
             return;
         }
-        if let Some(command) = daemon::with_conversation(&self.session, &self.agent, |c| c.and_then(|c| completions::terminal_command(&c.view["commands"], &message))) {
+        // With quotes the message opens with them, so the agent never reads it as a command.
+        let quoting = !self.quotes.is_empty();
+        if !quoting && let Some(command) = daemon::with_conversation(&self.session, &self.agent, |c| c.and_then(|c| completions::terminal_command(&c.view["commands"], &message))) {
             self.composer.update(cx, |s, cx| s.set_value("", window, cx));
             self.keep_draft(cx);
             cx.emit(ConversationViewEvent::ToTerminal(Some(command)));
             return;
         }
         let unknown = daemon::with_conversation(&self.session, &self.agent, |c| c.and_then(|c| completions::unknown_command(&c.view["commands"], &message)));
-        if let Some(command) = unknown.filter(|_| self.unknown_warned.as_deref() != Some(message.as_str())) {
+        if let Some(command) = unknown.filter(|_| !quoting && self.unknown_warned.as_deref() != Some(message.as_str())) {
             self.error = Some(format!("The agent has no {command} command here, so it would read it as a message. Send it again to do that."));
             self.unknown_warned = Some(message);
             cx.notify();
             return;
         }
         self.unknown_warned = None;
+        let message = quotes::message(&self.take_quotes(cx), &message);
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         let paths: Vec<std::path::PathBuf> = self.files.take().into_iter().map(|chip| chip.path).collect();
         self.file_thumbs.clear();
@@ -1373,7 +1388,8 @@ impl ConversationView {
     fn keep_draft(&self, cx: &App) {
         let text = self.history.unsent(&self.composer.read(cx).value()).to_owned();
         let files = self.files.iter().map(|chip| chip.path.clone()).collect();
-        draft::keep(self.draft_file.clone(), draft::Draft { text, files });
+        let quotes = self.quotes.iter().map(|q| draft::Quote { text: q.text.clone(), comment: q.comment.read(cx).value().to_string() }).collect();
+        draft::keep(self.draft_file.clone(), draft::Draft { text, files, quotes });
     }
 
     /// Brings back what this conversation's composer held when the app last ended (t-xmx7ziu9), unless the person
@@ -1386,7 +1402,7 @@ impl ConversationView {
                 return;
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                if !this.composer.read(cx).value().is_empty() || !this.files.is_empty() {
+                if !this.composer.read(cx).value().is_empty() || !this.files.is_empty() || !this.quotes.is_empty() {
                     return;
                 }
                 let end = kept.text.len();
@@ -1395,11 +1411,89 @@ impl ConversationView {
                     s.set_selected_range(end..end, cx);
                 });
                 this.composer_changed(cx);
+                for quote in kept.quotes {
+                    this.add_quote(quote.text, quote.comment, window, cx);
+                }
                 this.attach(kept.files, cx).detach();
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// A selection settled in a reply, or went: the Quote button floats at its end while there is one.
+    fn reply_selected(&mut self, markdown: &str, selection: Option<&gpui_base::TextViewSelection>, cx: &mut Context<Self>) {
+        let pick = selection.and_then(|selection| {
+            let at = selection.position?;
+            let above = selection.anchor.is_some_and(|anchor| at.y < anchor.y - z(4.0));
+            Some(QuotePick { text: quotes::picked(markdown, selection)?, at, above })
+        });
+        if pick.is_some() || self.quote_pick.is_some() {
+            self.quote_pick = pick.filter(|_| self.writable());
+            cx.notify();
+        }
+    }
+
+    fn quote_pick_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pick = self.quote_pick.as_ref()?;
+        let float = ui::selection_button::Float { id: "conversation-quote-pick", icon: Icon::Chat, label: "Quote", tip: "Quote the selected text in your message" };
+        Some(ui::selection_button::button(float, pick.at, pick.above, cx.listener(|this, _, window, cx| this.quote_picked(window, cx))))
+    }
+
+    /// The Quote button: the selection goes into the composer as a card, and the keyboard into its comment.
+    fn quote_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pick) = self.quote_pick.take() else { return };
+        let comment = self.add_quote(pick.text, String::new(), window, cx);
+        let focus = comment.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    /// Adds a quote card to the composer and answers its comment field. Enter in the comment goes on to the message.
+    fn add_quote(&mut self, text: String, comment: String, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Add a comment"));
+        if !comment.is_empty() {
+            field.update(cx, |s, cx| s.set_value(comment, window, cx));
+        }
+        let changed = cx.subscribe_in(&field, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => this.keep_draft(cx),
+            InputEvent::PressEnter { .. } => {
+                let focus = this.composer.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            }
+            _ => {}
+        });
+        self.quotes.push(QuoteCard { text, comment: field.clone(), _changed: changed });
+        self.keep_draft(cx);
+        cx.notify();
+        field
+    }
+
+    fn remove_quote(&mut self, at: usize, cx: &mut Context<Self>) {
+        if at < self.quotes.len() {
+            self.quotes.remove(at);
+            self.keep_draft(cx);
+            cx.notify();
+        }
+    }
+
+    /// Empties the quote cards, answering each quote with its comment.
+    fn take_quotes(&mut self, cx: &App) -> Vec<(String, String)> {
+        std::mem::take(&mut self.quotes).into_iter().map(|q| (q.text, q.comment.read(cx).value().to_string())).collect()
+    }
+
+    /// `conversation.quote`: puts `text` in the composer as a quote card, with `comment` under it when given.
+    pub fn quote_act(&mut self, a: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let text = a["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or("conversation.quote takes text to quote")?;
+        self.add_quote(text.to_owned(), a["comment"].as_str().unwrap_or_default().trim().to_owned(), window, cx);
+        Ok(json!({ "quotes": self.quotes.len() }))
+    }
+
+    fn quote_cards(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.quotes.is_empty() {
+            return None;
+        }
+        let cards: Vec<AnyElement> = self.quotes.iter().enumerate().map(|(ix, q)| quote_card(ix, &q.text, &q.comment, cx.listener(move |this, _, _, cx| this.remove_quote(ix, cx)))).collect();
+        Some(div().flex().flex_col().gap(z(space::TIGHT)).children(cards))
     }
 
     /// Adds files the person picked, dropped or pasted as chips; one that cannot be attached says why above the composer.
@@ -1698,9 +1792,14 @@ impl ConversationView {
     /// never covers the reply's words and showing it moves nothing.
     fn render_reply(&self, id: &str, markdown: String, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let plain = markdown_to_plain(&markdown);
+        let this = cx.entity().downgrade();
+        let source = markdown.clone();
         let body = self
             .link_context(crate::markdown::Body::new(format!("conversation-answer-{id}"), markdown.clone()), cx)
-            .long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation));
+            .long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation))
+            .on_selection_change(move |selection, _, cx| {
+                let _ = this.update(cx, |view, cx| view.reply_selected(&source, selection, cx));
+            });
         let [copy_focus, plain_focus] = self.reply_focus.borrow_mut().entry(id.to_owned()).or_insert_with(|| [cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)]).clone();
         let focused = copy_focus.is_focused(window) || plain_focus.is_focused(window);
         let copy = ui::copy_button::copy_button(format!("reply-{id}"), markdown.into(), window, cx)
@@ -2779,6 +2878,7 @@ impl ConversationView {
             .border_color(c(if self.shell_mode { "accent" } else { "border" }))
             .bg(c("raised"))
             .when(!can_write, |d| d.opacity(tokens::fade::DISABLED))
+            .children(self.quote_cards(cx))
             .children(self.file_chips(cx))
             .child(div().min_w_0().px(z(4.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(&self.composer)))
             .child(control_row(self.attach_button(can_write, cx), (!agent.is_empty()).then(|| self.model_chip(view, can_write, cx)), self.send_button(view, can_write, cx).into_any_element()))
@@ -2787,7 +2887,7 @@ impl ConversationView {
     /// One square in one place for send and stop. It takes the ink's fill, which stands out on either theme, only
     /// when Enter would send; at rest and as the stop button it is a neutral step, so the box stays quiet.
     fn send_button(&self, view: &Value, can_write: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = send_look(can_write, !self.composer_empty || !self.files.is_empty(), interruptible(view) || self.shell_running());
+        let look = send_look(can_write, !self.composer_empty || !self.files.is_empty() || !self.quotes.is_empty(), interruptible(view) || self.shell_running());
         let ink = c("foreground");
         let (fill, mark, glyph, tip) = match look {
             SendLook::Rest => (c("selected"), c("dim"), Icon::ArrowUp, "Send: write a message first"),
@@ -3159,6 +3259,60 @@ enum Segment {
 /// One attached file in the composer as a small pill (Hayden, t-84ydou9k): its picture, or a file-type icon until there is
 /// one, its name cut in the middle, and an x that shows while the pill is hovered and keeps its place either way. The
 /// full path is the tooltip.
+/// A quote waiting in the composer: the text and the person's comment on it.
+struct QuoteCard {
+    text: String,
+    comment: Entity<InputState>,
+    _changed: Subscription,
+}
+
+/// A settled selection in a reply, and where it ended in the window.
+struct QuotePick {
+    text: String,
+    at: Point<Pixels>,
+    /// The person dragged upward, so the selection lies below `at` and the button goes above it.
+    above: bool,
+}
+
+/// A quote card in the composer, the attachment pills' family: the quoted text behind a quote's rule, cut to three
+/// lines, the comment field under it, and an x that shows on hover and keeps its place.
+fn quote_card(ix: usize, text: &str, comment: &Entity<InputState>, on_remove: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
+    const GROUP: &str = "conversation-quote";
+    let remove = div()
+        .id(SharedString::from(format!("conversation-quote-remove-{ix}")))
+        .debug_selector(move || format!("conversation-quote-remove-{ix}"))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(z(FILE_REMOVE))
+        .rounded_full()
+        .cursor_pointer()
+        .hover(|s| s.bg(c("hover")))
+        .child(ui::icon(Icon::Close, 9.0, c("chip_foreground")))
+        .tooltip(ui::tip("Remove quote"))
+        .on_click(on_remove);
+    let quoted = div()
+        .flex()
+        .gap(z(space::TIGHT))
+        .child(div().flex_none().w(z(2.0)).rounded_full().bg(c("dim")))
+        .child(div().flex_1().min_w_0().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).line_clamp(3).child(text.to_owned()))
+        .child(ui::hover_only(remove, GROUP));
+    div()
+        .id(SharedString::from(format!("conversation-quote-{ix}")))
+        .debug_selector(move || format!("conversation-quote-{ix}"))
+        .group(GROUP)
+        .flex()
+        .flex_col()
+        .gap(z(space::TIGHT))
+        .p(z(6.0))
+        .rounded(z(tokens::radius::LG))
+        .bg(tokens::tint(c("foreground"), tokens::Tint::Wash))
+        .child(quoted)
+        .child(div().pl(z(6.0)).text_size(z(tokens::text::DETAIL)).child(Input::new(comment)))
+        .into_any_element()
+}
+
 fn file_badge(ix: usize, chip: &attach::Chip, picture: Option<AnyElement>, on_remove: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     const GROUP: &str = "conversation-file";
     let picture = picture.unwrap_or_else(|| ui::icon(if chip.image { Icon::Image } else { Icon::Document }, 11.0, c("chip_foreground")).into_any_element());
@@ -3761,6 +3915,7 @@ impl Render for ConversationView {
         let root = root.child(body).children(error).child(composer_area);
         root.children(self.chip_menu(&view, cx))
             .children(self.completion_popup(cx))
+            .children(self.quote_pick_button(cx))
             .when(can_write, |d| d.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.add_files(paths.paths().to_vec(), cx))).child(drop_zone()))
             .into_any_element()
     }
@@ -5123,13 +5278,80 @@ mod tests {
         assert_eq!(crate::conversation_draft::load(&draft_file).text, "half a thought");
     }
 
+    fn reply_selection(text: &str, range: std::ops::Range<usize>) -> gpui_base::TextViewSelection {
+        gpui_base::TextViewSelection {
+            text: text.to_owned(),
+            source_range: Some(range),
+            position: Some(gpui::point(gpui::px(120.0), gpui::px(80.0))),
+            anchor: Some(gpui::point(gpui::px(40.0), gpui::px(80.0))),
+        }
+    }
+
+    /// t-aduul6pd: a selection settled in a reply floats Quote at its end; Quote puts the reply's Markdown in the
+    /// composer as a card, the keyboard goes to its comment, and the card and comment are part of the draft.
+    #[gpui::test]
+    fn quote_on_a_reply_selection_makes_a_card_with_a_comment(cx: &mut gpui::TestAppContext) {
+        let reply = "Run `cargo test` first.";
+        let (view, cx) = command_view_with(cx, "s-quote-pick", json!([{"id": "a1", "kind": "assistant", "text": reply}]));
+        view.update(cx, |view, cx| view.reply_selected(reply, Some(&reply_selection("cargo test first.", 4..23)), cx));
+        redraw(cx);
+        assert!(cx.debug_bounds("conversation-quote-pick").is_some(), "Quote floats at the selection's end");
+
+        view.update(cx, |view, cx| view.reply_selected(reply, None, cx));
+        redraw(cx);
+        assert!(cx.debug_bounds("conversation-quote-pick").is_none(), "a cleared selection takes the button away");
+
+        view.update(cx, |view, cx| view.reply_selected(reply, Some(&reply_selection("cargo test first.", 4..23)), cx));
+        view.update_in(cx, |view, window, cx| view.quote_picked(window, cx));
+        redraw(cx);
+        assert!(cx.debug_bounds("conversation-quote-0").is_some(), "the quote shows as a card");
+        assert!(cx.debug_bounds("conversation-quote-pick").is_none());
+        let comment = view.read_with(cx, |view, _| view.quotes[0].comment.clone());
+        assert!(cx.update(|window, cx| gpui::Focusable::focus_handle(comment.read(cx), cx).is_focused(window)), "the keyboard is in the comment");
+        assert_eq!(view.read_with(cx, |view, _| view.quotes[0].text.clone()), "`cargo test` first.");
+
+        view.update_in(cx, |view, window, cx| {
+            comment.update(cx, |s, cx| s.set_value("why first?", window, cx));
+            view.keep_draft(cx);
+        });
+        crate::conversation_draft::flush();
+        let draft_file = view.read_with(cx, |view, _| view.draft_file.clone());
+        let kept = crate::conversation_draft::load(&draft_file);
+        assert_eq!(kept.quotes, [crate::conversation_draft::Quote { text: "`cargo test` first.".to_owned(), comment: "why first?".to_owned() }]);
+
+        view.update(cx, |view, cx| view.remove_quote(0, cx));
+        redraw(cx);
+        assert!(cx.debug_bounds("conversation-quote-0").is_none(), "the x takes the card away");
+    }
+
+    /// t-aduul6pd: Send takes the quote cards with the message; a ! command refuses them, as it refuses files.
+    #[gpui::test]
+    fn send_takes_the_quotes_and_a_shell_command_refuses_them(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = command_view_with(cx, "s-quote-send", sent(&[]));
+        let answer = view.update_in(cx, |view, window, cx| view.quote_act(&json!({"text": "the cache is stale", "comment": "Why?"}), window, cx));
+        assert_eq!(answer, Ok(json!({"quotes": 1})));
+        assert!(view.update_in(cx, |view, window, cx| view.quote_act(&json!({"text": "  "}), window, cx)).is_err(), "nothing to quote is refused");
+
+        type_text(&view, cx, "!ls");
+        view.update_in(cx, |view, window, cx| view.send(window, cx));
+        assert_eq!(
+            view.read_with(cx, |view, _| (view.quotes.len(), view.error.clone())),
+            (1, Some("A ! command runs without quotes. Remove them, or take out the ! to send them to the agent.".to_owned()))
+        );
+
+        type_text(&view, cx, "Fix it");
+        view.update_in(cx, |view, window, cx| view.send(window, cx));
+        assert!(view.read_with(cx, |view, _| view.quotes.is_empty()), "the quotes went with the message");
+        assert_eq!(composer_text(&view, cx), "");
+    }
+
     /// t-xmx7ziu9: a draft read late never replaces what the person already typed.
     #[gpui::test]
     fn a_late_draft_does_not_replace_new_typing(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
         cx.update(gpui_base::init);
         let path = crate::conversation_draft::path("s-draft-late", "claude");
-        crate::conversation_draft::keep(path, crate::conversation_draft::Draft { text: "old words".to_owned(), files: Vec::new() });
+        crate::conversation_draft::keep(path, crate::conversation_draft::Draft { text: "old words".to_owned(), ..Default::default() });
         crate::conversation_draft::flush();
         crate::daemon::set_conversation("s-draft-late", "claude", json!({"view": "conversation", "agent": "claude", "status": "idle", "items": []}));
         let (pane, cx) = cx.add_window_view(|window, cx| {

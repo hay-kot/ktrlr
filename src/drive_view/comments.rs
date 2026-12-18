@@ -10,7 +10,6 @@ use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::ElementExt as _;
 use gpui_base::input::{InputEvent, TextareaState};
 use gpui_base::{RangeHighlight, RenderedText, TextViewSelection};
 use serde_json::{Value, json};
@@ -175,7 +174,7 @@ pub(super) struct Float {
 
 /// From the point a selection ends to the Comment button's near edge: past the rest of that line in reader text and
 /// headings.
-const PICK_GAP: f32 = 18.0;
+const PICK_GAP: f32 = ui::selection_button::GAP;
 const FLOAT_WIDTH: f32 = 360.0;
 
 impl Composer {
@@ -1236,34 +1235,8 @@ impl DriveView {
             return None;
         }
         let (at, above) = self.page_pick_point().or_else(|| Some((self.pick_point(cx)?, self.comments.pick.as_ref().is_some_and(|pick| pick.above))))?;
-        let button = div()
-            .id("drive-comment-pick")
-            .debug_selector(|| "drive-comment-pick".into())
-            .flex()
-            .items_center()
-            .gap(z(5.0))
-            .h(z(26.0))
-            .px(z(9.0))
-            .rounded(z(tokens::radius::MD))
-            .border_1()
-            .border_color(c("border"))
-            .bg(c("popover"))
-            .shadow(vec![BoxShadow { color: c("shadow"), offset: point(px(0.0), px(2.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }])
-            .text_size(z(tokens::text::BODY))
-            .text_color(c("foreground"))
-            .cursor_pointer()
-            .hover(|s| s.bg(c("popover_hover")))
-            .child(ui::icon(Icon::Chat, 13.0, c("muted")))
-            .child("Comment")
-            // The press would clear the selection this comments on, and with it this button.
-            .keep_text_selection("drive-comment-pick-keeps-selection")
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, window, cx| this.comment_on_pick(window, cx)))
-            .tooltip(|_, cx| cx.new(|_| ui::Tip("Comment on the selected text (c)".into())).into());
-        // Clear of the line the selection ends on, on the side away from the selection, so the button never covers
-        // the text it comments on.
-        let placed = if above { anchored().anchor(Anchor::BottomLeft).position(at - point(z(0.0), z(PICK_GAP))) } else { anchored().position(at + point(z(0.0), z(PICK_GAP))) };
-        Some(deferred(placed.snap_to_window().child(button)).with_priority(1).into_any_element())
+        let float = ui::selection_button::Float { id: "drive-comment-pick", icon: Icon::Chat, label: "Comment", tip: "Comment on the selected text (c)" };
+        Some(ui::selection_button::button(float, at, above, cx.listener(|this, _, window, cx| this.comment_on_pick(window, cx))))
     }
 
     /// A new comment's composer, floating by the selection as Hive's does: the line and the quote in a header that

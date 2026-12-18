@@ -2217,6 +2217,12 @@ doesn't show.
   a small badge above the text, its name cut in the middle, with an x on
   hover; a folder goes as a tar its machine unpacks, and a file over 1 GiB or
   a missing file is refused with the reason. Answers `{attached, refused}`.
+- Select text in an agent's reply and a Quote button floats at the end of
+  the selection: it puts the text (the reply's Markdown) above the composer
+  as a quote card with a comment field. `conversation.quote {pane?, text,
+  comment?}` does the same from a script. Send puts each quote first as a
+  Markdown block quote with its comment under it, then the typed text. The
+  cards are part of the composer's draft.
 - Each agent terminal's pane switches on its own, in sessions and chats: a
   second agent (`claude-2`) gets its own conversation pane (props `agent`, the
   agent's name), its own row in the session tree and its own status. Closing

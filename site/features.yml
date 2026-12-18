@@ -44,6 +44,7 @@ features:
   - { id: conversation-context, area: Sessions, title: Context window meter in the conversation composer, page: guides/conversation-view.md#write-a-message, status: page, media: none, since: 0.1.250 }
   - { id: conversation-tracker, area: Chats, title: Message tracker in the conversation view (marks, jump, Alt+Up and Alt+Down), page: guides/conversation-view.md#find-a-message-again, status: page, media: none, since: 0.1.322 }
   - { id: conversation-drafts, area: Chats, title: Unsent text and files in the conversation composer survive a quit or a crash, page: guides/conversation-view.md#write-a-message, status: page, media: none, since: 0.1.326 }
+  - { id: conversation-quote, area: Chats, title: Quote part of a reply in the conversation composer with a comment, page: guides/conversation-view.md#write-a-message, status: page, media: none, since: 0.1.326 }
   - { id: conversation-history, area: Sessions, title: Recall sent messages with Up and Down in the conversation composer, page: guides/conversation-view.md#write-a-message, status: page, media: none, since: 0.1.269 }
   - { id: conversation-background-shells, area: Chats, title: Background shells in the conversation view (status, output, addresses, Stop), page: guides/conversation-view.md#watch-background-shells, status: page, media: none, since: 0.1.283 }
   - { id: conversation-shell, area: Sessions, title: Run a shell command from the conversation view (!), page: guides/conversation-view.md#run-a-shell-command, status: page, media: none, since: 0.1.235 }

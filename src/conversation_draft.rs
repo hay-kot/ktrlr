@@ -21,11 +21,21 @@ pub struct Draft {
     /// The attached files, by their paths on this computer. A pasted image is already a file in the app's home.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quotes: Vec<Quote>,
+}
+
+/// A quote waiting in the composer and the person's comment on it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quote {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
 }
 
 impl Draft {
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.files.is_empty()
+        self.text.trim().is_empty() && self.files.is_empty() && self.quotes.is_empty()
     }
 }
 
@@ -199,7 +209,7 @@ mod tests {
     use std::time::Instant;
 
     fn draft(text: &str) -> Draft {
-        Draft { text: text.to_owned(), files: Vec::new() }
+        Draft { text: text.to_owned(), ..Draft::default() }
     }
 
     #[test]
@@ -233,7 +243,8 @@ mod tests {
     fn a_draft_with_files_survives_the_disk_and_an_empty_one_removes_its_file() {
         let dir = crate::mods::test_app_dir().join("draft-disk");
         let file = dir.join(file_name("s-disk", "claude"));
-        let kept = Draft { text: "half a thought".to_owned(), files: vec![PathBuf::from("/tmp/shot.png")] };
+        let kept =
+            Draft { text: "half a thought".to_owned(), files: vec![PathBuf::from("/tmp/shot.png")], quotes: vec![super::Quote { text: "the cache is stale".to_owned(), comment: "why?".to_owned() }] };
         write(&file, &kept).unwrap();
         assert_eq!(load(&file), kept);
         write(&file, &draft("  ")).unwrap();

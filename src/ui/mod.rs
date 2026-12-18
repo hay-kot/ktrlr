@@ -21,6 +21,7 @@ pub mod query_field;
 pub mod row_window;
 pub mod running_light;
 pub mod select;
+pub mod selection_button;
 pub mod setting;
 pub mod shell;
 pub mod side_width;
