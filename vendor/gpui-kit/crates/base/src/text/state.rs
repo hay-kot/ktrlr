@@ -2761,14 +2761,17 @@ mod tests {
 
         #[gpui::test]
         fn rendered_text_is_the_plain_copy_text(cx: &mut TestAppContext) {
-            let state = state(
-                "# Title\n\nhello **world** \\*\n\n- item\n\n| a | b |\n|---|---|\n| c | d |\n\n```\nlet x\n```",
-                cx,
-            );
+            let source = "# Title\n\nhello **world** \\*\n\n- item\n\n| a | b |\n|---|---|\n| c | d |\n\n```\nlet x\n```";
+            let state = state(source, cx);
             state.read_with(cx, |state, _| {
                 assert_eq!(
                     state.rendered_text().as_str(),
                     "Title\nhello world *\nitem\na b\nc d\n\nlet x\n"
+                );
+                // HERDR: the same text without a view (B43).
+                assert_eq!(
+                    crate::text::editor_host::markdown_rendered_text(source, Default::default()).unwrap().as_ref(),
+                    state.rendered_text().as_str()
                 );
             });
         }

@@ -306,6 +306,11 @@ impl LeafSpan {
 }
 
 impl RenderedIndex {
+    /// HERDR: the rendered text alone, for `editor_host::markdown_rendered_text`.
+    pub(super) fn into_text(self) -> SharedString {
+        self.text
+    }
+
     pub(super) fn new(document: &ParsedDocument) -> Self {
         let mut builder = IndexBuilder::default();
         let mut blocks = Vec::with_capacity(document.blocks.len());

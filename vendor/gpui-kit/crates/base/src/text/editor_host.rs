@@ -60,6 +60,23 @@ pub fn parse_markdown(
     Ok(Arc::unwrap_or_clone(parsed.blocks))
 }
 
+/// HERDR: the text a [`TextView`](super::TextView) renders for `source` with
+/// `extensions`, the string [`RenderedText::as_str`](super::RenderedText::as_str)
+/// holds once the view's parse lands. It needs no view or window, so an
+/// application can search text it has not drawn and count the same matches a
+/// drawn view's [`RangeHighlight`](super::RangeHighlight)s paint.
+pub fn markdown_rendered_text(
+    source: &str,
+    extensions: Arc<MarkdownExtensions>,
+) -> Result<SharedString, SharedString> {
+    let mut cx = NodeContext {
+        markdown_extensions: extensions,
+        ..Default::default()
+    };
+    let parsed = markdown::parse(source, &mut cx)?;
+    Ok(super::range_highlight::RenderedIndex::new(&parsed).into_text())
+}
+
 /// What [`BlockNode::render`] needs besides the node: the text style, code
 /// highlighter and Markdown extensions.
 #[derive(Clone)]
