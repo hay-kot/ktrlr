@@ -16525,6 +16525,8 @@ while true; do
       aborted=false
       printf '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}\n'
       printf '{"type":"agent_start"}\n'
+      # A tool item the view shows only once the daemon applied agent_start before it, for a test that must wait on that.
+      if [ -e "$0.marks" ]; then printf '{"type":"tool_execution_start","toolCallId":"mark%s","toolName":"bash","args":{"command":"true"}}\n' "$n"; fi
       printf '{"type":"message_end","message":{"role":"user","content":"echoed","timestamp":%s0}}\n' "$n"
       while [ ! -e "$0.go$n" ]; do
         if IFS= read -r -t 1 more; then
@@ -16968,9 +16970,12 @@ fn a_message_sent_during_an_acp_turn_waits_at_the_front_of_the_queue_and_goes_wh
 fn a_message_sent_during_a_pi_run_steers_it_at_once() {
     let h = Harness::start();
     let (id, pi) = queue_pi(&h, "pi-steer");
+    std::fs::write(format!("{}.marks", pi.display()), "").unwrap();
     let mut conn = h.conn();
     conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
     wait_for_prompts(&pi, &["one"]);
+    // pi logs a prompt before it says its run started, and the driver steers only once the daemon saw that start.
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().is_some_and(|items| items.iter().any(|i| i["id"] == "mark1")));
     let view = conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
     assert_eq!((view["steer"].as_str(), queued(&view)), (Some("native"), Vec::<String>::new()), "{view}");
     wait_for_prompts(&pi, &["one", "two"]);
