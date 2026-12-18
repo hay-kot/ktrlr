@@ -69,6 +69,8 @@ Gemini, Copilot and OpenCode run as `gemini --acp`, `copilot --acp` and `opencod
 
 Type in the box at the bottom. Its placeholder names the agent and the marks below, such as **Message Claude. @ files, / commands, ! shell**. <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</kbd> starts a new line, and <kbd>Esc</kbd> stops a working turn. While the agent works and the box is empty, the send button is a stop button. With text in the box it sends. Start with `!` to [run a shell command](#run-a-shell-command).
 
+What you type stays in the box until you send it, also when you quit Ktrlr or it crashes. Each conversation keeps its own unsent text and attached files on this computer, and they are back in the box the next time you open the conversation. A file you deleted in the meantime does not come back.
+
 - Type `@` to insert the path of a file or folder of the session.
 - Type `/` as the first word to list the agent's commands and skills. Codex skills run as `$name`. A command tagged **Terminal**, such as `/login`, switches the pane to the terminal and runs there.
 - <kbd>Up</kbd> brings back the last message you sent in this conversation, and each press goes one further back. <kbd>Down</kbd> goes forward again, and past the newest you get back what you were typing. The arrows recall only from the first or last line of the box, so they still move the cursor in a message of several lines, and an open list keeps them. Edit a recalled message and send it to send the edited text as a new message.

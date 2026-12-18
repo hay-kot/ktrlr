@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Features
+
+- The conversation view keeps what you typed but did not send, with its attached files, when you quit Ktrlr or it crashes. Each conversation has its own draft on this computer, and it is back in the box when you open the conversation again.
+
 ## [0.1.325] - 2026-12-18
 
 ### Sessions

@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::conversation_attachments::{self as attach, Chips};
 use crate::conversation_completions as completions;
+use crate::conversation_draft as draft;
 mod context_meter;
 mod history;
 mod session_info;
@@ -169,6 +170,8 @@ pub struct ConversationView {
     composer: Entity<TextareaState>,
     /// Where Up and Down are in the messages the person sent.
     history: history::History,
+    /// Where the unsent words and files are kept, so a quit or a crash does not lose them.
+    draft_file: std::path::PathBuf,
     pending_send: bool,
     /// Whether the composer was empty when the pane last drew its send button.
     composer_empty: bool,
@@ -872,6 +875,7 @@ impl ConversationView {
         });
         let tracker = tracker::Tracker::new(cx);
         let tracker_blur = cx.on_focus_out(&tracker.focus, window, |this, _, _, cx| this.point_at(None, cx));
+        let (session_key, agent_key) = (session.clone(), agent.clone());
         let mut view = ConversationView {
             asks,
             _asks: asks_changed,
@@ -879,6 +883,7 @@ impl ConversationView {
             agent,
             composer,
             history: history::History::default(),
+            draft_file: draft::path(&session_key, &agent_key),
             pending_send: false,
             composer_empty: true,
             latency: Cell::new(None),
@@ -924,6 +929,7 @@ impl ConversationView {
             _tracker_blur: tracker_blur,
         };
         view.load(cx);
+        view.load_draft(window, cx);
         view
     }
 
@@ -1292,11 +1298,13 @@ impl ConversationView {
             }
             let command = command.to_owned();
             self.composer.update(cx, |s, cx| s.set_value("", window, cx));
+            self.keep_draft(cx);
             self.call("conversation.shell", json!({ "command": command }), cx);
             return;
         }
         if let Some(command) = daemon::with_conversation(&self.session, &self.agent, |c| c.and_then(|c| completions::terminal_command(&c.view["commands"], &message))) {
             self.composer.update(cx, |s, cx| s.set_value("", window, cx));
+            self.keep_draft(cx);
             cx.emit(ConversationViewEvent::ToTerminal(Some(command)));
             return;
         }
@@ -1311,6 +1319,7 @@ impl ConversationView {
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         let paths: Vec<std::path::PathBuf> = self.files.take().into_iter().map(|chip| chip.path).collect();
         self.file_thumbs.clear();
+        self.keep_draft(cx);
         self.send_with_files(message, paths, window, cx);
     }
 
@@ -1359,6 +1368,38 @@ impl ConversationView {
             self.composer.update(cx, |s, cx| s.set_value(message, window, cx));
         }
         self.keep_files(paths, cx);
+    }
+
+    fn keep_draft(&self, cx: &App) {
+        let text = self.history.unsent(&self.composer.read(cx).value()).to_owned();
+        let files = self.files.iter().map(|chip| chip.path.clone()).collect();
+        draft::keep(self.draft_file.clone(), draft::Draft { text, files });
+    }
+
+    /// Brings back what this conversation's composer held when the app last ended (t-xmx7ziu9), unless the person
+    /// started on something new meanwhile. A file that is gone loses its chip, as a dropped one does.
+    fn load_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.draft_file.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let kept = cx.background_executor().spawn(async move { draft::load(&path) }).await;
+            if kept.is_empty() {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.composer.read(cx).value().is_empty() || !this.files.is_empty() {
+                    return;
+                }
+                let end = kept.text.len();
+                this.composer.update(cx, |s, cx| {
+                    s.set_value(kept.text, window, cx);
+                    s.set_selected_range(end..end, cx);
+                });
+                this.composer_changed(cx);
+                this.attach(kept.files, cx).detach();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Adds files the person picked, dropped or pasted as chips; one that cannot be attached says why above the composer.
@@ -1441,6 +1482,7 @@ impl ConversationView {
         for path in fresh {
             self.load_thumbnail(path, cx);
         }
+        self.keep_draft(cx);
         cx.notify();
     }
 
@@ -1468,6 +1510,7 @@ impl ConversationView {
     fn remove_file(&mut self, at: usize, cx: &mut Context<Self>) {
         if let Some(chip) = self.files.remove(at) {
             self.file_thumbs.remove(&chip.path);
+            self.keep_draft(cx);
             cx.notify();
         }
     }
@@ -1476,6 +1519,7 @@ impl ConversationView {
     fn drop_last_file(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(chip) = self.files.pop() else { return false };
         self.file_thumbs.remove(&chip.path);
+        self.keep_draft(cx);
         cx.notify();
         true
     }
@@ -1513,6 +1557,7 @@ impl ConversationView {
         let (writing, saved) = async_channel::bounded(1);
         self.saving.insert(path.clone(), saved);
         self.files.add([path.clone()]);
+        self.keep_draft(cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let written = cx
@@ -2504,6 +2549,7 @@ impl ConversationView {
             cx.notify();
         }
         self.refresh_completion(cx);
+        self.keep_draft(cx);
     }
 
     fn interrupt(&mut self, cx: &mut Context<Self>) {
@@ -2665,6 +2711,7 @@ impl ConversationView {
         let Some(row) = completion.rows.get(at) else { return };
         if row.tag == "Terminal" {
             self.composer.update(cx, |s, cx| s.set_value("", window, cx));
+            self.keep_draft(cx);
             cx.emit(ConversationViewEvent::ToTerminal(Some(row.insert.clone())));
             return;
         }
@@ -2677,6 +2724,7 @@ impl ConversationView {
         let focus = self.composer.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         self.refresh_completion(cx);
+        self.keep_draft(cx);
         cx.notify();
     }
 
@@ -5035,6 +5083,63 @@ mod tests {
         assert_eq!(composer_text(&view, cx), "a draft");
         assert!(!history_key(&view, cx, "down"), "Down on the draft is the caret's");
         assert!(!history_key(&view, cx, "shift-up"), "a modified arrow is the composer's");
+    }
+
+    /// t-xmx7ziu9: what the composer held, words and files, is there again in a new view of the conversation, as after
+    /// a quit; an emptied composer leaves nothing to bring back.
+    #[gpui::test]
+    fn the_unsent_words_and_files_come_back_in_a_new_view(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let shot = crate::mods::test_app_dir().join("draft-shot.png");
+        std::fs::write(&shot, b"png").unwrap();
+        let (view, cx) = command_view_with(cx, "s-draft-kept", sent(&[]));
+        type_text(&view, cx, "half a thought");
+        view.update(cx, |view, cx| view.keep_files(vec![shot.clone()], cx));
+        crate::conversation_draft::flush();
+        let draft_file = view.read_with(cx, |view, _| view.draft_file.clone());
+        assert!(draft_file.exists(), "the draft is on disk once the writer catches up");
+
+        let again = cx.update(|window, cx| cx.new(|cx| super::ConversationView::from_props(&json!({"session": "s-draft-kept", "agent": "claude"}), window, cx)));
+        cx.run_until_parked();
+        assert_eq!(composer_text(&again, cx), "half a thought");
+        assert_eq!(again.read_with(cx, |view, cx| view.composer.read(cx).cursor()), "half a thought".len(), "the caret is at the end");
+        assert!(again.read_with(cx, |view, _| view.holds_file(&shot)), "the file chip is back");
+
+        type_text(&again, cx, "");
+        again.update(cx, |view, cx| view.drop_last_file(cx));
+        crate::conversation_draft::flush();
+        assert!(!draft_file.exists(), "an emptied composer removes its draft");
+    }
+
+    /// t-xmx7ziu9: a recalled message went already, so while it shows, the draft kept is what the person had typed.
+    #[gpui::test]
+    fn a_recalled_message_is_not_kept_as_the_draft(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = command_view_with(cx, "s-draft-recall", sent(&["sent before"]));
+        type_text(&view, cx, "half a thought");
+        assert!(history_key(&view, cx, "up"));
+        assert_eq!(composer_text(&view, cx), "sent before");
+        crate::conversation_draft::flush();
+        let draft_file = view.read_with(cx, |view, _| view.draft_file.clone());
+        assert_eq!(crate::conversation_draft::load(&draft_file).text, "half a thought");
+    }
+
+    /// t-xmx7ziu9: a draft read late never replaces what the person already typed.
+    #[gpui::test]
+    fn a_late_draft_does_not_replace_new_typing(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let path = crate::conversation_draft::path("s-draft-late", "claude");
+        crate::conversation_draft::keep(path, crate::conversation_draft::Draft { text: "old words".to_owned(), files: Vec::new() });
+        crate::conversation_draft::flush();
+        crate::daemon::set_conversation("s-draft-late", "claude", json!({"view": "conversation", "agent": "claude", "status": "idle", "items": []}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": "s-draft-late", "agent": "claude"}), window, cx));
+            view.update(cx, |view, cx| view.composer.update(cx, |s, cx| s.set_value("new words", window, cx)));
+            Pane(view)
+        });
+        cx.run_until_parked();
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        assert_eq!(composer_text(&view, cx), "new words");
     }
 
     /// t-aovpu2ah: in a message of several lines Up recalls only from the first line and Down only from the last.

@@ -18,6 +18,7 @@ mod confirm;
 mod control;
 mod conversation_attachments;
 mod conversation_completions;
+mod conversation_draft;
 mod conversation_image;
 mod conversation_view;
 mod core_bin;
@@ -405,6 +406,7 @@ fn main() {
             }
             mods::finish_shared();
             window::finish_view_saves();
+            conversation_draft::finish();
             let disk = std::time::Instant::now() + std::time::Duration::from_secs(2);
             window::layout_files::finish(disk.saturating_duration_since(std::time::Instant::now()));
             // Another disk can hold settings.json, so it gets a moment also when the layouts used up the time.

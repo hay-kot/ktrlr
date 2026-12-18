@@ -2294,6 +2294,10 @@ doesn't show.
   the prompt and another file as a path in the text. An image shows as a
   thumbnail in the message. If an upload or the send fails, the text and the
   chips come back.
+- The composer keeps its unsent text and chips per conversation in
+  `drafts/` in the app's config folder, written a moment after each change,
+  so they come back after a quit, a crash or a kill. Sending or emptying the
+  composer removes the draft.
 - The composer sends with Enter; Shift+Enter is a new line, and Enter while an
   input method composes only commits the composition. The header's stop
   button, or Esc in the composer, interrupts a working turn. End or Cmd+Down

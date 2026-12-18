@@ -80,6 +80,15 @@ impl History {
         self.browsing = None;
     }
 
+    /// What the person has not sent, given the composer's text: while the composer shows a recalled message, that is the
+    /// draft they left for it, not the message they sent already.
+    pub fn unsent<'a>(&'a self, text: &'a str) -> &'a str {
+        match &self.browsing {
+            Some(b) if b.shown == text => &b.draft,
+            _ => text,
+        }
+    }
+
     #[cfg(test)]
     pub fn browsing(&self) -> bool {
         self.browsing.is_some()
@@ -139,6 +148,15 @@ mod tests {
         assert_eq!(history.step(&sent, "third", Dir::Newer), show("half a tho"), "the draft comes back as it was");
         assert!(!history.browsing());
         assert_eq!(history.step(&sent, "half a tho", Dir::Newer), Step::Pass, "Down on the draft moves the caret");
+    }
+
+    #[test]
+    fn a_shown_recall_is_not_unsent_but_an_edited_one_is() {
+        let (mut history, sent) = (History::default(), sent());
+        assert_eq!(history.unsent("half"), "half");
+        history.step(&sent, "half", Dir::Older);
+        assert_eq!(history.unsent("third"), "half", "the recalled message went already; the draft is what is unsent");
+        assert_eq!(history.unsent("third, edited"), "third, edited");
     }
 
     #[test]
