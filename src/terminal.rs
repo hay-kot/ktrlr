@@ -1205,6 +1205,10 @@ impl TerminalView {
         true
     }
 
+    pub fn selection_text(&self) -> Option<String> {
+        self.grid.borrow().vt.selection_text()
+    }
+
     fn copy_primary(&self, _cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
         if let Some(text) = self.grid.borrow().vt.selection_text() {

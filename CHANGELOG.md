@@ -6,7 +6,7 @@
 
 #### Features
 
-- Select part of an agent's reply and click **Quote** to put it above the message box as a card, with a field for your comment. When you send, the agent gets each quote with your comment, then your message. Agents and scripts can do the same with `conversation.quote`.
+- Select part of an agent's reply and click **Quote** to put it above the message box as a card, with a field for your comment. When you send, the agent gets each quote with your comment, then your message. In a terminal of the session, select text and choose **Quote in conversation** from the right-click menu. Agents and scripts can do the same with `conversation.quote` and `terminal.quote`.
 
 ## [0.1.326] - 2026-12-18
 

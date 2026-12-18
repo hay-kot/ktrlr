@@ -2222,7 +2222,11 @@ doesn't show.
   as a quote card with a comment field. `conversation.quote {pane?, text,
   comment?}` does the same from a script. Send puts each quote first as a
   Markdown block quote with its comment under it, then the typed text. The
-  cards are part of the composer's draft.
+  cards are part of the composer's draft. `terminal.quote {terminal?, pane?}`
+  quotes a terminal's selection the same way, into the named conversation
+  pane or the first one in the terminal's space; the pane menu offers it as
+  Quote in conversation while the terminal has a selection and a conversation
+  is open beside it.
 - Each agent terminal's pane switches on its own, in sessions and chats: a
   second agent (`claude-2`) gets its own conversation pane (props `agent`, the
   agent's name), its own row in the session tree and its own status. Closing

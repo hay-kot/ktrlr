@@ -101,9 +101,12 @@ function items(p) {
           : []),
         ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
       ];
+      // Only while there is a selection and a conversation beside the terminal to quote it into.
+      const quotable = term?.selection && panes().some((other) => other.view === "conversation" && other.space && other.space === shown?.space);
       return [
         // A terminal edits its name and tags in one dialog; a view pane only has a name.
         ...(inTab ? [tg.terminal ? ["Edit...", "terminal.edit", { pane: tg.pane }] : ["Rename", "pane.rename", { pane: tg.pane }]] : []),
+        ...(quotable ? [["Quote in conversation", "terminal.quote", { terminal: term.address }]] : []),
         ...agentItems(shown?.agent_actions),
         ...(pane.length ? [{ heading: "Pane" }, ...pane] : []),
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
@@ -182,7 +185,7 @@ function items(p) {
 function menuIcon(command, args, icon) {
   if (icon) return `icons/ui/${icon}.svg`;
   if (command === "saved_view.icon" && typeof args?.icon === "string") return `mods/page-bar/${args.icon}.svg`;
-  const name = command === "tab.reopen" ? "rotate-ccw" : command.endsWith("close_others") || command.endsWith("close_right") ? "x" : command === "tab.duplicate" ? "layers" : command === "session.switch" ? "arrow-left-right" : command === "pin.add" ? "pin" : command === "pin.remove" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : command === "saved_view.apply" ? "search" : command === "saved_view.save" ? (args?.new ? "plus" : "square-pen") : command === "saved_view.revert" ? "rotate-ccw" : command === "saved_view.icon" ? (args && "icon" in args ? "rotate-ccw" : "layers") : "terminal";
+  const name = command === "tab.reopen" ? "rotate-ccw" : command.endsWith("close_others") || command.endsWith("close_right") ? "x" : command === "tab.duplicate" ? "layers" : command === "session.switch" ? "arrow-left-right" : command === "pin.add" ? "pin" : command === "pin.remove" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "terminal.quote" ? "message-square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : command === "saved_view.apply" ? "search" : command === "saved_view.save" ? (args?.new ? "plus" : "square-pen") : command === "saved_view.revert" ? "rotate-ccw" : command === "saved_view.icon" ? (args && "icon" in args ? "rotate-ccw" : "layers") : "terminal";
   return `icons/ui/${name}.svg`;
 }
 

@@ -3447,6 +3447,25 @@ impl AppWindow {
         focused.or(only).map(|(v, _)| v.clone()).ok_or_else(|| "no conversation pane has the keyboard: name its pane".to_owned())
     }
 
+    /// `terminal.quote`: a terminal's selection goes to a conversation of its session as a quote card (t-aduul6pd).
+    /// The conversation is the named pane, else the first one the terminal's space shows.
+    fn quote_terminal_selection(&mut self, a: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let (view, address) = match Self::owned(a, "terminal") {
+            Some(address) => (self.shown_terminal_view(&address, window, cx)?, address),
+            None => self.focused_terminal(window, cx).map(|t| (t.view.clone(), t.address.clone())).ok_or("terminal.quote: no terminal has the keyboard; name one")?,
+        };
+        let text = view.read(cx).selection_text().filter(|t| !t.trim().is_empty()).ok_or("terminal.quote: the terminal has nothing selected")?;
+        let target = match a["pane"].as_str() {
+            Some(pane) => self.conversation_views.get(pane).map(|(v, _)| v.clone()).ok_or_else(|| format!("pane {pane:?} is not a conversation"))?,
+            None => {
+                let space = self.model.pane_of(&address).and_then(|pane| self.model.space_of(&pane)).ok_or("terminal.quote: the terminal is in no space")?;
+                let shown = space.tabs.iter().flat_map(|t| t.root.panes()).find_map(|n| self.conversation_views.get(&n.id));
+                shown.map(|(v, _)| v.clone()).ok_or("terminal.quote: no conversation is open beside this terminal; open the session's conversation first")?
+            }
+        };
+        target.update(cx, |v, cx| v.quote_act(&json!({ "text": text }), window, cx))
+    }
+
     fn diff_view_for(&self, a: &Value) -> Result<Entity<crate::diff_view::DiffView>, String> {
         if let Some(pane) = a["pane"].as_str() {
             return self.diff_views.get(pane).map(|(v, _)| v.clone()).ok_or_else(|| format!("pane {pane:?} is not a diff"));
@@ -9272,6 +9291,10 @@ impl AppWindow {
             }
             "conversation.shells" => {
                 let r = self.conversation_view_for(a).map(|view| view.update(cx, |v, cx| v.shells_act(a["shown"].as_bool(), cx)));
+                self.answer(r);
+            }
+            "terminal.quote" => {
+                let r = self.quote_terminal_selection(a, window, cx);
                 self.answer(r);
             }
             "conversation.quote" => {

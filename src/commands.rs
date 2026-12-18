@@ -680,6 +680,11 @@ pub const COMMANDS: &[Command] = &[
         "Move the selection's moving end: left, right, up, down, page_up, page_down, home, end, line_start or line_end. The view follows the moving end. Fails if there is no selection. Defaults to the focused terminal.",
     ),
     cmd("terminal.clear_selection", &[opt("terminal")], "Clear a terminal's selection (default: the focused one)."),
+    cmd(
+        "terminal.quote",
+        &[opt("terminal"), opt("pane")],
+        "Experimental (feature conversation). Quote a terminal's selection (default: the focused terminal) in a conversation's message as a card with a comment field, as conversation.quote does: in the conversation pane named by pane, else the first one in the terminal's space. Fails when nothing is selected or no conversation is open there. The pane menu offers it as Quote in conversation while the terminal has a selection. Answers { quotes }.",
+    ),
     cmd("terminal.copy", &[], "Copy the focused terminal's selection. With nothing selected, that key goes to the program."),
     cmd(
         "terminal.scroll",

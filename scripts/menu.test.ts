@@ -5,7 +5,7 @@ import { loadUi } from "./ktrlr-ui";
 import { modFunction } from "./mod-function";
 
 type Action = { id: string; label: string; icon: string; group: string; command: string; args: Record<string, unknown>; checked: boolean; disabled: string | null };
-type Pane = { pane: string; tab: string; terminal: string | null; view?: string; agent_actions?: Action[] | null };
+type Pane = { pane: string; tab: string; terminal: string | null; view?: string; space?: string; agent_actions?: Action[] | null };
 type Item = [string, string, Record<string, unknown>, boolean, string | false, string?];
 type Entry = Item | { heading: string } | { submenu: string; icon: string; items: Item[] };
 
@@ -141,4 +141,16 @@ test("a tab menu offers Duplicate, Close other tabs, Close tabs to the right and
   expect(alone["Close other tabs"].disabled).toBe("It is the only tab");
   expect(alone["Close tabs to the right"].disabled).toBe("No tabs to its right");
   expect(alone["Reopen closed tab"].disabled).toBe("Nothing was closed");
+});
+
+test("a terminal's selection offers Quote in conversation only while a conversation is open beside it (t-aduul6pd)", async () => {
+  const term: Pane = { pane: "p3", tab: "tab2", terminal: "t3", space: "s-1", agent_actions: null };
+  const conversation: Pane = { pane: "p4", tab: "tab2", terminal: null, view: "conversation", space: "s-1" };
+  const elsewhere: Pane = { ...conversation, pane: "p5", space: "s-2" };
+  const selected = { terminals: () => [{ address: "t3", labels: {}, selection: { start: { row: 0, col: 0 }, end: { row: 0, col: 4 } } }] };
+  const unselected = { terminals: () => [{ address: "t3", labels: {}, selection: null }] };
+  const quote = (items: Entry[]) => items.find((e) => Array.isArray(e) && e[1] === "terminal.quote");
+  expect(quote(await menuItems("pane", "p3", [term, conversation], selected))).toEqual(["Quote in conversation", "terminal.quote", { terminal: "t3" }]);
+  expect(quote(await menuItems("pane", "p3", [term, conversation], unselected))).toBeUndefined();
+  expect(quote(await menuItems("pane", "p3", [term, elsewhere], selected))).toBeUndefined();
 });
