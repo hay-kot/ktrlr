@@ -16,6 +16,8 @@ pub enum Base {
     Unstaged,
     LastCommit,
     Commit,
+    /// What one conversation turn changed. A turn's card opens it, so the base picker does not list it.
+    Turn,
 }
 
 impl Base {
@@ -30,11 +32,12 @@ impl Base {
             Base::Unstaged => "unstaged",
             Base::LastCommit => "last_commit",
             Base::Commit => "commit",
+            Base::Turn => "turn",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Base> {
-        Base::ALL.into_iter().find(|b| b.name() == name)
+        Base::ALL.into_iter().chain([Base::Turn]).find(|b| b.name() == name)
     }
 
     pub fn label(self) -> &'static str {
@@ -45,6 +48,7 @@ impl Base {
             Base::Unstaged => "Unstaged",
             Base::LastCommit => "Last commit",
             Base::Commit => "A commit",
+            Base::Turn => "A turn",
         }
     }
 
@@ -56,6 +60,7 @@ impl Base {
             Base::Unstaged => "The work tree against what is staged",
             Base::LastCommit => "The last commit on its own",
             Base::Commit => "One commit of the branch on its own",
+            Base::Turn => "What one turn of the conversation changed",
         }
     }
 }
@@ -69,6 +74,11 @@ pub struct Target {
     pub against: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// For `turn`: the snapshots the turn began and ended at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
 }
 
 impl Target {
@@ -955,7 +965,7 @@ mod tests {
 
     #[test]
     fn a_target_flattens_beside_the_session_and_reads_back_from_props() {
-        let target = Target { base: Base::Commit, against: None, commit: Some("abc".into()) };
+        let target = Target { base: Base::Commit, against: None, commit: Some("abc".into()), ..Target::default() };
         assert_eq!(target.params("box/s-1"), json!({ "base": "commit", "commit": "abc", "session": "box/s-1" }));
         assert_eq!(Target::from_props(&json!({ "target": { "base": "last_commit" } })).base, Base::LastCommit);
         assert_eq!(Target::from_props(&json!({})), Target::default(), "a pane without a target reads the branch");
@@ -1031,7 +1041,7 @@ mod tests {
         .unwrap();
         let comments = &state.draft.as_ref().unwrap().comments;
         assert_eq!((comments[0].version.as_str(), comments[0].lines_label()), ("v9", "old L2-4".to_owned()));
-        assert_eq!(comments[0].target, Some(Target { base: Base::Commit, against: None, commit: Some("abc".into()) }));
+        assert_eq!(comments[0].target, Some(Target { base: Base::Commit, against: None, commit: Some("abc".into()), ..Target::default() }));
         assert_eq!((comments[1].parent.as_deref(), comments[1].lines_label(), comments[1].target.clone()), (Some("rc-9"), "changes".to_owned(), None));
 
         let target = Target { base: Base::Staged, ..Target::default() };

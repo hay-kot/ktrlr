@@ -10459,7 +10459,7 @@ fn a_finished_turn_names_the_files_it_changed_and_reads_their_diff() {
     assert_eq!(files(&first), [pair("made1.txt", "added"), pair("seed.txt", "modified")], "{first}");
     assert_eq!((first["changed"].as_u64(), first["additions"].as_u64(), first["deletions"].as_u64()), (Some(2), Some(2), Some(0)), "{first}");
     assert!(first["started_at"].as_u64().unwrap() <= first["ended_at"].as_u64().unwrap(), "{first}");
-    let read = conn.call("diff.files", json!({"session": id, "base": "turn", "from": first["from"], "to": first["to"], "paths": ["seed.txt"]})).unwrap();
+    let read = conn.call("diff.files", json!({"session": id, "base": "turn", "before": first["before"], "after": first["after"], "paths": ["seed.txt"]})).unwrap();
     let rows = read["files"][0]["hunks"][0]["rows"].as_array().unwrap();
     assert!(rows.iter().any(|r| r["kind"] == "addition" && r["text"] == "turn 1"), "{read}");
 

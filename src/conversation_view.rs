@@ -28,6 +28,7 @@ mod session_info;
 mod shells;
 mod todos;
 pub(crate) mod tracker;
+mod turn_card;
 use crate::daemon;
 use crate::diff_view::data::RowKind;
 use crate::diff_view::inline::{self as inline_diff, Line};
@@ -47,6 +48,11 @@ pub enum ConversationViewEvent {
     OpenImage(Value),
     /// "Open in diff view" under an edit: the session's diff, as `diff.open` opens it.
     OpenDiff,
+    /// A finished turn's card: the session's diff of that turn (`target` as `diff.target` takes it), at `path` when given.
+    OpenTurnDiff {
+        target: Value,
+        path: Option<String>,
+    },
     OpenDrive(crate::markdown::doc_links::ContextLink),
 }
 
@@ -1004,6 +1010,9 @@ impl ConversationView {
         if std::mem::replace(&mut self.seen_live, live) != live {
             self.list.remeasure_items(items.len()..items.len() + 1);
         }
+        for ix in facts.turn_cards.moved(&self.facts.turn_cards) {
+            self.list.remeasure_items(ix..ix + 1);
+        }
         self.facts = facts;
         self.seen_revision = revision;
         self.seen_items = items;
@@ -1087,7 +1096,8 @@ impl ConversationView {
         let kind = item["kind"].as_str().unwrap_or_default();
         let top = gap_before(prev.as_deref(), kind, in_run && ix != run.start);
         let body = if in_run { self.render_run_row(line, &item, open, window, cx) } else { self.render_item(&item, window, cx) };
-        div().px(self.lane_padding()).pt(z(top)).child(body).into_any_element()
+        let card = self.facts.turn_cards.get(ix).cloned().map(|turn| self.turn_card(&turn, cx));
+        div().px(self.lane_padding()).pt(z(top)).child(body).children(card).into_any_element()
     }
 
     /// A row of a run: the first row draws the run's `line`, every open row its card.
@@ -3505,6 +3515,7 @@ struct Facts {
     subagents: Vec<session_info::Subagent>,
     /// Background shells, the dismissed ones too.
     shells: Vec<shells::Shell>,
+    turn_cards: turn_card::Cards,
 }
 
 impl Facts {
@@ -3513,7 +3524,13 @@ impl Facts {
         tests::FACTS_READ.set(tests::FACTS_READ.get() + 1);
         let stopped = session_info::stopped(&c.view);
         let messages = c.items.iter().enumerate().filter(|(_, i)| i["kind"] == "user" && !is_subagents(i)).map(|(ix, _)| ix).collect();
-        Facts { cleared: last_clear(&c.items), messages, subagents: session_info::shown(session_info::lineage(&c.items, stopped)), shells: shells::shells(&c.items, stopped) }
+        Facts {
+            cleared: last_clear(&c.items),
+            messages,
+            subagents: session_info::shown(session_info::lineage(&c.items, stopped)),
+            shells: shells::shells(&c.items, stopped),
+            turn_cards: turn_card::Cards::of(&c.items, &c.view),
+        }
     }
 }
 

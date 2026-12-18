@@ -192,7 +192,7 @@ scroll to zoom. The palette on the left (`workflow.palette`, or the header's pal
 `diff.open {session?}` shows a coding session's diff as a tab in its space
 (default: the shown space's session): what it compares, a file list,
 and every file in one stream with sticky headers and syntax colors. It reads
-again when the checkout changes. Review only: no stage or commit. `diff.next_commit` and `diff.prev_commit` step through the branch's commits, oldest first; `diff.target {base: "branch"}` goes back to the whole branch.
+again when the checkout changes. Review only: no stage or commit. `diff.open {base: "turn", before, after, path?}` opens one conversation turn's changes, as its card does. `diff.next_commit` and `diff.prev_commit` step through the branch's commits, oldest first; `diff.target {base: "branch"}` goes back to the whole branch.
 
 ```sh
 ktrlr do diff.open

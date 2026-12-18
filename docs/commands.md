@@ -197,11 +197,17 @@ Remove a machine the daemon links to: it closes the link and herdr-core forgets 
 
 ## `diff.open`
 
-Open a coding session's diff as a tab (default: the shown space's session): every changed file in one stream with a file list, against the session's branch by default. Review only: it does not stage or commit. A tab that shows that session's diff already is shown instead. A chat or a session without a checkout opens it with the reason it has nothing to show. It reads again when the session's checkout changes (the daemon's diff.changed).
+Open a coding session's diff as a tab (default: the shown space's session): every changed file in one stream with a file list, against the session's branch by default. Review only: it does not stage or commit. A tab that shows that session's diff already is shown instead. base and its fields compare something else, as diff.target takes them (a conversation turn's card passes base turn with before and after), and path scrolls to that file. A chat or a session without a checkout opens it with the reason it has nothing to show. It reads again when the session's checkout changes (the daemon's diff.changed).
 
 | Argument | Required |
 |---|---|
 | `session` | no |
+| `base` | no |
+| `against` | no |
+| `commit` | no |
+| `before` | no |
+| `after` | no |
+| `path` | no |
 
 ## `conversation.switch`
 
@@ -324,13 +330,16 @@ Open a file of a session's checkout (session and path, relative to it, as diff.c
 
 ## `diff.target`
 
-Change what a diff pane compares (default pane: the focused diff, else the only one): base is branch (default; against is a full ref such as refs/remotes/origin/dev, default the remote's default branch; with base commit it decides which commits are the branch's), uncommitted, staged, unstaged, last_commit or commit (commit is a commit id, default the newest of the branch). The pane keeps it with the tab.
+Change what a diff pane compares (default pane: the focused diff, else the only one): base is branch (default; against is a full ref such as refs/remotes/origin/dev, default the remote's default branch; with base commit it decides which commits are the branch's), uncommitted, staged, unstaged, last_commit, commit (commit is a commit id, default the newest of the branch) or turn (what one conversation turn changed: before and after are the snapshots its turns entry in conversation.show names). path scrolls to that file. The pane keeps it with the tab.
 
 | Argument | Required |
 |---|---|
 | `base` | no |
 | `against` | no |
 | `commit` | no |
+| `before` | no |
+| `after` | no |
+| `path` | no |
 | `pane` | no |
 
 ## `diff.next_file`

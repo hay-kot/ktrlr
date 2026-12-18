@@ -33,7 +33,7 @@ pub enum DiffBase {
     LastCommit,
     /// `commit` against its parent.
     Commit,
-    /// What one conversation turn changed: snapshot `to` against snapshot `from`, as a conversation's `turns` name them.
+    /// What one conversation turn changed: snapshot `after` against snapshot `before`, as a conversation's `turns` name them.
     Turn,
 }
 
@@ -54,11 +54,11 @@ pub struct DiffTargetIn {
     /// For base turn: the snapshot taken when the turn began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
-    pub from: Option<String>,
+    pub before: Option<String>,
     /// For base turn: the snapshot taken when the turn ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
-    pub to: Option<String>,
+    pub after: Option<String>,
 }
 
 impl DiffTargetIn {
@@ -72,7 +72,7 @@ impl DiffTargetIn {
             DiffBase::Commit => Base::Commit,
             DiffBase::Turn => Base::Turn,
         };
-        Target { base, against: self.against.clone(), commit: self.commit.clone(), from: self.from.clone(), to: self.to.clone() }
+        Target { base, against: self.against.clone(), commit: self.commit.clone(), before: self.before.clone(), after: self.after.clone() }
     }
 
     pub fn validate(&self) -> Result<(), RpcError> {
@@ -85,8 +85,8 @@ impl DiffTargetIn {
             return Err(RpcError::new(ErrorKind::Invalid, "commit names a commit, not an option"));
         }
         let snapshot = |id: &Option<String>| id.as_deref().is_some_and(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()));
-        if self.base == DiffBase::Turn && !(snapshot(&self.from) && snapshot(&self.to)) {
-            return Err(RpcError::new(ErrorKind::Invalid, "base turn takes from and to, the snapshot ids a conversation's turns name"));
+        if self.base == DiffBase::Turn && !(snapshot(&self.before) && snapshot(&self.after)) {
+            return Err(RpcError::new(ErrorKind::Invalid, "base turn takes before and after, the snapshot ids a conversation's turns name"));
         }
         Ok(())
     }

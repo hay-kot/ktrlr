@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Features
+
+- A finished turn in the conversation view shows a card with the files it changed in the checkout and their added and removed lines. Click a file to open the turn's diff at that file in the Diff tab, or the card's header for the whole turn. The card also counts changes from shell commands and formatters, and changes you made in the checkout during the turn.
+
 ## [0.1.328] - 2026-12-18
 
 ### Chats

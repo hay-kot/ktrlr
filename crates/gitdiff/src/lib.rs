@@ -246,12 +246,12 @@ impl<'a> Repo<'a> {
                 (Target { base: target.base, commit: Some(id.clone()), ..Target::default() }, DiffRange { options: vec![], revs: vec![from, id], untracked: false })
             }
             Base::Turn => {
-                let from = target.from.as_deref().and_then(|id| self.resolve_tree(id));
-                let to = target.to.as_deref().and_then(|id| self.resolve_tree(id));
+                let from = target.before.as_deref().and_then(|id| self.resolve_tree(id));
+                let to = target.after.as_deref().and_then(|id| self.resolve_tree(id));
                 let (Some(from), Some(to)) = (from, to) else {
                     return Err(GitError::Git("the snapshots of this turn are gone: git removes them a while after the turn".into()));
                 };
-                (Target { base: Base::Turn, from: Some(from.clone()), to: Some(to.clone()), ..Target::default() }, DiffRange { options: vec![], revs: vec![from, to], untracked: false })
+                (Target { base: Base::Turn, before: Some(from.clone()), after: Some(to.clone()), ..Target::default() }, DiffRange { options: vec![], revs: vec![from, to], untracked: false })
             }
             Base::Branch => match &merge_base {
                 Ok(base) => (Target { base: Base::Branch, against: against.clone(), ..Target::default() }, DiffRange { options: vec![], revs: vec![base.clone()], untracked: true }),

@@ -267,6 +267,8 @@ pub struct DiffView {
     walk: Option<usize>,
     /// The walk's card is not in the stream yet (its file is still being read): scroll to it when it is.
     walk_pending: bool,
+    /// The file to show once the change list it is in arrives (`diff.target` with a path).
+    reveal_pending: Option<String>,
     /// The item a scroll put at the top, still to move down from under the sticky header.
     nudge: Option<Nudge>,
     base_picker: Entity<Select>,
@@ -309,6 +311,7 @@ pub fn target_label(changes: &Changes) -> String {
             Some(id) => format!("Commit {}", short_id(id)),
             None => "Commit".into(),
         },
+        Base::Turn => "A turn".into(),
     }
 }
 
@@ -385,7 +388,7 @@ impl DiffView {
                 let value = (!item.value.is_empty()).then(|| item.value.to_string());
                 let target = match this.target.base {
                     Base::Commit => Target { commit: value, ..this.target.clone() },
-                    _ => Target { base: Base::Branch, against: value, commit: None },
+                    _ => Target { base: Base::Branch, against: value, commit: None, ..Target::default() },
                 };
                 this.set_target(target, cx);
             }),
@@ -499,6 +502,7 @@ impl DiffView {
             anchors: ui::Anchors::default(),
             walk: None,
             walk_pending: false,
+            reveal_pending: None,
             nudge: None,
             base_picker,
             ref_picker,
@@ -557,6 +561,7 @@ impl DiffView {
                 let selected = self.target.commit.as_ref().map(|id| commits.iter().find(|c| &c.id == id).map(item).unwrap_or_else(|| SelectItem::new(id.clone(), short_id(id))));
                 (items, selected, "HEAD".into(), None)
             }
+            Base::Turn => (Vec::new(), None, "The turn's snapshots".into(), Some("A turn compares the work tree as the turn ended with how it began".into())),
             _ => (Vec::new(), None, "Nothing to pick".into(), Some("Only Branch and A commit compare with something you pick".into())),
         };
         self.ref_picker.update(cx, |s, cx| {
@@ -575,7 +580,7 @@ impl DiffView {
             self.step_commit(1, cx);
             return;
         }
-        self.set_target(Target { base, against: self.kept_against(base), commit: None }, cx);
+        self.set_target(Target { base, against: self.kept_against(base), ..Target::default() }, cx);
     }
 
     /// The branch picked to compare with, for the bases it means something to. A commit comparison keeps it: it decides which commits are
@@ -762,6 +767,22 @@ impl DiffView {
         self.rebuild(cx);
         for window in windows {
             self.read_window(window, cx);
+        }
+        self.reveal_pending_path(cx);
+    }
+
+    /// Shows the file `path` of the list, now or when the list arrives.
+    pub fn reveal_path(&mut self, path: String, cx: &mut Context<Self>) {
+        self.reveal_pending = Some(path);
+        if self.changes.is_some() {
+            self.reveal_pending_path(cx);
+        }
+    }
+
+    fn reveal_pending_path(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.reveal_pending.take() else { return };
+        if let Some(file) = self.files().iter().position(|f| f.path == path) {
+            self.reveal(file, cx);
         }
     }
 
@@ -1329,12 +1350,12 @@ impl DiffView {
     fn show_commit(&mut self, id: String, cx: &mut Context<Self>) {
         self.overview = false;
         self.overview_settled = true;
-        self.set_target(Target { base: Base::Commit, against: self.kept_against(Base::Commit), commit: Some(id) }, cx);
+        self.set_target(Target { base: Base::Commit, against: self.kept_against(Base::Commit), commit: Some(id), ..Target::default() }, cx);
         cx.notify();
     }
 
     fn show_branch(&mut self, cx: &mut Context<Self>) {
-        self.set_target(Target { base: Base::Branch, against: self.kept_against(Base::Branch), commit: None }, cx);
+        self.set_target(Target { base: Base::Branch, against: self.kept_against(Base::Branch), commit: None, ..Target::default() }, cx);
     }
 
     /// Shows the file at the top alone, or every file again.
@@ -2182,7 +2203,23 @@ impl DiffView {
                     None => Base::Branch,
                 };
                 let text = |key: &str| args[key].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
-                self.set_target(Target { base, against: text("against").filter(|_| matches!(base, Base::Branch | Base::Commit)), commit: text("commit").filter(|_| base == Base::Commit) }, cx);
+                if base == Base::Turn && (text("before").is_none() || text("after").is_none()) {
+                    return Err("diff.target base turn takes before and after, the snapshots a conversation's turn names".into());
+                }
+                let turn = |key: &str| text(key).filter(|_| base == Base::Turn);
+                self.set_target(
+                    Target {
+                        base,
+                        against: text("against").filter(|_| matches!(base, Base::Branch | Base::Commit)),
+                        commit: text("commit").filter(|_| base == Base::Commit),
+                        before: turn("before"),
+                        after: turn("after"),
+                    },
+                    cx,
+                );
+                if let Some(path) = text("path") {
+                    self.reveal_path(path, cx);
+                }
             }
             other => return Err(format!("no diff command {other:?}")),
         }
@@ -2238,7 +2275,7 @@ impl DiffView {
             Base::Branch => self.commits.iter().collect(),
             Base::LastCommit => changes.commits.first().into_iter().collect(),
             Base::Commit => changes.resolved.commit.as_ref().and_then(|id| changes.commits.iter().find(|c| &c.id == id)).into_iter().collect(),
-            Base::Uncommitted | Base::Staged | Base::Unstaged => Vec::new(),
+            Base::Uncommitted | Base::Staged | Base::Unstaged | Base::Turn => Vec::new(),
         }
     }
 
@@ -3812,9 +3849,9 @@ mod tests {
     fn the_toolbar_names_what_the_daemon_compared() {
         let mut changes = changed(0);
         assert_eq!(target_label(&changes), "Branch against main");
-        changes.resolved = Target { base: Base::Branch, against: Some("refs/remotes/origin/dev".into()), commit: None };
+        changes.resolved = Target { base: Base::Branch, against: Some("refs/remotes/origin/dev".into()), commit: None, ..Target::default() };
         assert_eq!(target_label(&changes), "Branch against origin/dev");
-        changes.resolved = Target { base: Base::Commit, against: None, commit: Some("0123456789".into()) };
+        changes.resolved = Target { base: Base::Commit, against: None, commit: Some("0123456789".into()), ..Target::default() };
         assert_eq!(target_label(&changes), "Commit 0123456");
     }
 
@@ -4158,7 +4195,7 @@ mod tests {
             })
         });
         act(&view, cx, "diff.target", json!({ "base": "staged", "against": "refs/heads/x" }));
-        let staged = Target { base: Base::Staged, against: None, commit: None };
+        let staged = Target { base: Base::Staged, against: None, commit: None, ..Target::default() };
         assert_eq!(targets.lock().unwrap().last(), Some(&staged), "against is only for branch");
         assert_eq!(act(&view, cx, "diff.prev_commit", json!({}))["target"]["commit"], "c2", "off a commit, [ shows the newest");
         assert_eq!(act(&view, cx, "diff.prev_commit", json!({}))["target"]["commit"], "c1");
@@ -4193,7 +4230,11 @@ mod tests {
 
         click(cx, "diff-commits");
         assert_eq!(shown(&view, cx), ("c1".into(), "Commit 1 of 3".into()), "a review starts at the branch's first commit");
-        assert_eq!(targets.lock().unwrap().last(), Some(&Target { base: Base::Commit, against: against.clone(), commit: Some("c1".into()) }), "the daemon counts the commits from the same branch");
+        assert_eq!(
+            targets.lock().unwrap().last(),
+            Some(&Target { base: Base::Commit, against: against.clone(), commit: Some("c1".into()), ..Target::default() }),
+            "the daemon counts the commits from the same branch"
+        );
         click(cx, "diff-commit-older");
         assert_eq!(shown(&view, cx).0, "c1", "nothing is older");
         click(cx, "diff-commit-newer");
@@ -4204,7 +4245,7 @@ mod tests {
         assert_eq!(shown(&view, cx).0, "c3", "nothing is newer");
 
         click(cx, "diff-whole-branch");
-        assert_eq!(targets.lock().unwrap().last(), Some(&Target { base: Base::Branch, against, commit: None }), "back to the same comparison");
+        assert_eq!(targets.lock().unwrap().last(), Some(&Target { base: Base::Branch, against, ..Target::default() }), "back to the same comparison");
         assert!(cx.debug_bounds("diff-commit-bar").is_none());
     }
 

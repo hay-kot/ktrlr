@@ -20,7 +20,7 @@ pub enum Base {
     LastCommit,
     /// One commit (`commit`) against its first parent.
     Commit,
-    /// The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two
+    /// The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two
     /// snapshots from `Repo::snapshot`.
     Turn,
 }
@@ -39,10 +39,10 @@ pub struct Target {
     pub commit: Option<String>,
     /// For `turn`: the snapshot taken when the turn began.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub from: Option<String>,
+    pub before: Option<String>,
     /// For `turn`: the snapshot taken when the turn ended.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub to: Option<String>,
+    pub after: Option<String>,
 }
 
 /// One commit of the branch.

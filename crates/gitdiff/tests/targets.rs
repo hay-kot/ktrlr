@@ -558,7 +558,7 @@ fn a_turn_shows_what_changed_between_two_snapshots_and_leaves_the_index_alone() 
     write(&f.dir, "target/out.bin", "built\n");
     let to = repo.snapshot().unwrap();
 
-    let turn = Target { base: Base::Turn, from: Some(from.clone()), to: Some(to.clone()), ..Target::default() };
+    let turn = Target { base: Base::Turn, before: Some(from.clone()), after: Some(to.clone()), ..Target::default() };
     let (changes, range) = repo.changes(&turn).unwrap();
     assert_eq!(paths(&changes), vec![(".gitignore", FileStatus::Added), ("gone.txt", FileStatus::Deleted), ("keep.txt", FileStatus::Modified), ("src/new.rs", FileStatus::Added)]);
     assert_eq!((file(&changes, "keep.txt").additions, file(&changes, "keep.txt").deletions), (1, 1));
@@ -575,7 +575,7 @@ fn a_turn_shows_what_changed_between_two_snapshots_and_leaves_the_index_alone() 
 fn a_turn_whose_snapshot_is_gone_says_so() {
     let f = clone_of_origin();
     let from = Repo::new(&f.dir).snapshot().unwrap();
-    let turn = Target { base: Base::Turn, from: Some(from), to: Some("0".repeat(40)), ..Target::default() };
+    let turn = Target { base: Base::Turn, before: Some(from), after: Some("0".repeat(40)), ..Target::default() };
     match Repo::new(&f.dir).changes(&turn) {
         Err(GitError::Git(why)) => assert!(why.contains("snapshots of this turn are gone"), "{why}"),
         other => panic!("expected the snapshots to be gone, got {other:?}"),

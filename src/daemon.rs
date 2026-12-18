@@ -1028,7 +1028,13 @@ impl Conversation {
     }
 
     /// Answers whether the agent or the status changed.
-    fn set_view(&mut self, view: Value) -> bool {
+    fn set_view(&mut self, mut view: Value) -> bool {
+        // An event that does not change the turns leaves them out, as it does the items.
+        if view.get("turns").is_none()
+            && let Some(turns) = self.view.get("turns")
+        {
+            view["turns"] = turns.clone();
+        }
         let head = |v: &Value| (v["agent"].clone(), v["status"].clone());
         let moved = head(&self.view) != head(&view);
         self.view = Arc::new(view);

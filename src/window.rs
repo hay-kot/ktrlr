@@ -2469,6 +2469,12 @@ impl AppWindow {
                         let session = this.model.space_of(&at).map(|space| space.id.clone());
                         this.run("diff.open", json!({ "session": session }), window, cx)
                     }
+                    crate::conversation_view::ConversationViewEvent::OpenTurnDiff { target, path } => {
+                        let session = this.model.space_of(&at).map(|space| space.id.clone());
+                        let mut args = json!({ "session": session, "path": path });
+                        args.as_object_mut().expect("an object").extend(target.as_object().cloned().unwrap_or_default());
+                        this.run("diff.open", args, window, cx)
+                    }
                 });
                 self.conversation_views.insert(pane, (view, subscription));
             }
@@ -3497,6 +3503,30 @@ impl AppWindow {
         }
         let opened = self.new_view_tab(Some(space), "Diff", crate::diff_view::VIEW, json!({}), true)?;
         self.sync_pane_views(window, cx);
+        Ok(opened)
+    }
+
+    /// `diff.open` with a `base` and its fields (as `diff.target` takes them) or a `path`: the opened pane compares that and
+    /// shows that file.
+    fn aim_diff(&mut self, opened: Value, a: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let target: serde_json::Map<String, Value> =
+            ["base", "against", "commit", "before", "after"].into_iter().filter_map(|key| a.get(key).filter(|v| !v.is_null()).map(|v| (key.to_owned(), v.clone()))).collect();
+        let target = a.get("base").filter(|b| !b.is_null()).map(|_| target);
+        let path = a["path"].as_str().filter(|p| !p.is_empty());
+        if target.is_none() && path.is_none() {
+            return Ok(opened);
+        }
+        let pane = opened["pane"].as_str().ok_or("diff.open: the diff pane has no id")?;
+        let view = self.diff_view_for(&json!({ "pane": pane }))?;
+        view.update(cx, |v, cx| {
+            if let Some(target) = target {
+                v.act("diff.target", &Value::Object(target), window, cx)?;
+            }
+            if let Some(path) = path {
+                v.reveal_path(path.to_owned(), cx);
+            }
+            Ok::<_, String>(())
+        })?;
         Ok(opened)
     }
 
@@ -9261,7 +9291,7 @@ impl AppWindow {
                 self.answer(r);
             }
             "diff.open" => {
-                let r = self.open_diff(Self::owned(a, "session"), window, cx);
+                let r = self.open_diff(Self::owned(a, "session"), window, cx).and_then(|opened| self.aim_diff(opened, a, window, cx));
                 self.answer(r);
             }
             "conversation.switch" => {
@@ -18241,6 +18271,15 @@ mod tests {
             assert_eq!(again["pane"], opened["pane"], "the shown session's diff tab is shown again, not a second one");
             let plain = this.run_as("diff.open", json!({ "session": "terminals" }), false, window, cx);
             assert_eq!(plain["error"], "Diff opens only in a session", "plain terminals have no diff: {plain}");
+
+            let turn = this.run_as("diff.open", json!({ "session": "s-1", "base": "turn", "before": "aaa", "after": "bbb", "path": "src/a.rs" }), false, window, cx);
+            assert_eq!(turn["pane"], opened["pane"], "a turn's card opens the session's diff tab: {turn}");
+            let half = this.run_as("diff.open", json!({ "session": "s-1", "base": "turn", "before": "aaa" }), false, window, cx);
+            assert!(half["error"].as_str().is_some_and(|e| e.contains("takes before and after")), "{half}");
+        });
+        view.update_in(cx, |this, _, _| {
+            let content = this.model.tab(opened["tab"].as_str().unwrap()).unwrap().root.find(&pane).and_then(|n| n.content()).cloned();
+            assert!(matches!(&content, Some(Content::View { props, .. }) if props["target"] == json!({ "base": "turn", "before": "aaa", "after": "bbb" })), "the pane compares the turn: {content:?}");
         });
     }
 

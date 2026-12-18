@@ -535,8 +535,8 @@ pub struct TurnChanges {
     pub started_at: u64,
     pub ended_at: u64,
     /// The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.
-    pub from: String,
-    pub to: String,
+    pub before: String,
+    pub after: String,
     /// How many files changed, and their added and removed lines.
     pub changed: u32,
     pub additions: u32,

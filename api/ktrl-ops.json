@@ -4737,6 +4737,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -4760,25 +4767,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -5886,6 +5886,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -5909,25 +5916,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -6956,6 +6956,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -6979,25 +6986,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -8344,6 +8344,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -8367,25 +8374,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -9414,6 +9414,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -9437,25 +9444,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -10493,6 +10493,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -10516,25 +10523,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -11562,6 +11562,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -11585,25 +11592,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -12820,6 +12820,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -12843,25 +12850,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -13893,6 +13893,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -13916,25 +13923,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -14963,6 +14963,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -14986,25 +14993,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -16038,6 +16038,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -16061,25 +16068,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -17126,6 +17126,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -17149,25 +17156,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -18196,6 +18196,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -18219,25 +18226,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -19261,6 +19261,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -19284,25 +19291,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -20352,6 +20352,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -20375,25 +20382,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -21507,6 +21507,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "after": {
+                "type": "string"
+              },
+              "before": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
               "changed": {
                 "description": "How many files changed, and their added and removed lines.",
                 "format": "uint32",
@@ -21530,25 +21537,18 @@
                 },
                 "type": "array"
               },
-              "from": {
-                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
-                "type": "string"
-              },
               "started_at": {
                 "description": "When the turn began and ended (ms since the Unix epoch).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
-              },
-              "to": {
-                "type": "string"
               }
             },
             "required": [
               "started_at",
               "ended_at",
-              "from",
-              "to",
+              "before",
+              "after",
               "changed",
               "additions",
               "deletions",
@@ -22688,7 +22688,7 @@
               },
               {
                 "const": "turn",
-                "description": "What one conversation turn changed: snapshot `to` against snapshot `from`, as a conversation's `turns` name them.",
+                "description": "What one conversation turn changed: snapshot `after` against snapshot `before`, as a conversation's `turns` name them.",
                 "type": "string"
               }
             ]
@@ -22696,6 +22696,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "after": {
+            "description": "For base turn: the snapshot taken when the turn ended.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "against": {
             "description": "For base branch: the full ref to compare with (`refs/heads/...` or `refs/remotes/...`). Default: the remote's default branch.",
             "type": [
@@ -22708,15 +22715,15 @@
             "default": "branch",
             "description": "What to compare. Default: branch."
           },
-          "commit": {
-            "description": "For base commit: the commit to show. Default: HEAD.",
+          "before": {
+            "description": "For base turn: the snapshot taken when the turn began.",
             "type": [
               "string",
               "null"
             ]
           },
-          "from": {
-            "description": "For base turn: the snapshot taken when the turn began.",
+          "commit": {
+            "description": "For base commit: the commit to show. Default: HEAD.",
             "type": [
               "string",
               "null"
@@ -22725,13 +22732,6 @@
           "session": {
             "description": "The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.",
             "type": "string"
-          },
-          "to": {
-            "description": "For base turn: the snapshot taken when the turn ended.",
-            "type": [
-              "string",
-              "null"
-            ]
           }
         },
         "required": [
@@ -22779,7 +22779,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -22911,6 +22911,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -22923,22 +22930,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -23068,7 +23068,7 @@
               },
               {
                 "const": "turn",
-                "description": "What one conversation turn changed: snapshot `to` against snapshot `from`, as a conversation's `turns` name them.",
+                "description": "What one conversation turn changed: snapshot `after` against snapshot `before`, as a conversation's `turns` name them.",
                 "type": "string"
               }
             ]
@@ -23076,6 +23076,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "after": {
+            "description": "For base turn: the snapshot taken when the turn ended.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "against": {
             "description": "For base branch: the full ref to compare with (`refs/heads/...` or `refs/remotes/...`). Default: the remote's default branch.",
             "type": [
@@ -23088,6 +23095,13 @@
             "default": "branch",
             "description": "What to compare. Default: branch."
           },
+          "before": {
+            "description": "For base turn: the snapshot taken when the turn began.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "commit": {
             "description": "For base commit: the commit to show. Default: HEAD.",
             "type": [
@@ -23096,11 +23110,10 @@
             ]
           },
           "from": {
-            "description": "For base turn: the snapshot taken when the turn began.",
-            "type": [
-              "string",
-              "null"
-            ]
+            "description": "The first line to show, numbered as in the target's newer side.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
           "path": {
             "description": "A path from diff.changes.",
@@ -23111,11 +23124,10 @@
             "type": "string"
           },
           "to": {
-            "description": "For base turn: the snapshot taken when the turn ended.",
-            "type": [
-              "string",
-              "null"
-            ]
+            "description": "The last line to show.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -23239,7 +23251,7 @@
               },
               {
                 "const": "turn",
-                "description": "What one conversation turn changed: snapshot `to` against snapshot `from`, as a conversation's `turns` name them.",
+                "description": "What one conversation turn changed: snapshot `after` against snapshot `before`, as a conversation's `turns` name them.",
                 "type": "string"
               }
             ]
@@ -23247,6 +23259,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "after": {
+            "description": "For base turn: the snapshot taken when the turn ended.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "against": {
             "description": "For base branch: the full ref to compare with (`refs/heads/...` or `refs/remotes/...`). Default: the remote's default branch.",
             "type": [
@@ -23259,15 +23278,15 @@
             "default": "branch",
             "description": "What to compare. Default: branch."
           },
-          "commit": {
-            "description": "For base commit: the commit to show. Default: HEAD.",
+          "before": {
+            "description": "For base turn: the snapshot taken when the turn began.",
             "type": [
               "string",
               "null"
             ]
           },
-          "from": {
-            "description": "For base turn: the snapshot taken when the turn began.",
+          "commit": {
+            "description": "For base commit: the commit to show. Default: HEAD.",
             "type": [
               "string",
               "null"
@@ -23283,13 +23302,6 @@
           "session": {
             "description": "The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.",
             "type": "string"
-          },
-          "to": {
-            "description": "For base turn: the snapshot taken when the turn ended.",
-            "type": [
-              "string",
-              "null"
-            ]
           }
         },
         "required": [
@@ -23968,7 +23980,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -24504,6 +24516,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -24516,22 +24535,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -24730,7 +24742,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -25266,6 +25278,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -25278,22 +25297,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -25445,7 +25457,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -25981,6 +25993,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -25993,22 +26012,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -26235,7 +26247,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -26771,6 +26783,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -26783,22 +26802,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -28631,7 +28643,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -29167,6 +29179,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -29179,22 +29198,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -48847,7 +48859,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -49667,6 +49679,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -49679,22 +49698,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -49841,7 +49853,7 @@
               },
               {
                 "const": "turn",
-                "description": "What one conversation turn changed: snapshot `to` against snapshot `from`, as a conversation's `turns` name them.",
+                "description": "What one conversation turn changed: snapshot `after` against snapshot `before`, as a conversation's `turns` name them.",
                 "type": "string"
               }
             ]
@@ -49884,6 +49896,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "after": {
+            "description": "For base turn: the snapshot taken when the turn ended.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "against": {
             "description": "For base branch: the full ref to compare with (`refs/heads/...` or `refs/remotes/...`). Default: the remote's default branch.",
             "type": [
@@ -49895,6 +49914,13 @@
             "$ref": "#/$defs/DiffBase",
             "default": "branch",
             "description": "What to compare. Default: branch."
+          },
+          "before": {
+            "description": "For base turn: the snapshot taken when the turn began.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "commit": {
             "description": "For base commit: the commit to show. Default: HEAD.",
@@ -49922,13 +49948,6 @@
               }
             ],
             "description": "Default: `start_side`."
-          },
-          "from": {
-            "description": "For base turn: the snapshot taken when the turn began.",
-            "type": [
-              "string",
-              "null"
-            ]
           },
           "id": {
             "description": "Edit this comment of the draft (`box/rc-1a2b3c4d` for another machine's): only its text changes.",
@@ -49975,13 +49994,6 @@
           "text": {
             "description": "What the agent should do. At most 8000 characters.",
             "type": "string"
-          },
-          "to": {
-            "description": "For base turn: the snapshot taken when the turn ended.",
-            "type": [
-              "string",
-              "null"
-            ]
           },
           "version": {
             "description": "The file's `version` from `diff.files` that the person read. A file whose diff changed since is refused, so a comment\nnever lands on lines that moved.",
@@ -50069,7 +50081,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -50889,6 +50901,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -50901,22 +50920,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -51125,7 +51137,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -51945,6 +51957,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -51957,22 +51976,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -52237,7 +52249,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -52857,6 +52869,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -52869,22 +52888,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -53592,7 +53604,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -54004,6 +54016,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -54016,22 +54035,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -54271,7 +54283,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -55091,6 +55103,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -55103,22 +55122,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -55313,7 +55325,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -56133,6 +56145,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -56145,22 +56164,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -56439,7 +56451,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -57259,6 +57271,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -57271,22 +57290,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -57486,7 +57498,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -58306,6 +58318,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -58318,22 +58337,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"
@@ -58543,7 +58555,7 @@
               },
               {
                 "const": "turn",
-                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "description": "The checkout as a conversation turn left it (`after`) against how it was when the turn began (`before`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -59363,6 +59375,13 @@
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
+              "after": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "against": {
                 "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
                 "type": [
@@ -59375,22 +59394,15 @@
                 "default": "branch",
                 "description": "What to compare. Defaults to `branch`."
               },
-              "commit": {
-                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "from": {
+              "before": {
                 "description": "For `turn`: the snapshot taken when the turn began.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
-              "to": {
-                "description": "For `turn`: the snapshot taken when the turn ended.",
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
                 "type": [
                   "string",
                   "null"

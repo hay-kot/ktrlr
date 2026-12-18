@@ -127,7 +127,7 @@ pub(super) fn settle(inner: &Arc<Inner>, state: &mut State, key: &ConvKey) {
 /// Adds the turn from `open` to snapshot `to`, when it changed anything. Git runs under the state lock here, so
 /// callers reach it only after a turn: once per turn, and the diff of two trees reads no work tree.
 fn finish(inner: &Arc<Inner>, state: &mut State, key: &ConvKey, dir: &Path, open: Open, to: String, ended_at: u64) {
-    let target = Target { base: Base::Turn, from: Some(open.from.clone()), to: Some(to.clone()), ..Target::default() };
+    let target = Target { base: Base::Turn, before: Some(open.from.clone()), after: Some(to.clone()), ..Target::default() };
     let files = match Repo::new(dir).changes(&target) {
         Ok((changes, _)) => changes.files,
         Err(e) => {
@@ -142,8 +142,8 @@ fn finish(inner: &Arc<Inner>, state: &mut State, key: &ConvKey, dir: &Path, open
     let turn = TurnChanges {
         started_at: open.started_at,
         ended_at,
-        from: open.from,
-        to,
+        before: open.from,
+        after: to,
         changed: files.len() as u32,
         additions: files.iter().map(|f| f.additions).sum(),
         deletions: files.iter().map(|f| f.deletions).sum(),

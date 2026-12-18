@@ -971,7 +971,7 @@ The main ones:
   log and Cancel. A create that fails while the app runs posts an error toast
   that stays: `Could not create session "<name>"`, the reason, and Open log,
   Retry and Dismiss.
-  `diff.open {session?}` shows a coding session's diff as a tab in its space
+  `diff.open {session?, base?, before?, after?, path?}` shows a coding session's diff as a tab in its space
   (default: the shown space's session; the new-tab menu's Diff view, the line
   counts in the status bar of the Code and Main layouts, and the
   palette's Open diff do the same), or the tab that shows it already. It reads the session's checkout on the
@@ -1005,7 +1005,7 @@ The main ones:
   time, oldest first: a bar under the toolbar says "Commit 3 of 12" with the
   subject, author and id, has the steps to the older and newer commit, and Whole
   branch goes back. A merge shows against its first parent. The file list and your
-  comments are the shown commit's; an agent's review draws on the whole branch. `diff.target {base?, against?, commit?, pane?}` does the
+  comments are the shown commit's; an agent's review draws on the whole branch. `diff.target {base?, against?, commit?, before?, after?, path?, pane?}` does the
   same from a script. A gap of up to 20 hidden lines between hunks opens whole with "Show N
   unchanged lines"; a bigger one offers "Expand down" and "Expand up" (20 lines
   from the hunk above or below) and "Show all N" (`ktrl diff context`). After the
@@ -2354,6 +2354,16 @@ doesn't show.
   interrupt.
   `conversation.find {pane?, query?, step?: "older" | "newer"}` does the same
   and answers `{query, matches, current, searching}`.
+- A finished turn that changed the checkout gets a card under its last row:
+  "N changed files" with +/- and one row per file (six, then how many more).
+  The daemon takes a snapshot of the work tree (a git tree, no ref, nothing
+  staged) when a send starts the turn and when it ends, so shell and
+  formatter changes count, and so do the person's own edits during the turn.
+  `conversation.show` lists them in `turns` (`started_at`, `ended_at`,
+  `before`, `after`, `changed`, `additions`, `deletions`, `files`). A file row
+  runs `diff.open {session, base: "turn", before, after, path}`; the header runs it
+  without `path`. `ktrl diff files <session> <path> --base turn --before <before>
+  --after <after>` reads the same diff. A folder outside git has no turns.
 - Consecutive tool calls and thoughts fold into one dim line that says what
   they did, how long they took and how many failed ("Explored 2 files · ran 1
   command · 20s"), and opens into one card per call: shell commands with their

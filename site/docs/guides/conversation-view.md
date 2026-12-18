@@ -170,6 +170,19 @@ Press **Cmd+F** (**Ctrl+Shift+F** on Linux and Windows) in a conversation to sea
 - **Enter** goes to the older match and **Shift+Enter** to the newer one, and the conversation scrolls to it.
 - **Esc** in the search field closes the bar and returns to the message box. It does not stop the agent. The bar's **×** closes it from anywhere.
 
+## See what a turn changed
+
+When a turn ends, a card under it lists the files that changed in the session's checkout during the turn, with their added and removed lines.
+
+- Click a file to open the turn's diff at that file in the **Diff** tab.
+- Click the card's header to open the diff of the whole turn.
+- The card lists six files. A last row counts the rest.
+
+The card compares the checkout when the turn ended with the checkout when it began. It includes changes from shell commands and from formatters. It also includes changes that you or another agent made in the same checkout during the turn. A folder outside git gets no card.
+
+!!! note
+    Git removes the snapshots of a turn after some time, usually two weeks. The card of an old turn still lists its files, but its diff is gone.
+
 ## Approve a plan
 
 When Claude leaves plan mode, its plan shows as a **Plan** card with a note field and three buttons:
