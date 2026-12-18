@@ -1,3 +1,4 @@
+use crate::drawable_gate::{DrawableGate, MAXIMUM_DRAWABLE_COUNT};
 use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
@@ -32,7 +33,11 @@ use objc2_metal::{MTLBlitCommandEncoder, MTLCommandBufferStatus, MTLOrigin, MTLR
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use parking_lot::Mutex;
 
+use std::time::{Duration, Instant};
 use std::{cell::Cell, mem, mem::MaybeUninit, ops::Range, ptr, slice, sync::Arc};
+
+// HERDR: a wait this long for a drawable shows in the log, so a UI pause from it names itself.
+const SLOW_DRAWABLE: Duration = Duration::from_millis(50);
 
 #[cfg(not(feature = "runtime_shaders"))]
 const SHADERS_METALLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders.metallib"));
@@ -124,6 +129,10 @@ pub struct MetalRenderer {
     opaque: bool,
     /// Whether the last scene drawn to the layer let native views show through it.
     shows_native_views: bool,
+    // HERDR: skips a present that would block the UI thread on `nextDrawable`.
+    drawables: DrawableGate,
+    /// The last `draw` presented nothing, so the platform must present the scene again.
+    missed_present: bool,
     command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     path_tiles_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     shadows_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
@@ -193,7 +202,7 @@ impl MetalRenderer {
         // Support direct-to-display rendering if the window is not transparent
         // https://developer.apple.com/documentation/metal/managing-your-game-window-for-metal-in-macos
         layer.setOpaque(!transparent);
-        layer.setMaximumDrawableCount(3);
+        layer.setMaximumDrawableCount(MAXIMUM_DRAWABLE_COUNT);
         // Allow texture reading for visual tests and UI automation screenshots
         // (captures without ScreenCaptureKit). Only debug builds pay the
         // presentation cost, even when `test-support` is compiled in.
@@ -391,6 +400,8 @@ impl MetalRenderer {
             is_unified_memory,
             opaque,
             shows_native_views: false,
+            drawables: DrawableGate::default(),
+            missed_present: false,
             command_queue,
             path_tiles_pipeline_state,
             shadows_pipeline_state,
@@ -472,11 +483,7 @@ impl MetalRenderer {
             self.shows_native_views = shows_native_views;
             layer.setOpaque(self.opaque && !shows_native_views);
         }
-        let Some(drawable) = layer.nextDrawable() else {
-            log::error!(
-                "failed to retrieve next drawable, drawable size: {:?}",
-                layer.drawableSize()
-            );
+        let Some(drawable) = self.next_drawable(&layer) else {
             return;
         };
         // The drawable was sized when the layer handed it out, which can be
@@ -495,6 +502,12 @@ impl MetalRenderer {
             }
         };
 
+        let presented = self.drawables.presenting();
+        let presented_handler =
+            RcBlock::new(move |_: ptr::NonNull<ProtocolObject<dyn MTLDrawable>>| presented());
+        // SAFETY: Metal copies the live block and calls it once, when the drawable reaches the
+        // screen or is dropped. It only touches an atomic counter.
+        unsafe { drawable.addPresentedHandler(RcBlock::as_ptr(&presented_handler)) };
         if self.presents_with_transaction {
             command_buffer.commit();
             command_buffer.waitUntilScheduled();
@@ -503,6 +516,41 @@ impl MetalRenderer {
             command_buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
             command_buffer.commit();
         }
+    }
+
+    /// Whether the last `draw` skipped its present; the caller presents the scene again soon.
+    pub fn missed_present(&self) -> bool {
+        self.missed_present
+    }
+
+    fn next_drawable(
+        &mut self,
+        layer: &CAMetalLayer,
+    ) -> Option<Retained<ProtocolObject<dyn CAMetalDrawable>>> {
+        // A transaction draw (resize, activation) must show this frame in step with AppKit, so it
+        // is the one draw that still waits.
+        let may_wait = self.presents_with_transaction || self.drawables.may_acquire(Instant::now());
+        self.missed_present = !may_wait;
+        if !may_wait {
+            return None;
+        }
+        let asked = Instant::now();
+        let drawable = layer.nextDrawable();
+        let waited = asked.elapsed();
+        if waited >= SLOW_DRAWABLE {
+            log::warn!(
+                "the UI thread waited {} ms for a drawable (transaction: {})",
+                waited.as_millis(),
+                self.presents_with_transaction
+            );
+        }
+        if drawable.is_none() {
+            log::error!(
+                "failed to retrieve next drawable, drawable size: {:?}",
+                layer.drawableSize()
+            );
+        }
+        drawable
     }
 
     fn render_frame(

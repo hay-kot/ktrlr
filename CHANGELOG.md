@@ -19,6 +19,7 @@
 #### Fixes
 
 - A terminal that still runs after its session stopped shows under that session in the iPhone app, with its own name. It no longer shows under **Terminals** with the name of its command, where two services of one stack looked the same.
+- On a Mac, typing in a terminal no longer freezes for up to a second while Mission Control opens or the screen is busy. The window kept waiting for the screen before it took the next key; now it goes on and shows the frame a moment later.
 
 ### Chats
 

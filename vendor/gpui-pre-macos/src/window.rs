@@ -2238,8 +2238,13 @@ impl PlatformWindow for MacWindow {
         native_views::update_background(&mut this, scene);
         native_views::scene_drawn(&mut this, scene);
         this.renderer.draw(scene);
+        let missed_present = this.renderer.missed_present();
         drop(this);
         native_views::apply_layout(&self.0, native_view_layout);
+        // HERDR: a present skipped for want of a free drawable comes back on the next tick.
+        if missed_present {
+            self.schedule_frame();
+        }
     }
 
     unsafe fn attach_native_view(
@@ -3535,8 +3540,10 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
             if let Some(mut callback) = lock.request_frame_callback.take() {
                 lock.renderer.set_presents_with_transaction(true);
                 lock.stop_display_link();
+                let require_presentation = lock.renderer.missed_present();
                 drop(lock);
                 callback(RequestFrameOptions {
+                    require_presentation,
                     signal_at,
                     signal_source: FrameRequestSource::NativeCallback,
                     ..Default::default()
@@ -3661,8 +3668,10 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     if let Some(mut callback) = lock.request_frame_callback.take() {
         lock.renderer.set_presents_with_transaction(true);
         lock.stop_display_link();
+        let require_presentation = lock.renderer.missed_present();
         drop(lock);
         callback(RequestFrameOptions {
+            require_presentation,
             signal_at,
             signal_source: FrameRequestSource::NativeCallback,
             ..Default::default()
@@ -3691,8 +3700,10 @@ extern "C" fn step(view: *mut c_void) {
             (None, FrameRequestSource::NativeCallback),
             |(at, source)| (Some(at), source),
         );
+        let require_presentation = lock.renderer.missed_present();
         drop(lock);
         callback(RequestFrameOptions {
+            require_presentation,
             signal_at,
             signal_source,
             ..Default::default()
@@ -3744,9 +3755,11 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
+    let require_presentation = lock.renderer.missed_present();
     drop(lock);
     frames.begin_frame();
     callback(RequestFrameOptions {
+        require_presentation,
         signal_at,
         signal_source: FrameRequestSource::NativeCallback,
         ..Default::default()
@@ -3773,9 +3786,11 @@ fn draw_after_input(this: &AnyObject) {
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
+    let require_presentation = lock.renderer.missed_present();
     drop(lock);
     view_link.clear_pending_wake();
     callback(RequestFrameOptions {
+        require_presentation,
         signal_at,
         signal_source: FrameRequestSource::LocalSchedule,
         ..Default::default()
