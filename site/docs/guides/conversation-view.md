@@ -172,7 +172,7 @@ Press **Cmd+F** (**Ctrl+Shift+F** on Linux and Windows) in a conversation to sea
 
 ## See what a turn changed
 
-When a turn ends, a card under it lists the files that changed in the session's checkout during the turn, with their added and removed lines.
+When a turn ends, a card lists the files that changed in the session's checkout during the turn, with their added and removed lines. The card sits under the turn's last line of tool calls, above the reply that ends the turn. A turn with no tool calls has its card at its end.
 
 - Click a file to open the turn's diff at that file in the **Diff** tab.
 - Click the card's header to open the diff of the whole turn.

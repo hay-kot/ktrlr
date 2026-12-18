@@ -978,7 +978,7 @@ impl ConversationView {
     fn sync_list(&mut self) -> bool {
         // A run's first row draws the run's line, so a change anywhere in a run, or a new item joining one, remeasures
         // from the run's start. The range is worked out against the held items, so one remeasure covers it.
-        let Some((revision, items, remeasure, live, facts)) = daemon::with_conversation(&self.session, &self.agent, |c| {
+        let Some((revision, items, remeasure, live, facts, arrived)) = daemon::with_conversation(&self.session, &self.agent, |c| {
             c.filter(|c| c.revision != self.seen_revision).map(|c| {
                 let revisions = c.item_revisions.clone();
                 let old = self.seen_items.len();
@@ -988,11 +988,17 @@ impl ConversationView {
                     let join = run_bounds(&c.items, old - 1).start..old;
                     range = Some(range.map_or(join.clone(), |r| r.start.min(join.start)..r.end.max(join.end)));
                 }
-                (c.revision, revisions, range, live(&c.view), Facts::of(c))
+                let facts = Facts::of(c);
+                let arrived: Vec<(usize, Pixels)> = facts.turn_cards.arrived_above(&self.facts.turn_cards, &c.items).map(|(ix, turn)| (ix, turn_card::height(turn))).collect();
+                (c.revision, revisions, range, live(&c.view), facts, arrived)
             })
         }) else {
             return false;
         };
+        // Before any remeasure: the rows' last measured places are what keep the reply still.
+        for (ix, grows) in arrived {
+            self.keep_still_under(ix, grows);
+        }
         let old = self.seen_items.len();
         if items.len() < old {
             self.list.reset(items.len() + 1);
@@ -1017,6 +1023,27 @@ impl ConversationView {
         self.seen_revision = revision;
         self.seen_items = items;
         true
+    }
+
+    /// Row `ix` is about to grow by `grows` at its bottom (a turn's card came) above a reply that may be on screen.
+    /// The list keeps what its top row shows, so the reply would move down under someone reading it: the scroll moves by
+    /// the same amount, in the same frame. A list that follows the end keeps following it, and a row off screen above
+    /// moves nothing on screen anyway.
+    fn keep_still_under(&mut self, ix: usize, grows: Pixels) {
+        if self.list.is_following_tail() {
+            return;
+        }
+        let (Some(row), Some(below)) = (self.list.bounds_for_item(ix), self.list.bounds_for_item(ix + 1)) else { return };
+        let viewport = self.list.viewport_bounds();
+        if below.top() >= viewport.bottom() {
+            return;
+        }
+        let row_below_top = row.top() - viewport.top();
+        if grows >= row_below_top {
+            self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: grows - row_below_top });
+        } else {
+            self.list.scroll_by(grows);
+        }
     }
 
     fn sync_name(&mut self) -> bool {
@@ -1091,7 +1118,9 @@ impl ConversationView {
         };
         let in_run = is_run_item(&item);
         if in_run && ix != run.start && !open {
-            return div().into_any_element();
+            // A folded run's other rows draw nothing, but the last one carries the turn's card under the run's line.
+            let card = self.facts.turn_cards.get(ix).cloned().map(|turn| self.turn_card(&turn, cx));
+            return div().px(self.lane_padding()).children(card).into_any_element();
         }
         let kind = item["kind"].as_str().unwrap_or_default();
         let top = gap_before(prev.as_deref(), kind, in_run && ix != run.start);

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Improvements
+
+- A turn's changed-files card now sits under the turn's last line of tool calls, above the reply that ends the turn, instead of at the end of the turn. When the card comes while you read the reply, the reply stays where it is.
+
 ## [0.1.329] - 2026-12-18
 
 ### Chats
