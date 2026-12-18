@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 /// Behavior a client may need to know about that no op or input field shows: an events topic, a new event type, a
 /// change in what an existing field does. `hello` sends them as `features`. The list only grows within a generation,
 /// and `api/ktrl-ops.json` records it, so removing one fails the catalog lock.
-pub const CAPABILITIES: &[&str] = &["events", "inbox", "kv", "memories", "plugins", "reviews", "runs", "sessions", "tags", "tasks", "terminals"];
+pub const CAPABILITIES: &[&str] = &["events", "inbox", "kv", "memories", "plugins", "reviews", "runs", "sessions", "shares", "tags", "tasks", "terminals"];
 
 /// Every op a daemon serves with the dotted paths of its input fields (`size`, `size.cols`), and its capabilities.
 /// Built from the op catalog the daemon was compiled with (`ktrlr_ops::Catalog::surface`).

@@ -77,7 +77,10 @@ const BY_SESSION: &[&str] = &[
     "conversation.new",
     "conversation.task_output",
     "conversation.task_stop",
+    "share.create",
 ];
+/// Ops whose target is a share id under `share`: the share lives on the machine its id names.
+const BY_SHARE: &[&str] = &["share.show", "share.allow", "share.deny", "share.stop"];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
 const READS: &[&str] = &[
@@ -137,6 +140,8 @@ const READS: &[&str] = &[
     "branch.list",
     "schedule.list",
     "schedule.preview",
+    "share.list",
+    "share.show",
     "drive.projects",
     "drive.list",
     "drive.read",
@@ -195,6 +200,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "ask.create" => by_machine(inner, method, params),
         "ask.wait" | "ask.answer" | "ask.cancel" => by_reference(inner, method, "id", params),
         "run.list" => list_runs(inner, caller, params),
+        "share.list" => list_shares(inner, caller, params),
         "repo.list" => list_repos(inner, caller, params),
         "run.exec" => exec(inner, params),
         "terminal.hc" => terminal_hc(inner, params),
@@ -244,6 +250,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "action.list" => by_machine(inner, method, params),
         "action.run" => action_run(inner, params),
         _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
+        _ if BY_SHARE.contains(&method) => by_reference(inner, method, "share", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
         "task_group.list" => tasks::list_groups(inner, caller, params),
         _ if method.starts_with("task.") => tasks::route(inner, caller, method, params),
@@ -840,6 +847,16 @@ fn list_reviews(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> R
         reviews.truncate(limit);
         json!({ "reviews": reviews, "machines": machines })
     }))
+}
+
+/// `share.list`: the shares of every machine, each naming its machine. Shares are in memory on the machine that hosts them, so the hub
+/// keeps no copy and an offline machine adds none.
+fn list_shares(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
+    let Ok(input) = serde_json::from_value::<ktrlr_ops::agent::share::ShareListIn>(params.clone()) else { return Routed::Here(params) };
+    let own = json!({ "machine": LOCAL });
+    let keep = |_: &Value| true;
+    let how = Merge { method: "share.list", key: "shares", qualify_row: qualify::share_row, cached: |_, _| None, keep: &keep };
+    Routed::Done(merged(inner, caller, input.machine.as_deref(), &own, &own, &how).map(|(shares, machines)| json!({ "shares": shares, "machines": machines })))
 }
 
 /// `repo.list`: the repositories of every machine. Each machine's list is kept for when it is offline.

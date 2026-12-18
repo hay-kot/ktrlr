@@ -28,7 +28,7 @@ sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "net"] }
 # wss:// for the code server: an explicit aws-lc-rs rustls config (see mailbox_ws.rs) and the bundled web roots, so a container needs no
 # system CA bundle. sha1_smol, not a ring or aws-lc SHA1 backend: iroh already builds it, and ring stays out of normal builds.
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }

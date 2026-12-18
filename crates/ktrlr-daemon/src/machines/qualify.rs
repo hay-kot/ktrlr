@@ -114,6 +114,15 @@ pub(crate) fn task_group_entry(machine: &str, entry: &mut Value) {
     }
 }
 
+/// A hosted share names its machine, and its id and session are that machine's.
+pub(crate) fn share_row(machine: &str, row: &mut Value) {
+    if let Some(slot) = row.get_mut("machine") {
+        set_machine(slot, machine);
+    }
+    qualify_field(machine, row, "id");
+    qualify_field(machine, row, "session");
+}
+
 pub(crate) fn tag_row(machine: &str, row: &mut Value) {
     set_machine(&mut row["machine"], machine);
 }
@@ -397,6 +406,14 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
             qualify_field(machine, data, "session");
         }
         "ask.changed" => ask_row(machine, data),
+        "share.changed" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+            if let Some(share) = data.get_mut("share") {
+                share_row(machine, share);
+            }
+        }
         "diff.changed" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
@@ -594,6 +611,12 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "ask.answer",
     "ask.cancel",
     "ask.list",
+    "share.create",
+    "share.list",
+    "share.show",
+    "share.allow",
+    "share.deny",
+    "share.stop",
     "conversation.show",
     "conversation.switch",
     "conversation.send",
@@ -836,6 +859,12 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
             set_machine(slot, machine);
         }
         qualify_field(machine, reply, "session");
+    } else if method == "share.list" {
+        for row in reply.get_mut("shares").and_then(Value::as_array_mut).into_iter().flatten() {
+            share_row(machine, row);
+        }
+    } else if method.starts_with("share.") {
+        share_row(machine, reply);
     } else if method == "ask.list" {
         for row in reply.get_mut("asks").and_then(Value::as_array_mut).into_iter().flatten() {
             ask_row(machine, row);

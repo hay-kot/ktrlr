@@ -8,6 +8,7 @@
     "reviews",
     "runs",
     "sessions",
+    "shares",
     "tags",
     "tasks",
     "terminals"
@@ -72345,6 +72346,1100 @@
     },
     {
       "effect": "write",
+      "guidance": "The guest gets the conversation: every message so far when the share keeps history, else only what comes after, then each new message as it is written. A guest that is not requesting (it left, lost its connection or was denied) fails with kind conflict.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "guest": {
+            "description": "The guest's id in the share, from `share.show`.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "share": {
+            "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest"
+        ],
+        "title": "ShareGuestIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.allow",
+      "output_schema": {
+        "$defs": {
+          "ShareEndReason": {
+            "oneOf": [
+              {
+                "const": "stopped",
+                "description": "The host ran `share.stop`.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "`ends_at` passed, or nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "conversation_closed",
+                "description": "The session or its agent's conversation was closed or deleted.",
+                "type": "string"
+              },
+              {
+                "const": "sharing_off",
+                "description": "`share.enabled` was turned off.",
+                "type": "string"
+              },
+              {
+                "const": "host_shutdown",
+                "description": "The daemon stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEnded": {
+            "properties": {
+              "at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/$defs/ShareEndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
+          "ShareGuest": {
+            "description": "A guest of a share.",
+            "properties": {
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The name the guest typed when they joined, as the pairing carried it.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ShareGuestState"
+              },
+              "words": {
+                "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "state",
+              "words"
+            ],
+            "type": "object"
+          },
+          "ShareGuestState": {
+            "oneOf": [
+              {
+                "enum": [
+                  "allowed",
+                  "left",
+                  "denied",
+                  "removed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "requesting",
+                "description": "The guest paired with the code and connected: it waits for `share.allow` or `share.deny`.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareState": {
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "enum": [
+              "pending",
+              "live",
+              "ended"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.",
+        "properties": {
+          "agent": {
+            "description": "The shared agent's name in the session.",
+            "type": "string"
+          },
+          "code": {
+            "description": "The one-time code the guest types. Only while it is out: it goes away when a guest uses it, when it expires and when the share ends.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code_expires_at": {
+            "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEnded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ends_at": {
+            "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "guests": {
+            "items": {
+              "$ref": "#/$defs/ShareGuest"
+            },
+            "type": "array"
+          },
+          "history": {
+            "description": "Whether a guest sees the messages from before they were allowed in.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`sh-1a2b3c4d`, with its machine at the socket: `box/sh-1a2b3c4d`.",
+            "type": "string"
+          },
+          "link": {
+            "description": "The join link for the code: `ktrlr://join#7-amber-kelp`. Its secret sits after the `#`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "description": "The shared session, as `share.create` was given it.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/ShareState"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "session",
+          "agent",
+          "state",
+          "history",
+          "created_at",
+          "guests"
+        ],
+        "title": "ShareView",
+        "type": "object"
+      },
+      "summary": "Let a guest into a share",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
+      "guidance": "Answers the share with its code and join link. The guest reads the conversation live and sends nothing to the agent. It runs on the session's machine and needs share.enabled there (share.settings --enabled true): sharing is off by default, and a machine that has it off fails with kind invalid. The session needs an agent that runs in the conversation view; one in its terminal, or none, fails with kind invalid. One code per share: it works for one guest, and it stops working ten minutes after the share is made. A share whose code nobody used in that time ends as expired. history false hides the messages from before a guest is allowed in. ends is 1h (default), 4h or manual. A guest who pairs shows in the share as requesting until share.allow or share.deny answers. A daemon restart ends every share; shares are not stored. Events: share.changed carries the share each time it changes.",
+      "input_schema": {
+        "$defs": {
+          "ShareEnds": {
+            "description": "How long a share lasts.",
+            "oneOf": [
+              {
+                "const": "1h",
+                "description": "One hour after the share is made.",
+                "type": "string"
+              },
+              {
+                "const": "4h",
+                "description": "Four hours after the share is made.",
+                "type": "string"
+              },
+              {
+                "const": "manual",
+                "description": "Until the host stops it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "The agent, by its name in the session (`claude`, `pi-2`). Absent: the session's only agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ends": {
+            "$ref": "#/$defs/ShareEnds",
+            "default": "1h",
+            "description": "When the share ends: `1h`, `4h` or `manual`. Default: `1h`."
+          },
+          "history": {
+            "default": true,
+            "description": "Whether the guest sees the messages from before they joined. Default: true.",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "The session whose agent conversation to share: `s-1a2b`, or with its machine, `box/s-1a2b`. The share lives on the session's machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "ShareCreateIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.create",
+      "output_schema": {
+        "$defs": {
+          "ShareEndReason": {
+            "oneOf": [
+              {
+                "const": "stopped",
+                "description": "The host ran `share.stop`.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "`ends_at` passed, or nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "conversation_closed",
+                "description": "The session or its agent's conversation was closed or deleted.",
+                "type": "string"
+              },
+              {
+                "const": "sharing_off",
+                "description": "`share.enabled` was turned off.",
+                "type": "string"
+              },
+              {
+                "const": "host_shutdown",
+                "description": "The daemon stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEnded": {
+            "properties": {
+              "at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/$defs/ShareEndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
+          "ShareGuest": {
+            "description": "A guest of a share.",
+            "properties": {
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The name the guest typed when they joined, as the pairing carried it.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ShareGuestState"
+              },
+              "words": {
+                "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "state",
+              "words"
+            ],
+            "type": "object"
+          },
+          "ShareGuestState": {
+            "oneOf": [
+              {
+                "enum": [
+                  "allowed",
+                  "left",
+                  "denied",
+                  "removed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "requesting",
+                "description": "The guest paired with the code and connected: it waits for `share.allow` or `share.deny`.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareState": {
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "enum": [
+              "pending",
+              "live",
+              "ended"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.",
+        "properties": {
+          "agent": {
+            "description": "The shared agent's name in the session.",
+            "type": "string"
+          },
+          "code": {
+            "description": "The one-time code the guest types. Only while it is out: it goes away when a guest uses it, when it expires and when the share ends.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code_expires_at": {
+            "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEnded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ends_at": {
+            "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "guests": {
+            "items": {
+              "$ref": "#/$defs/ShareGuest"
+            },
+            "type": "array"
+          },
+          "history": {
+            "description": "Whether a guest sees the messages from before they were allowed in.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`sh-1a2b3c4d`, with its machine at the socket: `box/sh-1a2b3c4d`.",
+            "type": "string"
+          },
+          "link": {
+            "description": "The join link for the code: `ktrlr://join#7-amber-kelp`. Its secret sits after the `#`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "description": "The shared session, as `share.create` was given it.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/ShareState"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "session",
+          "agent",
+          "state",
+          "history",
+          "created_at",
+          "guests"
+        ],
+        "title": "ShareView",
+        "type": "object"
+      },
+      "summary": "Share a session's agent conversation with a guest who joins with a one-time code",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
+      "guidance": "The guest hears that it was denied and its connection closes. The code was used up when the guest paired, so the guest cannot try again with it. A guest that is not requesting fails with kind conflict.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "guest": {
+            "description": "The guest's id in the share, from `share.show`.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "share": {
+            "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest"
+        ],
+        "title": "ShareGuestIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.deny",
+      "output_schema": {
+        "$defs": {
+          "ShareEndReason": {
+            "oneOf": [
+              {
+                "const": "stopped",
+                "description": "The host ran `share.stop`.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "`ends_at` passed, or nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "conversation_closed",
+                "description": "The session or its agent's conversation was closed or deleted.",
+                "type": "string"
+              },
+              {
+                "const": "sharing_off",
+                "description": "`share.enabled` was turned off.",
+                "type": "string"
+              },
+              {
+                "const": "host_shutdown",
+                "description": "The daemon stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEnded": {
+            "properties": {
+              "at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/$defs/ShareEndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
+          "ShareGuest": {
+            "description": "A guest of a share.",
+            "properties": {
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The name the guest typed when they joined, as the pairing carried it.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ShareGuestState"
+              },
+              "words": {
+                "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "state",
+              "words"
+            ],
+            "type": "object"
+          },
+          "ShareGuestState": {
+            "oneOf": [
+              {
+                "enum": [
+                  "allowed",
+                  "left",
+                  "denied",
+                  "removed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "requesting",
+                "description": "The guest paired with the code and connected: it waits for `share.allow` or `share.deny`.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareState": {
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "enum": [
+              "pending",
+              "live",
+              "ended"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.",
+        "properties": {
+          "agent": {
+            "description": "The shared agent's name in the session.",
+            "type": "string"
+          },
+          "code": {
+            "description": "The one-time code the guest types. Only while it is out: it goes away when a guest uses it, when it expires and when the share ends.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code_expires_at": {
+            "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEnded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ends_at": {
+            "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "guests": {
+            "items": {
+              "$ref": "#/$defs/ShareGuest"
+            },
+            "type": "array"
+          },
+          "history": {
+            "description": "Whether a guest sees the messages from before they were allowed in.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`sh-1a2b3c4d`, with its machine at the socket: `box/sh-1a2b3c4d`.",
+            "type": "string"
+          },
+          "link": {
+            "description": "The join link for the code: `ktrlr://join#7-amber-kelp`. Its secret sits after the `#`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "description": "The shared session, as `share.create` was given it.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/ShareState"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "session",
+          "agent",
+          "state",
+          "history",
+          "created_at",
+          "guests"
+        ],
+        "title": "ShareView",
+        "type": "object"
+      },
+      "summary": "Turn a guest away from a share",
+      "toolset": "share"
+    },
+    {
+      "effect": "read",
+      "guidance": "The shares of every machine, each with its machine. A daemon keeps its shares in memory: a restart drops them. The twenty newest ended shares stay listed. A machine that is offline adds none; machines says so.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only this machine's shares. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "ShareListIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.list",
+      "output_schema": {
+        "$defs": {
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "ShareEndReason": {
+            "oneOf": [
+              {
+                "const": "stopped",
+                "description": "The host ran `share.stop`.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "`ends_at` passed, or nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "conversation_closed",
+                "description": "The session or its agent's conversation was closed or deleted.",
+                "type": "string"
+              },
+              {
+                "const": "sharing_off",
+                "description": "`share.enabled` was turned off.",
+                "type": "string"
+              },
+              {
+                "const": "host_shutdown",
+                "description": "The daemon stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEnded": {
+            "properties": {
+              "at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/$defs/ShareEndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
+          "ShareGuest": {
+            "description": "A guest of a share.",
+            "properties": {
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The name the guest typed when they joined, as the pairing carried it.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ShareGuestState"
+              },
+              "words": {
+                "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "state",
+              "words"
+            ],
+            "type": "object"
+          },
+          "ShareGuestState": {
+            "oneOf": [
+              {
+                "enum": [
+                  "allowed",
+                  "left",
+                  "denied",
+                  "removed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "requesting",
+                "description": "The guest paired with the code and connected: it waits for `share.allow` or `share.deny`.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareState": {
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "enum": [
+              "pending",
+              "live",
+              "ended"
+            ],
+            "type": "string"
+          },
+          "ShareView": {
+            "description": "One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.",
+            "properties": {
+              "agent": {
+                "description": "The shared agent's name in the session.",
+                "type": "string"
+              },
+              "code": {
+                "description": "The one-time code the guest types. Only while it is out: it goes away when a guest uses it, when it expires and when the share ends.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "code_expires_at": {
+                "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "created_at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareEnded"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "ends_at": {
+                "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "guests": {
+                "items": {
+                  "$ref": "#/$defs/ShareGuest"
+                },
+                "type": "array"
+              },
+              "history": {
+                "description": "Whether a guest sees the messages from before they were allowed in.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "`sh-1a2b3c4d`, with its machine at the socket: `box/sh-1a2b3c4d`.",
+                "type": "string"
+              },
+              "link": {
+                "description": "The join link for the code: `ktrlr://join#7-amber-kelp`. Its secret sits after the `#`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "machine": {
+                "type": "string"
+              },
+              "session": {
+                "description": "The shared session, as `share.create` was given it.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ShareState"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "session",
+              "agent",
+              "state",
+              "history",
+              "created_at",
+              "guests"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machines": {
+            "default": [],
+            "description": "Every machine the list asked, so a machine that is missing never looks like no shares.",
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          },
+          "shares": {
+            "description": "Newest first on each machine, then the next machine's. Every id names its machine: `local/sh-1a2b3c4d`, `box/sh-1a2b3c4d`.",
+            "items": {
+              "$ref": "#/$defs/ShareView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "shares"
+        ],
+        "title": "ShareListOut",
+        "type": "object"
+      },
+      "summary": "List the shares a machine hosts, newest first",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
       "guidance": "With no setting given, only read share from that machine's daemon.json. With one or more given, write just those and keep the rest. Sharing is off by default: enabled gates hosting this machine's conversations, and joining someone else's share needs no opt-in. Turning it off ends every hosted share. relay and code_server change the next pairing; live links keep theirs.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -72408,6 +73503,470 @@
         "type": "object"
       },
       "summary": "Show or change a machine's session sharing settings",
+      "toolset": "share"
+    },
+    {
+      "effect": "read",
+      "guidance": "The share's state, its code while one is out, and each guest with the two check words. An ended share shows why it ended, until the daemon restarts or twenty newer ones ended.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "share": {
+            "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share"
+        ],
+        "title": "ShareRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.show",
+      "output_schema": {
+        "$defs": {
+          "ShareEndReason": {
+            "oneOf": [
+              {
+                "const": "stopped",
+                "description": "The host ran `share.stop`.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "`ends_at` passed, or nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "conversation_closed",
+                "description": "The session or its agent's conversation was closed or deleted.",
+                "type": "string"
+              },
+              {
+                "const": "sharing_off",
+                "description": "`share.enabled` was turned off.",
+                "type": "string"
+              },
+              {
+                "const": "host_shutdown",
+                "description": "The daemon stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEnded": {
+            "properties": {
+              "at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/$defs/ShareEndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
+          "ShareGuest": {
+            "description": "A guest of a share.",
+            "properties": {
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The name the guest typed when they joined, as the pairing carried it.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ShareGuestState"
+              },
+              "words": {
+                "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "state",
+              "words"
+            ],
+            "type": "object"
+          },
+          "ShareGuestState": {
+            "oneOf": [
+              {
+                "enum": [
+                  "allowed",
+                  "left",
+                  "denied",
+                  "removed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "requesting",
+                "description": "The guest paired with the code and connected: it waits for `share.allow` or `share.deny`.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareState": {
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "enum": [
+              "pending",
+              "live",
+              "ended"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.",
+        "properties": {
+          "agent": {
+            "description": "The shared agent's name in the session.",
+            "type": "string"
+          },
+          "code": {
+            "description": "The one-time code the guest types. Only while it is out: it goes away when a guest uses it, when it expires and when the share ends.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code_expires_at": {
+            "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEnded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ends_at": {
+            "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "guests": {
+            "items": {
+              "$ref": "#/$defs/ShareGuest"
+            },
+            "type": "array"
+          },
+          "history": {
+            "description": "Whether a guest sees the messages from before they were allowed in.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`sh-1a2b3c4d`, with its machine at the socket: `box/sh-1a2b3c4d`.",
+            "type": "string"
+          },
+          "link": {
+            "description": "The join link for the code: `ktrlr://join#7-amber-kelp`. Its secret sits after the `#`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "description": "The shared session, as `share.create` was given it.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/ShareState"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "session",
+          "agent",
+          "state",
+          "history",
+          "created_at",
+          "guests"
+        ],
+        "title": "ShareView",
+        "type": "object"
+      },
+      "summary": "Show one hosted share with its code and guests",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
+      "guidance": "Every guest hears that the share ended and its connection closes; the code stops working. An ended share is not an error: stopping it again answers it unchanged.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "share": {
+            "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share"
+        ],
+        "title": "ShareRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.stop",
+      "output_schema": {
+        "$defs": {
+          "ShareEndReason": {
+            "oneOf": [
+              {
+                "const": "stopped",
+                "description": "The host ran `share.stop`.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "`ends_at` passed, or nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "conversation_closed",
+                "description": "The session or its agent's conversation was closed or deleted.",
+                "type": "string"
+              },
+              {
+                "const": "sharing_off",
+                "description": "`share.enabled` was turned off.",
+                "type": "string"
+              },
+              {
+                "const": "host_shutdown",
+                "description": "The daemon stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEnded": {
+            "properties": {
+              "at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/$defs/ShareEndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
+          "ShareGuest": {
+            "description": "A guest of a share.",
+            "properties": {
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The name the guest typed when they joined, as the pairing carried it.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ShareGuestState"
+              },
+              "words": {
+                "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "state",
+              "words"
+            ],
+            "type": "object"
+          },
+          "ShareGuestState": {
+            "oneOf": [
+              {
+                "enum": [
+                  "allowed",
+                  "left",
+                  "denied",
+                  "removed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "requesting",
+                "description": "The guest paired with the code and connected: it waits for `share.allow` or `share.deny`.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareState": {
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "enum": [
+              "pending",
+              "live",
+              "ended"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.",
+        "properties": {
+          "agent": {
+            "description": "The shared agent's name in the session.",
+            "type": "string"
+          },
+          "code": {
+            "description": "The one-time code the guest types. Only while it is out: it goes away when a guest uses it, when it expires and when the share ends.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code_expires_at": {
+            "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEnded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ends_at": {
+            "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "guests": {
+            "items": {
+              "$ref": "#/$defs/ShareGuest"
+            },
+            "type": "array"
+          },
+          "history": {
+            "description": "Whether a guest sees the messages from before they were allowed in.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`sh-1a2b3c4d`, with its machine at the socket: `box/sh-1a2b3c4d`.",
+            "type": "string"
+          },
+          "link": {
+            "description": "The join link for the code: `ktrlr://join#7-amber-kelp`. Its secret sits after the `#`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "description": "The shared session, as `share.create` was given it.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/ShareState"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "session",
+          "agent",
+          "state",
+          "history",
+          "created_at",
+          "guests"
+        ],
+        "title": "ShareView",
+        "type": "object"
+      },
+      "summary": "End a share now",
       "toolset": "share"
     },
     {

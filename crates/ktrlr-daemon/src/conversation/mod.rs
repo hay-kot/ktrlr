@@ -671,6 +671,14 @@ impl ConvKey {
         ConvKey { session: session.to_owned(), agent: agent.to_owned() }
     }
 
+    pub(crate) fn session(&self) -> &str {
+        &self.session
+    }
+
+    pub(crate) fn agent(&self) -> &str {
+        &self.agent
+    }
+
     /// The conversation's name in logs.
     fn address(&self) -> String {
         format!("conversation/{}/{}", self.session, self.agent)
@@ -1060,6 +1068,12 @@ fn agent_word(state: &State, key: &ConvKey) -> &'static str {
     state.conversations.by_key.get(key).and_then(|c| c.agent).map_or("", Agent::as_str)
 }
 
+/// The items and status of the conversation `key` as a guest of a share is first shown them; none for a conversation that is gone.
+pub(crate) fn items_and_status(state: &State, key: &ConvKey) -> Option<(Vec<Item>, ConversationStatus)> {
+    let view = view_of(state, key, agent_word(state, key), true).ok()?;
+    Some((view.items, view.status))
+}
+
 /// The conversation `key` as clients see it, from the stored session and the agent's row as they are now.
 fn view_of(state: &State, key: &ConvKey, agent: &str, with_items: bool) -> Result<ConversationView, RpcError> {
     let session = state.sessions.get(&key.session).map_err(crate::errors::store_error)?;
@@ -1148,11 +1162,13 @@ fn with_terminal_commands(mut commands: Vec<CommandChoice>, agent: Option<Agent>
 fn publish_changed(state: &mut State, key: &ConvKey) {
     let Ok(session) = state.sessions.get(&key.session) else { return };
     let Ok(view) = view_of(state, key, agent_word(state, key), false) else { return };
+    let status = view.status;
     let mut data = serde_json::to_value(view).expect("a view is JSON");
     let fields = data.as_object_mut().expect("a view is an object");
     fields.remove("items");
     fields.remove("turns");
     state.hub.publish(Topic::Sessions, "conversation.changed", data);
+    state.shares.status(key, status);
     publish(state, &session, "session.updated");
     crate::agent_alerts::view_agent_moved(state, &key.session, &key.agent);
 }
@@ -1160,10 +1176,12 @@ fn publish_changed(state: &mut State, key: &ConvKey) {
 /// The whole conversation with its items, after the agent's record replaced them: a client replaces what it holds.
 fn publish_restarted(state: &mut State, key: &ConvKey) {
     let Ok(view) = view_of(state, key, agent_word(state, key), true) else { return };
+    state.shares.restarted(key, &view.items, view.status);
     state.hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
 }
 
 fn publish_item(state: &mut State, key: &ConvKey, item: &Item) {
+    state.shares.item(key, item);
     let data = json!({ "session": key.session, "machine": sessions::LOCAL_MACHINE, "agent_name": key.agent, "terminal": key.agent, "item": item });
     state.hub.publish(Topic::Sessions, "conversation.item", data);
 }
@@ -1335,7 +1353,7 @@ impl OneShot {
     }
 }
 
-fn show(inner: &Arc<Inner>, reference: &str, agent: Option<&str>) -> Result<ConversationView, RpcError> {
+pub(crate) fn show(inner: &Arc<Inner>, reference: &str, agent: Option<&str>) -> Result<ConversationView, RpcError> {
     let session = resolve(&inner.state(), reference)?;
     let slot = match slot(inner, &session, agent) {
         Ok(slot) => slot,
@@ -3230,6 +3248,7 @@ fn close(inner: &Arc<Inner>, input: ConversationCloseIn) -> Result<ConversationV
     let mut state = inner.state();
     state.live.terminals.insert(record.id.clone(), terminals);
     publish_changed(&mut state, &key);
+    crate::share::conversation_closed(&mut state, Some(&key));
     view_of(&state, &key, agent.flatten().map_or("", Agent::as_str), false)
 }
 

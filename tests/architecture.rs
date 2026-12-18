@@ -133,6 +133,7 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
             "ktrlr-reviews",
             "ktrlr-runs",
             "ktrlr-sessions",
+            "ktrlr-share",
             "ktrlr-tasks",
             "ktrlr-workspaces",
         ],

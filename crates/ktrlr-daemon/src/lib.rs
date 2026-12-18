@@ -135,6 +135,7 @@ pub use router::{Caller, Ctx, Router};
 pub use rules_handlers::rules_handlers;
 pub use run_service::run_handlers;
 pub use scheduler::{Clock, schedule_handlers};
+pub use share::ShareClock;
 pub use tasks::task_handlers;
 pub use terminals::{ChangeStream, CoreLink, Terminals, terminal_handlers};
 
@@ -265,6 +266,12 @@ pub struct DaemonOptions {
     /// OS's file events (FSEvents, inotify). They see every change through their once-a-second look anyway; the events only make
     /// it sooner. Tests turn them off to prove the look alone sees a change, because a loaded macOS can deliver FSEvents minutes late.
     pub file_events: bool,
+    /// The clock the share timers read (the code's ten minutes, a share's `ends_at`), in milliseconds since the Unix epoch.
+    /// Production: the system clock. Tests move their own and call `Daemon::tick_shares`.
+    pub share_clock: Option<ShareClock>,
+    /// Binds the share endpoint on 127.0.0.1 only and uses no relay, whatever `share.relay` says, so a test reaches nothing past
+    /// this machine. Production: false.
+    pub share_loopback: bool,
 }
 
 impl DaemonOptions {
@@ -296,6 +303,8 @@ impl DaemonOptions {
             before_job: None,
             replay_hook: None,
             file_events: true,
+            share_clock: None,
+            share_loopback: false,
         }
     }
 }
@@ -333,6 +342,8 @@ pub struct State {
     pub(crate) inbox: inbox::InboxState,
     /// The running apps' own reports. Not kept across restarts: they are only about where the person sits now and what they see.
     pub(crate) apps: apps::Apps,
+    /// The conversations this machine shares with guests. In memory only: a restart ends them.
+    pub(crate) shares: share::Shares,
 }
 
 impl State {
@@ -357,6 +368,7 @@ impl State {
             kv: kv::KvStore::open_in_memory().expect("an in-memory database opens"),
             inbox: inbox::InboxState::in_memory(),
             apps: Default::default(),
+            shares: Default::default(),
         }
     }
 }
@@ -513,6 +525,7 @@ impl Daemon {
         state.inbox = inbox::InboxState::new(::inbox::InboxStore::open(&options.paths.data_home.join("inbox.db"))?);
         state.config_error = initial_error.clone();
         state.user = initial.user();
+        state.shares = share::Shares::new(options.share_clock.clone());
         let inner = Inner {
             state: Mutex::new(state),
             router,
@@ -575,6 +588,7 @@ impl Daemon {
             agent_workspaces::reload(&inner);
             drive::rewatch(&inner);
             ship::config_changed(&inner);
+            share::config_changed(&inner);
             scheduler::wake(&inner);
         })?;
         *lock(&inner.config_watcher) = Some(watcher);
@@ -582,6 +596,7 @@ impl Daemon {
         inner.forwards.open_ledger(&inner.options.paths.run_dir);
         forwards::watch_sessions(&inner);
         debug_stats::start(&inner);
+        share::start(&inner);
         meter::start();
         hang_watch::start(&inner);
         review_standing::start(&inner);
@@ -641,6 +656,17 @@ impl Daemon {
     /// Tests call it with a time of their own instead of waiting on the thread.
     pub fn tick_schedules(&self, now: &jiff::ZonedDateTime) -> usize {
         scheduler::tick(&self.inner, now)
+    }
+
+    /// Runs the share timers as of the share clock, as the share thread does each second: a share past its end, and a code nobody used in
+    /// ten minutes, end as expired. Tests move `DaemonOptions::share_clock` and call it instead of waiting.
+    pub fn tick_shares(&self) {
+        share::tick(&self.inner);
+    }
+
+    /// Whether the share runtime and endpoint exist. They do only while a hosted share is pending or live.
+    pub fn share_engine_open(&self) -> bool {
+        self.inner.state().shares.engine_open()
     }
 
     /// Runs the memory use retention as of `now`, as its thread does each day. Returns how many rows it removed.

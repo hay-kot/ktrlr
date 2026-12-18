@@ -29,6 +29,7 @@ ktrlr-core-client = { path = "../core-client" }
 ktrlr-drive = { path = "../drive" }
 ktrlr-table = { path = "../table" }
 ktrlr-runs = { path = "../runs" }
+ktrlr-share = { path = "../share" }
 ktrlr-sessions = { path = "../sessions" }
 ktrlr-spawn = { path = "../spawn" }
 ktrlr-tasks = { path = "../tasks" }
@@ -49,6 +50,8 @@ serde_yaml = "0.9"
 toml = "1.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "env-filter", "registry"] }
+# The share gateway's tasks (crates/share's runtime runs them): channels, timeouts and select. Nothing else in the daemon is async.
+tokio = { version = "1", features = ["sync", "time", "macros"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -60,7 +63,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 [dev-dependencies]
 ktrlr-test-support = { path = "../test-support" }
 ktrlr-cloud-server = { path = "../cloud-server" }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+# An in-process code server on 127.0.0.1 for the share tests, with a guest built on the share crate.
+ktrlr-share-mailbox = { path = "../share-mailbox" }
+tokio = { version = "1", features = ["rt-multi-thread", "net"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 ktrlr-core-client = { path = "../core-client", features = ["test-support"] }
 tempfile = "3"

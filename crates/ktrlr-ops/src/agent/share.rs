@@ -1,11 +1,12 @@
-//! `share.settings`: whether this machine hosts shared conversations, and the two servers a share pairs through.
+//! Session sharing ops: `share.settings` says whether this machine hosts shared conversations and which two servers a share pairs
+//! through; `share.create` and the ops after it host one conversation for a guest who joins with a one-time code.
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::machines::LOCAL;
+use crate::core::machines::{LOCAL, MachineStatus};
 use crate::invalid;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
@@ -121,6 +122,312 @@ impl Op for ShareSettings {
     };
     type In = ShareSettingsIn;
     type Out = ShareSettingsOut;
+}
+
+/// How long a share lasts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+pub enum ShareEnds {
+    /// One hour after the share is made.
+    #[default]
+    #[serde(rename = "1h")]
+    #[value(name = "1h")]
+    OneHour,
+    /// Four hours after the share is made.
+    #[serde(rename = "4h")]
+    #[value(name = "4h")]
+    FourHours,
+    /// Until the host stops it.
+    #[serde(rename = "manual")]
+    #[value(name = "manual")]
+    Manual,
+}
+
+impl ShareEnds {
+    /// How many milliseconds after its creation the share ends; none for a share the host stops.
+    pub fn duration_ms(self) -> Option<u64> {
+        match self {
+            ShareEnds::OneHour => Some(60 * 60 * 1000),
+            ShareEnds::FourHours => Some(4 * 60 * 60 * 1000),
+            ShareEnds::Manual => None,
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ShareCreateIn {
+    /// The session whose agent conversation to share: `s-1a2b`, or with its machine, `box/s-1a2b`. The share lives on the session's machine.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The agent, by its name in the session (`claude`, `pi-2`). Absent: the session's only agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// When the share ends: `1h`, `4h` or `manual`. Default: `1h`.
+    #[serde(default)]
+    #[arg(long, value_enum, default_value_t = ShareEnds::OneHour)]
+    pub ends: ShareEnds,
+    /// Whether the guest sees the messages from before they joined. Default: true.
+    #[serde(default = "yes")]
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    pub history: bool,
+}
+
+impl Validate for ShareCreateIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.session.trim().is_empty() {
+            return Err(invalid("give the session to share"));
+        }
+        if self.agent.as_deref().is_some_and(|agent| agent.trim().is_empty()) {
+            return Err(invalid("agent is a name in the session, such as claude or pi"));
+        }
+        Ok(())
+    }
+}
+
+/// Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one
+/// guest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareState {
+    Pending,
+    Live,
+    Ended,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareGuestState {
+    /// The guest paired with the code and connected: it waits for `share.allow` or `share.deny`.
+    Requesting,
+    Allowed,
+    /// The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.
+    Lost,
+    Left,
+    Denied,
+    Removed,
+}
+
+/// A guest of a share.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShareGuest {
+    /// The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.
+    pub id: u8,
+    /// The name the guest typed when they joined, as the pairing carried it.
+    pub name: String,
+    pub state: ShareGuestState,
+    /// Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.
+    pub words: [String; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareEndReason {
+    /// The host ran `share.stop`.
+    Stopped,
+    /// `ends_at` passed, or nobody used the code in ten minutes.
+    Expired,
+    /// The session or its agent's conversation was closed or deleted.
+    ConversationClosed,
+    /// `share.enabled` was turned off.
+    SharingOff,
+    /// The daemon stopped.
+    HostShutdown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShareEnded {
+    pub reason: ShareEndReason,
+    /// Milliseconds since the Unix epoch.
+    pub at: u64,
+}
+
+/// One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShareView {
+    /// `sh-1a2b3c4d`, with its machine at the socket: `box/sh-1a2b3c4d`.
+    pub id: String,
+    pub machine: String,
+    /// The shared session, as `share.create` was given it.
+    pub session: String,
+    /// The shared agent's name in the session.
+    pub agent: String,
+    pub state: ShareState,
+    /// The one-time code the guest types. Only while it is out: it goes away when a guest uses it, when it expires and when the share ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The join link for the code: `ktrlr://join#7-amber-kelp`. Its secret sits after the `#`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_expires_at: Option<u64>,
+    /// When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<u64>,
+    /// Whether a guest sees the messages from before they were allowed in.
+    pub history: bool,
+    /// Milliseconds since the Unix epoch.
+    pub created_at: u64,
+    pub guests: Vec<ShareGuest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<ShareEnded>,
+}
+
+pub struct ShareCreate;
+
+impl Op for ShareCreate {
+    const SPEC: Spec = Spec {
+        name: "share.create",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Share a session's agent conversation with a guest who joins with a one-time code",
+        guidance: "Answers the share with its code and join link. The guest reads the conversation live and sends nothing to the agent. \
+                   It runs on the session's machine and needs share.enabled there (share.settings --enabled true): sharing is off by default, and a machine that has it off fails with kind invalid. \
+                   The session needs an agent that runs in the conversation view; one in its terminal, or none, fails with kind invalid. \
+                   One code per share: it works for one guest, and it stops working ten minutes after the share is made. A share whose code nobody used in that time ends as expired. \
+                   history false hides the messages from before a guest is allowed in. ends is 1h (default), 4h or manual. \
+                   A guest who pairs shows in the share as requesting until share.allow or share.deny answers. A daemon restart ends every share; shares are not stored. \
+                   Events: share.changed carries the share each time it changes.",
+    };
+    type In = ShareCreateIn;
+    type Out = ShareView;
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ShareListIn {
+    /// Only this machine's shares. Default: every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for ShareListIn {}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ShareListOut {
+    /// Newest first on each machine, then the next machine's. Every id names its machine: `local/sh-1a2b3c4d`, `box/sh-1a2b3c4d`.
+    pub shares: Vec<ShareView>,
+    /// Every machine the list asked, so a machine that is missing never looks like no shares.
+    #[serde(default)]
+    pub machines: Vec<MachineStatus>,
+}
+
+pub struct ShareList;
+
+impl Op for ShareList {
+    const SPEC: Spec = Spec {
+        name: "share.list",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the shares a machine hosts, newest first",
+        guidance: "The shares of every machine, each with its machine. A daemon keeps its shares in memory: a restart drops them. \
+                   The twenty newest ended shares stay listed. A machine that is offline adds none; machines says so.",
+    };
+    type In = ShareListIn;
+    type Out = ShareListOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ShareRef {
+    /// The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub share: String,
+}
+
+impl Validate for ShareRef {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.share.trim().is_empty() {
+            return Err(invalid("give the share's id"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ShareShow;
+
+impl Op for ShareShow {
+    const SPEC: Spec = Spec {
+        name: "share.show",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Show one hosted share with its code and guests",
+        guidance: "The share's state, its code while one is out, and each guest with the two check words. An ended share shows why it ended, until the daemon restarts or twenty newer ones ended.",
+    };
+    type In = ShareRef;
+    type Out = ShareView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ShareGuestIn {
+    /// The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub share: String,
+    /// The guest's id in the share, from `share.show`.
+    #[arg(index = 2)]
+    pub guest: u8,
+}
+
+impl Validate for ShareGuestIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.share.trim().is_empty() {
+            return Err(invalid("give the share's id"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ShareAllow;
+
+impl Op for ShareAllow {
+    const SPEC: Spec = Spec {
+        name: "share.allow",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Let a guest into a share",
+        guidance: "The guest gets the conversation: every message so far when the share keeps history, else only what comes after, then each new message as it is written. \
+                   A guest that is not requesting (it left, lost its connection or was denied) fails with kind conflict.",
+    };
+    type In = ShareGuestIn;
+    type Out = ShareView;
+}
+
+pub struct ShareDeny;
+
+impl Op for ShareDeny {
+    const SPEC: Spec = Spec {
+        name: "share.deny",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Turn a guest away from a share",
+        guidance: "The guest hears that it was denied and its connection closes. The code was used up when the guest paired, so the guest cannot try again with it. \
+                   A guest that is not requesting fails with kind conflict.",
+    };
+    type In = ShareGuestIn;
+    type Out = ShareView;
+}
+
+pub struct ShareStop;
+
+impl Op for ShareStop {
+    const SPEC: Spec = Spec {
+        name: "share.stop",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "End a share now",
+        guidance: "Every guest hears that the share ended and its connection closes; the code stops working. An ended share is not an error: stopping it again answers it unchanged.",
+    };
+    type In = ShareRef;
+    type Out = ShareView;
 }
 
 #[cfg(test)]

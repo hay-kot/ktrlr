@@ -75,7 +75,7 @@ The first call on every connection. Any other call before it fails with `invalid
 // params, all optional
 { "generation": 1, "client": "acme-board 0.3", "caller": "sess-42", "channel": "stable" }
 // result
-{ "generation": 1, "version": "0.1.0", "machine_id": "m-4k2j9x0ab7c1d3ef", "features": ["events", "inbox", "kv", "memories", "plugins", "reviews", "runs", "sessions", "tags", "tasks", "terminals"],
+{ "generation": 1, "version": "0.1.0", "machine_id": "m-4k2j9x0ab7c1d3ef", "features": ["events", "inbox", "kv", "memories", "plugins", "reviews", "runs", "sessions", "shares", "tags", "tasks", "terminals"],
   "methods": ["daemon.status", "daemon.stop", "daemon.surface", "events.subscribe", "hello", "task.comment", "task.create", "..."],
   "surface": "3f9c...e1", "owner": "app", "channel": "stable" }
 ```
@@ -473,6 +473,12 @@ Core ops. herdr-core owns the list of machines (`hc machine ls`); the daemon kee
 | `daemon.update` | Local only: a `machine` other than `local` is `invalid` (a machine with no app follows its hub: `ktrl machine update <name>`), and a daemon an app owns is a `conflict`. Reads `<releases>/download/channels/<channel>.json` (`KTRLR_RELEASES_URL` replaces the GitHub releases base) for `channel`, or else `updates.channel` of daemon.json (default `stable`); a `channel` that differs is written to `updates.channel` first. Answers `{ machine, channel, current, available, status, path, linked, note }`. `status` is `updated`, `up_to_date` or `ahead` (the channel is older than this build: nothing is installed, never a downgrade). An update downloads the build for this platform, checks its sha256 and that `--version` prints the version, then moves it to `<data home>/bin/ktrl-<version>` through a `.part-<random>` file and repoints `~/.local/bin/ktrl` when that is a link or missing (`linked` names it). The running daemon stays on the old build until the next `ktrl` call replaces it |
 | `user.show` | `{ machine, user, login, configured }`: the user that machine's daemon works for. It is `user` from `daemon.json`, else the daemon's OS login name (`configured: false`). Memories and other writes record it as the author's user, and private memories show only in its lists. It tells people apart; it is no account and nothing checks it |
 | `share.settings` | `{ machine, enabled, relay, code_server }`: the `share` section of that machine's `daemon.json`. With `enabled`, `relay` or `code_server` set it writes only those, keeping the rest of the file. Session sharing is off by default and not usable yet. The relay is `https://` and the code server `wss://`; plain `http://` or `ws://` only for a loopback host, else `invalid` and nothing changes |
+| `share.create` | `{ session, agent?, ends, history }`: starts a share of one agent conversation of a session on the session's machine, and answers its `ShareView`. `ends` is `1h` (default), `4h` or `manual`; `history` (default true) says whether a guest sees what was said before it joined. The view carries a one-time `code` and `link` that work for 10 minutes. It is `invalid` when `share.enabled` is false on that machine and for a session with no agent conversation. Session sharing is off by default and not usable yet |
+| `share.list` | `{ shares, machines }`: the shares of every machine, newest first, each a `ShareView` with its `machine`; `machine` narrows it. A share lives in the memory of the daemon that hosts it, so a restart ends and forgets it. Ended shares stay listed, up to 20. Each change of a share sends `share.changed {machine, share}` on the `shares` topic, with the whole `ShareView`. Not usable yet |
+| `share.show` | One `ShareView` by qualified `share` id: its `state` (`pending`, `live` or `ended`), `code` and `link` while the code is unused, `guests` (each with `id`, `name`, `state` and two check `words`) and `ended` with the reason. Not usable yet |
+| `share.allow` | Lets the requesting `guest` of a share in and answers the view. The guest gets the conversation as it stands (all of it with `history`, else only what comes after) and then every new row. `conflict` for a guest that is not asking to join. Not usable yet |
+| `share.deny` | Turns the requesting `guest` of a share away, closes its link and answers the view. `conflict` for a guest that is not asking to join. Not usable yet |
+| `share.stop` | Ends a share with the reason `stopped`: every guest hears it and its link closes. Stopping an ended share changes nothing. Not usable yet |
 | `user.set` | Write `user` into that machine's `daemon.json`, keeping the rest of the file, and answer as `user.show` does. Set it when two people share a login name, so their private memories stay apart. Memories written before keep the user they had. A `daemon.json` that cannot be written is `invalid` and nothing changes |
 | `debug.stats` | Answers for one machine (the hub forwards it) the last `minutes` of memory, CPU, thread and file samples of its daemon, its connected apps and its herdr-core, oldest first. The daemon keeps one hour. `footprint` is macOS only; on an OS other than macOS and Linux the list is empty |
 | `debug.profile` | Captures, on one machine (macOS only), where its daemon, app or herdr-core spends CPU (`kind: cpu`, for `seconds`) or what memory it holds (`kind: heap`, which pauses the process about a second). Answers the top functions or regions and `file`, the full capture on that machine, for `file.read` |
@@ -798,7 +804,13 @@ Every op in the catalog, in catalog order, with its layer, toolset, effect and s
 | `session.update` | agent | sessions | write | Rename a coding session or chat, or change its props or tags. Described above. |
 | `session.wait` | agent | sessions | read | Wait until sessions' agents reach a status, with a timeout. Described above. |
 | `setup.check` | agent | sessions | read | Check that a machine's daemon, core, agents, wiring and repo folders work together. Described above. |
+| `share.allow` | agent | share | write | Let a guest into a share. Described above. |
+| `share.create` | agent | share | write | Share a session's agent conversation with a guest who joins with a one-time code. Described above. |
+| `share.deny` | agent | share | write | Turn a guest away from a share. Described above. |
+| `share.list` | agent | share | read | List the shares a machine hosts, newest first. Described above. |
 | `share.settings` | agent | share | write | Show or change a machine's session sharing settings. Described above. |
+| `share.show` | agent | share | read | Show one hosted share with its code and guests. Described above. |
+| `share.stop` | agent | share | write | End a share now. Described above. |
 | `tag.edit` | core | sessions | write | Add or remove tags on a session, chat, terminal, task, inbox, inbox folder, workflow, workspace, schedule, run or Drive document or folder. Described above. |
 | `tag.list` | core | sessions | read | List the tags in use, with how many items carry each. Described above. |
 | `tag.set` | core | sessions | write | Replace the tags of a session, chat, terminal, task, inbox, inbox folder, workflow, workspace, schedule, run or Drive document or folder. Described above. |
@@ -848,7 +860,7 @@ Every op in the catalog, in catalog order, with its layer, toolset, effect and s
 `events.subscribe` turns a connection into a stream of notifications:
 
 ```jsonc
-// params: empty or missing topics means every topic: tasks, sessions, config, runs, machines, pins, workspaces, drive, tags, notifications, reviews, inbox, memories, kv, plugins
+// params: empty or missing topics means every topic: tasks, sessions, config, runs, machines, pins, workspaces, drive, tags, notifications, reviews, inbox, memories, kv, plugins, shares
 { "topics": ["tasks"] }
 // result: the state now, and the seq it is current at
 { "seq": 41, "snapshot": { "machine": "local", "tasks": [ /* every item, all statuses, oldest first */ ] } }

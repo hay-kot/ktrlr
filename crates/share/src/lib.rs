@@ -10,6 +10,7 @@ pub mod mailbox;
 mod mailbox_ws;
 mod pair;
 mod pake;
+mod runtime;
 pub mod wire;
 mod words;
 
@@ -23,6 +24,7 @@ pub use link::{Link, LinkError, LinkHandle, LinkReader, LinkWriter, MAX_FRAME, P
 pub use mailbox::{Mailbox, MailboxChannel, MailboxError, MemoryMailbox, Nameplate};
 pub use mailbox_ws::{WsChannel, WsMailbox};
 pub use pair::{PairError, Paired};
+pub use runtime::{ShareRuntime, Task};
 
 /// Pairing: `pair::host` on the allocating side, `pair::guest` on the joining side.
 pub mod pairing {

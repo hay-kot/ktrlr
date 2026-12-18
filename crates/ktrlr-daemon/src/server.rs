@@ -141,6 +141,7 @@ impl Daemon {
             let _ = Stream::connect(socket);
         }
         crate::machines::stop(inner);
+        crate::share::shutdown(inner);
         for stream in lock(&inner.connections).streams.values() {
             let _ = stream.shutdown(Shutdown::Both);
         }

@@ -335,6 +335,8 @@ pub enum Topic {
     Kv,
     /// Plugins: `plugin.changed {machine}` after a collection, an index, a `plugin.yaml`, `plugins.json` or a plugin's problems change what `plugin.list` answers. It only says the list changed; a client reads `plugin.list` again.
     Plugins,
+    /// Shared conversations this machine hosts: `share.changed {machine, share}` after a share is made or changes (a guest asks to join or is let in or out, the code is used up or expires, the share ends). `share` is a `ShareView`, as `share.show` has it.
+    Shares,
 }
 
 impl Topic {
@@ -354,6 +356,7 @@ impl Topic {
         Topic::Memories,
         Topic::Kv,
         Topic::Plugins,
+        Topic::Shares,
     ];
 
     /// The topic's name on the wire, as serde writes it.
@@ -374,6 +377,7 @@ impl Topic {
             Topic::Memories => "memories",
             Topic::Kv => "kv",
             Topic::Plugins => "plugins",
+            Topic::Shares => "shares",
         }
     }
 }

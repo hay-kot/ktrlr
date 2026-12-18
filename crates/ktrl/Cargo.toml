@@ -34,7 +34,9 @@ sha2 = "0.10"
 ktrlr-test-support = { path = "../test-support" }
 ktrlr-cloud-proto = { path = "../cloud-proto" }
 ktrlr-cloud-server = { path = "../cloud-server" }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+# An in-process code server on 127.0.0.1 for the share tests.
+ktrlr-share-mailbox = { path = "../share-mailbox" }
 libc = "0.2"
 ktrlr-core-client = { path = "../core-client" }
 ktrlr-inbox = { path = "../inbox" }

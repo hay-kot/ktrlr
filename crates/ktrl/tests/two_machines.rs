@@ -24,6 +24,14 @@ use test_support::wait_for;
 /// Ops without a two-machine test yet. Routing to another machine is
 /// hc-jtfeobb8; each op leaves this list with the test that proves it.
 const PENDING: &[(&str, &str)] = &[
+    (
+        "share.allow",
+        "needs a guest paired and asking: a guest on the share crate cannot be driven through two daemon processes here; routed like share.show (two_machines_share_show) and covered in crates/ktrlr-daemon/tests/share.rs",
+    ),
+    (
+        "share.deny",
+        "needs a guest paired and asking: a guest on the share crate cannot be driven through two daemon processes here; routed like share.show (two_machines_share_show) and covered in crates/ktrlr-daemon/tests/share.rs",
+    ),
     ("diff.files", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
     ("diff.context", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
     ("diff.branches", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
@@ -5182,6 +5190,92 @@ fn two_machines_share_settings() {
         (Some(false), Some("https://relay.ktrlr.app"), Some("wss://cloud.ktrlr.app/codes")),
         "the hub's own settings stay: {hub}"
     );
+}
+
+/// A code server on 127.0.0.1 for the remote's shares, on a runtime of its own.
+#[cfg(unix)]
+struct CodeServer {
+    _runtime: tokio::runtime::Runtime,
+    url: String,
+}
+
+#[cfg(unix)]
+impl CodeServer {
+    fn start() -> CodeServer {
+        use share_mailbox::{MailboxConfig, MailboxServer, RateKey, websocket_builder};
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = MailboxServer::new(MailboxConfig::default());
+        runtime.spawn(async move {
+            loop {
+                let Ok((stream, peer)) = listener.accept().await else { continue };
+                let Ok(admission) = server.admit(RateKey::new(peer.ip())) else { continue };
+                let server = server.clone();
+                tokio::spawn(async move {
+                    if let Ok(Ok((_request, ws))) = tokio::time::timeout_at(admission.handshake_deadline(), websocket_builder().accept(stream)).await {
+                        server.run_connection(ws, admission).await;
+                    }
+                });
+            }
+        });
+        CodeServer { _runtime: runtime, url }
+    }
+}
+
+/// The remote has sharing on and its session in the conversation view, and the hub made a share of it there.
+#[cfg(unix)]
+fn shared_on_the_remote() -> (Conversations, CodeServer, Value) {
+    let c = Conversations::new();
+    let server = CodeServer::start();
+    // The relay is never reached: a share only binds its endpoint and asks the code server for a code.
+    c.f.machines.local.json(&["share", "settings", "--machine", REMOTE, "--enabled", "true", "--relay", "http://127.0.0.1:1", "--code-server", &server.url]);
+    c.ask();
+    let made = c.f.machines.local.json(&["share", "create", &Fixture::qualified()]);
+    (c, server, made)
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_create() {
+    let (c, _server, made) = shared_on_the_remote();
+    let id = made["id"].as_str().unwrap();
+    assert!(id.starts_with("box/sh-"), "the share names the machine that hosts it: {made}");
+    assert_eq!((made["machine"].as_str(), made["session"].as_str(), made["state"].as_str()), (Some(REMOTE), Some(Fixture::qualified().as_str()), Some("pending")), "{made}");
+    assert!(made["code"].is_string(), "{made}");
+    let on_box = c.f.machines.remote.json(&["share", "show", id.strip_prefix("box/").unwrap()]);
+    assert_eq!((on_box["machine"].as_str(), on_box["session"].as_str()), (Some("local"), Some(format!("local/{SAME_ID}").as_str())), "box names itself local: {on_box}");
+    let here = c.f.machines.local.json(&["share", "list", "--machine", "local"]);
+    assert_eq!(here["shares"], json!([]), "the hub hosts nothing: {here}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_list() {
+    let (c, _server, made) = shared_on_the_remote();
+    let listed = c.f.machines.local.json(&["share", "list"]);
+    let rows: Vec<(&str, &str)> = listed["shares"].as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap(), s["machine"].as_str().unwrap())).collect();
+    assert_eq!(rows, [(made["id"].as_str().unwrap(), REMOTE)], "{listed}");
+    let narrowed = c.f.machines.local.json(&["share", "list", "--machine", REMOTE]);
+    assert_eq!(narrowed["shares"].as_array().unwrap().len(), 1, "{narrowed}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_show() {
+    let (c, _server, made) = shared_on_the_remote();
+    let shown = c.f.machines.local.json(&["share", "show", made["id"].as_str().unwrap()]);
+    assert_eq!((shown["id"].as_str(), shown["machine"].as_str(), shown["state"].as_str()), (made["id"].as_str(), Some(REMOTE), Some("pending")), "{shown}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_stop() {
+    let (c, _server, made) = shared_on_the_remote();
+    let stopped = c.f.machines.local.json(&["share", "stop", made["id"].as_str().unwrap()]);
+    assert_eq!((stopped["state"].as_str(), stopped["ended"]["reason"].as_str()), (Some("ended"), Some("stopped")), "{stopped}");
+    let on_box = c.f.machines.remote.json(&["share", "list"]);
+    assert_eq!(on_box["shares"][0]["state"], "ended", "the stop ran on box: {on_box}");
 }
 
 /// Two people who share a login name: the hub works for one, box for the other.
