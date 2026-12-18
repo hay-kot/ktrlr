@@ -993,7 +993,7 @@ pub(crate) fn recycle(inner: &Arc<Inner>, reference: &str, force: bool) -> Resul
         return Err(wrong_state(&session));
     }
     refuse_for_kind(&session, "session.recycle")?;
-    refuse_at_risk(&session, force)?;
+    refuse_at_risk(inner, &session, force)?;
     let handle =
         start(inner, RunSpec { kind: RECYCLE_KIND.to_owned(), title: format!("Recycle session {}", session.name), links: Links { session_id: Some(session.id.clone()), ..Links::default() } })?;
     let outcome = recycle_steps(inner, &handle, &session);

@@ -158,7 +158,7 @@ After a computer restart, open Ktrlr. Terminal agents come back when Ktrlr start
 - **Recycle** ends the terminals and keeps a full clone for the next session of that repo. A worktree session loses its worktree and branch. The session frees its name.
 - **Delete** ends the terminals, removes the checkout ktrlr made, and forgets the session.
 
-Both check for work you would lose. The dialog lists the **Changed files** and **Unpushed commits** it finds. Click **Recycle anyway** or **Delete anyway** to go on.
+Both check for work you would lose. The dialog lists the **Changed files** and **Unpushed commits** it finds. Unpushed commits include the ones on other local branches, marked with their branch, and stash entries, since removing a checkout loses those too. Click **Recycle anyway** or **Delete anyway** to go on.
 
 !!! warning
     Recycling a full clone runs `git reset --hard` and `git clean -fd`. Removing a worktree removes its branch. After you confirm, uncommitted files and commits that no remote has are gone.

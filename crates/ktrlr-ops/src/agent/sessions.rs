@@ -1066,7 +1066,9 @@ impl Op for SessionRisk {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "List the work a session's checkout would lose on recycle or delete",
-        guidance: "Answer with the checked-out branch, dirty (git status --porcelain lines, untracked files included) and unpushed (commits no remote has). \
+        guidance: "Answer with the checked-out branch, dirty (git status --porcelain lines, untracked files included) and unpushed (commits no remote has: \
+                   on HEAD, on any other local branch as `<hash> (<branch>) <subject>`, and stash entries; a worktree counts only HEAD and the branch its removal deletes). \
+                   other_refs names the branches, and refs/stash, that hold the commits outside HEAD. \
                    Both lists empty means nothing is at risk. A folder that is not a git checkout has no risk. owned false marks a folder the daemon never resets or deletes. \
                    A chat has no checkout: it answers empty lists, owned false and a reason, so a delete can ask the same way for every kind.",
     };

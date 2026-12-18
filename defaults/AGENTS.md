@@ -3889,9 +3889,12 @@ unavailable (exit 5) with the reason and both paths.
   marks it as that agent. A session with no open tab shows an empty view in the app with Start
   agent, New terminal, Tasks and Recycle. `ktrl session risk <session>` lists what a recycle or delete
   would lose: `dirty` (uncommitted and untracked files), `unpushed` (commits
-  no remote has) and `branch`; a chat has no checkout and answers empty lists
+  no remote has, on HEAD, on any other local branch as `<hash> (<branch>) <subject>`, and
+  stash entries; a worktree counts only HEAD and its own branch), `other_refs` (those other
+  branches, and `refs/stash`) and `branch`; a chat has no checkout and answers empty lists
   with a `reason`. `ktrl session recycle <session> [--force]`
-  ends the terminals; resets a clone the daemon made to the default branch;
+  ends the terminals; resets a clone the daemon made to the default branch
+  and deletes its other local branches and stash;
   removes a worktree session's worktree and branch. `ktrl session delete
   <session> [--force]` also removes the checkout the daemon made and forgets
   the session; `ktrl session prune [--older-than 7d] [--state failed]

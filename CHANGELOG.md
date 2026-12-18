@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- Recycle and delete no longer drop commits that only another local branch or the stash holds. Before, only the checked-out branch counted, so a clean checkout on `main` with work on other branches went through with no warning and the work was lost. The dialog, the iPhone app and `ktrl session risk` now list those commits with their branch, and the refusal names the branches. A worktree session still counts only its own branch, since the others stay. A recycled clone also drops its other local branches and stash, so a forced recycle leaves nothing behind for the next session.
+
 ### Chats
 
 #### Features

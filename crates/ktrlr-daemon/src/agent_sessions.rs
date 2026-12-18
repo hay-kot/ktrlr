@@ -1288,7 +1288,7 @@ fn change_failed_remote(inner: &Arc<Inner>, id: &str, remote: &str) -> Result<()
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is {}: only a failed create can change its remote", session.id, session.state.as_str()))
             .hint("create another session for another remote"));
     }
-    refuse_at_risk(&session, false)?;
+    refuse_at_risk(inner, &session, false)?;
     let old = PathBuf::from(&session.path);
     let worktree = added_worktree(inner, &session);
     let name = old.file_name().and_then(|n| n.to_str()).unwrap_or_default();
@@ -1331,17 +1331,27 @@ pub(crate) fn refuse_for_kind(session: &Session, command: &str) -> Result<(), Rp
     Err(RpcError::new(ErrorKind::Invalid, format!("session {} is {what}: {command} does not apply to it", session.id)).hint(hint))
 }
 
-pub(crate) fn refuse_at_risk(session: &Session, force: bool) -> Result<(), RpcError> {
+/// What recycling or deleting the session would lose: a worktree loses only its HEAD and the branch its removal deletes.
+fn checkout_risk(inner: &Inner, session: &Session) -> Risk {
+    let worktree = added_worktree(inner, session);
+    git::risk(Path::new(&session.path), worktree.as_ref().map(|(_, branch)| branch.as_str()))
+}
+
+pub(crate) fn refuse_at_risk(inner: &Inner, session: &Session, force: bool) -> Result<(), RpcError> {
     if !session.owned || force {
         return Ok(());
     }
-    let risk = git::risk(Path::new(&session.path));
+    let risk = checkout_risk(inner, session);
     if risk.is_empty() {
         return Ok(());
     }
     let count = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
     let found: Vec<String> = [count(risk.dirty.len(), "changed file", "changed files"), count(risk.unpushed.len(), "unpushed commit", "unpushed commits")].into_iter().flatten().collect();
-    let message = format!("session {} has {}", session.id, found.join(" and "));
+    let elsewhere: Vec<String> = risk.other_refs.iter().map(|r| if r == "refs/stash" { "in the stash".to_owned() } else { format!("on branch {r}") }).collect();
+    let mut message = format!("session {} has {}", session.id, found.join(" and "));
+    if !elsewhere.is_empty() {
+        message.push_str(&format!(", {}", elsewhere.join(" and ")));
+    }
     let detail = serde_json::to_value(risk_out(session, risk)).expect("a risk is JSON");
     Err(RpcError::new(ErrorKind::Conflict, message).hint("force it to discard that work, or push or save it first").detail(detail))
 }
@@ -1716,7 +1726,7 @@ fn risk(inner: &Arc<Inner>, reference: &str) -> Result<SessionRiskOut, RpcError>
         let reason = "a chat has no checkout: a delete forgets the session and keeps its workspace folder".to_owned();
         return Ok(SessionRiskOut { session: session.id, owned: false, risk: Risk::default(), reason: Some(reason) });
     }
-    let risk = git::risk(Path::new(&session.path));
+    let risk = checkout_risk(inner, &session);
     Ok(risk_out(&session, risk))
 }
 
@@ -1756,7 +1766,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
         chats::delete(inner, &session)?;
         return Ok(SessionDeleteOut { id: session.id, removed: false });
     }
-    refuse_at_risk(&session, force)?;
+    refuse_at_risk(inner, &session, force)?;
     kill_terminals(inner, &session)?;
     let removed = match added_worktree(inner, &session) {
         Some((base, branch)) => remove_worktree(&SYSTEM, &session, &base, &branch)?,

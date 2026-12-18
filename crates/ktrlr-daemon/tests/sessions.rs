@@ -1351,6 +1351,47 @@ fn recycle_refuses_a_checkout_with_work_in_it_until_forced() {
 }
 
 #[test]
+fn recycle_and_delete_refuse_commits_on_other_local_branches_and_in_the_stash() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let remote = origin(&h);
+    let view = create(&mut conn, json!({"name": "r", "remote": remote, "no_agent": true})).unwrap();
+    let path = PathBuf::from(view["path"].as_str().unwrap());
+
+    git(&path, &["checkout", "-q", "-b", "feat/wip"]);
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+    git(&path, &["checkout", "-q", "main"]);
+    for op in ["session.recycle", "session.delete"] {
+        let error = conn.call(op, json!({"session": "r"})).unwrap_err();
+        assert_eq!(kind(&error), "conflict", "{op}: {error}");
+        assert!(error["message"].as_str().unwrap().ends_with("1 unpushed commit, on branch feat/wip"), "{op}: {error}");
+        let detail = &error["data"]["detail"];
+        assert_eq!((detail["branch"].as_str(), detail["dirty"].clone(), detail["other_refs"].clone()), (Some("main"), json!([]), json!(["feat/wip"])), "{op}: {error}");
+        assert!(detail["unpushed"][0].as_str().unwrap().ends_with(" (feat/wip) only here"), "{op}: {error}");
+    }
+    assert!(path.is_dir(), "a refused delete keeps the checkout");
+
+    git(&path, &["push", "-q", "origin", "feat/wip"]);
+    assert_eq!(conn.call("session.risk", json!({"session": "r"})).unwrap()["unpushed"], json!([]), "a pushed branch is not at risk");
+
+    std::fs::write(path.join("stashed.txt"), "x").unwrap();
+    git(&path, &["stash", "-q", "-u"]);
+    let error = conn.call("session.recycle", json!({"session": "r"})).unwrap_err();
+    assert!(error["message"].as_str().unwrap().ends_with("1 unpushed commit, in the stash"), "{error}");
+    assert!(error["data"]["detail"]["unpushed"][0].as_str().unwrap().starts_with("stash@{0} "), "{error}");
+    assert_eq!(kind(&conn.call("session.delete", json!({"session": "r"})).unwrap_err()), "conflict");
+
+    git(&path, &["checkout", "-q", "-b", "feat/forced"]);
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "forced away"]);
+    git(&path, &["checkout", "-q", "main"]);
+    assert_eq!(conn.call("session.recycle", json!({"session": "r", "force": true})).unwrap()["state"], "recycled");
+    let next = create(&mut conn, json!({"name": "next", "remote": remote, "no_agent": true})).unwrap();
+    assert_eq!(next["path"], view["path"], "the next session reuses the clone");
+    let risk = conn.call("session.risk", json!({"session": "next"})).unwrap();
+    assert_eq!((risk["unpushed"].clone(), risk["other_refs"].clone()), (json!([]), Value::Null), "a forced recycle leaves no branch or stash to the next session: {risk}");
+}
+
+#[test]
 fn a_stopped_session_can_be_recycled() {
     let h = Harness::start();
     let mut conn = h.conn();

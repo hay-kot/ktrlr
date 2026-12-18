@@ -131,6 +131,13 @@ pub fn recycle(runner: &dyn GitRunner, path: &Path) -> Result<(), SessionError> 
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         git(runner, Some(path), &args)?;
     }
+    // The next session reuses the clone. A branch or stash entry left here would count as that session's risk, refuse its
+    // recycle and keep the idle-clone cap from deleting the clone. The risk check, or force, already let them go.
+    let heads = git(runner, Some(path), &["for-each-ref", "--format=%(refname)", "refs/heads"])?;
+    for name in heads.lines().filter_map(|r| r.trim().strip_prefix("refs/heads/")).filter(|name| *name != branch) {
+        git(runner, Some(path), &["branch", "-D", name])?;
+    }
+    git(runner, Some(path), &["stash", "clear"])?;
     Ok(())
 }
 
@@ -780,8 +787,12 @@ pub struct Risk {
     pub branch: Option<String>,
     /// `git status --porcelain` lines: modified, staged and untracked files.
     pub dirty: Vec<String>,
-    /// `git log --oneline` lines of commits that no remote has.
+    /// `<hash> <subject>` lines of commits that no remote has, the checked-out ones first. A commit only another
+    /// local branch holds reads `<hash> (<branch>) <subject>`, and a stash entry `stash@{n} <message>`.
     pub unpushed: Vec<String>,
+    /// Where the unpushed commits outside HEAD are: local branch names, and `refs/stash` for stash entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_refs: Vec<String>,
 }
 
 impl Risk {
@@ -792,12 +803,37 @@ impl Risk {
 
 /// What a reset or delete of the checkout at `path` would lose, edits inside a submodule too: `status` leaves those
 /// out. A folder that is not a git checkout, or one whose git fails, has no risk to report.
-pub fn risk(path: &Path) -> Risk {
+///
+/// A clone takes its branches and stash with it, so every local branch and stash entry counts. A worktree shares
+/// them with its other worktrees and loses only HEAD and `worktree_branch`, the branch its removal deletes.
+pub fn risk(path: &Path, worktree_branch: Option<&str>) -> Risk {
     if is_valid_repo(path).is_err() {
         return Risk::default();
     }
     let lines = |args: &[&str]| -> Vec<String> { SYSTEM.run(Some(path), args).map(|out| out.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect()).unwrap_or_default() };
-    Risk { branch: branch(path), dirty: lines(&["status", "--porcelain"]), unpushed: lines(&["log", "--oneline", "HEAD", "--not", "--remotes"]) }
+    let mut unpushed = lines(&["log", "--format=%h %s", "HEAD", "--not", "--remotes"]);
+    let elsewhere = match worktree_branch {
+        None => "--branches".to_owned(),
+        Some(name) => format!("refs/heads/{name}"),
+    };
+    let mut other_refs: Vec<String> = Vec::new();
+    for line in lines(&["log", "--format=%h%x09%S%x09%s", &elsewhere, "--not", "--remotes", "HEAD"]) {
+        let mut fields = line.splitn(3, '\t');
+        let (hash, source, subject) = (fields.next().unwrap_or_default(), fields.next().unwrap_or_default(), fields.next().unwrap_or_default());
+        let name = source.strip_prefix("refs/heads/").unwrap_or(source).to_owned();
+        unpushed.push(format!("{hash} ({name}) {subject}"));
+        if !other_refs.contains(&name) {
+            other_refs.push(name);
+        }
+    }
+    if worktree_branch.is_none() {
+        let stash = lines(&["stash", "list", "--format=%gd %gs"]);
+        if !stash.is_empty() {
+            other_refs.push("refs/stash".to_owned());
+        }
+        unpushed.extend(stash);
+    }
+    Risk { branch: branch(path), dirty: lines(&["status", "--porcelain"]), unpushed, other_refs }
 }
 
 #[cfg(test)]
@@ -884,30 +920,87 @@ mod tests {
     fn recycling_drops_local_work_and_returns_to_the_default_branch() {
         let (_root, _bare, checkout) = origin_and_clone();
         run(&checkout, &["checkout", "-q", "-b", "feature"]);
+        run(&checkout, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "forced away"]);
+        std::fs::write(checkout.join("stashed.txt"), "x").unwrap();
+        run(&checkout, &["-c", "user.name=t", "-c", "user.email=t@t", "stash", "-q", "-u"]);
         std::fs::write(checkout.join("stray.txt"), "x").unwrap();
         recycle(&SYSTEM, &checkout).unwrap();
         assert_eq!(branch(&checkout).as_deref(), Some("main"));
         assert!(!checkout.join("stray.txt").exists());
+        assert_eq!(run(&checkout, &["branch", "--format=%(refname:short)"]).trim(), "main", "the next session starts with no other branch");
+        assert!(risk(&checkout, None).is_empty(), "nor a stash entry: {:?}", risk(&checkout, None));
         pull(&SYSTEM, &checkout).unwrap();
     }
 
     #[test]
     fn risk_lists_dirty_files_and_unpushed_commits() {
         let (_root, _bare, checkout) = origin_and_clone();
-        assert_eq!(risk(&checkout), Risk { branch: Some("main".into()), dirty: vec![], unpushed: vec![] });
-        assert!(risk(&checkout).is_empty());
+        assert_eq!(risk(&checkout, None), Risk { branch: Some("main".into()), ..Risk::default() });
+        assert!(risk(&checkout, None).is_empty());
 
         std::fs::write(checkout.join("new.txt"), "x").unwrap();
-        let untracked = risk(&checkout);
+        let untracked = risk(&checkout, None);
         assert_eq!(untracked.dirty, ["?? new.txt"]);
         assert!(!untracked.is_empty());
         std::fs::remove_file(checkout.join("new.txt")).unwrap();
 
         run(&checkout, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "local"]);
-        let ahead = risk(&checkout);
+        let ahead = risk(&checkout, None);
         assert!(ahead.dirty.is_empty());
         assert_eq!(ahead.unpushed.len(), 1);
         assert!(ahead.unpushed[0].ends_with("local"), "{:?}", ahead.unpushed);
+    }
+
+    #[test]
+    fn risk_names_commits_on_other_local_branches_and_stash_entries() {
+        let (_root, _bare, checkout) = origin_and_clone();
+        let commit = |message: &str| run(&checkout, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message]);
+        run(&checkout, &["checkout", "-q", "-b", "pushed"]);
+        commit("shared");
+        run(&checkout, &["push", "-q", "origin", "pushed"]);
+        run(&checkout, &["checkout", "-q", "main"]);
+        assert!(risk(&checkout, None).is_empty(), "a branch a remote has is not at risk");
+
+        run(&checkout, &["checkout", "-q", "-b", "feat/wip"]);
+        commit("wip one");
+        run(&checkout, &["checkout", "-q", "main"]);
+        let other = risk(&checkout, None);
+        assert_eq!(other.branch.as_deref(), Some("main"));
+        assert!(other.dirty.is_empty());
+        assert_eq!(other.unpushed.len(), 1, "{:?}", other.unpushed);
+        assert!(other.unpushed[0].ends_with(" (feat/wip) wip one"), "{:?}", other.unpushed);
+        assert_eq!(other.other_refs, ["feat/wip"]);
+        run(&checkout, &["branch", "-q", "-D", "feat/wip"]);
+
+        std::fs::write(checkout.join("stashed.txt"), "x").unwrap();
+        run(&checkout, &["-c", "user.name=t", "-c", "user.email=t@t", "stash", "-q", "-u"]);
+        let stashed = risk(&checkout, None);
+        assert!(stashed.dirty.is_empty(), "{:?}", stashed.dirty);
+        assert_eq!(stashed.unpushed.len(), 1, "{:?}", stashed.unpushed);
+        assert!(stashed.unpushed[0].starts_with("stash@{0} "), "{:?}", stashed.unpushed);
+        assert_eq!(stashed.other_refs, ["refs/stash"]);
+    }
+
+    #[test]
+    fn a_worktree_risks_only_its_head_and_the_branch_its_removal_deletes() {
+        let (root, _bare, checkout) = origin_and_clone();
+        let commit = |dir: &Path, message: &str| run(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message]);
+        run(&checkout, &["checkout", "-q", "-b", "elsewhere"]);
+        commit(&checkout, "kept by the clone");
+        run(&checkout, &["checkout", "-q", "main"]);
+        let tree = root.path().join("tree");
+        run(&checkout, &["worktree", "add", "-q", "-b", "session", &tree.to_string_lossy(), "main"]);
+        assert!(risk(&tree, Some("session")).is_empty(), "another worktree's branch stays when this one goes");
+
+        commit(&tree, "on the session branch");
+        run(&tree, &["checkout", "-q", "-b", "moved"]);
+        let moved = risk(&tree, Some("session"));
+        assert_eq!(moved.unpushed.len(), 1, "HEAD has the commit, so it shows once: {:?}", moved.unpushed);
+        assert!(moved.other_refs.is_empty());
+        run(&tree, &["checkout", "-q", "--detach", "origin/main"]);
+        let detached = risk(&tree, Some("session"));
+        assert!(detached.unpushed[0].ends_with(" (session) on the session branch"), "{:?}", detached.unpushed);
+        assert_eq!(detached.other_refs, ["session"]);
     }
 
     #[test]
@@ -917,9 +1010,9 @@ mod tests {
         run(&checkout, &["add", "a.txt"]);
         run(&checkout, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "add a"]);
         run(&checkout, &["push", "-q", "origin", "main"]);
-        assert!(risk(&checkout).is_empty(), "a pushed commit is not at risk");
+        assert!(risk(&checkout, None).is_empty(), "a pushed commit is not at risk");
         std::fs::write(checkout.join("a.txt"), "two").unwrap();
-        assert_eq!(risk(&checkout).dirty, [" M a.txt"], "the leading space of the status column stays");
+        assert_eq!(risk(&checkout, None).dirty, [" M a.txt"], "the leading space of the status column stays");
     }
 
     #[test]
@@ -941,7 +1034,7 @@ mod tests {
         std::fs::write(lib.join("new.txt"), "x\n").unwrap();
         assert_eq!((read().dirty, read().next), (0, Some(NextStep::UpToDate)), "a commit here could not take these edits");
         assert!(!branches(&checkout).unwrap().changed);
-        assert_eq!(risk(&checkout).dirty, [" M lib"], "deleting the checkout would lose them");
+        assert_eq!(risk(&checkout, None).dirty, [" M lib"], "deleting the checkout would lose them");
 
         let seed = bare.parent().unwrap().join("seed");
         run(&seed, &["pull", "-q", &bare.to_string_lossy(), "main"]);
@@ -964,8 +1057,8 @@ mod tests {
     fn a_folder_outside_git_has_no_risk() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("f.txt"), "x").unwrap();
-        assert_eq!(risk(dir.path()), Risk::default());
-        assert_eq!(risk(&dir.path().join("gone")), Risk::default());
+        assert_eq!(risk(dir.path(), None), Risk::default());
+        assert_eq!(risk(&dir.path().join("gone"), None), Risk::default());
     }
 
     const HEADER: &str = "# branch.oid 0123456789abcdef\n# branch.head main\n";
