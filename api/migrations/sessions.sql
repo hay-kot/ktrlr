@@ -277,6 +277,6 @@ UPDATE sessions SET launch = json_remove(launch, '$.agent', '$.identity') WHERE 
 CREATE TABLE conversation_inbox (
   id TEXT PRIMARY KEY, machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL,
   seq INTEGER NOT NULL, text TEXT NOT NULL, attachments TEXT NOT NULL DEFAULT '[]',
-  created_at INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('waiting','written')));
+  created_at INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('waiting','written','sent')), sent_at INTEGER);
 CREATE INDEX conversation_inbox_by_agent ON conversation_inbox (session, agent, seq);
 

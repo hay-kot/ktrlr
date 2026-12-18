@@ -34,7 +34,7 @@ pub fn machine_of(address: &str) -> &str {
 pub use git::{GitRunner, Risk};
 pub use model::{AgentRecord, AgentState, Identity, ItemKind, KIND_ONLY, Kind, Launch, Pin, PinKind, ScheduleState, Session, SessionError, State, TagCount, Timestamp};
 pub use notifications::{NewNotification, Notification, NotificationEvent, NotificationKind, NotificationLevel, NotificationTarget, ReadWhich};
-pub use queue::{QueueState, QueuedPrompt};
+pub use queue::{QueueState, QueuedPrompt, SENT_KEPT_MS};
 pub use store::{ItemKey, SessionStore, new_id, new_session, new_uuid, random_chars};
 pub use tags::TagChanges;
 

@@ -297,12 +297,13 @@ ALTER TABLE sessions DROP COLUMN agent_session_id;
 UPDATE sessions SET launch = json_remove(launch, '$.agent', '$.identity') WHERE json_valid(launch) AND json_type(launch) = 'object';
 ",
     // The prompts a person queued for an agent that is busy, held until its turn ends (`conversation.queue`). `seq` orders the rows of one conversation;
-    // `state` is waiting until the daemon writes the prompt to the agent. The id is minted by the client, so a retried call finds its row.
+    // `state` is waiting until the daemon writes the prompt to the agent, then sent (with `sent_at`) for a day, so a call the client retries after the
+    // delivery finds its row and sends nothing. The id is minted by the client, so a retried call finds its row.
     "
 CREATE TABLE conversation_inbox (
   id TEXT PRIMARY KEY, machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL,
   seq INTEGER NOT NULL, text TEXT NOT NULL, attachments TEXT NOT NULL DEFAULT '[]',
-  created_at INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('waiting','written')));
+  created_at INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('waiting','written','sent')), sent_at INTEGER);
 CREATE INDEX conversation_inbox_by_agent ON conversation_inbox (session, agent, seq);
 ",
 ];

@@ -1297,7 +1297,7 @@ pub struct ConversationQueueIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
-    /// The prompt's id, which the client makes up (a UUID): the same id again answers the prompt already queued, and an id that
+    /// The prompt's id, which the client makes up (a UUID): the same id again answers the prompt already queued (a day after it went out, too), and an id that
     /// belongs to another conversation fails with kind conflict.
     #[arg(index = 2)]
     pub id: String,
@@ -1340,7 +1340,7 @@ impl Op for ConversationQueue {
         guidance: "Add a prompt at the end of the conversation's queue. The daemon keeps the queue on the session's machine, across restarts, and writes one prompt to the agent each time its turn ends, \
                    in order, through the same path as conversation.send (so a prompt the agent never takes goes to not_sent). \
                    When the agent is idle and its process runs, the first prompt in the queue goes at once; otherwise the prompt waits. A stopped turn (conversation.interrupt) keeps the queue: it goes on at the next turn that ends by itself. \
-                   id is the client's own: the same id again answers the same queue and adds nothing, so a retry is safe. An id that belongs to another conversation fails with kind conflict. \
+                   id is the client's own: the same id again answers the same queue and adds nothing, so a retry is safe, also after the prompt went out (the daemon remembers it for a day). An id that belongs to another conversation fails with kind conflict. \
                    The view's queue lists the prompts that wait, and conversation.changed carries it. Answers the conversation view without items.",
     };
     type In = ConversationQueueIn;
@@ -1361,7 +1361,7 @@ pub struct ConversationQueueMoveIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub terminal: Option<String>,
-    /// The ids of the waiting prompts in the order they should go out. It names every waiting prompt once, no other.
+    /// The ids of the waiting prompts in the order they should go out. An id that does not wait or repeats is ignored; a waiting prompt it omits follows the listed ones in its current order.
     #[arg(index = 2, required = true, num_args = 1..)]
     pub ids: Vec<String>,
 }
@@ -1383,8 +1383,7 @@ impl Op for ConversationQueueMove {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Reorder the messages queued for an agent (experimental)",
-        guidance: "Give the waiting prompts of the conversation's queue a new order. ids must list exactly the prompts that wait, each once: a missing, extra or repeated id fails with kind invalid and changes nothing. \
-                   A prompt that went out already is not in the set. Answers the conversation view without items.",
+        guidance: "Give the waiting prompts of the conversation's queue a new order. ids lists the prompts in the new order. An id that does not wait (a prompt that went out already) or that repeats is ignored, and a waiting prompt ids omits follows the listed ones in its current order, so a stale list never fails. Answers the conversation view without items.",
     };
     type In = ConversationQueueMoveIn;
     type Out = ConversationView;

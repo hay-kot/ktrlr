@@ -13,13 +13,20 @@ pub enum QueueState {
     Waiting,
     /// The daemon took it to write it to the agent.
     Written,
+    /// It left the queue: the agent has it, or the person got it back as not sent. The row stays for `SENT_KEPT_MS`, so a client
+    /// that retries its call with the same id finds the row and sends nothing twice.
+    Sent,
 }
+
+/// How long a sent row stays, in milliseconds.
+pub const SENT_KEPT_MS: i64 = 24 * 60 * 60 * 1000;
 
 impl QueueState {
     fn as_str(self) -> &'static str {
         match self {
             QueueState::Waiting => "waiting",
             QueueState::Written => "written",
+            QueueState::Sent => "sent",
         }
     }
 }
@@ -59,14 +66,16 @@ fn row(row: &Row<'_>) -> rusqlite::Result<QueuedPrompt> {
         state: match state.as_str() {
             "waiting" => QueueState::Waiting,
             "written" => QueueState::Written,
+            "sent" => QueueState::Sent,
             other => return Err(bad(8, format!("unknown queue state {other:?}"))),
         },
     })
 }
 
 impl SessionStore {
-    /// Adds a waiting prompt at the end of the conversation's queue. An id that is already there answers the row it has,
-    /// unchanged. The same id for another conversation fails with Conflict.
+    /// Adds a waiting prompt at the end of the conversation's queue. An id that is already there, in any state, answers the
+    /// row it has, unchanged. The same id for another conversation fails with Conflict. A new row also purges the sent rows
+    /// older than `SENT_KEPT_MS`, counted from the new row's `created_at`.
     pub fn queue_add(&mut self, new: &QueuedPrompt) -> Result<QueuedPrompt, SessionError> {
         let tx = self.conn.transaction()?;
         if let Some(held) = tx.query_row(&format!("SELECT {COLUMNS} FROM conversation_inbox WHERE id = ?"), params![new.id], row).optional()? {
@@ -75,6 +84,7 @@ impl SessionStore {
             }
             return Ok(held);
         }
+        purge_sent(&tx, new.created_at)?;
         let seq: i64 = tx.query_row("SELECT coalesce(max(seq), 0) + 1 FROM conversation_inbox WHERE session = ? AND agent = ?", params![new.session, new.agent], |r| r.get(0))?;
         let attachments = serde_json::to_string(&new.attachments).expect("paths serialize");
         tx.execute(
@@ -89,13 +99,6 @@ impl SessionStore {
     pub fn queue(&self, session: &str, agent: &str) -> Result<Vec<QueuedPrompt>, SessionError> {
         let mut stmt = self.conn.prepare(&format!("SELECT {COLUMNS} FROM conversation_inbox WHERE session = ? AND agent = ? ORDER BY seq"))?;
         let rows = stmt.query_map(params![session, agent], row)?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    /// The conversations that have a waiting prompt, as (session, agent).
-    pub fn queue_conversations(&self) -> Result<Vec<(String, String)>, SessionError> {
-        let mut stmt = self.conn.prepare("SELECT DISTINCT session, agent FROM conversation_inbox WHERE state = 'waiting' ORDER BY session, agent")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -121,8 +124,10 @@ impl SessionStore {
         Ok(QueuedPrompt { state: QueueState::Written, ..found })
     }
 
-    /// Gives the waiting prompts the order `ids` list. It must name exactly the waiting prompts, each once: Invalid otherwise.
-    /// The rows keep the set of `seq` numbers they had, so they stay after the prompts already written.
+    /// Gives the waiting prompts the order `ids` list. An id that is not waiting (a prompt that went out meanwhile) or that
+    /// repeats is ignored, and a waiting prompt `ids` omits (one added meanwhile) follows the listed ones in its current
+    /// order, so a client with a stale list never fails. The rows keep the set of `seq` numbers they had, so they stay after
+    /// the prompts already written.
     pub fn queue_reorder(&mut self, session: &str, agent: &str, ids: &[String]) -> Result<(), SessionError> {
         let tx = self.conn.transaction()?;
         let waiting: Vec<(String, i64)> = {
@@ -130,14 +135,13 @@ impl SessionStore {
             let rows = stmt.query_map(params![session, agent], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<Result<_, _>>()?
         };
-        let mut held: Vec<&str> = waiting.iter().map(|(id, _)| id.as_str()).collect();
-        let mut wanted: Vec<&str> = ids.iter().map(String::as_str).collect();
-        held.sort_unstable();
-        wanted.sort_unstable();
-        if held != wanted {
-            return Err(SessionError::Invalid(format!("ids must name exactly the {} waiting prompts, each once", waiting.len())));
+        let mut order: Vec<&str> = Vec::with_capacity(waiting.len());
+        for id in ids.iter().map(String::as_str).chain(waiting.iter().map(|(id, _)| id.as_str())) {
+            if waiting.iter().any(|(held, _)| held == id) && !order.contains(&id) {
+                order.push(id);
+            }
         }
-        for (id, (_, seq)) in ids.iter().zip(&waiting) {
+        for (id, (_, seq)) in order.iter().zip(&waiting) {
             tx.execute("UPDATE conversation_inbox SET seq = ? WHERE id = ?", params![seq, id])?;
         }
         tx.commit()?;
@@ -156,14 +160,20 @@ impl SessionStore {
 
     /// Puts a prompt taken for writing back among the waiting ones, where its `seq` keeps its place: the write never began.
     pub fn queue_release(&mut self, id: &str) -> Result<(), SessionError> {
-        self.conn.execute("UPDATE conversation_inbox SET state = 'waiting' WHERE id = ?", params![id])?;
+        self.conn.execute("UPDATE conversation_inbox SET state = 'waiting' WHERE id = ? AND state = 'written'", params![id])?;
         Ok(())
     }
 
-    /// Deletes row `id` in any state: the prompt reached the agent or went to the person as not sent.
-    pub fn queue_finish(&mut self, id: &str) -> Result<(), SessionError> {
-        self.conn.execute("DELETE FROM conversation_inbox WHERE id = ?", params![id])?;
+    /// Marks row `id` as sent at `at`: the prompt reached the agent or went to the person as not sent. The row stays for
+    /// `SENT_KEPT_MS`, so a retried `queue_add` with its id finds it.
+    pub fn queue_mark_sent(&mut self, id: &str, at: Timestamp) -> Result<(), SessionError> {
+        self.conn.execute("UPDATE conversation_inbox SET state = 'sent', sent_at = ? WHERE id = ?", params![at.0, id])?;
         Ok(())
+    }
+
+    /// Deletes the sent rows older than `SENT_KEPT_MS` at `now` and answers how many went.
+    pub fn queue_purge_sent(&mut self, now: Timestamp) -> Result<usize, SessionError> {
+        purge_sent(&self.conn, now)
     }
 
     /// Deletes every row of the session's agent `agent`, or of every agent of the session when it is None.
@@ -180,6 +190,10 @@ impl SessionStore {
     pub fn queue_drop_written(&mut self) -> Result<usize, SessionError> {
         Ok(self.conn.execute("DELETE FROM conversation_inbox WHERE state = 'written'", [])?)
     }
+}
+
+fn purge_sent(conn: &rusqlite::Connection, now: Timestamp) -> Result<usize, SessionError> {
+    Ok(conn.execute("DELETE FROM conversation_inbox WHERE state = 'sent' AND sent_at < ?", params![now.0.saturating_sub(SENT_KEPT_MS)])?)
 }
 
 fn not_queued(id: &str) -> SessionError {
@@ -240,9 +254,44 @@ mod tests {
         assert_eq!((head.id.as_str(), head.state), ("q1", QueueState::Written));
         assert_eq!(store.queue_take_head("s-a", "claude").unwrap().unwrap().id, "q2");
         assert_eq!(store.queue_take_head("s-a", "claude").unwrap(), None);
-        assert!(store.queue_conversations().unwrap().is_empty(), "nothing waits");
-        store.queue_finish("q1").unwrap();
-        assert_eq!(ids(&store, "s-a", "claude"), ["q2"]);
+        store.queue_mark_sent("q1", Timestamp(9)).unwrap();
+        assert_eq!(store.queue("s-a", "claude").unwrap().iter().map(|p| p.state).collect::<Vec<_>>(), [QueueState::Sent, QueueState::Written]);
+        assert_eq!(store.queue_take_head("s-a", "claude").unwrap(), None, "a sent row is not waiting");
+    }
+
+    #[test]
+    fn a_sent_row_stays_for_a_day_and_a_retried_add_finds_it() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let day = SENT_KEPT_MS;
+        let mut old = prompt("q1", "s-a", "claude", "one");
+        old.created_at = Timestamp(100);
+        store.queue_add(&old).unwrap();
+        store.queue_take_head("s-a", "claude").unwrap();
+        store.queue_mark_sent("q1", Timestamp(200)).unwrap();
+
+        let retry = store.queue_add(&QueuedPrompt { created_at: Timestamp(300), ..prompt("q1", "s-a", "claude", "one") }).unwrap();
+        assert_eq!((retry.state, retry.text.as_str()), (QueueState::Sent, "one"), "the retry answers the row it made");
+        assert_eq!(ids(&store, "s-a", "claude"), ["q1"], "and adds none");
+        assert!(store.queue_take_head("s-a", "claude").unwrap().is_none(), "a sent row never goes again");
+
+        store.queue_add(&QueuedPrompt { created_at: Timestamp(200 + day), ..prompt("q2", "s-a", "claude", "two") }).unwrap();
+        assert_eq!(ids(&store, "s-a", "claude"), ["q1", "q2"], "a day later it is still there");
+        store.queue_add(&QueuedPrompt { created_at: Timestamp(201 + day), ..prompt("q3", "s-a", "claude", "three") }).unwrap();
+        assert_eq!(ids(&store, "s-a", "claude"), ["q2", "q3"], "adding a row purges the sent rows older than a day");
+    }
+
+    #[test]
+    fn opening_the_daemon_purges_sent_rows_older_than_a_day_and_keeps_the_rest() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        for id in ["q1", "q2", "q3"] {
+            store.queue_add(&prompt(id, "s-a", "claude", id)).unwrap();
+        }
+        store.queue_take("s-a", "claude", "q1").unwrap();
+        store.queue_take("s-a", "claude", "q2").unwrap();
+        store.queue_mark_sent("q1", Timestamp(10)).unwrap();
+        store.queue_mark_sent("q2", Timestamp(20 + SENT_KEPT_MS)).unwrap();
+        assert_eq!(store.queue_purge_sent(Timestamp(11 + SENT_KEPT_MS)).unwrap(), 1);
+        assert_eq!(ids(&store, "s-a", "claude"), ["q2", "q3"], "a newer sent row and a waiting one stay");
     }
 
     #[test]
@@ -269,20 +318,20 @@ mod tests {
     }
 
     #[test]
-    fn a_reorder_names_exactly_the_waiting_rows_and_keeps_them_after_written_ones() {
+    fn a_reorder_ignores_ids_that_are_not_waiting_and_appends_the_ones_it_omits() {
         let mut store = SessionStore::open_in_memory().unwrap();
-        for id in ["q1", "q2", "q3", "q4"] {
+        for id in ["q1", "q2", "q3", "q4", "q5"] {
             store.queue_add(&prompt(id, "s-a", "claude", id)).unwrap();
         }
         store.queue_take_head("s-a", "claude").unwrap();
         let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
-        for wrong in [owned(&["q4", "q3"]), owned(&["q4", "q3", "q2", "q1"]), owned(&["q4", "q4", "q3"]), owned(&["q4", "q3", "q9"])] {
-            assert!(matches!(store.queue_reorder("s-a", "claude", &wrong), Err(SessionError::Invalid(_))), "{wrong:?}");
-        }
-        assert_eq!(ids(&store, "s-a", "claude"), ["q1", "q2", "q3", "q4"], "a refused reorder changes nothing");
-        store.queue_reorder("s-a", "claude", &owned(&["q4", "q2", "q3"])).unwrap();
-        assert_eq!(ids(&store, "s-a", "claude"), ["q1", "q4", "q2", "q3"]);
-        assert_eq!(store.queue_take_head("s-a", "claude").unwrap().unwrap().id, "q4");
+        store.queue_reorder("s-a", "claude", &owned(&["q4", "q2", "q3", "q5"])).unwrap();
+        assert_eq!(ids(&store, "s-a", "claude"), ["q1", "q4", "q2", "q3", "q5"], "a full list reorders, after the written row");
+        store.queue_reorder("s-a", "claude", &owned(&["q5", "q1", "q9", "q5", "q3"])).unwrap();
+        assert_eq!(ids(&store, "s-a", "claude"), ["q1", "q5", "q3", "q4", "q2"], "the written row, an unknown id and a repeat are ignored; the omitted ones follow in their order");
+        store.queue_reorder("s-a", "claude", &[]).unwrap();
+        assert_eq!(ids(&store, "s-a", "claude"), ["q1", "q5", "q3", "q4", "q2"], "an empty list keeps the order");
+        assert_eq!(store.queue_take_head("s-a", "claude").unwrap().unwrap().id, "q5");
     }
 
     #[test]
@@ -314,7 +363,6 @@ mod tests {
         assert_eq!(ids(&store, "s-a", "claude"), ["q3", "q1", "q2"]);
         assert_eq!(store.queue_drop_written().unwrap(), 1);
         assert_eq!(ids(&store, "s-a", "claude"), ["q1", "q2"]);
-        assert_eq!(store.queue_conversations().unwrap(), [("s-a".to_owned(), "claude".to_owned())]);
     }
 
     #[test]

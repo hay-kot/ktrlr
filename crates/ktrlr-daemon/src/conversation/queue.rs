@@ -13,6 +13,13 @@ use sessions::{QueueState, QueuedPrompt, Timestamp};
 use super::{ConvKey, Inner, adapter, agent_word, now_ms, publish_changed, publish_item, publish_restarted, resolve, send, slot, take_unsent, unsent, view_of};
 use crate::errors::store_error;
 
+/// The id prefix of a message that `hold_until_turn_ends` queued, as opposed to a prompt the person queued.
+const STEER_PREFIX: &str = "steer-";
+
+fn stamp() -> Timestamp {
+    Timestamp(i64::try_from(now_ms()).unwrap_or(i64::MAX))
+}
+
 /// The waiting prompts of conversation `key`, as clients see them.
 pub(super) fn waiting(state: &crate::State, key: &ConvKey) -> Vec<QueuedMessage> {
     match state.sessions.queue(&key.session, &key.agent) {
@@ -45,7 +52,7 @@ pub(super) fn queue(inner: &Arc<Inner>, input: ConversationQueueIn) -> Result<Co
         seq: 0,
         text: input.text,
         attachments: input.attachments,
-        created_at: Timestamp(i64::try_from(now_ms()).unwrap_or(i64::MAX)),
+        created_at: stamp(),
         state: QueueState::Waiting,
     };
     {
@@ -58,20 +65,22 @@ pub(super) fn queue(inner: &Arc<Inner>, input: ConversationQueueIn) -> Result<Co
     view_of(&state, &key, agent_word(&state, &key), false)
 }
 
-/// Whether the conversation's agent has no steer and a turn runs: a message written now would be a second prompt in the
-/// turn, so it waits in the queue for the turn's end instead.
+/// Whether the conversation's agent has no steer and a turn runs, or a queued prompt is being written and starts one: a
+/// message written now would be a second prompt in the turn, so it waits in the queue for the turn's end instead.
 fn waits_for_turn_end(state: &crate::State, key: &ConvKey) -> bool {
-    state.conversations.by_key.get(key).is_some_and(|c| super::in_turn(c.status) && c.process.is_some() && c.driver.as_ref().is_some_and(|d| d.steer() == Steer::AfterTurn))
+    state.conversations.by_key.get(key).is_some_and(|c| (super::in_turn(c.status) || c.queue_writing) && c.process.is_some() && c.driver.as_ref().is_some_and(|d| d.steer() == Steer::AfterTurn))
 }
 
-/// Gives waiting prompt `id` the first place in the conversation's queue, so it is the next one written.
+/// Gives waiting prompt `id` the first place in the conversation's queue after the held steers, so it is the next one
+/// written and the steers keep the order the person sent them in.
 fn put_first(state: &mut crate::State, key: &ConvKey, id: &str) -> Result<(), RpcError> {
     let mut order: Vec<String> = state.sessions.queue(&key.session, &key.agent).map_err(store_error)?.into_iter().filter(|row| row.state == QueueState::Waiting).map(|row| row.id).collect();
     let Some(at) = order.iter().position(|waiting| waiting == id) else {
         return Err(RpcError::new(ErrorKind::NotFound, format!("the conversation has no waiting prompt {id}")));
     };
     let first = order.remove(at);
-    order.insert(0, first);
+    let steers = order.iter().take_while(|waiting| waiting.starts_with(STEER_PREFIX)).count();
+    order.insert(at.min(steers), first);
     state.sessions.queue_reorder(&key.session, &key.agent, &order).map_err(store_error)
 }
 
@@ -82,14 +91,14 @@ fn put_first(state: &mut crate::State, key: &ConvKey, id: &str) -> Result<(), Rp
 pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendIn) -> Result<Option<ConversationView>, RpcError> {
     let Ok((key, machine, _)) = key_of(inner, &input.session, input.terminal.as_deref()) else { return Ok(None) };
     let new = QueuedPrompt {
-        id: format!("steer-{}", sessions::new_uuid()),
+        id: format!("{STEER_PREFIX}{}", sessions::new_uuid()),
         machine,
         session: key.session.clone(),
         agent: key.agent.clone(),
         seq: 0,
         text: input.text.clone(),
         attachments: input.attachments.clone(),
-        created_at: Timestamp(i64::try_from(now_ms()).unwrap_or(i64::MAX)),
+        created_at: stamp(),
         state: QueueState::Waiting,
     };
     let mut state = inner.state();
@@ -214,6 +223,10 @@ fn write_taken(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) {
         park_as_not_sent(inner, &mut state, key, prompt, &error.message);
     }
     publish_changed(&mut state, key);
+    drop(state);
+    // A write that failed leaves the conversation idle with no turn to end, and a turn that ended during the write found
+    // the conversation busy: either way nothing else would start the next prompt.
+    deliver_next(inner, key);
 }
 
 fn write(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) -> Result<(), RpcError> {
@@ -235,8 +248,8 @@ fn already_not_sent(error: &RpcError) -> bool {
 }
 
 fn finish(state: &mut crate::State, id: &str) {
-    if let Err(e) = state.sessions.queue_finish(id) {
-        tracing::warn!("cannot delete a queued prompt that went out: {e}");
+    if let Err(e) = state.sessions.queue_mark_sent(id, stamp()) {
+        tracing::warn!("cannot mark a queued prompt as sent: {e}");
     }
 }
 
@@ -257,13 +270,24 @@ fn park_as_not_sent(inner: &Arc<Inner>, state: &mut crate::State, key: &ConvKey,
     publish_item(state, key, &item);
 }
 
-/// Drops the prompts a daemon wrote before it ended. The agent's host replays what that daemon sent, so a second write would
-/// send them twice; one the host did not get shows as not sent through the pending message's own check.
-pub(crate) fn drop_written(store: &mut sessions::SessionStore) {
+/// Cleans the queue at the daemon's open. It drops the prompts a daemon wrote before it ended: the agent's host replays
+/// what that daemon sent, so a second write would send them twice; one the host did not get shows as not sent through the
+/// pending message's own check. It also purges the sent rows that are older than a retry can come.
+pub(crate) fn clean_at_open(store: &mut sessions::SessionStore) {
     match store.queue_drop_written() {
         Ok(0) => {}
         Ok(dropped) => tracing::info!(prompts = dropped, "dropped queued prompts that a previous daemon had written"),
         Err(e) => tracing::error!(error = %e, "cannot drop queued prompts that a previous daemon had written"),
+    }
+    if let Err(e) = store.queue_purge_sent(stamp()) {
+        tracing::error!(error = %e, "cannot purge the sent queued prompts");
+    }
+}
+
+/// The queue goes with a conversation that `conversation.new` replaces: its prompts were written for the old one.
+pub(super) fn forget_conversation(inner: &Arc<Inner>, key: &ConvKey) {
+    if let Err(e) = inner.state().sessions.queue_forget(&key.session, Some(&key.agent)) {
+        tracing::warn!(conversation = %key.address(), "cannot forget the queued prompts: {e}");
     }
 }
 

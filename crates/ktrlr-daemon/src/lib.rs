@@ -487,7 +487,7 @@ impl Daemon {
         let mut runs = RunStore::open(&options.paths.data_home.join("runs.db"))?;
         run_service::fail_leftovers(&mut runs);
         agent_sessions::fail_leftovers(&mut sessions);
-        conversation::queue::drop_written(&mut sessions);
+        conversation::queue::clean_at_open(&mut sessions);
         jobs::lift_legacy_switches(&options.paths.config_home, &options.paths.data_home);
         match config::move_agent_views(&options.paths.config_home) {
             Ok(true) => tracing::info!("moved agents.views to agents.open_in in daemon.json"),

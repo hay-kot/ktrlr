@@ -380,6 +380,18 @@ impl Fold {
         self.request("turn/steer", params, Pending::Steer { text: text.to_owned(), attachments: attachments.clone() })
     }
 
+    /// Starts a turn with the first held message when no turn runs or starts, and keeps the rest held to steer it.
+    fn start_held(&mut self) -> Vec<Value> {
+        if self.turn.is_some() || self.turn_starting() || self.steers.is_empty() {
+            return Vec::new();
+        }
+        let Some(thread) = self.thread.clone() else { return Vec::new() };
+        let mut held = std::mem::take(&mut self.steers).into_iter();
+        let start = held.next().map(|(text, attachments)| self.turn_start(&thread, &text, &attachments));
+        self.steers.extend(held);
+        start.into_iter().collect()
+    }
+
     fn turn_starting(&self) -> bool {
         self.pending.values().any(|pending| matches!(pending, Pending::Turn))
     }
@@ -420,18 +432,14 @@ impl Fold {
                     (Vec::new(), Signal::None, self.history_done(items, &thread))
                 }
                 Pending::Other | Pending::Models | Pending::Skills => (Vec::new(), Signal::None, Vec::new()),
-                // The turn it meant to steer ended first: the message starts the next turn.
+                // The turn it meant to steer ended first: the message starts the next turn. When another turn runs by now (or one
+                // is starting), a second `turn/start` would fail, so the message waits with the held steers instead.
                 Pending::Steer { text, attachments } => {
-                    let start = self.thread.clone().map(|thread| self.turn_start(&thread, &text, &attachments));
-                    (Vec::new(), Signal::None, start.into_iter().collect())
+                    self.steers.push((text, attachments));
+                    (Vec::new(), Signal::None, self.start_held())
                 }
                 // The turn never began: the messages that waited for its id start one of their own.
-                Pending::Turn if !self.steers.is_empty() => {
-                    let mut held = std::mem::take(&mut self.steers).into_iter();
-                    let start = self.thread.clone().zip(held.next()).map(|(thread, (text, attachments))| self.turn_start(&thread, &text, &attachments));
-                    self.steers.extend(held);
-                    (Vec::new(), Signal::TurnDone { error: Some(message) }, start.into_iter().collect())
-                }
+                Pending::Turn if !self.steers.is_empty() => (Vec::new(), Signal::TurnDone { error: Some(message) }, self.start_held()),
                 _ => (Vec::new(), Signal::TurnDone { error: Some(message) }, Vec::new()),
             };
         }
@@ -582,7 +590,9 @@ impl FoldApi for Fold {
             (Some(method), Some(id)) => self.server_request(items, method, id, &record["params"]),
             (Some(method), None) => {
                 let (changed, signal) = self.notification(items, method, &record["params"]);
-                (changed, signal, Vec::new())
+                // A refused steer waits for the turn that ran when it failed: this is its end.
+                let out = if method == "turn/completed" { self.start_held() } else { Vec::new() };
+                (changed, signal, out)
             }
             (None, Some(id)) => self.reply(items, id, record),
             (None, None) => (Vec::new(), Signal::None, Vec::new()),
@@ -1190,6 +1200,20 @@ mod tests {
         assert_eq!(signal, Signal::None, "the refusal is not the turn failing");
         assert_eq!((out[0]["method"].as_str(), out[0]["params"]["input"][0]["text"].as_str()), (Some("turn/start"), Some("late")));
         assert!(fold.send("after", &Attachments::default()).is_empty(), "the fallback turn has no id yet, so the message waits for it");
+    }
+
+    #[test]
+    fn a_steer_refused_while_another_turn_runs_waits_for_that_turn_to_end() {
+        let (mut fold, mut items) = running_turn();
+        let steer = fold.send("late", &Attachments::default());
+        run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-1", "status": "completed"}}}));
+        run(&mut fold, &mut items, json!({"method": "turn/started", "params": {"turn": {"id": "tu-2"}}}));
+        let (_, signal, out) = run(&mut fold, &mut items, json!({"id": steer[0]["id"], "error": {"code": -32600, "message": "expected turn id does not match"}}));
+        assert_eq!((signal, out.is_empty(), fold.holds_messages()), (Signal::None, true, true), "a turn/start now would fail: the message waits");
+        let (_, signal, out) = run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-2", "status": "completed"}}}));
+        assert_eq!(signal, Signal::TurnDone { error: None });
+        assert_eq!((out[0]["method"].as_str(), out[0]["params"]["input"][0]["text"].as_str()), (Some("turn/start"), Some("late")));
+        assert!(!fold.holds_messages());
     }
 
     #[test]

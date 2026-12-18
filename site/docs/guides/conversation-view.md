@@ -145,8 +145,8 @@ The queue stays on the session's machine and survives a restart of Ktrlr.
 
 | Op | What it does |
 | --- | --- |
-| `conversation.queue` | Adds a message to the end of the queue. Its `id` is yours: the same id again adds nothing. |
-| `conversation.queue_move` | Sets the order. `ids` must list each waiting message once. |
+| `conversation.queue` | Adds a message to the end of the queue. Its `id` is yours: the same id again adds nothing, also for a day after the message went out. |
+| `conversation.queue_move` | Sets the order. A message `ids` leaves out follows the listed ones, and an id that no longer waits is ignored. |
 | `conversation.queue_remove` | Takes a waiting message out and returns its text and files. |
 | `conversation.queue_send` | Sends a waiting message now. |
 

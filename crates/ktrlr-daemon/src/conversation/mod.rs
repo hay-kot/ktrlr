@@ -3184,6 +3184,7 @@ fn close(inner: &Arc<Inner>, input: ConversationCloseIn) -> Result<ConversationV
     let slot = slot(inner, &session, input.terminal.as_deref())?;
     let key = slot.key.clone();
     agent_rows::close(inner, &session.id, &key.agent)?;
+    // The queue stays: opening the agent again resumes this same conversation, which the queued prompts were written for.
     let agent = take_away(inner, &key);
     let live = agent_sessions::live_terminals(inner, &session);
     if let Some(terminal) = agent_sessions::agent_terminal(&live, &key.agent) {
@@ -3225,6 +3226,8 @@ fn new_conversation(inner: &Arc<Inner>, input: ConversationNewIn) -> Result<Conv
         }
     }
     take_away(inner, &slot.key);
+    // The final publish below sends the emptied queue.
+    queue::forget_conversation(inner, &slot.key);
     let fresh = (!agent_picks_its_id(inner, slot.identity.as_ref())).then(sessions::new_uuid);
     agent_rows::change(inner, &session.id, &slot.key.agent, |row| row.conversation = fresh)?;
     if session.state == SessionState::Active {

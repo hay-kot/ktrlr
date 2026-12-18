@@ -179,7 +179,7 @@ fn row_key(keystroke: &Keystroke) -> Option<RowKey> {
         ("up", true) => Some(RowKey::Step(true)),
         ("down", true) => Some(RowKey::Step(false)),
         ("enter", false) => Some(RowKey::Edit),
-        ("backspace" | "delete", false) => Some(RowKey::Remove),
+        ("delete", false) => Some(RowKey::Remove),
         _ => None,
     }
 }
@@ -661,7 +661,7 @@ mod tests {
     fn a_focused_row_takes_alt_arrows_enter_and_delete_only() {
         let key = |text: &'static str| row_key(&Keystroke::parse(text).unwrap());
         assert_eq!((key("alt-up"), key("alt-down")), (Some(RowKey::Step(true)), Some(RowKey::Step(false))));
-        assert_eq!((key("enter"), key("delete"), key("backspace")), (Some(RowKey::Edit), Some(RowKey::Remove), Some(RowKey::Remove)));
+        assert_eq!((key("enter"), key("delete"), key("backspace")), (Some(RowKey::Edit), Some(RowKey::Remove), None), "Backspace is for text: a focused row keeps it");
         assert_eq!((key("up"), key("shift-alt-up"), key("cmd-enter"), key("a")), (None, None, None, None));
     }
 

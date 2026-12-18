@@ -10925,7 +10925,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Add a prompt at the end of the conversation's queue. The daemon keeps the queue on the session's machine, across restarts, and writes one prompt to the agent each time its turn ends, in order, through the same path as conversation.send (so a prompt the agent never takes goes to not_sent). When the agent is idle and its process runs, the first prompt in the queue goes at once; otherwise the prompt waits. A stopped turn (conversation.interrupt) keeps the queue: it goes on at the next turn that ends by itself. id is the client's own: the same id again answers the same queue and adds nothing, so a retry is safe. An id that belongs to another conversation fails with kind conflict. The view's queue lists the prompts that wait, and conversation.changed carries it. Answers the conversation view without items.",
+      "guidance": "Add a prompt at the end of the conversation's queue. The daemon keeps the queue on the session's machine, across restarts, and writes one prompt to the agent each time its turn ends, in order, through the same path as conversation.send (so a prompt the agent never takes goes to not_sent). When the agent is idle and its process runs, the first prompt in the queue goes at once; otherwise the prompt waits. A stopped turn (conversation.interrupt) keeps the queue: it goes on at the next turn that ends by itself. id is the client's own: the same id again answers the same queue and adds nothing, so a retry is safe, also after the prompt went out (the daemon remembers it for a day). An id that belongs to another conversation fails with kind conflict. The view's queue lists the prompts that wait, and conversation.changed carries it. Answers the conversation view without items.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -10944,7 +10944,7 @@
             "type": "array"
           },
           "id": {
-            "description": "The prompt's id, which the client makes up (a UUID): the same id again answers the prompt already queued, and an id that\nbelongs to another conversation fails with kind conflict.",
+            "description": "The prompt's id, which the client makes up (a UUID): the same id again answers the prompt already queued (a day after it went out, too), and an id that\nbelongs to another conversation fails with kind conflict.",
             "type": "string"
           },
           "session": {
@@ -11857,7 +11857,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Give the waiting prompts of the conversation's queue a new order. ids must list exactly the prompts that wait, each once: a missing, extra or repeated id fails with kind invalid and changes nothing. A prompt that went out already is not in the set. Answers the conversation view without items.",
+      "guidance": "Give the waiting prompts of the conversation's queue a new order. ids lists the prompts in the new order. An id that does not wait (a prompt that went out already) or that repeats is ignored, and a waiting prompt ids omits follows the listed ones in its current order, so a stale list never fails. Answers the conversation view without items.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -11869,7 +11869,7 @@
             ]
           },
           "ids": {
-            "description": "The ids of the waiting prompts in the order they should go out. It names every waiting prompt once, no other.",
+            "description": "The ids of the waiting prompts in the order they should go out. An id that does not wait or repeats is ignored; a waiting prompt it omits follows the listed ones in its current order.",
             "items": {
               "type": "string"
             },
