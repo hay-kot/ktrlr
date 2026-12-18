@@ -307,6 +307,9 @@ pub fn input_style() -> InputEditorStyle {
     }
 }
 
+/// How far a one-line field's text sits in from its box's border, so every field's text starts at the same place.
+pub const FIELD_INSET: f32 = 9.0;
+
 /// A one-line field in a bordered box, with an optional leading icon.
 pub fn field(state: &Entity<InputState>, leading: Option<Icon>) -> Div {
     div()
@@ -314,7 +317,7 @@ pub fn field(state: &Entity<InputState>, leading: Option<Icon>) -> Div {
         .items_center()
         .gap(z(6.0))
         .h(z(28.0))
-        .px(z(9.0))
+        .px(z(FIELD_INSET))
         .rounded(z(tokens::radius::CONTROL))
         .border_1()
         .border_color(c("border"))

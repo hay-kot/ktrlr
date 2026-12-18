@@ -6,7 +6,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputState};
 
-use crate::settings::color as c;
+use crate::settings::{color as c, z};
 
 /// The field's editor colours. Set them on every open, so a theme change while the bar was closed shows.
 pub fn input_style() -> InputEditorStyle {
@@ -69,14 +69,15 @@ pub fn find_bar(id: &str, input: &Entity<InputState>, label: String, on_step: im
         .items_center()
         .justify_end()
         .overflow_hidden()
-        .px_1()
+        .pl(z(super::FIELD_INSET))
+        .pr_1()
         .rounded_md()
         .border_1()
         .border_color(c("border"))
         .bg(c("popover"))
         .shadow_md()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(div().flex_1().min_w(px(48.0)).self_stretch().child(Input::new(input)))
+        .child(div().debug_selector(|| "find-field".to_owned()).flex_1().min_w(px(48.0)).self_stretch().child(Input::new(input)))
         .when(!label.is_empty(), |bar| {
             bar.child(
                 div()
@@ -97,7 +98,29 @@ pub fn find_bar(id: &str, input: &Entity<InputState>, label: String, on_step: im
 
 #[cfg(test)]
 mod tests {
-    use super::count_label;
+    use super::{count_label, find_bar};
+    use gpui::{AppContext, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, div, px, size};
+    use gpui_base::input::InputState;
+
+    struct Bar(Entity<InputState>);
+
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().relative().w(px(800.0)).h(px(200.0)).child(find_bar("test", &self.0, "3 / 12".into(), |_, _, _| {}, |_, _| {}))
+        }
+    }
+
+    #[gpui::test]
+    fn the_query_starts_where_every_fields_text_does(cx: &mut TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (_, cx) = cx.add_window_view(|window, cx| Bar(cx.new(|cx| InputState::new(window, cx))));
+        cx.simulate_resize(size(px(800.0), px(200.0)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (bar, field) = (cx.debug_bounds("find-bar").unwrap(), cx.debug_bounds("find-field").unwrap());
+        // The bar's 1 px border, then ui::field's inset.
+        assert_eq!(field.left() - bar.left(), px(1.0) + crate::settings::z(super::super::FIELD_INSET));
+    }
 
     #[test]
     fn the_count_says_where_the_step_is_or_how_many_there_are() {
