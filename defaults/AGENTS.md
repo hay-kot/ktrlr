@@ -2227,6 +2227,21 @@ doesn't show.
   pane or the first one in the terminal's space; the pane menu offers it as
   Quote in conversation while the terminal has a selection and a conversation
   is open beside it.
+- While the agent works, Enter sends the message and Cmd+Enter (Ctrl+Enter off
+  macOS) queues it: the daemon keeps it (`conversation.queue`) and writes it
+  when the turn ends. With the agent idle both keys send. The send button's
+  tooltip and the composer's placeholder follow the view's `steer`: native
+  means Enter steers the turn, `after_turn` (or not known yet) means Enter
+  sends after this turn. A queued message carries the quote cards and files as
+  Send does, and a failed call gives them back to the composer. Each queued
+  message is a row in a strip above the composer, in the order it goes out,
+  with its first line and Edit (`conversation.queue_remove`, then the words
+  go in the composer after what is typed there), Send now
+  (`conversation.queue_send`) and Remove. Drag a row, or press Alt+Up and
+  Alt+Down on a focused row (Tab reaches it), to reorder
+  (`conversation.queue_move` with the whole order); Enter on a focused row
+  edits it and Delete removes it. The strip takes no room while the queue is
+  empty.
 - Each agent terminal's pane switches on its own, in sessions and chats: a
   second agent (`claude-2`) gets its own conversation pane (props `agent`, the
   agent's name), its own row in the session tree and its own status. Closing

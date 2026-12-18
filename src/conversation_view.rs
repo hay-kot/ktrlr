@@ -22,6 +22,7 @@ use crate::conversation_draft as draft;
 mod context_meter;
 mod find;
 mod history;
+mod queue;
 mod quotes;
 mod session_info;
 mod shells;
@@ -176,6 +177,8 @@ pub struct ConversationView {
     draft_file: std::path::PathBuf,
     /// Quotes waiting in the composer, each with its comment field (t-aduul6pd).
     quotes: Vec<QuoteCard>,
+    /// The prompt queue's strip: what the view's rows do and where Edit put their files (t-3d4ww2ce).
+    queue: queue::Strip,
     /// A settled selection in a reply, for the Quote button that floats at its end.
     quote_pick: Option<QuotePick>,
     pending_send: bool,
@@ -780,6 +783,10 @@ impl ConversationView {
                 this.pending_send = true;
                 cx.notify();
             }
+            InputEvent::PressEnter { secondary: true, shift: false } => {
+                this.queue.wants_queue = true;
+                cx.notify();
+            }
             InputEvent::Change => {
                 let now = Instant::now();
                 let mut trace = Trace::new(Surface::Composer, now);
@@ -807,6 +814,10 @@ impl ConversationView {
                     return;
                 }
                 if this.read(cx).chip_menu.is_some() && this.update(cx, |this, cx| this.menu_key(&event.keystroke, cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.update(cx, |this, cx| this.queue_key(&event.keystroke, window, cx)) {
                     cx.stop_propagation();
                     return;
                 }
@@ -903,6 +914,7 @@ impl ConversationView {
             history: history::History::default(),
             draft_file: draft::path(&session_key, &agent_key),
             quotes: Vec::new(),
+            queue: queue::Strip::default(),
             quote_pick: None,
             pending_send: false,
             composer_empty: true,
@@ -1358,6 +1370,7 @@ impl ConversationView {
         let shown_before = self.times_shown(&message);
         let base = self.params(json!({}));
         let saving: Vec<_> = paths.iter().filter_map(|path| self.saving.get(path).cloned()).collect();
+        let there = self.queue.there.clone();
         cx.spawn_in(window, async move |this, cx| {
             let reply = cx
                 .background_executor()
@@ -1367,7 +1380,7 @@ impl ConversationView {
                         for saved in saving {
                             let _ = saved.recv().await;
                         }
-                        let uploaded = paths.iter().map(|path| attach::upload(&session, path)).collect::<Result<Vec<_>, _>>().map_err(|e| RpcError::new(ErrorKind::Invalid, e))?;
+                        let uploaded = queue::upload_all(&session, &paths, &there)?;
                         let mut params = attach::send_params(&message, &uploaded);
                         params["session"] = base["session"].clone();
                         for field in ["agent", "terminal"] {
@@ -1375,7 +1388,7 @@ impl ConversationView {
                                 params[field] = name.clone();
                             }
                         }
-                        daemon::call("conversation.send", params)
+                        queue::call("conversation.send", params)
                     }
                 })
                 .await;
@@ -2929,6 +2942,7 @@ impl ConversationView {
             SendLook::Ready => (ink, ui::button::ink_on(ink), Icon::ArrowUp, "Send (Enter) \u{b7} Shift+Enter for a new line"),
             SendLook::Stop => (c("selected"), ink, Icon::Stop, "Interrupt (Esc)"),
         };
+        let tip = if look == SendLook::Ready { queue::send_tip(view) } else { None }.unwrap_or_else(|| tip.to_owned());
         div()
             .id("conversation-send")
             .debug_selector(move || format!("conversation-send-{look:?}").to_lowercase())
@@ -3886,8 +3900,11 @@ impl Render for ConversationView {
         if std::mem::take(&mut self.pending_send) {
             self.send(window, cx);
         }
+        if std::mem::take(&mut self.queue.wants_queue) {
+            self.queue_or_send(window, cx);
+        }
         self.composer.update(cx, |s, _| s.set_editor_style(ui::input_style()));
-        let placeholder = daemon::with_conversation(&self.session, &self.agent, |c| c.map(|c| placeholder_words(&c.view)));
+        let placeholder = daemon::with_conversation(&self.session, &self.agent, |c| c.map(|c| queue::placeholder(&c.view)));
         if let Some(words) = placeholder.filter(|words| *words != self.placeholder) {
             self.placeholder.clone_from(&words);
             self.composer.update(cx, |s, cx| s.set_placeholder(words, window, cx));
@@ -3954,6 +3971,7 @@ impl Render for ConversationView {
             .flex()
             .flex_col()
             .gap(z(space::STACK))
+            .children(self.queue_strip(&view, cx))
             .child(self.composer_box(&view, can_write, cx))
             .child(self.context_line(&view, can_write, cx));
         let root = div().id("conversation-view").group(DROP_GROUP).relative().size_full().flex().flex_col().bg(c("surface")).child(measure).child(self.header(&view, cx));
