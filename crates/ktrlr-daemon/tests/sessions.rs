@@ -16433,3 +16433,335 @@ fn a_lost_terminal_of_a_second_agent_comes_back_on_its_own_conversation() {
     let argv = revived["argv"][2].as_str().unwrap();
     assert!(argv.contains(&pis) && !argv.contains(&claudes), "{argv}");
 }
+
+/// A `pi --mode rpc` for the prompt queue. It answers each prompt with a turn that lasts until the file `$0.go<n>`
+/// exists (n counts its turns), and reads while it waits: a prompt that arrives in the turn is a follow-up that runs next,
+/// and an abort ends the turn. It writes the message of every prompt it reads to `$0.prompts`, so a test sees what the
+/// daemon wrote and when. While `$0.deaf` exists it reads nothing between turns, and while `$0.cold` exists it says nothing
+/// at its start. It is bash because it needs a read with a timeout (`read -t`), which POSIX sh lacks.
+#[cfg(unix)]
+const QUEUE_PI: &str = r#"#!/bin/bash
+printf '%s\n' "$*" >> "$0.args"
+while [ -e "$0.cold" ]; do sleep 0.05; done
+printf '%s\n' '{"id":"state-1","type":"response","command":"get_state","success":true,"data":{}}'
+log() { printf '%s\n' "$1" | sed -e 's/.*"message":"\([^"]*\)".*/\1/' >> "$0.prompts"; }
+: > "$0.backlog"
+n=0
+while true; do
+  while [ -e "$0.deaf" ]; do sleep 0.05; done
+  if [ -s "$0.backlog" ]; then
+    line=$(head -n 1 "$0.backlog")
+    tail -n +2 "$0.backlog" > "$0.backlog.next"
+    mv "$0.backlog.next" "$0.backlog"
+  else
+    IFS= read -r line || break
+    case "$line" in *'"type":"prompt"'*'}') log "$line" ;; esac
+  fi
+  case "$line" in
+    *'"type":"prompt"'*'}')
+      n=$((n + 1))
+      aborted=false
+      printf '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}\n'
+      printf '{"type":"agent_start"}\n'
+      printf '{"type":"message_end","message":{"role":"user","content":"echoed","timestamp":%s0}}\n' "$n"
+      while [ ! -e "$0.go$n" ]; do
+        if IFS= read -r -t 1 more; then
+          case "$more" in
+            *'"type":"abort"'*) aborted=true; break ;;
+            *'"type":"prompt"'*'}') log "$more"; printf '%s\n' "$more" >> "$0.backlog" ;;
+          esac
+        fi
+      done
+      printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done %s"}],"stopReason":"stop","timestamp":%s1}}\n' "$n" "$n"
+      printf '{"type":"agent_settled","aborted":%s}\n' "$aborted" ;;
+  esac
+done
+"#;
+
+/// A session whose agent is the queue pi, in the conversation view and idle. Answers its id and the pi's path.
+#[cfg(unix)]
+fn queue_pi(h: &Harness, name: &str) -> (String, PathBuf) {
+    let mut conn = h.conn();
+    let pi = executable(&h.dir.path().join("bin/pi"), QUEUE_PI);
+    let id = create_id(&mut conn, json!({"name": name, "path": h.folder(name), "agent": pi.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    (id, pi)
+}
+
+/// Ends turn `n` of the queue pi.
+#[cfg(unix)]
+fn end_turn(pi: &Path, n: u32) {
+    std::fs::write(format!("{}.go{n}", pi.display()), "").unwrap();
+}
+
+/// What the queue pi has read so far, as the messages of its prompts.
+#[cfg(unix)]
+fn read_prompts(pi: &Path) -> Vec<String> {
+    std::fs::read_to_string(format!("{}.prompts", pi.display())).map(|text| text.lines().map(str::to_owned).collect()).unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn wait_for_prompts(pi: &Path, want: &[&str]) {
+    let want: Vec<String> = want.iter().map(|s| (*s).to_owned()).collect();
+    wait_until(&format!("the agent to have read {want:?}"), || read_prompts(pi) == want);
+}
+
+#[cfg(unix)]
+fn queued(view: &Value) -> Vec<String> {
+    view["queue"].as_array().map(|rows| rows.iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect()).unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn queue_up(conn: &mut Conn, session: &str, id: &str, text: &str) -> Value {
+    conn.call("conversation.queue", json!({"session": session, "id": id, "text": text})).unwrap()
+}
+
+/// A prompt queued while a turn runs waits for the turn to end, and the queue then goes one prompt per turn, in order.
+#[cfg(unix)]
+#[test]
+fn a_queued_prompt_waits_for_the_turn_to_end_and_the_queue_goes_one_prompt_per_turn() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "queued");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+
+    let view = queue_up(&mut conn, &id, "q-two", "two");
+    assert_eq!(queued(&view), ["q-two"], "{view}");
+    queue_up(&mut conn, &id, "q-three", "three");
+    let shown = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!((queued(&shown), shown["status"].as_str()), (vec!["q-two".to_owned(), "q-three".to_owned()], Some("working")));
+    assert_eq!(shown["queue"][0]["text"], "two");
+    assert!(!texts(&shown).contains(&"user: two".to_owned()), "a queued prompt is no message yet: {shown}");
+    assert_eq!(read_prompts(&pi), ["one"]);
+
+    end_turn(&pi, 1);
+    wait_for_prompts(&pi, &["one", "two"]);
+    let second = conversation_until(&mut conn, &id, |v| queued(v) == ["q-three"] && texts(v).contains(&"user: two".to_owned()));
+    assert!(!texts(&second).contains(&"user: three".to_owned()), "one prompt goes per turn: {second}");
+
+    end_turn(&pi, 2);
+    wait_for_prompts(&pi, &["one", "two", "three"]);
+    conversation_until(&mut conn, &id, |v| queued(v).is_empty() && texts(v).contains(&"user: three".to_owned()));
+    end_turn(&pi, 3);
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: done 3".to_owned()));
+    assert!(queued(&done).is_empty() && unsent(&done).is_empty(), "{done}");
+}
+
+/// A prompt queued for an idle agent goes at once.
+#[cfg(unix)]
+#[test]
+fn a_prompt_queued_for_an_idle_agent_goes_at_once() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "idle-queue");
+    let mut conn = h.conn();
+    queue_up(&mut conn, &id, "q-now", "now");
+    wait_for_prompts(&pi, &["now"]);
+    let view = conversation_until(&mut conn, &id, |v| queued(v).is_empty() && texts(v).contains(&"user: now".to_owned()));
+    assert_eq!(view["status"], "working", "{view}");
+    end_turn(&pi, 1);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+}
+
+/// A client that repeats a call with the same id gets the prompt it queued, not a second one.
+#[cfg(unix)]
+#[test]
+fn queueing_the_same_id_twice_gives_one_prompt_and_another_conversations_id_is_refused() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "twice");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+    queue_up(&mut conn, &id, "q-a", "first words");
+    let again = queue_up(&mut conn, &id, "q-a", "other words");
+    assert_eq!((queued(&again), again["queue"][0]["text"].as_str()), (vec!["q-a".to_owned()], Some("first words")), "{again}");
+
+    let second = executable(&h.dir.path().join("bin/pi2"), QUEUE_PI);
+    let other = create_id(&mut conn, json!({"name": "other-queue", "path": h.folder("other-queue"), "agent": second.to_string_lossy()}));
+    let error = conn.call("conversation.queue", json!({"session": other, "id": "q-a", "text": "x"})).unwrap_err();
+    assert_eq!(kind(&error), "conflict", "{error}");
+    end_turn(&pi, 1);
+}
+
+/// A move changes what goes next, a remove answers the words so a client can edit them, and a prompt that is gone cannot be removed again.
+#[cfg(unix)]
+#[test]
+fn a_move_reorders_what_goes_next_and_a_remove_answers_the_prompt() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "reorder");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+    for (qid, text) in [("q-a", "aye"), ("q-b", "bee"), ("q-c", "cee")] {
+        queue_up(&mut conn, &id, qid, text);
+    }
+    let owned = |ids: &[&str]| ids.iter().map(|i| (*i).to_owned()).collect::<Vec<_>>();
+    let refused = conn.call("conversation.queue_move", json!({"session": id, "ids": owned(&["q-a", "q-b"])})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "{refused}");
+    let moved = conn.call("conversation.queue_move", json!({"session": id, "ids": owned(&["q-c", "q-a", "q-b"])})).unwrap();
+    assert_eq!(queued(&moved), ["q-c", "q-a", "q-b"], "{moved}");
+
+    let removed = conn.call("conversation.queue_remove", json!({"session": id, "id": "q-b"})).unwrap();
+    assert_eq!((removed["removed"]["text"].as_str(), queued(&removed)), (Some("bee"), vec!["q-c".to_owned(), "q-a".to_owned()]), "{removed}");
+    assert_eq!(removed["session"], id.as_str(), "the answer is the view with the prompt beside it");
+    assert_eq!(kind(&conn.call("conversation.queue_remove", json!({"session": id, "id": "q-b"})).unwrap_err()), "not_found");
+
+    end_turn(&pi, 1);
+    wait_for_prompts(&pi, &["one", "cee"]);
+    end_turn(&pi, 2);
+    wait_for_prompts(&pi, &["one", "cee", "aye"]);
+    end_turn(&pi, 3);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty());
+}
+
+/// Send now writes the prompt in the running turn, ahead of the queue's own order.
+#[cfg(unix)]
+#[test]
+fn send_now_writes_a_queued_prompt_in_the_running_turn() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "now");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+    queue_up(&mut conn, &id, "q-a", "aye");
+    queue_up(&mut conn, &id, "q-b", "bee");
+
+    let view = conn.call("conversation.queue_send", json!({"session": id, "id": "q-b"})).unwrap();
+    assert_eq!(queued(&view), ["q-a"], "{view}");
+    wait_for_prompts(&pi, &["one", "bee"]);
+    let shown = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert!(texts(&shown).contains(&"user: bee".to_owned()) && shown["status"] == "working", "{shown}");
+    assert_eq!(kind(&conn.call("conversation.queue_send", json!({"session": id, "id": "q-b"})).unwrap_err()), "not_found", "it went once");
+
+    end_turn(&pi, 1);
+    wait_for_prompts(&pi, &["one", "bee", "aye"]);
+    end_turn(&pi, 2);
+    end_turn(&pi, 3);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty());
+}
+
+/// A turn the person stopped does not start the queue. It goes on at the next turn that ends by itself.
+#[cfg(unix)]
+#[test]
+fn a_stopped_turn_keeps_the_queue_until_the_next_turn_ends_by_itself() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "stopped");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+    queue_up(&mut conn, &id, "q-a", "aye");
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert_eq!(queued(&stopped), ["q-a"], "{stopped}");
+
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    wait_for_prompts(&pi, &["one", "two"]);
+    end_turn(&pi, 2);
+    wait_for_prompts(&pi, &["one", "two", "aye"]);
+    end_turn(&pi, 3);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty());
+}
+
+/// The queue is on disk: a daemon that restarts mid-turn still has it, in its order, and writes it when the turn ends. A
+/// prompt the earlier daemon had written is dropped, since the agent's host replays what it got.
+#[cfg(unix)]
+#[test]
+fn the_queue_survives_a_daemon_restart_in_order() {
+    let mut h = Harness::start();
+    let (id, pi) = queue_pi(&h, "restart");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+    for (qid, text) in [("q-a", "aye"), ("q-b", "bee")] {
+        queue_up(&mut conn, &id, qid, text);
+    }
+    conn.call("conversation.queue_move", json!({"session": id, "ids": ["q-b", "q-a"]})).unwrap();
+    let session = bare(&id).to_owned();
+
+    h.restart_after(|paths| {
+        let mut store = sessions::SessionStore::open(&paths.data_home.join("sessions.db")).unwrap();
+        let ghost = sessions::QueuedPrompt {
+            id: "q-ghost".into(),
+            machine: "local".into(),
+            session: session.clone(),
+            agent: "pi".into(),
+            seq: 0,
+            text: "ghost".into(),
+            attachments: Vec::new(),
+            created_at: sessions::Timestamp(1),
+            state: sessions::QueueState::Waiting,
+        };
+        store.queue_add(&ghost).unwrap();
+        store.queue_take(&session, "pi", "q-ghost").unwrap();
+    });
+    let mut conn = h.conn();
+    let resumed = conversation_until(&mut conn, &id, |v| v["status"] == "working" && !queued(v).is_empty());
+    assert_eq!(queued(&resumed), ["q-b", "q-a"], "the order, and no written prompt: {resumed}");
+    end_turn(&pi, 1);
+    wait_for_prompts(&pi, &["one", "bee"]);
+    end_turn(&pi, 2);
+    wait_for_prompts(&pi, &["one", "bee", "aye"]);
+    end_turn(&pi, 3);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty());
+}
+
+/// A prompt the agent never takes goes to the person as not sent, and leaves the queue.
+#[cfg(unix)]
+#[test]
+fn a_queued_prompt_the_agent_never_takes_ends_up_as_not_sent_and_leaves_the_queue() {
+    let h = Harness::start_seeded(|paths, _| patience(paths, 500, NEVER, NEVER, NEVER));
+    let (id, pi) = queue_pi(&h, "fails");
+    let mut conn = h.conn();
+    let image = h.dir.path().join("big.png");
+    std::fs::write(&image, [b"\x89PNG\r\n\x1a\n".as_slice(), &vec![7u8; 2 * 1024 * 1024]].concat()).unwrap();
+    let image = image.to_string_lossy().into_owned();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+    conn.call("conversation.queue", json!({"session": id, "id": "q-look", "text": "look", "attachments": [image]})).unwrap();
+    std::fs::write(format!("{}.deaf", pi.display()), "").unwrap();
+    end_turn(&pi, 1);
+    let view = conversation_until(&mut conn, &id, |v| !unsent(v).is_empty());
+    assert_eq!((unsent(&view)[0].1.as_str(), &unsent(&view)[0].2), ("look", &json!([image])), "{view}");
+    assert!(queued(&view).is_empty(), "{view}");
+}
+
+/// A prompt queued while the agent still starts goes when it reports ready: nothing else ends a turn then.
+#[cfg(unix)]
+#[test]
+fn a_prompt_queued_while_the_agent_starts_goes_when_it_is_ready() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let pi = executable(&h.dir.path().join("bin/pi"), QUEUE_PI);
+    std::fs::write(format!("{}.cold", pi.display()), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "starting-queue", "path": h.folder("starting-queue"), "agent": pi.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "starting");
+    let view = queue_up(&mut conn, &id, "q-early", "early");
+    assert_eq!((queued(&view), read_prompts(&pi)), (vec!["q-early".to_owned()], Vec::<String>::new()), "{view}");
+
+    std::fs::remove_file(format!("{}.cold", pi.display())).unwrap();
+    wait_for_prompts(&pi, &["early"]);
+    conversation_until(&mut conn, &id, |v| queued(v).is_empty() && texts(v).contains(&"user: early".to_owned()));
+    end_turn(&pi, 1);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+}
+
+/// A prompt that fails before any message exists (its file is gone) goes to the person as not sent, and the queue goes on.
+#[cfg(unix)]
+#[test]
+fn a_queued_prompt_that_fails_before_it_is_written_ends_up_as_not_sent() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "fails-early");
+    let mut conn = h.conn();
+    let gone = h.dir.path().join("gone.txt").to_string_lossy().into_owned();
+    conn.call("conversation.queue", json!({"session": id, "id": "q-gone", "text": "see the file", "attachments": [gone]})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| !unsent(v).is_empty());
+    assert_eq!((unsent(&view)[0].1.as_str(), &unsent(&view)[0].2), ("see the file", &json!([gone])), "{view}");
+    assert!(queued(&view).is_empty() && read_prompts(&pi).is_empty(), "{view}");
+
+    queue_up(&mut conn, &id, "q-next", "next");
+    wait_for_prompts(&pi, &["next"]);
+    end_turn(&pi, 1);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+}

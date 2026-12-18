@@ -492,6 +492,22 @@ pub struct ConversationView {
     /// `skills/list`, pi `get_commands`); empty until it has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<CommandChoice>,
+    /// The prompts queued for the agent (`conversation.queue`), in the order they go out; empty when none waits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<QueuedMessage>,
+}
+
+/// A prompt held in a conversation's queue until the agent's turn ends.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QueuedMessage {
+    /// The id the client gave it in `conversation.queue`.
+    pub id: String,
+    pub text: String,
+    /// The files that go with it, as absolute paths on the session's machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+    /// Its place in the conversation's queue, oldest first. Only the order of `seq` means something, not its size.
+    pub seq: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -1250,6 +1266,180 @@ impl Op for ConversationDismiss {
                    To send the message again instead, call conversation.send with replaces. Answers the conversation view without items.",
     };
     type In = ConversationDismissIn;
+    type Out = ConversationView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationQueueIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+    /// The prompt's id, which the client makes up (a UUID): the same id again answers the prompt already queued, and an id that
+    /// belongs to another conversation fails with kind conflict.
+    #[arg(index = 2)]
+    pub id: String,
+    /// The message to the agent. May be empty when attachments are given.
+    #[arg(index = 3, default_value = "")]
+    #[serde(default)]
+    pub text: String,
+    /// Files to send with the message, as absolute paths on the session's machine (`conversation.attach` puts a file there).
+    #[arg(long = "attach")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+names_agent!(ConversationQueueIn);
+
+impl Validate for ConversationQueueIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.id.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "id is empty"));
+        }
+        if self.text.trim().is_empty() && self.attachments.is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "text is empty"));
+        }
+        if let Some(path) = self.attachments.iter().find(|p| !absolute_on_any_os(p)) {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("attachment {path} is not an absolute path")));
+        }
+        self.agent_name().map(drop)
+    }
+}
+
+pub struct ConversationQueue;
+
+impl Op for ConversationQueue {
+    const SPEC: Spec = Spec {
+        name: "conversation.queue",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Queue a message for the agent to get when its turn ends (experimental)",
+        guidance: "Add a prompt at the end of the conversation's queue. The daemon keeps the queue on the session's machine, across restarts, and writes one prompt to the agent each time its turn ends, \
+                   in order, through the same path as conversation.send (so a prompt the agent never takes goes to not_sent). \
+                   When the agent is idle and its process runs, the first prompt in the queue goes at once; otherwise the prompt waits. A stopped turn (conversation.interrupt) keeps the queue: it goes on at the next turn that ends by itself. \
+                   id is the client's own: the same id again answers the same queue and adds nothing, so a retry is safe. An id that belongs to another conversation fails with kind conflict. \
+                   The view's queue lists the prompts that wait, and conversation.changed carries it. Answers the conversation view without items.",
+    };
+    type In = ConversationQueueIn;
+    type Out = ConversationView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationQueueMoveIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+    /// The ids of the waiting prompts in the order they should go out. It names every waiting prompt once, no other.
+    #[arg(index = 2, required = true, num_args = 1..)]
+    pub ids: Vec<String>,
+}
+
+names_agent!(ConversationQueueMoveIn);
+
+impl Validate for ConversationQueueMoveIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        self.agent_name().map(drop)
+    }
+}
+
+pub struct ConversationQueueMove;
+
+impl Op for ConversationQueueMove {
+    const SPEC: Spec = Spec {
+        name: "conversation.queue_move",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Reorder the messages queued for an agent (experimental)",
+        guidance: "Give the waiting prompts of the conversation's queue a new order. ids must list exactly the prompts that wait, each once: a missing, extra or repeated id fails with kind invalid and changes nothing. \
+                   A prompt that went out already is not in the set. Answers the conversation view without items.",
+    };
+    type In = ConversationQueueMoveIn;
+    type Out = ConversationView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationQueueItemIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+    /// The id of a waiting prompt.
+    #[arg(index = 2)]
+    pub id: String,
+}
+
+names_agent!(ConversationQueueItemIn);
+
+impl Validate for ConversationQueueItemIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        self.agent_name().map(drop)
+    }
+}
+
+/// The conversation view without items, and the prompt `conversation.queue_remove` took out of the queue.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationQueueRemoved {
+    #[serde(flatten)]
+    pub view: ConversationView,
+    pub removed: QueuedMessage,
+}
+
+pub struct ConversationQueueRemove;
+
+impl Op for ConversationQueueRemove {
+    const SPEC: Spec = Spec {
+        name: "conversation.queue_remove",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Take a queued message back out of the queue (experimental)",
+        guidance: "Delete a waiting prompt from the conversation's queue and answer it in removed (its text and attachments), so a client can put it back in the composer to edit. \
+                   Fails with kind not_found when the conversation has no waiting prompt of that id (it went out already, or it was removed). Answers the conversation view without items, and removed.",
+    };
+    type In = ConversationQueueItemIn;
+    type Out = ConversationQueueRemoved;
+}
+
+pub struct ConversationQueueSend;
+
+impl Op for ConversationQueueSend {
+    const SPEC: Spec = Spec {
+        name: "conversation.queue_send",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Send a queued message now, without waiting for the turn to end (experimental)",
+        guidance: "Write one waiting prompt to the agent now, whatever its place in the queue and whether a turn runs, through the same path as conversation.send (a message sent while the agent works joins its turn). \
+                   The other prompts keep their places. Fails with kind not_found when the conversation has no waiting prompt of that id, and as conversation.send fails when the agent does not take it. Answers the conversation view without items.",
+    };
+    type In = ConversationQueueItemIn;
     type Out = ConversationView;
 }
 

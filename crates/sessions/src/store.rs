@@ -296,6 +296,15 @@ WHERE json_valid(props) AND json_type(props) = 'object';
 ALTER TABLE sessions DROP COLUMN agent_session_id;
 UPDATE sessions SET launch = json_remove(launch, '$.agent', '$.identity') WHERE json_valid(launch) AND json_type(launch) = 'object';
 ",
+    // The prompts a person queued for an agent that is busy, held until its turn ends (`conversation.queue`). `seq` orders the rows of one conversation;
+    // `state` is waiting until the daemon writes the prompt to the agent. The id is minted by the client, so a retried call finds its row.
+    "
+CREATE TABLE conversation_inbox (
+  id TEXT PRIMARY KEY, machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL,
+  seq INTEGER NOT NULL, text TEXT NOT NULL, attachments TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('waiting','written')));
+CREATE INDEX conversation_inbox_by_agent ON conversation_inbox (session, agent, seq);
+",
 ];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
@@ -370,6 +379,7 @@ impl SessionStore {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM item_tags WHERE kind = 'session' AND target = ?", params![old_id])?;
         tx.execute("DELETE FROM session_agents WHERE session = ?", params![old_id])?;
+        tx.execute("DELETE FROM conversation_inbox WHERE session = ?", params![old_id])?;
         tx.execute("DELETE FROM sessions WHERE id = ?", params![old_id])?;
         insert_session(&tx, "INSERT", next)?;
         write_tags(&tx, (&next.machine, ItemKind::Session, &next.id), &next.tags)?;
@@ -389,6 +399,7 @@ impl SessionStore {
         }
         tx.execute("DELETE FROM item_tags WHERE kind = 'session' AND target = ?", params![id])?;
         tx.execute("DELETE FROM session_agents WHERE session = ?", params![id])?;
+        tx.execute("DELETE FROM conversation_inbox WHERE session = ?", params![id])?;
         tx.commit()?;
         Ok(())
     }

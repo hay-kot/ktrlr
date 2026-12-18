@@ -24,6 +24,7 @@ pub(crate) mod host;
 pub(crate) mod images;
 mod input;
 pub(crate) mod pi;
+pub(crate) mod queue;
 pub(crate) mod read;
 pub(crate) mod rollout;
 pub(crate) mod shell;
@@ -49,8 +50,9 @@ use ktrlr_ops::agent::conversation::{
     AgentView, CommandChoice, ContextUse, ConversationAdopt, ConversationAdoptIn, ConversationAdoptOut, ConversationAnswer, ConversationAnswerIn, ConversationAttach, ConversationAttachIn,
     ConversationAttached, ConversationClose, ConversationCloseIn, ConversationDismiss, ConversationDismissIn, ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage,
     ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationNew, ConversationNewIn,
-    ConversationSend, ConversationSendIn, ConversationShell, ConversationShow, ConversationStatus, ConversationSwitch, ConversationTaskIn, ConversationTaskOutput, ConversationTaskOutputShow,
-    ConversationTaskStop, ConversationView, ConversationViewIn, EventKind, HarnessEvent, Item, ItemKind, ModeInfo, ModelChoice, NotSent, ToolStatus,
+    ConversationQueue, ConversationQueueMove, ConversationQueueRemove, ConversationQueueSend, ConversationSend, ConversationSendIn, ConversationShell, ConversationShow, ConversationStatus,
+    ConversationSwitch, ConversationTaskIn, ConversationTaskOutput, ConversationTaskOutputShow, ConversationTaskStop, ConversationView, ConversationViewIn, EventKind, HarnessEvent, Item, ItemKind,
+    ModeInfo, ModelChoice, NotSent, ToolStatus,
 };
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -466,6 +468,8 @@ struct Conversation {
     stopping: Option<u64>,
     /// The message that began this turn went back as not sent, so no turn was cut off.
     unbegun: bool,
+    /// A queued prompt was taken and its write has not ended: no other one goes until it does (`queue::deliver_next`).
+    queue_writing: bool,
 }
 
 impl Conversation {
@@ -1095,6 +1099,7 @@ fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord,
         models: conversation.map(|c| c.models.clone()).unwrap_or_default(),
         context: conversation.and_then(|c| ContextUse::of(c.context_used?, c.context_window?)),
         commands: conversation.map(|c| with_terminal_commands(c.commands.clone(), c.agent)).unwrap_or_default(),
+        queue: queue::waiting(state, key),
     }
 }
 
@@ -2853,6 +2858,8 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
     }
     publish_restarted(&mut state, key);
     publish_changed(&mut state, key);
+    drop(state);
+    queue::deliver_next(inner, key);
 }
 
 fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, committed: impl FnOnce()) {
@@ -2898,8 +2905,12 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     let mut adopted = news.conversation.take();
     status_moved |= keep_news(conversation, news);
+    // A turn the person stopped does not start the next queued prompt: they may not want it now. The queue goes on
+    // at the next turn that ends by itself, or when they send it (`conversation.queue_send`).
+    let mut queue_ready = false;
     match signal {
         Signal::TurnDone { error } => {
+            queue_ready = conversation.stopping.is_none();
             for item in conversation.transcript.items.iter_mut().filter(|i| i.streaming) {
                 item.streaming = false;
                 stamp(item, wall);
@@ -2922,6 +2933,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
             if conversation.status == ConversationStatus::Starting {
                 conversation.status = ConversationStatus::Idle;
                 status_moved = true;
+                queue_ready = true;
             }
             adopted = Some(id);
         }
@@ -2936,6 +2948,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
             if ready_on_record && conversation.status == ConversationStatus::Starting {
                 conversation.status = ConversationStatus::Idle;
                 status_moved = true;
+                queue_ready = true;
             }
         }
     }
@@ -3015,6 +3028,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
             tracing::warn!(session = session_id, "cannot schedule the stream flush: {e}");
             flush_unsent(inner, key);
         }
+    }
+    if queue_ready {
+        queue::deliver_next(inner, key);
     }
 }
 
@@ -3123,6 +3139,10 @@ pub(crate) fn forget_unsent(inner: &Inner, session: &str) {
         if let Some(conversation) = state.conversations.by_key.get_mut(&key) {
             conversation.not_sent.clear();
         }
+    }
+    queue::forget_session(&mut state, session);
+    for key in state.conversations.keys_of(session) {
+        publish_changed(&mut state, &key);
     }
     unsent::forget(inner, session);
 }
@@ -3306,6 +3326,22 @@ pub fn conversation_handlers(router: &mut Router) {
     router.bind_free::<ConversationDismiss>(|inner, caller, mut input| {
         input.terminal = agent_of(inner, caller, &input.session, &input)?;
         dismiss(inner, input)
+    });
+    router.bind_free::<ConversationQueue>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        queue::queue(inner, input)
+    });
+    router.bind_free::<ConversationQueueMove>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        queue::move_prompts(inner, input)
+    });
+    router.bind_free::<ConversationQueueRemove>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        queue::remove(inner, input)
+    });
+    router.bind_free::<ConversationQueueSend>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        queue::send_now(inner, input)
     });
     router.bind_free::<ConversationMode>(|inner, caller, mut input| {
         input.terminal = agent_of(inner, caller, &input.session, &input)?;

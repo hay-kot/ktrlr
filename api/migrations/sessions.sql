@@ -272,3 +272,11 @@ ALTER TABLE notifications ADD COLUMN target_agent TEXT;
 ALTER TABLE sessions DROP COLUMN agent_session_id;
 UPDATE sessions SET launch = json_remove(launch, '$.agent', '$.identity') WHERE json_valid(launch) AND json_type(launch) = 'object';
 
+-- ktrlr migration 26
+
+CREATE TABLE conversation_inbox (
+  id TEXT PRIMARY KEY, machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL,
+  seq INTEGER NOT NULL, text TEXT NOT NULL, attachments TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('waiting','written')));
+CREATE INDEX conversation_inbox_by_agent ON conversation_inbox (session, agent, seq);
+
