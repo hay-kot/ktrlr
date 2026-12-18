@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Features
+
+- While an agent works, Enter steers its turn when the agent can take the message (Claude, Codex and pi), and sends it after the turn for ACP agents (Gemini, Copilot and OpenCode). Cmd+Enter (Ctrl+Enter on Linux and Windows) queues a message instead. Queued messages wait above the box. You can edit, send now, remove or reorder them (drag, or Alt+Up and Alt+Down), and they survive a restart. Agents and scripts use `conversation.queue`, `conversation.queue_move`, `conversation.queue_remove` and `conversation.queue_send`.
+
 ## [0.1.327] - 2026-12-18
 
 ### Sessions

@@ -67,7 +67,7 @@ Gemini, Copilot and OpenCode run as `gemini --acp`, `copilot --acp` and `opencod
 
 ## Write a message
 
-Type in the box at the bottom. Its placeholder names the agent and the marks below, such as **Message Claude. @ files, / commands, ! shell**. <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</kbd> starts a new line, and <kbd>Esc</kbd> stops a working turn. While the agent works and the box is empty, the send button is a stop button. With text in the box it sends. Start with `!` to [run a shell command](#run-a-shell-command).
+Type in the box at the bottom. Its placeholder names the agent and the marks below, such as **Message Claude. @ files, / commands, ! shell**. <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</kbd> starts a new line, and <kbd>Esc</kbd> stops a working turn. While the agent works and the box is empty, the send button is a stop button. With text in the box it sends, and what happens to the message mid-turn is in [Queue messages](#queue-messages). Start with `!` to [run a shell command](#run-a-shell-command).
 
 What you type stays in the box until you send it, also when you quit Ktrlr or it crashes. Each conversation keeps its own unsent text and attached files on this computer, and they are back in the box the next time you open the conversation. A file you deleted in the meantime does not come back.
 
@@ -115,6 +115,42 @@ A `/` command you type shows as a command row with its output, not as a chat bub
 | A `/word` the agent has no command for | A note: "The agent has no /word command here, so it would read it as a message." Send it again to send it as text. |
 
 While a turn runs, **Stop** ends it. A light moves through the words of what runs now, unless your system asks for reduced motion. Tool calls fold into one line, such as "Explored 2 files · ran 1 command · 20s". Click it to open one card per call. A tool that asks to run shows **Allow** and **Decline**. A Claude subagent is one card in its run.
+
+## Queue messages
+
+<!-- Screenshot still to add: the queue strip above the box with two queued messages during a working turn. Make it with the docs-screenshots skill and add it here. -->
+
+While an agent works, <kbd>Enter</kbd> steers the turn when the agent can take the message. Otherwise the message goes after the turn ends.
+
+| Agent | <kbd>Enter</kbd> during a turn |
+| --- | --- |
+| Claude, Codex, pi | Steers the turn. The agent reads the message at its next step, in the same turn. |
+| Gemini, Copilot, OpenCode | Queues the message first. It goes when the turn ends. |
+
+To queue a message, press <kbd>Cmd</kbd>+<kbd>Enter</kbd> while the agent works. On Linux and Windows, press <kbd>Ctrl</kbd>+<kbd>Enter</kbd>. While the agent is idle, the key sends the message at once.
+
+Queued messages wait in a strip above the box, one row each, oldest first. The strip takes no room when the queue is empty. Each row has:
+
+- **Edit** takes the message back into the box, after the text you typed. Its files come back too.
+- **Send now** writes the message to the agent at once. The other messages keep their place. With Gemini, Copilot or OpenCode in a turn, it moves the message to the front, so it goes next.
+- **Remove** deletes the message.
+
+To change the order, drag a row. Or press <kbd>Tab</kbd> until a row has focus, then press <kbd>Option</kbd>+<kbd>Up</kbd> or <kbd>Option</kbd>+<kbd>Down</kbd>. On Linux and Windows, use <kbd>Alt</kbd>. On a focused row, <kbd>Enter</kbd> edits the message and <kbd>Delete</kbd> removes it.
+
+Ktrlr writes one queued message each time a turn ends, in order. **Stop** keeps the queue. Ktrlr does not start the next message at once, so press **Send now** to send it.
+
+The queue stays on the session's machine and survives a restart of Ktrlr.
+
+### From an agent or a script
+
+| Op | What it does |
+| --- | --- |
+| `conversation.queue` | Adds a message to the end of the queue. Its `id` is yours: the same id again adds nothing. |
+| `conversation.queue_move` | Sets the order. `ids` must list each waiting message once. |
+| `conversation.queue_remove` | Takes a waiting message out and returns its text and files. |
+| `conversation.queue_send` | Sends a waiting message now. |
+
+See the [protocol reference](../docs/ktrl-protocol.md#op-index) for the inputs.
 
 ## Find a message again
 
