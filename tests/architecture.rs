@@ -185,6 +185,9 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("ktrlr-cloud-server", &["ktrlr-cloud-proto", "ktrlr-config-watch"]),
     // The config file watch the daemon and the cloud server share: a leaf, no workspace crate.
     ("ktrlr-config-watch", &[]),
+    // Session sharing: iroh, SPAKE2 and the share wire protocol. A leaf, so its network stack is checked in one place;
+    // the app never links it.
+    ("ktrlr-share", &[]),
 ];
 
 /// Outside crates that open a store. The app links none of them.
@@ -491,6 +494,33 @@ const APP_AGENT_NAMES: &[(&str, usize, &str)] =
 
 fn agent_names(text: &str) -> usize {
     text.lines().filter(|line| !line.trim_start().starts_with("//")).map(|line| ["\"claude\"", "\"codex\"", "\"pi\""].iter().map(|w| line.matches(w).count()).sum::<usize>()).sum()
+}
+
+/// Whether `text` has `path` as a whole path, not the tail of a longer name (`ShareEndpoint::bind(` is not `Endpoint::bind(`).
+fn names(text: &str, path: &str) -> bool {
+    text.match_indices(path).any(|(at, _)| !text[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+}
+
+/// Sharing reaches only the relay and code server the daemon's config names (Hayden, 2026-12-13: no n0 contact). iroh's
+/// presets and its default and staging relay modes bring n0's relays and address lookup, and its default features bring
+/// ring, which the workspace keeps out (rustls then cannot pick a provider).
+#[test]
+fn sharing_contacts_no_server_but_its_configured_ones() {
+    let mut sources = Vec::new();
+    files(&root().join("crates"), &["rs"], &mut sources);
+    files(&root().join("src"), &["rs"], &mut sources);
+    let n0: Vec<String> = sources
+        .iter()
+        .filter(|path| {
+            let text = read(path);
+            ["presets::N0", "presets::Minimal", "RelayMode::Default", "RelayMode::Staging", "Endpoint::builder(", "Endpoint::bind("].iter().any(|needle| names(&text, needle))
+        })
+        .map(|path| relative(path))
+        .collect();
+    assert!(n0.is_empty(), "build iroh endpoints with Builder::empty() and the configured relay only: {n0:?}");
+    let manifest = read(&root().join("crates/share/Cargo.toml"));
+    let iroh = manifest.lines().find(|line| line.starts_with("iroh =")).expect("crates/share depends on iroh");
+    assert!(iroh.contains("default-features = false") && iroh.contains("tls-aws-lc-rs"), "iroh needs default-features = false and tls-aws-lc-rs: {iroh}");
 }
 
 #[test]

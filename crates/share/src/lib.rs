@@ -1,0 +1,28 @@
+//! Session sharing: a one-time code that pairs two daemons through a code server (the mailbox) with SPAKE2, an iroh
+//! QUIC link between them that only the paired endpoint can open, and the share wire protocol for one conversation.
+//!
+//! The guest's side of a link speaks only `wire`: it never reaches a daemon socket, the op catalog or a core.
+
+mod code;
+mod endpoint;
+mod link;
+pub mod mailbox;
+mod pair;
+mod pake;
+pub mod wire;
+mod words;
+
+#[cfg(test)]
+mod tests;
+
+pub use code::{Code, CodeError, LINK_PREFIX};
+pub use endpoint::{ALPN, EndpointConfig, PeerAddr, ShareEndpoint};
+pub use iroh::{EndpointId, RelayUrl};
+pub use link::{Link, LinkError, LinkHandle, LinkReader, LinkWriter, MAX_FRAME, PathInfo};
+pub use mailbox::{Mailbox, MailboxChannel, MailboxError, MemoryMailbox, Nameplate};
+pub use pair::{PairError, Paired};
+
+/// Pairing: `pair::host` on the allocating side, `pair::guest` on the joining side.
+pub mod pairing {
+    pub use crate::pair::{guest, host};
+}

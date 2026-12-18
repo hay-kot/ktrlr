@@ -1,0 +1,281 @@
+//! The share wire protocol for one conversation. The host's gateway and the guest's daemon speak only this: transcript
+//! rows and status out, proposed text in. These types are this crate's own, not the daemon's conversation items, so a
+//! new item field never reaches guests until the gateway maps it on purpose.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// The longest proposal id a guest may choose, in characters.
+pub const MAX_PROPOSAL_ID_CHARS: usize = 64;
+/// The longest proposed message, in bytes of UTF-8.
+pub const MAX_PROPOSAL_BYTES: usize = 8 * 1024;
+
+/// The longest guest name, in characters.
+pub const MAX_NAME_CHARS: usize = 64;
+
+/// A guest's name as the host may show it, or none when it is empty, too long, or holds control or text-direction
+/// characters. The name sits next to the check words in the host's Allow prompt, so it must not be able to restyle or
+/// reorder that line.
+pub fn clean_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    let shown = |c: char| !c.is_control() && !matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    (!name.is_empty() && name.chars().count() <= MAX_NAME_CHARS && name.chars().all(shown)).then(|| name.to_owned())
+}
+
+/// A guest's place in a share: 1 to 4, unique while the share lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct GuestId(pub u8);
+
+/// What a guest sends. The host checks every message (`validate`) and closes the link on anything else.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GuestMsg {
+    /// The guest's first frame. Its name came through the sealed pairing, which is the one the host shows.
+    Hello {
+        version: u32,
+    },
+    /// `id` is the guest's own name for the proposal, used to withdraw it.
+    Propose {
+        id: String,
+        text: String,
+    },
+    Withdraw {
+        id: String,
+    },
+    Leave,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WireError {
+    #[error("the guest speaks share protocol {0}, this host {PROTOCOL_VERSION}")]
+    Version(u32),
+    #[error("the proposal id is empty or over {MAX_PROPOSAL_ID_CHARS} characters")]
+    ProposalId,
+    #[error("the message is empty or over {MAX_PROPOSAL_BYTES} bytes")]
+    Text,
+}
+
+impl GuestMsg {
+    pub fn validate(&self) -> Result<(), WireError> {
+        let bounded = |s: &str, max: usize| !s.trim().is_empty() && s.chars().count() <= max;
+        match self {
+            GuestMsg::Hello { version } if *version != PROTOCOL_VERSION => Err(WireError::Version(*version)),
+            GuestMsg::Propose { id, .. } | GuestMsg::Withdraw { id } if !bounded(id, MAX_PROPOSAL_ID_CHARS) => Err(WireError::ProposalId),
+            GuestMsg::Propose { text, .. } if text.trim().is_empty() || text.len() > MAX_PROPOSAL_BYTES => Err(WireError::Text),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What the host sends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HostMsg {
+    /// The host let the guest in.
+    Welcome {
+        version: u32,
+        host: String,
+        agent: String,
+        ends_at: Option<u64>,
+        you: GuestId,
+    },
+    Denied,
+    /// The whole transcript the guest may see; `Row` and `Status` updates follow.
+    Snapshot {
+        rows: Vec<Row>,
+        status: Status,
+    },
+    Row {
+        row: Row,
+    },
+    Status {
+        status: Status,
+    },
+    Guests {
+        guests: Vec<Presence>,
+    },
+    Proposal {
+        proposal: Proposal,
+    },
+    Ended {
+        reason: EndReason,
+        at: u64,
+    },
+}
+
+impl HostMsg {
+    /// Reads a frame on the guest side. A message type this build does not know comes back as `None`, so a newer host
+    /// can add one; a known type that does not decode is an error.
+    pub fn from_frame(frame: Value) -> Result<Option<HostMsg>, serde_json::Error> {
+        let known = frame.get("type").and_then(Value::as_str).is_some_and(|t| HOST_MSG_TYPES.contains(&t));
+        match serde_json::from_value(frame) {
+            Ok(msg) => Ok(Some(msg)),
+            Err(_) if !known => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+const HOST_MSG_TYPES: [&str; 8] = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended"];
+
+/// One transcript entry, as a guest may see it: no images, attachments, file paths of the host's own or session facts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Row {
+    pub id: String,
+    pub kind: RowKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<RowTool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<RowEvent>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub streaming: bool,
+    /// The tool call of the subagent that wrote this row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowKind {
+    User,
+    Assistant,
+    Thinking,
+    Tool,
+    Notice,
+    Event,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RowTool {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    pub input: Value,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output: String,
+    pub status: RowToolStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowToolStatus {
+    Running,
+    Asking,
+    Done,
+    Failed,
+    Denied,
+    Lost,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowEvent {
+    pub kind: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub working: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Presence {
+    pub id: GuestId,
+    pub name: String,
+    pub connected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposal {
+    pub id: String,
+    pub author: GuestId,
+    pub author_name: String,
+    pub text: String,
+    /// When the host got it, ms since the Unix epoch.
+    pub at: u64,
+    pub state: ProposalState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalState {
+    Waiting,
+    Approved,
+    Rejected,
+    Withdrawn,
+    /// The share or the guest's place ended while it waited: it was never sent.
+    Dropped,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndReason {
+    Stopped,
+    Expired,
+    ConversationClosed,
+    SharingOff,
+    HostShutdown,
+    HostUnreachable,
+    Removed,
+    #[serde(other)]
+    Other,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_guest_message_outside_the_limits_fails_validation() {
+        assert_eq!(GuestMsg::Hello { version: PROTOCOL_VERSION }.validate(), Ok(()));
+        assert_eq!(GuestMsg::Hello { version: 2 }.validate(), Err(WireError::Version(2)));
+        let propose = |id: &str, text: &str| GuestMsg::Propose { id: id.into(), text: text.into() };
+        assert_eq!(propose("p1", "hi").validate(), Ok(()));
+        assert_eq!(propose("", "hi").validate(), Err(WireError::ProposalId));
+        assert_eq!(propose("p1", "  ").validate(), Err(WireError::Text));
+        assert_eq!(propose("p1", &"x".repeat(MAX_PROPOSAL_BYTES + 1)).validate(), Err(WireError::Text));
+        assert_eq!(GuestMsg::Withdraw { id: "x".repeat(65) }.validate(), Err(WireError::ProposalId));
+    }
+
+    #[test]
+    fn a_name_that_could_restyle_the_allow_prompt_is_refused() {
+        assert_eq!(clean_name("  Alex Kim "), Some("Alex Kim".into()));
+        assert_eq!(clean_name("Zoë Ångström"), Some("Zoë Ångström".into()));
+        assert_eq!(clean_name(" "), None);
+        assert_eq!(clean_name(&"a".repeat(65)), None);
+        assert_eq!(clean_name("Alex\nWords: lemon-orbit"), None);
+        assert_eq!(clean_name("Alex\u{1b}[31m"), None);
+        assert_eq!(clean_name("\u{202E}xelA"), None);
+        assert_eq!(clean_name("Alex\u{2066}"), None);
+    }
+
+    #[test]
+    fn the_host_refuses_unknown_guest_messages_and_fields() {
+        assert!(serde_json::from_value::<GuestMsg>(json!({"type": "hello", "version": 1, "name": "Alex"})).is_err());
+        assert!(serde_json::from_value::<GuestMsg>(json!({"type": "approve", "id": "p1"})).is_err());
+        assert!(serde_json::from_value::<GuestMsg>(json!({"type": "propose", "id": "p1", "text": "hi", "shell": true})).is_err());
+    }
+
+    #[test]
+    fn the_guest_skips_host_messages_it_does_not_know() {
+        assert_eq!(HostMsg::from_frame(json!({"type": "typing", "who": 1})).unwrap(), None);
+        assert_eq!(HostMsg::from_frame(json!({"type": "denied"})).unwrap(), Some(HostMsg::Denied));
+        assert!(HostMsg::from_frame(json!({"type": "row"})).is_err());
+        let row = HostMsg::from_frame(json!({"type": "row", "row": {"id": "i1", "kind": "hologram"}})).unwrap();
+        assert!(matches!(row, Some(HostMsg::Row { row }) if row.kind == RowKind::Other));
+    }
+}

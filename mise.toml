@@ -20,7 +20,7 @@ CARGO_BUILD_JOBS = "{{ get_env(name='CARGO_BUILD_JOBS', default='6') }}"
 # The daemon, CLI and their crates: headless, tested on every OS. CI reads both lists from here.
 KTRLR_KTRL_PKGS = "-p ktrlr-proto -p ktrlr-tasks -p ktrlr-memories -p ktrlr-drive -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl"
 # Domain library crates the daemon links later, and Ktrlr Cloud's server: headless, tested on every OS.
-KTRLR_LIB_PKGS = "-p ktrlr-core-client -p ktrlr-workspaces -p ktrlr-cloud-proto -p ktrlr-cloud-server -p ktrlr-plugins -p ktrlr-inbox -p ktrlr-kernel -p ktrlr-flows -p ktrlr-gitdiff -p ktrlr-reviews -p ktrlr-runs -p ktrlr-spawn -p ktrlr-config-watch -p ktrlr-test-support -p ktrlr-table -p ktrlr-vt"
+KTRLR_LIB_PKGS = "-p ktrlr-core-client -p ktrlr-workspaces -p ktrlr-cloud-proto -p ktrlr-cloud-server -p ktrlr-plugins -p ktrlr-inbox -p ktrlr-kernel -p ktrlr-flows -p ktrlr-gitdiff -p ktrlr-reviews -p ktrlr-runs -p ktrlr-spawn -p ktrlr-config-watch -p ktrlr-test-support -p ktrlr-table -p ktrlr-vt -p ktrlr-share"
 
 # Each session checkout is its own clone, and git keeps merge drivers and the hooks path in the clone's config, so the
 # tasks every session runs set them: the CHANGELOG.md driver keeps [Unreleased] lines out of a release a rebase passes
