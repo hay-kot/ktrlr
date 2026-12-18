@@ -1,6 +1,8 @@
 # Caddy gets and renews the TLS certificates for both domains. The names come from .env through compose.yaml.
 {$CLOUD_DOMAIN} {
-	# Caddy sets X-Forwarded-For; the server believes it only from trusted_proxies in cloud.json.
+	# Caddy sets X-Forwarded-For; the server believes it only from trusted_proxies in cloud.json. The session sharing
+	# code server is the WebSocket route /codes on this domain: reverse_proxy passes the upgrade with no setting, and
+	# the rate limits of /codes count by the same trusted_proxies address.
 	reverse_proxy cloud:8080
 }
 

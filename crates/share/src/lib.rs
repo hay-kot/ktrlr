@@ -7,6 +7,7 @@ mod code;
 mod endpoint;
 mod link;
 pub mod mailbox;
+mod mailbox_ws;
 mod pair;
 mod pake;
 pub mod wire;
@@ -20,6 +21,7 @@ pub use endpoint::{ALPN, EndpointConfig, PeerAddr, ShareEndpoint};
 pub use iroh::{EndpointId, RelayUrl};
 pub use link::{Link, LinkError, LinkHandle, LinkReader, LinkWriter, MAX_FRAME, PathInfo};
 pub use mailbox::{Mailbox, MailboxChannel, MailboxError, MemoryMailbox, Nameplate};
+pub use mailbox_ws::{WsChannel, WsMailbox};
 pub use pair::{PairError, Paired};
 
 /// Pairing: `pair::host` on the allocating side, `pair::guest` on the joining side.

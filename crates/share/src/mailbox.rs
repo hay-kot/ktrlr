@@ -5,63 +5,17 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct Nameplate(pub u32);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Side {
-    Host,
-    Guest,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    Pake,
-    Addr,
-}
-
-impl Phase {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Phase::Pake => "pake",
-            Phase::Addr => "addr",
-        }
-    }
-}
+/// The mailbox's message types live in `ktrlr-share-mailbox`, which the code server in Ktrlr Cloud links without iroh.
+pub use share_mailbox::proto;
+pub use share_mailbox::{MailboxError, Mood, Nameplate, Phase, Side};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Envelope {
     pub side: Side,
     pub phase: Phase,
     pub body: Vec<u8>,
-}
-
-/// How a side leaves a nameplate. The server forgets the nameplate in every case; `Scary` says a pairing failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mood {
-    Happy,
-    Scary,
-    Lonely,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum MailboxError {
-    #[error("no such code")]
-    Unknown,
-    #[error("this code is already in use")]
-    Crowded,
-    #[error("the code expired")]
-    Expired,
-    #[error("the code server closed the code")]
-    Closed,
-    #[error("couldn't reach the code server: {0}")]
-    Unreachable(String),
 }
 
 pub trait Mailbox: Send + Sync + 'static {

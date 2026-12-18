@@ -63,6 +63,7 @@ pub(crate) const GROUP_ABOUT: &[(&str, &str)] = &[
     ("task", "Create, update and track tasks and epics"),
     ("task group", "Declare tag namespaces for tasks"),
     ("terminal", "Read and type into terminals"),
+    ("share", "Show and change a machine's session sharing settings"),
     ("user", "Show and set the user of a machine's daemon"),
     ("workflow", "Create, run and edit workflows"),
     ("workspace", "Create and manage agent workspaces"),

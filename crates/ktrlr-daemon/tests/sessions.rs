@@ -9531,6 +9531,63 @@ fn the_user_in_daemon_json_reloads_live_and_owns_private_memories() {
     assert_eq!(conn.call("user.show", json!({})).unwrap()["user"], "hayden-home", "a bad edit keeps the last good user");
 }
 
+#[test]
+fn share_settings_start_off_write_only_what_is_given_and_refuse_a_bad_address() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let file = h.paths.config_home.join("daemon.json");
+    let untouched = std::fs::read_to_string(&file).ok();
+    let shown = conn.call("share.settings", json!({})).unwrap();
+    assert_eq!(shown, json!({"machine": "local", "enabled": false, "relay": "https://relay.ktrlr.app", "code_server": "wss://cloud.ktrlr.app/codes"}));
+    assert_eq!(std::fs::read_to_string(&file).ok(), untouched, "a read writes nothing");
+
+    let set = conn.call("share.settings", json!({"enabled": true})).unwrap();
+    assert_eq!((set["enabled"].clone(), set["relay"].clone()), (json!(true), shown["relay"].clone()));
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(written["share"], json!({"enabled": true}), "only the given field is written");
+
+    let set = conn.call("share.settings", json!({"code_server": "ws://127.0.0.1:3341/codes"})).unwrap();
+    assert_eq!((set["enabled"].clone(), set["code_server"].clone()), (json!(true), json!("ws://127.0.0.1:3341/codes")));
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(written["share"], json!({"enabled": true, "code_server": "ws://127.0.0.1:3341/codes"}));
+
+    let before = std::fs::read_to_string(&file).unwrap();
+    for bad in
+        [json!({"relay": "http://relay.example.com"}), json!({"code_server": "ws://relay.example.com/codes"}), json!({"relay": "https://me@relay.example.com"}), json!({"code_server": "ftp://x"})]
+    {
+        assert_eq!(kind(&conn.call("share.settings", bad).unwrap_err()), "invalid");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "a refused write leaves the file as it was");
+    assert_eq!(conn.call("share.settings", json!({})).unwrap()["code_server"], "ws://127.0.0.1:3341/codes");
+}
+
+#[test]
+fn share_in_daemon_json_reloads_live_and_a_bad_edit_keeps_the_last_good_value() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let file = h.paths.config_home.join("daemon.json");
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+
+    std::fs::write(&file, json!({"share": {"code_server": " ws://127.0.0.1:3341/codes\n"}}).to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed" && conn.call("share.settings", json!({})).unwrap()["code_server"] == "ws://127.0.0.1:3341/codes");
+    assert_eq!(conn.call("share.settings", json!({})).unwrap()["enabled"], false);
+
+    for bad in ["ftp://x", "ws://relay.example.com/codes"] {
+        std::fs::write(&file, json!({"share": {"code_server": bad}}).to_string()).unwrap();
+        let invalid = sub.event_matching(|kind, _| kind == "config.invalid");
+        assert!(invalid["error"].as_str().unwrap().contains("share.code_server"), "{invalid}");
+        assert!(std::fs::read_to_string(h.paths.config_home.join("daemon.error")).unwrap().contains("share.code_server"));
+        assert_eq!(conn.call("share.settings", json!({})).unwrap()["code_server"], "ws://127.0.0.1:3341/codes", "the last good value stays");
+    }
+
+    std::fs::write(&file, "{}").unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed");
+    assert!(!h.paths.config_home.join("daemon.error").exists());
+    assert_eq!(conn.call("share.settings", json!({})).unwrap()["code_server"], "wss://cloud.ktrlr.app/codes");
+}
+
 // ---- actions ---------------------------------------------------------------------
 
 fn write_actions(h: &Harness, text: &str) {

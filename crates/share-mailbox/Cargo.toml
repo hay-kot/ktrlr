@@ -1,0 +1,26 @@
+[package]
+name = "ktrlr-share-mailbox"
+version.workspace = true
+description = "The session sharing code server (mailbox): its message types and the server logic that Ktrlr Cloud mounts at /codes."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "share_mailbox"
+
+[dependencies]
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["sync", "time", "macros"] }
+# The server half only, with the SHA-1 backend the workspace already builds (ring stays out of normal builds).
+tokio-websockets = { version = "=0.13.4", features = ["server", "sha1_smol"] }
+
+[dev-dependencies]
+# The tests drive the server through the real client and pairing code. Dev-dependencies do not ship, so the server
+# links no iroh.
+ktrlr-share = { path = "../share" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "test-util"] }

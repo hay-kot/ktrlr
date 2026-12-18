@@ -3,10 +3,10 @@
 
 use std::time::Duration;
 
-use crate::mailbox::{Mailbox, MemoryMailbox};
+use crate::mailbox::{Mailbox, MailboxError, MemoryMailbox};
 use crate::mailbox::{Mood, Side};
 use crate::wire::{GuestId, GuestMsg, HostMsg, PROTOCOL_VERSION, Proposal, ProposalState, Row, RowKind, Status};
-use crate::{Code, EndpointConfig, LinkError, PairError, Paired, PathInfo, PeerAddr, ShareEndpoint, pairing};
+use crate::{Code, EndpointConfig, LinkError, PairError, Paired, PathInfo, PeerAddr, ShareEndpoint, WsMailbox, pairing};
 
 const DEADLINE: Duration = Duration::from_secs(30);
 
@@ -268,4 +268,100 @@ async fn a_guest_name_the_host_would_refuse_never_reaches_the_code_server() {
     let me = PeerAddr(iroh::EndpointAddr::new(iroh::SecretKey::from_bytes(&[9; 32]).public()));
     let result = pairing::guest(channel, &Code::generate(nameplate), &me, "Alex\nWords: lemon-orbit", DEADLINE).await;
     assert_eq!(result, Err(PairError::Name));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_code_server_that_accepts_and_never_answers_is_unreachable() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let silent = tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            held.push(listener.accept().await.unwrap());
+        }
+    });
+    let mailbox = WsMailbox::new(url);
+    let unanswered = Some(MailboxError::Unreachable("the code server did not answer".into()));
+    assert_eq!(mailbox.allocate().await.err(), unanswered);
+    assert_eq!(mailbox.open(crate::Nameplate(1)).await.err(), unanswered);
+    silent.abort();
+}
+
+#[tokio::test]
+async fn an_unreachable_code_server_is_reported_as_unreachable() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let error = WsMailbox::new(url).allocate().await.err();
+    assert!(matches!(error, Some(MailboxError::Unreachable(_))), "{error:?}");
+}
+
+/// Sharing needs no account on the code server, which is Ktrlr Cloud's `/codes`: the client names no token, cookie or
+/// user. `WsMailbox::new` takes a URL and nothing else, and the handshake carries only the headers a WebSocket needs.
+#[tokio::test]
+async fn the_code_server_handshake_carries_no_identity() {
+    let _takes_only_a_url: fn(String) -> WsMailbox = WsMailbox::new;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/codes", listener.local_addr().unwrap());
+    let recorder = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        String::from_utf8(head).unwrap()
+    });
+    let mailbox = WsMailbox::new(url);
+    let (error, request) = tokio::join!(mailbox.allocate(), recorder);
+    assert!(matches!(error.err(), Some(MailboxError::Unreachable(_))), "the listener never answers the handshake");
+
+    let request = request.unwrap();
+    let (line, headers) = request.split_once("\r\n").unwrap();
+    assert!(line.starts_with("GET /codes HTTP/1.1"), "{line}");
+    let names: Vec<String> = headers.lines().filter_map(|header| header.split_once(':')).map(|(name, _)| name.trim().to_ascii_lowercase()).collect();
+    for name in &names {
+        assert!(["host", "upgrade", "connection", "sec-websocket-key", "sec-websocket-version"].contains(&name.as_str()), "the handshake sent {name}: {request}");
+    }
+    assert!(!names.is_empty(), "the request was read: {request}");
+}
+
+/// A code server that answers every handshake with `status` and closes, as Ktrlr Cloud does past a connection cap.
+async fn refusing_with(status: &str) -> WsMailbox {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/codes", listener.local_addr().unwrap());
+    let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let answer = answer.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read_u8().await.map(|byte| head.push(byte)).is_err() {
+                        return;
+                    }
+                }
+                let _ = stream.write_all(answer.as_bytes()).await;
+            });
+        }
+    });
+    WsMailbox::new(url)
+}
+
+#[tokio::test]
+async fn a_429_from_the_code_server_is_a_limit_and_a_503_says_the_server_is_full() {
+    let limited = refusing_with("429 Too Many Requests").await;
+    assert_eq!(limited.allocate().await.err(), Some(MailboxError::RateLimited));
+    assert_eq!(limited.open(crate::Nameplate(1)).await.err(), Some(MailboxError::RateLimited));
+
+    let full = refusing_with("503 Service Unavailable").await;
+    let expected = Some(MailboxError::Unreachable("the code server is full, try again in a minute".into()));
+    assert_eq!(full.allocate().await.err(), expected);
+
+    let broken = refusing_with("500 Internal Server Error").await;
+    let error = broken.allocate().await.err();
+    assert!(matches!(&error, Some(MailboxError::Unreachable(why)) if why.contains("500")), "{error:?}");
 }

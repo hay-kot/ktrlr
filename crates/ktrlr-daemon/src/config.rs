@@ -54,6 +54,8 @@ pub struct Config {
     /// Opening and watching the pull requests of this machine's sessions, under the rules' `ship` and each session's override.
     /// Everything is off by default.
     pub ship: sessions::ship::ShipLayer,
+    /// Session sharing. Off by default: `share.enabled` gates hosting only, joining needs no opt-in.
+    pub share: ShareConfig,
 }
 
 impl Config {
@@ -200,24 +202,36 @@ impl CloudConfig {
 /// Refuses an address the daemon could not push to safely: not http(s), or plain http to a host that is not this computer.
 pub fn check_cloud_url(url: &str) -> Result<(), String> {
     let url = url.trim();
-    let (scheme, rest) = url.split_once("://").ok_or_else(|| format!("{url:?} is not an http(s) address"))?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    // A user part would hide the real host from the checks below: `http://127.0.0.1:80@evil.com` goes to evil.com.
-    if host.contains('@') {
-        return Err(format!("{url:?} has a user part before the host: give the server's address alone"));
+    if !url.contains("://") {
+        return Err(format!("{url:?} is not an http(s) address"));
     }
-    let name = match host.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => host.rsplit_once(':').map_or(host, |(name, _)| name),
-    };
-    if name.is_empty() {
-        return Err(format!("{url:?} has no host"));
-    }
+    let (scheme, name) = ktrlr_ops::agent::share::scheme_and_host(url)?;
     match scheme {
         "https" => Ok(()),
-        "http" if name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) => Ok(()),
+        "http" if ktrlr_ops::agent::share::is_loopback_host(name) => Ok(()),
         "http" => Err(format!("{url:?} is plain http: use https, so the token is not sent in the clear (http is for localhost only)")),
         _ => Err(format!("{url:?} is not an http(s) address")),
+    }
+}
+
+/// Session sharing. The two addresses are provisional defaults until the servers are stood up: the relay's host, and
+/// Ktrlr Cloud's host for the code server (its `/codes` route). A changed `relay` or `code_server` applies to the next
+/// pairing; links that are already live keep theirs.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ShareConfig {
+    /// Whether this machine may host shared conversations. Default: false.
+    pub enabled: bool,
+    /// The relay's address: https, or http for a loopback host.
+    pub relay: String,
+    /// The code server's address, a Ktrlr Cloud server's `/codes`: wss, or ws for a loopback host. No Cloud account is
+    /// needed and none is sent.
+    pub code_server: String,
+}
+
+impl Default for ShareConfig {
+    fn default() -> Self {
+        Self { enabled: false, relay: ktrlr_ops::agent::share::DEFAULT_RELAY.to_owned(), code_server: ktrlr_ops::agent::share::DEFAULT_CODE_SERVER.to_owned() }
     }
 }
 
@@ -353,6 +367,7 @@ impl Default for Config {
             cloud: CloudConfig::default(),
             updates: UpdatesConfig::default(),
             ship: sessions::ship::ShipLayer::default(),
+            share: ShareConfig::default(),
         }
     }
 }
@@ -620,7 +635,10 @@ pub fn with_key(text: &str, key: &str, value: &serde_json::Value) -> Result<Stri
 }
 
 fn parse(text: &str, path: &Path) -> Result<Config, String> {
-    let config: Config = serde_json::from_str(text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut config: Config = serde_json::from_str(text).map_err(|e| format!("{}: {e}", path.display()))?;
+    // The checks below trim, and the clients that dial these addresses do not.
+    config.share.relay = config.share.relay.trim().to_owned();
+    config.share.code_server = config.share.code_server.trim().to_owned();
     EnvFilter::try_new(&config.log).map_err(|e| format!("{}: invalid log filter {:?}: {e}", path.display(), config.log))?;
     if let Some(i) = config.repos.iter().position(|r| r.remote.trim().is_empty()) {
         return Err(format!("{}: repos[{i}] has an empty remote", path.display()));
@@ -668,6 +686,8 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
     if let Some(url) = &config.cloud.url {
         check_cloud_url(url).map_err(|reason| format!("{}: cloud.url: {reason}", path.display()))?;
     }
+    ktrlr_ops::agent::share::check_relay_url(&config.share.relay).map_err(|reason| format!("{}: share.relay: {reason}", path.display()))?;
+    ktrlr_ops::agent::share::check_code_server_url(&config.share.code_server).map_err(|reason| format!("{}: share.code_server: {reason}", path.display()))?;
     if let Some(file) = &config.cloud.token_file
         && !crate::paths::expand_home(file).is_absolute()
     {

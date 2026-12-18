@@ -1,0 +1,340 @@
+//! The code server library over a real WebSocket on localhost, driven through the share crate's own client. The accept
+//! loop below is the little a host has to do: admit, upgrade by the deadline, run the connection.
+//!
+//! The clock tests pause tokio's clock after their connections exist, and keep the runtime busy while it is paused
+//! (`hold_clock_still`).
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use share::mailbox::{Mood, Phase, Side};
+use share::{Mailbox, MailboxChannel, MailboxError, Nameplate, WsMailbox};
+use share_mailbox::{MailboxConfig, MailboxServer, RateKey, RateLimit, Refused, websocket_builder};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+use tokio::time::timeout_at;
+
+/// A paused tokio clock jumps to the next timer whenever the runtime is idle, and a socket that is still connecting or
+/// reading looks idle. A task that never waits keeps the runtime busy, so the clock moves only when a test advances it.
+struct Busy(JoinHandle<()>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn hold_clock_still() -> Busy {
+    tokio::time::pause();
+    Busy(tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    }))
+}
+
+/// Many requests per address, so that tests that make a lot of connections do not meet the rate limit.
+fn roomy() -> MailboxConfig {
+    MailboxConfig { rate: RateLimit { burst: 1000, ..RateLimit::default() }, ..MailboxConfig::default() }
+}
+
+/// Admits each connection by its peer address, drops it at once when the server refuses, and otherwise upgrades it by
+/// the admission's deadline and hands it to the server.
+async fn accept_loop(listener: TcpListener, server: MailboxServer) {
+    loop {
+        let Ok((stream, peer)) = listener.accept().await else { continue };
+        let Ok(admission) = server.admit(RateKey::new(peer.ip())) else { continue };
+        let server = server.clone();
+        tokio::spawn(async move {
+            if let Ok(Ok((_request, ws))) = timeout_at(admission.handshake_deadline(), websocket_builder().accept(stream)).await {
+                server.run_connection(ws, admission).await;
+            }
+        });
+    }
+}
+
+async fn start_server(config: MailboxConfig) -> (SocketAddr, MailboxServer) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = MailboxServer::new(config);
+    tokio::spawn(accept_loop(listener, server.clone()));
+    (addr, server)
+}
+
+async fn start_at(config: MailboxConfig) -> SocketAddr {
+    start_server(config).await.0
+}
+
+async fn start(config: MailboxConfig) -> WsMailbox {
+    WsMailbox::new(format!("ws://{}", start_at(config).await))
+}
+
+/// Allocates until the server has room for one more connection: a closed connection frees its place a moment later.
+async fn allocate_when_there_is_room(mailbox: &WsMailbox) -> (Nameplate, share::WsChannel) {
+    for _ in 0..100_000 {
+        match mailbox.allocate().await {
+            Ok(allocated) => return allocated,
+            Err(_) => tokio::task::yield_now().await,
+        }
+    }
+    panic!("the server never made room");
+}
+
+/// A host and a guest channel on the same nameplate.
+async fn pair_of_channels(mailbox: &WsMailbox) -> (Nameplate, share::WsChannel, share::WsChannel) {
+    let (nameplate, host) = mailbox.allocate().await.unwrap();
+    let guest = mailbox.open(nameplate).await.unwrap();
+    (nameplate, host, guest)
+}
+
+#[tokio::test]
+async fn messages_reach_the_other_side_in_order_even_before_it_opens() {
+    let mailbox = start(roomy()).await;
+    let (nameplate, mut host) = mailbox.allocate().await.unwrap();
+    host.send(Phase::Pake, b"first".to_vec()).await.unwrap();
+    host.send(Phase::Addr, b"second".to_vec()).await.unwrap();
+    let mut guest = mailbox.open(nameplate).await.unwrap();
+    guest.send(Phase::Pake, b"reply".to_vec()).await.unwrap();
+
+    let first = guest.recv().await.unwrap();
+    let second = guest.recv().await.unwrap();
+    assert_eq!((first.side, first.phase, first.body), (Side::Host, Phase::Pake, b"first".to_vec()));
+    assert_eq!((second.phase, second.body), (Phase::Addr, b"second".to_vec()));
+    let reply = host.recv().await.unwrap();
+    assert_eq!((reply.side, reply.body), (Side::Guest, b"reply".to_vec()));
+}
+
+#[tokio::test]
+async fn a_third_opener_is_crowded() {
+    let mailbox = start(roomy()).await;
+    let (nameplate, _host, _guest) = pair_of_channels(&mailbox).await;
+    assert_eq!(mailbox.open(nameplate).await.err(), Some(MailboxError::Crowded));
+}
+
+#[tokio::test]
+async fn an_unknown_nameplate_is_unknown() {
+    let mailbox = start(roomy()).await;
+    assert_eq!(mailbox.open(Nameplate(4242)).await.err(), Some(MailboxError::Unknown));
+}
+
+#[tokio::test]
+async fn a_nameplate_takes_eight_messages_and_the_ninth_kills_it() {
+    let mailbox = start(roomy()).await;
+    let (nameplate, mut host, mut guest) = pair_of_channels(&mailbox).await;
+    for n in 0..9u8 {
+        host.send(Phase::Pake, vec![n]).await.unwrap();
+    }
+    for n in 0..8u8 {
+        assert_eq!(guest.recv().await.unwrap().body, vec![n]);
+    }
+    assert_eq!(guest.recv().await.err(), Some(MailboxError::Closed));
+    assert_eq!(host.recv().await.err(), Some(MailboxError::Closed));
+    assert_eq!(mailbox.open(nameplate).await.err(), Some(MailboxError::Unknown));
+}
+
+#[tokio::test]
+async fn a_body_takes_4096_bytes_and_one_more_kills_the_nameplate() {
+    let mailbox = start(roomy()).await;
+    let (nameplate, mut host, mut guest) = pair_of_channels(&mailbox).await;
+    host.send(Phase::Addr, vec![7; 4096]).await.unwrap();
+    host.send(Phase::Addr, vec![7; 4097]).await.unwrap();
+    assert_eq!(guest.recv().await.unwrap().body.len(), 4096);
+    assert_eq!(guest.recv().await.err(), Some(MailboxError::Closed));
+    assert_eq!(host.recv().await.err(), Some(MailboxError::Closed));
+    assert_eq!(mailbox.open(nameplate).await.err(), Some(MailboxError::Unknown));
+}
+
+#[tokio::test]
+async fn a_close_of_any_mood_kills_the_nameplate_for_the_other_side() {
+    let mailbox = start(roomy()).await;
+    for mood in [Mood::Happy, Mood::Scary, Mood::Lonely] {
+        let (nameplate, host, mut guest) = pair_of_channels(&mailbox).await;
+        host.close(mood).await.unwrap();
+        assert_eq!(guest.recv().await.err(), Some(MailboxError::Closed), "{mood:?}");
+        assert_eq!(mailbox.open(nameplate).await.err(), Some(MailboxError::Unknown), "{mood:?}");
+
+        let (_, mut host, guest) = pair_of_channels(&mailbox).await;
+        guest.close(mood).await.unwrap();
+        assert_eq!(host.recv().await.err(), Some(MailboxError::Closed), "{mood:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_close_does_not_cut_off_what_the_closing_side_sent_before() {
+    let mailbox = start(roomy()).await;
+    let (_, mut host, mut guest) = pair_of_channels(&mailbox).await;
+    host.send(Phase::Addr, b"last words".to_vec()).await.unwrap();
+    host.close(Mood::Happy).await.unwrap();
+    assert_eq!(guest.recv().await.unwrap().body, b"last words".to_vec());
+    assert_eq!(guest.recv().await.err(), Some(MailboxError::Closed));
+}
+
+#[tokio::test]
+async fn a_dropped_connection_kills_the_nameplate_for_the_other_side() {
+    let mailbox = start(roomy()).await;
+    let (nameplate, host, mut guest) = pair_of_channels(&mailbox).await;
+    drop(host);
+    assert_eq!(guest.recv().await.err(), Some(MailboxError::Closed));
+    assert_eq!(mailbox.open(nameplate).await.err(), Some(MailboxError::Unknown));
+}
+
+#[tokio::test]
+async fn the_lowest_free_nameplate_is_reused_after_a_close() {
+    let mailbox = start(roomy()).await;
+    let (first, first_channel) = mailbox.allocate().await.unwrap();
+    let (second, _second_channel) = mailbox.allocate().await.unwrap();
+    assert_eq!((first, second), (Nameplate(1), Nameplate(2)));
+    first_channel.close(Mood::Lonely).await.unwrap();
+    let (again, _channel) = mailbox.allocate().await.unwrap();
+    assert_eq!(again, first);
+}
+
+#[tokio::test]
+async fn a_nameplate_expires_ten_minutes_after_it_was_allocated() {
+    let config = roomy();
+    assert_eq!(config.plate_ttl, Duration::from_secs(600));
+    let ttl = config.plate_ttl;
+    let mailbox = start(config).await;
+    let (nameplate, mut host, mut guest) = pair_of_channels(&mailbox).await;
+
+    let _busy = hold_clock_still();
+    tokio::time::advance(ttl - Duration::from_secs(1)).await;
+    guest.send(Phase::Pake, b"still here".to_vec()).await.unwrap();
+    assert_eq!(host.recv().await.unwrap().body, b"still here".to_vec());
+
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert_eq!(host.recv().await.err(), Some(MailboxError::Expired));
+    assert_eq!(guest.recv().await.err(), Some(MailboxError::Expired));
+    assert_eq!(mailbox.open(nameplate).await.err(), Some(MailboxError::Unknown));
+}
+
+#[tokio::test]
+async fn an_address_that_asks_too_often_is_limited_until_its_bucket_refills() {
+    let refill = Duration::from_secs(3600);
+    let config = MailboxConfig { rate: RateLimit { burst: 2, refill_every: refill }, ..MailboxConfig::default() };
+    let mailbox = start(config).await;
+    let (nameplate, _host) = mailbox.allocate().await.unwrap();
+    let _guest = mailbox.open(nameplate).await.unwrap();
+    assert_eq!(mailbox.allocate().await.err(), Some(MailboxError::RateLimited));
+    assert_eq!(mailbox.open(nameplate).await.err(), Some(MailboxError::RateLimited));
+
+    let _busy = hold_clock_still();
+    tokio::time::advance(refill).await;
+    let allocated = mailbox.allocate().await;
+    assert!(allocated.is_ok(), "one token came back: {:?}", allocated.err());
+    assert_eq!(mailbox.allocate().await.err(), Some(MailboxError::RateLimited), "only one");
+}
+
+#[tokio::test]
+async fn a_key_holds_three_live_nameplates_and_gets_one_back_after_a_close() {
+    let mailbox = start(roomy()).await;
+    assert_eq!(MailboxConfig::default().max_plates_per_key, 3);
+    let (_, first) = mailbox.allocate().await.unwrap();
+    let (_, _second) = mailbox.allocate().await.unwrap();
+    let (_, _third) = mailbox.allocate().await.unwrap();
+    assert_eq!(mailbox.allocate().await.err(), Some(MailboxError::RateLimited));
+
+    first.close(Mood::Lonely).await.unwrap();
+    assert!(mailbox.allocate().await.is_ok());
+}
+
+#[tokio::test]
+async fn a_key_over_its_connection_cap_is_closed_at_once_until_one_of_its_connections_ends() {
+    let config = MailboxConfig { max_connections_per_key: 2, ..roomy() };
+    let mailbox = start(config).await;
+    let (nameplate, _host) = mailbox.allocate().await.unwrap();
+    let guest = mailbox.open(nameplate).await.unwrap();
+    let refused = mailbox.allocate().await.err();
+    assert!(matches!(refused, Some(MailboxError::Unreachable(_))), "{refused:?}");
+
+    drop(guest);
+    allocate_when_there_is_room(&mailbox).await;
+}
+
+#[tokio::test]
+async fn the_server_closes_connections_past_its_global_cap() {
+    let config = MailboxConfig { max_connections: 2, max_connections_per_key: 100, ..roomy() };
+    let mailbox = start(config).await;
+    let (nameplate, _host) = mailbox.allocate().await.unwrap();
+    let guest = mailbox.open(nameplate).await.unwrap();
+    let refused = mailbox.allocate().await.err();
+    assert!(matches!(refused, Some(MailboxError::Unreachable(_))), "{refused:?}");
+
+    drop(guest);
+    allocate_when_there_is_room(&mailbox).await;
+}
+
+/// Returns once the server has admitted every connection made before this call: it admits in order, so a probe that is
+/// answered comes after them.
+async fn accepted_everything_before(addr: std::net::SocketAddr) {
+    let mut probe = TcpStream::connect(addr).await.unwrap();
+    upgrade(&mut probe).await;
+}
+
+/// The upgrade request of a WebSocket client, up to the end of the server's answer.
+async fn upgrade(stream: &mut TcpStream) {
+    let request = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    while !answer.ends_with(b"\r\n\r\n") {
+        answer.push(stream.read_u8().await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn the_handshake_deadline_runs_from_admission_and_does_not_restart_at_the_upgrade() {
+    let config = roomy();
+    let limit = config.handshake_timeout;
+    assert_eq!(limit, Duration::from_secs(10));
+    let addr = start_at(config).await;
+    let mut slow = TcpStream::connect(addr).await.unwrap();
+    accepted_everything_before(addr).await;
+
+    let _busy = hold_clock_still();
+    tokio::time::advance(limit - Duration::from_secs(3)).await;
+    upgrade(&mut slow).await;
+    tokio::time::advance(Duration::from_secs(4)).await;
+    // The server leaves with a close frame (opcode 8) once the deadline from admission has passed, 7 seconds after the upgrade.
+    assert_eq!(slow.read_u8().await.unwrap() & 0x0f, 8);
+}
+
+#[tokio::test]
+async fn a_connection_that_never_upgrades_is_dropped_at_the_deadline() {
+    let config = roomy();
+    let limit = config.handshake_timeout;
+    let addr = start_at(config).await;
+    let mut silent = TcpStream::connect(addr).await.unwrap();
+    accepted_everything_before(addr).await;
+
+    let _busy = hold_clock_still();
+    tokio::time::advance(limit + Duration::from_secs(1)).await;
+    let mut rest = Vec::new();
+    assert_eq!(silent.read_to_end(&mut rest).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_shutdown_ends_every_connection_and_frees_its_nameplate() {
+    let (addr, server) = start_server(roomy()).await;
+    let mailbox = WsMailbox::new(format!("ws://{addr}"));
+    let (nameplate, mut host, mut guest) = pair_of_channels(&mailbox).await;
+    server.shutdown();
+    assert_eq!(host.recv().await.err(), Some(MailboxError::Closed));
+    assert_eq!(guest.recv().await.err(), Some(MailboxError::Closed));
+    let after = mailbox.open(nameplate).await.err();
+    assert!(after.is_some(), "no connection opens a nameplate after a shutdown: {after:?}");
+}
+
+#[test]
+fn admission_counts_the_server_and_each_key_and_gives_its_place_back() {
+    let config = MailboxConfig { max_connections: 3, max_connections_per_key: 2, ..MailboxConfig::default() };
+    let server = MailboxServer::new(config);
+    let (a, b) = (RateKey::new("203.0.113.1".parse().unwrap()), RateKey::new("203.0.113.2".parse().unwrap()));
+    let first = server.admit(a).unwrap();
+    let _second = server.admit(a).unwrap();
+    assert_eq!(server.admit(a).err(), Some(Refused::KeyFull));
+    let _third = server.admit(b).unwrap();
+    assert_eq!(server.admit(b).err(), Some(Refused::ServerFull), "the server is full before b's own cap");
+    drop(first);
+    assert!(server.admit(b).is_ok());
+}

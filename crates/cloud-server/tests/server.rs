@@ -270,3 +270,56 @@ async fn the_operator_disables_enables_and_deletes_accounts() {
     assert_eq!(thread.author.name, "someone", "ada's comment on bo's document stays");
     server.stop().await;
 }
+
+/// Half a request line, then nothing: the server closes the connection once `timeouts.headers` has passed, and not before.
+#[tokio::test(flavor = "multi_thread")]
+async fn half_a_request_line_is_closed_after_the_headers_timeout() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::tempdir().unwrap();
+    write_config(dir.path(), r#"{"listen": "127.0.0.1:0", "timeouts": {"headers": 1}}"#);
+    let server = Server::start(dir.path(), None).await.unwrap();
+    let started = std::time::Instant::now();
+    let mut stream = tokio::net::TcpStream::connect(server.local_addr()).await.unwrap();
+    stream.write_all(b"GET /healt").await.unwrap();
+    let mut answer = Vec::new();
+    // The wait ends when the server closes; the limit only fails a test whose server never does.
+    let closed = tokio::time::timeout(test_support::PATIENCE, stream.read_to_end(&mut answer)).await;
+    assert!(closed.is_ok(), "the server never closed a connection that sent half a request line");
+    // timing: a connection must not be cut off before the configured timeouts.headers of one second
+    assert!(started.elapsed() >= Duration::from_secs(1), "closed after {:?}", started.elapsed());
+    assert!(!String::from_utf8_lossy(&answer).contains("200 OK"), "half a request is no request");
+    server.stop().await;
+}
+
+/// A request that is half read when `stop` is called still gets its whole answer, and `stop` returns only after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_lets_a_request_in_flight_finish_and_returns_after_it() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path()).await;
+    let addr = server.local_addr();
+    let body = r#"{"email": "ada@example.com"}"#;
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    // Expect: 100-continue makes the server say so once the handler starts reading the body: the request is in flight.
+    let head = format!(
+        "POST /api/v1/auth/code HTTP/1.1\r\nHost: {addr}\r\nSec-Fetch-Site: same-origin\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut interim = Vec::new();
+    while !interim.ends_with(b"\r\n\r\n") {
+        interim.push(stream.read_u8().await.unwrap());
+    }
+    assert!(String::from_utf8_lossy(&interim).starts_with("HTTP/1.1 100"), "{}", String::from_utf8_lossy(&interim));
+
+    let stopping = tokio::spawn(server.stop());
+    // The listener closes, then the open connections are told to finish.
+    eventually("the listener to close", async || tokio::net::TcpStream::connect(addr).await.is_err()).await;
+    assert!(!stopping.is_finished(), "stop returned with a request still in flight");
+
+    stream.write_all(body.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 202"), "the request in flight got its answer: {answer}");
+    tokio::time::timeout(test_support::PATIENCE, stopping).await.expect("stop returns once the request is answered").unwrap();
+}

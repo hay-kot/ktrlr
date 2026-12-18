@@ -4512,6 +4512,10 @@ unavailable (exit 5) with the reason and both paths.
   pulls comment threads, default 5, 0 only on `ktrl cloud pull_comments`; `inbox`
   gets one item per pull that brings comments by other people, `box/in-...` for a
   linked machine's inbox, absent for none),
+  `share` (`{ "enabled": false, "relay": "...", "code_server": "..." }`: session
+  sharing, off by default and not usable yet; `ktrl share settings [--machine box]`
+  reads it and `--enabled`, `--relay`, `--code-server` write it; the relay is
+  `https://` and the code server `wss://`, plain `http://` or `ws://` only to localhost),
   `plugins` (`{ "collections": ["~/Library/Mobile Documents/com~apple~CloudDocs/Ktrlr/plugins/personal"] }`:
   the plugin collections this machine loads, in order, `~` expands; `installed` is the
   folder for installed plugins' copies, default `plugins` in the data home, `~` expands; absent, the

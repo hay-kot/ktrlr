@@ -15,10 +15,12 @@ use ktrlr_cloud_proto::{
     SignInStart, SignInVerify, Thread, ThreadCreate, ThreadList, ThreadUpdate, TokenCreate, TokenCreated, Version, Viewer,
 };
 use memory_serve::CacheControl;
+use share_mailbox::MailboxServer;
 use tokio::sync::watch;
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{Auth, AuthError, Clock, Credential, Principal, SESSION_TTL_MS, Scope, Via};
+use crate::codes::{self, CodesState};
 use crate::config::{Config, checked_email};
 use crate::documents::{self, SourceFilter};
 use crate::guard::{Limiter, client_ip, limit_key};
@@ -106,6 +108,8 @@ pub struct AppState {
     pub live: Hub,
     /// Signs the frame URLs of HTML documents (`usercontent`).
     pub frames: FrameKey,
+    /// The session sharing code server behind `/codes` (`codes`).
+    pub codes: MailboxServer,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -149,11 +153,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/{*rest}", any(api_not_found))
         .with_state(state.clone());
     let streams = Router::new().route("/api/v1/documents/{doc}/events", get(document_events)).route("/api/v1/public/{doc}/events", get(document_events)).with_state(state.clone());
+    let codes = codes::router(CodesState { mailbox: state.codes.clone(), config: state.config.clone() });
     api.merge(web_app())
         // A layer wraps only the routes added before it, so the streams, merged after, stay open for as long as a
-        // reader watches.
+        // reader watches, and so does a `/codes` connection, which lives as long as its nameplate.
         .layer(middleware::from_fn_with_state(state.clone(), request_deadline))
         .merge(streams)
+        .merge(codes)
         .layer(middleware::from_fn(cross_origin_guard))
         .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         // Outside the app's own layers: the usercontent host gets none of the app's routes or headers.
@@ -362,10 +368,7 @@ impl AppState {
     }
 
     fn client(&self, peer: SocketAddr, headers: &HeaderMap) -> String {
-        // trusted_proxies was checked when the config loaded; a bad value never gets here.
-        let proxies = self.config.borrow().proxies().unwrap_or_default();
-        let forwarded = headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok());
-        limit_key(client_ip(peer.ip(), forwarded, &proxies))
+        limit_key(client_addr(&self.config.borrow(), peer, headers))
     }
 
     /// Whether the session cookie must be Secure: always, unless the server is reached over plain http, which
@@ -420,6 +423,15 @@ impl AppState {
         self.limit(&self.limits.writes_per_account, &principal.account.id)?;
         Ok(principal)
     }
+}
+
+/// The client behind a request: the peer, or the address `X-Forwarded-For` names when the peer is one of
+/// `trusted_proxies`. Every per-client limit counts by this, `/codes` included.
+pub(crate) fn client_addr(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
+    // trusted_proxies was checked when the config loaded; a bad value never gets here.
+    let proxies = config.proxies().unwrap_or_default();
+    let forwarded = headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok());
+    client_ip(peer.ip(), forwarded, &proxies)
 }
 
 fn is_loopback_host(host: &str) -> bool {

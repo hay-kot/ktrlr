@@ -4,6 +4,7 @@
 
 pub mod anchor;
 pub mod auth;
+pub mod codes;
 pub mod config;
 #[cfg(debug_assertions)]
 mod dev_web;

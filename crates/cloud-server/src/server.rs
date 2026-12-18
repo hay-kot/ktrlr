@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
+use share_mailbox::{MailboxConfig, MailboxServer};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -30,6 +31,7 @@ pub struct Server {
     /// The outbox and the sweeper: stopped with the server.
     workers: Vec<JoinHandle<()>>,
     live: Hub,
+    codes: MailboxServer,
     _watcher: ktrlr_config_watch::Watch,
 }
 
@@ -37,6 +39,12 @@ impl Server {
     /// Opens the data folder, migrates the database, binds `listen` and starts serving. A bad `cloud.json`
     /// fails the start: there is no last good config to keep yet.
     pub async fn start(data: &Path, on_log: Option<OnLog>) -> anyhow::Result<Server> {
+        Server::start_with(data, on_log, MailboxConfig::default()).await
+    }
+
+    /// `start` with the limits of the `/codes` code server set by the caller. They are no `cloud.json` key: a server
+    /// runs the defaults, and tests need shorter deadlines and smaller caps.
+    pub async fn start_with(data: &Path, on_log: Option<OnLog>, codes: MailboxConfig) -> anyhow::Result<Server> {
         std::fs::create_dir_all(data).with_context(|| format!("cannot create {}", data.display()))?;
         let config = Arc::new(config::load(data).map_err(anyhow::Error::msg)?);
         for warning in config.warnings() {
@@ -55,12 +63,22 @@ impl Server {
         let auth = Auth::new(store.clone(), config_rx.clone(), clock.clone(), crate::auth::load_code_key(data)?);
         let live = Hub::default();
         let frames = FrameKey::load_or_create(data)?;
-        let app = router(AppState { store: store.clone(), config: config_rx.clone(), auth: auth.clone(), limits: Arc::new(Limits::default()), clock: clock.clone(), live: live.clone(), frames });
+        let codes = MailboxServer::new(codes);
+        let app = router(AppState {
+            store: store.clone(),
+            config: config_rx.clone(),
+            auth: auth.clone(),
+            limits: Arc::new(Limits::default()),
+            clock: clock.clone(),
+            live: live.clone(),
+            frames,
+            codes: codes.clone(),
+        });
         let workers =
             vec![tokio::spawn(Outbox { auth: auth.clone(), store: store.clone(), config: config_rx.clone(), data: data.to_path_buf(), clock: clock.clone() }.run()), tokio::spawn(sweep(auth.clone()))];
         let task = tokio::spawn(supervise(app, listener, config_rx.clone(), addr_tx, applied_rx, stop_rx, on_log));
         tracing::info!(addr = %*addr_rx.borrow(), data = %data.display(), "ktrlr-cloud serving");
-        Ok(Server { addr: addr_rx, config: config_rx, store, auth, stop: Some(stop_tx), live, task, workers, _watcher: watcher })
+        Ok(Server { addr: addr_rx, config: config_rx, store, auth, stop: Some(stop_tx), live, codes, task, workers, _watcher: watcher })
     }
 
     /// Where the server listens now. It changes when an edit moves `listen`.
@@ -87,6 +105,8 @@ impl Server {
     /// Stops taking connections and waits for the open requests to finish.
     pub async fn stop(mut self) {
         self.live.close();
+        // Upgraded connections are no longer the listener's: it cannot wait for them, so end them here.
+        self.codes.shutdown();
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -170,7 +190,10 @@ async fn supervise(
 /// How long to wait after a failed accept, such as one past the open-file limit, before the next.
 const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Serves `app` until `drain` fires, then waits for the open connections to finish.
+/// Serves `app` until `drain` fires, then waits for the open connections to finish. A connection that upgraded (`/codes`)
+/// is finished from here: it belongs to its own task, which `MailboxServer::shutdown` ends.
+///
+/// Not hyper-util's `GracefulShutdown`: it cannot watch a connection that takes upgrades.
 ///
 /// Not `axum::serve`: it gives hyper no timer, so hyper's header timeout never runs and a client that sends its
 /// headers a byte at a time holds a connection for ever (security finding 12).
@@ -179,7 +202,9 @@ async fn serve(listener: tokio::net::TcpListener, app: axum::Router, config: wat
     use hyper_util::rt::{TokioIo, TokioTimer};
     use tower::ServiceExt;
 
-    let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+    // Draining: true tells each connection to finish its request and close. A connection holds its receiver until it
+    // ends, so `closed()` below completes when the last one is gone.
+    let draining = watch::channel(false).0;
     tokio::pin!(drain);
     loop {
         let (stream, peer) = tokio::select! {
@@ -199,14 +224,24 @@ async fn serve(listener: tokio::net::TcpListener, app: axum::Router, config: wat
             app.clone().oneshot(request)
         });
         let headers = config.borrow().timeouts.headers();
-        let connection = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(headers).serve_connection(TokioIo::new(stream), service);
-        let connection = graceful.watch(connection);
+        // with_upgrades: `/codes` takes its connection over after the 101.
+        let connection = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(headers).serve_connection(TokioIo::new(stream), service).with_upgrades();
+        let mut drain_signal = draining.subscribe();
         tokio::spawn(async move {
-            if let Err(e) = connection.await {
+            let mut connection = std::pin::pin!(connection);
+            let ended = tokio::select! {
+                ended = connection.as_mut() => ended,
+                _ = drain_signal.changed() => {
+                    connection.as_mut().graceful_shutdown();
+                    connection.as_mut().await
+                }
+            };
+            if let Err(e) = ended {
                 tracing::debug!(error = %e, "connection ended");
             }
         });
     }
     drop(listener);
-    graceful.shutdown().await;
+    draining.send_replace(true);
+    draining.closed().await;
 }

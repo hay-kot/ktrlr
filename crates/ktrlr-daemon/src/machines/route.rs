@@ -221,6 +221,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         | "repo_checkout.set"
         | "user.show"
         | "user.set"
+        | "share.settings"
         | "repo.info"
         | "repo.status"
         | "repo.diff"

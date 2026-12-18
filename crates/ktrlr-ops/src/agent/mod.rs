@@ -21,6 +21,7 @@ pub mod rules;
 pub mod schedules;
 pub mod sessions;
 pub mod setup;
+pub mod share;
 pub mod ship;
 pub mod tasks;
 pub mod terminals;

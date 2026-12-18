@@ -5165,6 +5165,25 @@ fn two_machines_user_set() {
     assert_eq!(machines.local.json(&["user", "show"])["configured"], false, "the hub's own user stays");
 }
 
+#[test]
+fn two_machines_share_settings() {
+    let (machines, _, _) = memory_machines();
+    let set = machines.local.json(&["share", "settings", "--machine", REMOTE, "--enabled", "true", "--relay", "http://127.0.0.1:3340", "--code-server", "ws://127.0.0.1:3341/codes"]);
+    assert_eq!(
+        (set["machine"].as_str(), set["enabled"].as_bool(), set["relay"].as_str(), set["code_server"].as_str()),
+        (Some(REMOTE), Some(true), Some("http://127.0.0.1:3340"), Some("ws://127.0.0.1:3341/codes")),
+        "{set}"
+    );
+    let on_box = machines.remote.json(&["share", "settings"]);
+    assert_eq!((on_box["enabled"].as_bool(), on_box["relay"].as_str(), on_box["code_server"].as_str()), (Some(true), Some("http://127.0.0.1:3340"), Some("ws://127.0.0.1:3341/codes")), "{on_box}");
+    let hub = machines.local.json(&["share", "settings"]);
+    assert_eq!(
+        (hub["enabled"].as_bool(), hub["relay"].as_str(), hub["code_server"].as_str()),
+        (Some(false), Some("https://relay.ktrlr.app"), Some("wss://cloud.ktrlr.app/codes")),
+        "the hub's own settings stay: {hub}"
+    );
+}
+
 /// Two people who share a login name: the hub works for one, box for the other.
 fn two_users() -> (Machines, String, String) {
     let (machines, local_id, remote_id) = memory_machines();

@@ -182,12 +182,15 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     // Ktrlr Cloud: a separate server the daemon calls over HTTP. It may link shared leaf crates, never the daemon,
     // ops or a domain store (.hive/design-docs/2026-12-07-ktrlr-cloud.md, "Crate placement").
     ("ktrlr-cloud-proto", &[]),
-    ("ktrlr-cloud-server", &["ktrlr-cloud-proto", "ktrlr-config-watch"]),
+    ("ktrlr-cloud-server", &["ktrlr-cloud-proto", "ktrlr-config-watch", "ktrlr-share-mailbox"]),
     // The config file watch the daemon and the cloud server share: a leaf, no workspace crate.
     ("ktrlr-config-watch", &[]),
-    // Session sharing: iroh, SPAKE2 and the share wire protocol. A leaf, so its network stack is checked in one place;
-    // the app never links it.
-    ("ktrlr-share", &[]),
+    // Session sharing: iroh, SPAKE2 and the share wire protocol, on top of the mailbox message types. Its network stack is
+    // checked in one place; the app never links it, and neither does Ktrlr Cloud (`ktrlr_cloud_server_links_no_iroh`).
+    ("ktrlr-share", &["ktrlr-share-mailbox"]),
+    // The code server for session sharing, which Ktrlr Cloud mounts at /codes: the mailbox message types and the server
+    // logic, with no iroh and no crypto of its own. A leaf, so the client and the server share one definition of the protocol.
+    ("ktrlr-share-mailbox", &[]),
 ];
 
 /// Outside crates that open a store. The app links none of them.
@@ -198,6 +201,7 @@ struct Manifest {
     /// Workspace crates under `[dependencies]` and every `[target.*.dependencies]`.
     deps: BTreeSet<String>,
     dev_deps: BTreeSet<String>,
+    build_deps: BTreeSet<String>,
 }
 
 /// Dependency names from a manifest's text: each `name = ...` line under a
@@ -205,7 +209,7 @@ struct Manifest {
 fn manifest(path: &Path) -> Manifest {
     let text = read(path);
     let mut name = String::new();
-    let (mut deps, mut dev_deps) = (BTreeSet::new(), BTreeSet::new());
+    let (mut deps, mut dev_deps, mut build_deps) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let mut table = String::new();
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -220,9 +224,11 @@ fn manifest(path: &Path) -> Manifest {
             deps.insert(package_name(line, key));
         } else if table == "dev-dependencies" || (table.starts_with("target.") && table.ends_with(".dev-dependencies")) {
             dev_deps.insert(package_name(line, key));
+        } else if table == "build-dependencies" || (table.starts_with("target.") && table.ends_with(".build-dependencies")) {
+            build_deps.insert(package_name(line, key));
         }
     }
-    Manifest { name, deps, dev_deps }
+    Manifest { name, deps, dev_deps, build_deps }
 }
 
 /// The package a dependency line names: `alias = { package = "real", ... }` links `real`.
@@ -243,6 +249,54 @@ fn workspace() -> Vec<Manifest> {
         }
     }
     out
+}
+
+/// What each package in `Cargo.lock` depends on, by package name. A name with several versions merges them, which can
+/// only make a walk reach more.
+fn locked_dependencies() -> BTreeMap<String, BTreeSet<String>> {
+    let mut locked: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let (mut package, mut listing) = (String::new(), false);
+    for line in read(&root().join("Cargo.lock")).lines() {
+        if let Some(name) = line.strip_prefix("name = ") {
+            package = name.trim_matches('"').to_owned();
+            locked.entry(package.clone()).or_default();
+        } else if line == "dependencies = [" {
+            listing = true;
+        } else if listing && line == "]" {
+            listing = false;
+        } else if listing {
+            let entry = line.trim().trim_end_matches(',').trim_matches('"');
+            locked.get_mut(&package).expect("a dependency list follows its package's name").insert(entry.split(' ').next().unwrap_or(entry).to_owned());
+        }
+    }
+    locked
+}
+
+/// Ktrlr Cloud serves the session sharing code server but is no sharing client: iroh and SPAKE2 live in `ktrlr-share`, which
+/// the server may use in tests only. The walk starts at the server's own manifest and follows normal and build dependencies:
+/// `Cargo.lock` lists a workspace member's dev-dependencies too, so for a member this reads its manifest, and for
+/// everything else the lock file. No cargo call.
+#[test]
+fn ktrlr_cloud_server_links_no_iroh() {
+    let locked = locked_dependencies();
+    let members: BTreeMap<String, Manifest> = workspace().into_iter().map(|m| (m.name.clone(), m)).collect();
+    let mut reached = BTreeSet::new();
+    let mut pending = vec!["ktrlr-cloud-server".to_owned()];
+    while let Some(package) = pending.pop() {
+        if !reached.insert(package.clone()) {
+            continue;
+        }
+        match members.get(&package) {
+            Some(member) => pending.extend(member.deps.union(&member.build_deps).cloned()),
+            None => pending.extend(locked.get(&package).into_iter().flatten().cloned()),
+        }
+    }
+    for known in ["axum", "tokio", "ktrlr-share-mailbox", "tokio-websockets"] {
+        assert!(reached.contains(known), "the walk from ktrlr-cloud-server never reached {known}: the scan is broken");
+    }
+    assert!(locked.keys().any(|name| name.starts_with("iroh")), "Cargo.lock holds no iroh: the scan is broken");
+    let sharing: Vec<&String> = reached.iter().filter(|name| name.starts_with("iroh") || ["ktrlr-share", "spake2"].contains(&name.as_str())).collect();
+    assert!(sharing.is_empty(), "ktrlr-cloud-server links the sharing client's network stack (normal dependencies, via Cargo.lock): {sharing:?}");
 }
 
 /// The workspace crates the iOS core may path-depend on. It is built for iOS with its own lockfile, outside the

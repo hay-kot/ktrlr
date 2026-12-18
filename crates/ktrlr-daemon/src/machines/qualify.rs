@@ -782,6 +782,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
             | "repo_checkout.set"
             | "user.show"
             | "user.set"
+            | "share.settings"
             | "repo.info"
             | "repo.status"
             | "repo.diff"

@@ -104,6 +104,7 @@ mod session_runs;
 mod session_setup;
 mod session_token;
 mod setup_check;
+mod share;
 mod skills;
 mod tasks;
 pub mod terminals;
@@ -150,6 +151,7 @@ pub fn all_handlers(router: &mut Router) {
     reviews::review_handlers(router);
     memories::memory_handlers(router);
     user::user_handlers(router);
+    share::share_handlers(router);
     daemon_paths::daemon_paths_handlers(router);
     daemon_update::daemon_update_handlers(router);
     debug_stats::handlers(router);
