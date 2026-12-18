@@ -5801,6 +5801,83 @@ done
     assert_eq!(again.status.code(), Some(3), "the box's own not_found comes back: {}", stderr(&again));
 }
 
+/// The ids of the prompts waiting in a conversation view's queue, in order.
+#[cfg(unix)]
+fn queued_ids(view: &Value) -> Vec<String> {
+    view["queue"].as_array().map(|rows| rows.iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect()).unwrap_or_default()
+}
+
+/// The box's own view of the session's conversation, not through the hub.
+#[cfg(unix)]
+impl Conversations {
+    fn there_show(&self) -> Value {
+        self.f.machines.remote.json(&["conversation", "show", SAME_ID])
+    }
+
+    /// Puts the box's agent in a turn that does not end, so queued prompts keep waiting, and queues `ids` through the hub.
+    fn queue_while_working(&self, ids: &[&str]) {
+        self.ask();
+        for id in ids {
+            let queued = self.ktrl("queue", &[&Fixture::qualified(), id, &format!("text of {id}")]);
+            assert_eq!((queued["session"].as_str(), queued["machine"].as_str()), (Some("box/s-same0001"), Some(REMOTE)), "{queued}");
+        }
+    }
+}
+
+/// The row lands in the box's queue; the local session with the same id holds none.
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_queue() {
+    let c = Conversations::new();
+    c.queue_while_working(&["q-one"]);
+    let there = c.until(|v| queued_ids(v) == ["q-one"]);
+    assert_eq!(there["queue"][0]["text"], "text of q-one", "{there}");
+    assert_eq!(queued_ids(&c.there_show()), ["q-one"], "the box holds the row");
+    let here = c.f.machines.local.json(&["conversation", "show", &format!("local/{SAME_ID}")]);
+    assert!(queued_ids(&here).is_empty(), "the local session queued nothing: {here}");
+}
+
+/// The box's queue takes the new order.
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_queue_move() {
+    let c = Conversations::new();
+    c.queue_while_working(&["q-one", "q-two"]);
+    c.until(|v| queued_ids(v) == ["q-one", "q-two"]);
+    let moved = c.ktrl("queue_move", &[&Fixture::qualified(), "q-two", "q-one"]);
+    assert_eq!((moved["session"].as_str(), moved["machine"].as_str()), (Some("box/s-same0001"), Some(REMOTE)), "{moved}");
+    wait_for("the box's queue to take the new order", || queued_ids(&c.there_show()) == ["q-two", "q-one"]);
+}
+
+/// The box's queue loses the row, and the box's own not_found comes back for a second remove.
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_queue_remove() {
+    let c = Conversations::new();
+    c.queue_while_working(&["q-one", "q-two"]);
+    c.until(|v| queued_ids(v) == ["q-one", "q-two"]);
+    let removed = c.ktrl("queue_remove", &[&Fixture::qualified(), "q-one"]);
+    assert_eq!(removed["session"], "box/s-same0001", "{removed}");
+    assert_eq!(removed["removed"]["text"], "text of q-one", "{removed}");
+    assert_eq!(queued_ids(&c.there_show()), ["q-two"], "the box dropped the row");
+    let again = c.f.machines.local.run(&["conversation", "queue_remove", &Fixture::qualified(), "q-one"]);
+    assert_eq!(again.status.code(), Some(3), "the box's own not_found comes back: {}", stderr(&again));
+}
+
+/// The box's claude reads the prompt during its turn, and the row leaves the box's queue.
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_queue_send() {
+    let c = Conversations::new();
+    c.queue_while_working(&["q-one", "q-two"]);
+    c.until(|v| queued_ids(v) == ["q-one", "q-two"]);
+    let sent = c.ktrl("queue_send", &[&Fixture::qualified(), "q-two"]);
+    assert_eq!(sent["session"], "box/s-same0001", "{sent}");
+    wait_for("the remote claude to read the queued prompt", || c.remote_stdin().contains("text of q-two"));
+    assert!(!c.remote_stdin().contains("text of q-one"), "the other row keeps waiting: {}", c.remote_stdin());
+    assert_eq!(queued_ids(&c.there_show()), ["q-one"], "only the sent row left the box's queue");
+}
+
 /// Only the box's session is in its conversation view: the local session with the same id would refuse the command
 /// with `conflict`, so a run proves the hub sent it to the box.
 #[cfg(unix)]
