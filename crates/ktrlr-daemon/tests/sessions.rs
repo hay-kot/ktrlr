@@ -10379,6 +10379,8 @@ fn a_turns_status_changes_carry_no_items_so_the_streamed_feed_survives_them() {
     let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let id = create_id(&mut conn, json!({"name": "feed", "path": h.folder("feed"), "agent": claude.to_string_lossy()}));
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    // The agent's start ends idle with an event of its own, which would end the feed below before the turn began.
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
 
@@ -12644,7 +12646,8 @@ fn a_chat_stuck_on_a_send_recovers_with_a_daemon_restart() {
     let sent = send_aside(&h, &id, "look", &image);
     conversation_until(&mut h.conn(), &id, |v| v["status"] == "working");
     let dir = conversation_hosts(&h, bare(&id)).remove(0).0;
-    wait_until("the record to be on its way", || std::fs::read_to_string(dir.join("noted")).unwrap_or_default().contains("\"sent\""));
+    // The prompt's own note: `get_state` and `get_available_models` went out earlier and are noted as sent too.
+    wait_until("the record to be on its way", || std::fs::read_to_string(dir.join("noted")).unwrap_or_default().contains("\"type\":\"prompt\""));
     h.restart_after(|paths| patience(paths, 500, NEVER, NEVER, NEVER));
     drop(sent);
     let mut conn = h.conn();

@@ -30,6 +30,11 @@ pub(super) struct Turns {
     /// The snapshot the running turn began from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     open: Option<Open>,
+    /// Turns that ended and wait for their closing snapshot. Whoever snapshots first takes one: the thread `settle`
+    /// starts, or the next send, whose snapshot comes before the agent has its message, so the next turn's edits never
+    /// land in this one's card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    closing: Vec<Closing>,
     #[serde(default)]
     pub(super) done: Vec<TurnChanges>,
 }
@@ -38,6 +43,12 @@ pub(super) struct Turns {
 struct Open {
     from: String,
     started_at: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Closing {
+    open: Open,
+    ended_at: u64,
 }
 
 /// The checkout of session `id`; None for a chat or a session without a folder.
@@ -59,8 +70,9 @@ fn snapshot(dir: &Path) -> Option<String> {
 }
 
 /// The snapshot a turn that a send starts now begins from, taken with no lock held and before the agent has the
-/// message, so none of its edits can come first. None while a turn runs: the message joins it. A turn that ended where
-/// `settle` did not see it (a stopped session) ends here, at the same snapshot.
+/// message, so none of its edits can come first. None while a turn runs: the message joins it. Turns still waiting
+/// for their closing snapshot end here, at the same snapshot, and so does a turn that ended where `settle` did not see
+/// it (a session stopped mid-turn).
 pub(super) fn before_send(inner: &Arc<Inner>, key: &ConvKey) -> Option<String> {
     let dir = {
         let state = inner.state();
@@ -70,12 +82,26 @@ pub(super) fn before_send(inner: &Arc<Inner>, key: &ConvKey) -> Option<String> {
         checkout(&state, &key.session)?
     };
     let from = snapshot(&dir)?;
-    let mut state = inner.state();
-    let stale = state.conversations.by_key.get_mut(key).filter(|c| !in_turn(c.status)).and_then(|c| c.turns.open.take());
-    if let Some(open) = stale {
-        finish(inner, &mut state, key, &dir, open, from.clone(), now_ms());
+    let ended = {
+        let mut state = inner.state();
+        let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| !in_turn(c.status)) else { return Some(from) };
+        let stale = conversation.turns.open.take().map(|open| Closing { open, ended_at: now_ms() });
+        let mut ended = std::mem::take(&mut conversation.turns.closing);
+        ended.extend(stale);
+        if !ended.is_empty() {
+            keep(inner, &state, key);
+        }
+        ended
+    };
+    for closing in ended {
+        finish(inner, key, &dir, closing, from.clone());
     }
     Some(from)
+}
+
+/// Drops the open turn of a conversation whose turn never began: the message that opened it went back as not sent.
+pub(super) fn drop_open(conversation: &mut super::Conversation) {
+    conversation.turns.open = None;
 }
 
 /// Opens the turn a send began at `at`, from the snapshot `before_send` took.
@@ -109,24 +135,37 @@ pub(super) fn begin_unsent(inner: &Arc<Inner>, state: &State, key: &ConvKey, at:
 /// Ends the open turn of a conversation that left its turn: its closing snapshot and diff run in the background, and
 /// the card goes out when they are in.
 pub(super) fn settle(inner: &Arc<Inner>, state: &mut State, key: &ConvKey) {
-    let Some(open) = state.conversations.by_key.get_mut(key).filter(|c| !in_turn(c.status)).and_then(|c| c.turns.open.take()) else { return };
-    keep(inner, state, key);
     let Some(dir) = checkout(state, &key.session) else { return };
-    let ended_at = now_ms();
+    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| !in_turn(c.status)) else { return };
+    let Some(open) = conversation.turns.open.take() else { return };
+    let started_at = open.started_at;
+    conversation.turns.closing.push(Closing { open, ended_at: now_ms() });
+    keep(inner, state, key);
     let (inner, key) = (Arc::clone(inner), key.clone());
     let spawned = std::thread::Builder::new().name("turn-snapshot".into()).spawn(move || {
         let Some(to) = snapshot(&dir) else { return };
-        let mut state = inner.state();
-        finish(&inner, &mut state, &key, &dir, open, to, ended_at);
+        let closing = {
+            let mut state = inner.state();
+            let Some(closing) = state.conversations.by_key.get_mut(&key).and_then(|c| {
+                let at = c.turns.closing.iter().position(|closing| closing.open.started_at == started_at)?;
+                Some(c.turns.closing.remove(at))
+            }) else {
+                return;
+            };
+            keep(&inner, &state, &key);
+            closing
+        };
+        finish(&inner, &key, &dir, closing, to);
     });
     if let Err(e) = spawned {
         tracing::warn!("cannot snapshot the checkout for a turn's changes: {e}");
     }
 }
 
-/// Adds the turn from `open` to snapshot `to`, when it changed anything. Git runs under the state lock here, so
-/// callers reach it only after a turn: once per turn, and the diff of two trees reads no work tree.
-fn finish(inner: &Arc<Inner>, state: &mut State, key: &ConvKey, dir: &Path, open: Open, to: String, ended_at: u64) {
+/// Adds the turn that `closing` ended at snapshot `to`, when it changed anything. Takes the state lock only to add it:
+/// the diff runs several git processes, and every daemon op would wait on them.
+fn finish(inner: &Arc<Inner>, key: &ConvKey, dir: &Path, closing: Closing, to: String) {
+    let Closing { open, ended_at } = closing;
     let target = Target { base: Base::Turn, before: Some(open.from.clone()), after: Some(to.clone()), ..Target::default() };
     let files = match Repo::new(dir).changes(&target) {
         Ok((changes, _)) => changes.files,
@@ -138,7 +177,6 @@ fn finish(inner: &Arc<Inner>, state: &mut State, key: &ConvKey, dir: &Path, open
     if files.is_empty() {
         return;
     }
-    let Some(conversation) = state.conversations.by_key.get_mut(key) else { return };
     let turn = TurnChanges {
         started_at: open.started_at,
         ended_at,
@@ -149,13 +187,17 @@ fn finish(inner: &Arc<Inner>, state: &mut State, key: &ConvKey, dir: &Path, open
         deletions: files.iter().map(|f| f.deletions).sum(),
         files: files.into_iter().take(LISTED_FILES).collect(),
     };
+    let mut state = inner.state();
+    let Some(conversation) = state.conversations.by_key.get_mut(key) else { return };
     let done = &mut conversation.turns.done;
-    done.push(turn);
+    // Turns can finish out of order: a slow diff of one turn lands after the next turn's.
+    let at = done.partition_point(|t| t.started_at <= turn.started_at);
+    done.insert(at, turn);
     if done.len() > KEPT_TURNS {
         done.drain(..done.len() - KEPT_TURNS);
     }
-    keep(inner, state, key);
-    publish(state, key);
+    keep(inner, &state, key);
+    publish(&mut state, key);
 }
 
 /// The conversation's view with its turns and without its items, which `publish_changed` leaves out.
@@ -196,7 +238,7 @@ pub(super) fn bring_back(inner: &Inner, key: &ConvKey, agent: Agent) {
     };
     let mut state = inner.state();
     let conversation = entry(&mut state, key, agent);
-    if conversation.turns.open.is_none() && conversation.turns.done.is_empty() {
+    if conversation.turns.open.is_none() && conversation.turns.closing.is_empty() && conversation.turns.done.is_empty() {
         conversation.turns = turns;
     }
 }

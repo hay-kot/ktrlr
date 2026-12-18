@@ -1621,6 +1621,7 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
         conversation.end_turn();
         conversation.give_back(ENDED_UNREAD, |_| true);
         unsent::keep(inner, &state, &key);
+        turn_changes::settle(inner, &mut state, &key);
         drop(state);
         stop_process(process);
     }
@@ -2826,6 +2827,8 @@ fn message_gone(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str) {
     if began && in_turn(conversation.status) {
         conversation.status = ConversationStatus::Idle;
         conversation.end_turn();
+        turn_changes::drop_open(conversation);
+        turn_changes::keep(inner, &state, key);
     }
 }
 
@@ -2863,6 +2866,7 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
         if began && in_turn(conversation.status) {
             conversation.status = ConversationStatus::Idle;
             conversation.end_turn();
+            turn_changes::drop_open(conversation);
         }
         if let Some(link) = conversation.process.as_ref().and_then(|p| p.host.as_ref()) {
             lost.iter().for_each(|id| link.note_gone(id));
@@ -2871,6 +2875,7 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
     conversation.refresh_activity();
     if !lost.is_empty() {
         unsent::keep(inner, &state, key);
+        turn_changes::keep(inner, &state, key);
     }
     publish_restarted(&mut state, key);
     publish_changed(&mut state, key);
