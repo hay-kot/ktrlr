@@ -44,7 +44,7 @@ features:
   - { id: conversation-context, area: Sessions, title: Context window meter in the conversation composer, page: guides/conversation-view.md#write-a-message, status: page, media: none, since: 0.1.250 }
   - { id: conversation-tracker, area: Chats, title: Message tracker in the conversation view (marks, jump, Alt+Up and Alt+Down), page: guides/conversation-view.md#find-a-message-again, status: page, media: none, since: 0.1.322 }
   - { id: conversation-find, area: Chats, title: Find in a conversation with Cmd+F (bubbles and replies, also off screen), page: guides/conversation-view.md#search-the-conversation, status: page, media: none, since: 0.1.327 }
-  - { id: conversation-turn-changes, area: Chats, title: A card with the files a conversation turn changed and their diff, page: guides/conversation-view.md#see-what-a-turn-changed, status: page, media: none, since: 0.1.327 }
+  - { id: conversation-turn-changes, area: Chats, title: A card with the files a conversation turn changed and their diff, page: guides/conversation-view.md#see-what-a-turn-changed, status: page, media: none, since: 0.1.329 }
   - { id: conversation-drafts, area: Chats, title: Unsent text and files in the conversation composer survive a quit or a crash, page: guides/conversation-view.md#write-a-message, status: page, media: none, since: 0.1.326 }
   - { id: conversation-quote, area: Chats, title: Quote part of a reply in the conversation composer with a comment, page: guides/conversation-view.md#write-a-message, status: page, media: none, since: 0.1.327 }
   - { id: conversation-queue, area: Chats, title: Prompt queue for messages sent while an agent works, page: guides/conversation-view.md#queue-messages, status: page, media: none, since: 0.1.328 }
