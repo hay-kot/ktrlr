@@ -234,6 +234,8 @@ pub struct ConversationView {
     pane_width: std::rc::Rc<std::cell::Cell<Pixels>>,
     /// The feed's height from the last frame, for the message tracker.
     feed_height: std::rc::Rc<std::cell::Cell<Pixels>>,
+    /// The feed's place in the window from the last frame: the Quote button shows only over it.
+    feed_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     tracker: tracker::Tracker,
     /// The padding the list's rows were measured with: a width setting change remeasures them.
     seen_padding: Pixels,
@@ -863,8 +865,8 @@ impl ConversationView {
                 let this = this.clone();
                 cx.defer(move |cx| {
                     let _ = this.update(cx, |view, cx| {
-                        // The button floats where the selection ended in the window; a scroll moves the text away.
-                        if view.quote_pick.take().is_some() {
+                        // The Quote button follows its text as the feed scrolls.
+                        if view.quote_pick.is_some() {
                             cx.notify();
                         }
                         view.tracker.forget_jump();
@@ -924,6 +926,7 @@ impl ConversationView {
             image_loads: std::collections::HashMap::new(),
             pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))),
             feed_height: std::rc::Rc::new(std::cell::Cell::new(px(0.0))),
+            feed_bounds: std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
             tracker,
             seen_padding: px(0.0),
             files: Chips::default(),
@@ -1330,18 +1333,19 @@ impl ConversationView {
             return;
         }
         self.unknown_warned = None;
-        let message = quotes::message(&self.take_quotes(cx), &message);
+        let quoted = self.take_quotes(cx);
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         let paths: Vec<std::path::PathBuf> = self.files.take().into_iter().map(|chip| chip.path).collect();
         self.file_thumbs.clear();
         self.keep_draft(cx);
-        self.send_with_files(message, paths, window, cx);
+        self.send_with_files(message, quoted, paths, window, cx);
     }
 
-    /// Sends the files to the session's machine one by one, then the message with their paths there. A failure puts
-    /// the message and the chips back, so nothing the person wrote or picked is lost, unless the chat has the
-    /// message.
-    fn send_with_files(&mut self, message: String, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Sends the files to the session's machine one by one, then the quotes and the typed text with the files' paths
+    /// there. A failure puts the text, the quote cards and the chips back, so nothing the person wrote or picked is
+    /// lost, unless the chat has the message.
+    fn send_with_files(&mut self, typed: String, quoted: Vec<(String, String)>, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let message = quotes::message(&quoted, &typed);
         let session = self.session.clone();
         let shown_before = self.times_shown(&message);
         let base = self.params(json!({}));
@@ -1370,7 +1374,7 @@ impl ConversationView {
             let _ = this.update_in(cx, |this, window, cx| {
                 let shown = this.times_shown(&message) > shown_before;
                 if reply.as_ref().is_err_and(|e| words_are_lost(e, shown)) {
-                    this.restore(message, paths, window, cx);
+                    this.restore(typed, quoted, paths, window, cx);
                 }
                 this.take_reply(reply, cx);
             });
@@ -1378,9 +1382,12 @@ impl ConversationView {
         .detach();
     }
 
-    fn restore(&mut self, message: String, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    fn restore(&mut self, typed: String, quoted: Vec<(String, String)>, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if self.composer.read(cx).value().is_empty() {
-            self.composer.update(cx, |s, cx| s.set_value(message, window, cx));
+            self.composer.update(cx, |s, cx| s.set_value(typed, window, cx));
+        }
+        for (text, comment) in quoted {
+            self.add_quote(text, comment, window, cx);
         }
         self.keep_files(paths, cx);
     }
@@ -1421,23 +1428,33 @@ impl ConversationView {
         .detach();
     }
 
-    /// A selection settled in a reply, or went: the Quote button floats at its end while there is one.
-    fn reply_selected(&mut self, markdown: &str, selection: Option<&gpui_base::TextViewSelection>, cx: &mut Context<Self>) {
+    /// A selection settled in reply `reply`, or went: the Quote button floats at its end while there is one. A
+    /// selection that goes in another reply leaves the button alone.
+    fn reply_selected(&mut self, reply: &str, markdown: &str, selection: Option<&gpui_base::TextViewSelection>, cx: &mut Context<Self>) {
         let pick = selection.and_then(|selection| {
             let at = selection.position?;
             let above = selection.anchor.is_some_and(|anchor| at.y < anchor.y - z(4.0));
-            Some(QuotePick { text: quotes::picked(markdown, selection)?, at, above })
+            Some(QuotePick { reply: reply.to_owned(), text: quotes::picked(markdown, selection)?, at, scroll: self.list.scroll_px_offset_for_scrollbar(), above })
         });
-        if pick.is_some() || self.quote_pick.is_some() {
-            self.quote_pick = pick.filter(|_| self.writable());
+        if pick.is_some() || self.quote_pick.as_ref().is_some_and(|p| p.reply == reply) {
+            self.quote_pick = pick;
             cx.notify();
         }
     }
 
-    fn quote_pick_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Where the Quote button floats now: where the selection ended, moved as the feed scrolled since, while that
+    /// is still in the feed.
+    fn quote_pick_point(&self) -> Option<Point<Pixels>> {
         let pick = self.quote_pick.as_ref()?;
+        let at = pick.at + (self.list.scroll_px_offset_for_scrollbar() - pick.scroll);
+        self.feed_bounds.get().contains(&at).then_some(at)
+    }
+
+    fn quote_pick_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let above = self.quote_pick.as_ref()?.above;
+        let at = self.quote_pick_point().filter(|_| self.writable())?;
         let float = ui::selection_button::Float { id: "conversation-quote-pick", icon: Icon::Chat, label: "Quote", tip: "Quote the selected text in your message" };
-        Some(ui::selection_button::button(float, pick.at, pick.above, cx.listener(|this, _, window, cx| this.quote_picked(window, cx))))
+        Some(ui::selection_button::button(float, at, above, cx.listener(|this, _, window, cx| this.quote_picked(window, cx))))
     }
 
     /// The Quote button: the selection goes into the composer as a card, and the keyboard into its comment.
@@ -1483,6 +1500,9 @@ impl ConversationView {
 
     /// `conversation.quote`: puts `text` in the composer as a quote card, with `comment` under it when given.
     pub fn quote_act(&mut self, a: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        if !self.writable() {
+            return Err("this pane shows the agent's terminal, so it takes no message: switch it to the conversation first".to_owned());
+        }
         let text = a["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or("conversation.quote takes text to quote")?;
         self.add_quote(text.to_owned(), a["comment"].as_str().unwrap_or_default().trim().to_owned(), window, cx);
         Ok(json!({ "quotes": self.quotes.len() }))
@@ -1793,12 +1813,12 @@ impl ConversationView {
     fn render_reply(&self, id: &str, markdown: String, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let plain = markdown_to_plain(&markdown);
         let this = cx.entity().downgrade();
-        let source = markdown.clone();
+        let (reply, source) = (id.to_owned(), markdown.clone());
         let body = self
             .link_context(crate::markdown::Body::new(format!("conversation-answer-{id}"), markdown.clone()), cx)
             .long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation))
             .on_selection_change(move |selection, _, cx| {
-                let _ = this.update(cx, |view, cx| view.reply_selected(&source, selection, cx));
+                let _ = this.update(cx, |view, cx| view.reply_selected(&reply, &source, selection, cx));
             });
         let [copy_focus, plain_focus] = self.reply_focus.borrow_mut().entry(id.to_owned()).or_insert_with(|| [cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)]).clone();
         let focused = copy_focus.is_focused(window) || plain_focus.is_focused(window);
@@ -3268,8 +3288,12 @@ struct QuoteCard {
 
 /// A settled selection in a reply, and where it ended in the window.
 struct QuotePick {
+    /// The reply's item id.
+    reply: String,
     text: String,
     at: Point<Pixels>,
+    /// The feed's scroll when the selection settled.
+    scroll: Point<Pixels>,
     /// The person dragged upward, so the selection lies below `at` and the button goes above it.
     above: bool,
 }
@@ -3890,6 +3914,10 @@ impl Render for ConversationView {
                 .flex_1()
                 .min_h_0()
                 .child(measured(&self.feed_height, |size| size.height))
+                .child({
+                    let kept = std::rc::Rc::clone(&self.feed_bounds);
+                    canvas(move |bounds, _, _| kept.set(bounds), |_, _, _, _| {}).absolute().size_full()
+                })
                 .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_item_at(ix, window, cx))).size_full())
                 .children(self.tracker_strip(window, cx))
                 .child(feed_scrollbar(&self.list))
@@ -4584,7 +4612,7 @@ mod tests {
         let sent = std::path::PathBuf::from("/no-such-folder/still-written.png");
         view.update_in(cx, |view, window, cx| {
             view.saving.insert(sent.clone(), saved);
-            view.send_with_files("Look".into(), vec![sent.clone()], window, cx);
+            view.send_with_files("Look".into(), Vec::new(), vec![sent.clone()], window, cx);
         });
         cx.run_until_parked();
         assert_eq!(view.update(cx, |view, _| view.error.clone()), None, "it did not look for the file yet");
@@ -5282,8 +5310,8 @@ mod tests {
         gpui_base::TextViewSelection {
             text: text.to_owned(),
             source_range: Some(range),
-            position: Some(gpui::point(gpui::px(120.0), gpui::px(80.0))),
-            anchor: Some(gpui::point(gpui::px(40.0), gpui::px(80.0))),
+            position: Some(gpui::point(gpui::px(200.0), gpui::px(200.0))),
+            anchor: Some(gpui::point(gpui::px(120.0), gpui::px(200.0))),
         }
     }
 
@@ -5293,15 +5321,18 @@ mod tests {
     fn quote_on_a_reply_selection_makes_a_card_with_a_comment(cx: &mut gpui::TestAppContext) {
         let reply = "Run `cargo test` first.";
         let (view, cx) = command_view_with(cx, "s-quote-pick", json!([{"id": "a1", "kind": "assistant", "text": reply}]));
-        view.update(cx, |view, cx| view.reply_selected(reply, Some(&reply_selection("cargo test first.", 4..23)), cx));
+        view.update(cx, |view, cx| view.reply_selected("a1", reply, Some(&reply_selection("cargo test first.", 4..23)), cx));
         redraw(cx);
         assert!(cx.debug_bounds("conversation-quote-pick").is_some(), "Quote floats at the selection's end");
 
-        view.update(cx, |view, cx| view.reply_selected(reply, None, cx));
+        view.update(cx, |view, cx| view.reply_selected("a2", reply, None, cx));
+        redraw(cx);
+        assert!(cx.debug_bounds("conversation-quote-pick").is_some(), "a selection going in another reply leaves the button");
+        view.update(cx, |view, cx| view.reply_selected("a1", reply, None, cx));
         redraw(cx);
         assert!(cx.debug_bounds("conversation-quote-pick").is_none(), "a cleared selection takes the button away");
 
-        view.update(cx, |view, cx| view.reply_selected(reply, Some(&reply_selection("cargo test first.", 4..23)), cx));
+        view.update(cx, |view, cx| view.reply_selected("a1", reply, Some(&reply_selection("cargo test first.", 4..23)), cx));
         view.update_in(cx, |view, window, cx| view.quote_picked(window, cx));
         redraw(cx);
         assert!(cx.debug_bounds("conversation-quote-0").is_some(), "the quote shows as a card");
@@ -5343,6 +5374,12 @@ mod tests {
         view.update_in(cx, |view, window, cx| view.send(window, cx));
         assert!(view.read_with(cx, |view, _| view.quotes.is_empty()), "the quotes went with the message");
         assert_eq!(composer_text(&view, cx), "");
+
+        // No daemon answers here, so the send fails: the words and the cards come back as they were.
+        cx.run_until_parked();
+        assert_eq!(composer_text(&view, cx), "Fix it");
+        let back = view.read_with(cx, |view, cx| view.quotes.iter().map(|q| (q.text.clone(), q.comment.read(cx).value().to_string())).collect::<Vec<_>>());
+        assert_eq!(back, [("the cache is stale".to_owned(), "Why?".to_owned())]);
     }
 
     /// t-xmx7ziu9: a draft read late never replaces what the person already typed.

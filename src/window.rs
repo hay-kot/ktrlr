@@ -3458,8 +3458,11 @@ impl AppWindow {
         let target = match a["pane"].as_str() {
             Some(pane) => self.conversation_views.get(pane).map(|(v, _)| v.clone()).ok_or_else(|| format!("pane {pane:?} is not a conversation"))?,
             None => {
-                let space = self.model.pane_of(&address).and_then(|pane| self.model.space_of(&pane)).ok_or("terminal.quote: the terminal is in no space")?;
-                let shown = space.tabs.iter().flat_map(|t| t.root.panes()).find_map(|n| self.conversation_views.get(&n.id));
+                let pane = self.model.pane_of(&address).ok_or("terminal.quote: the terminal is in no space")?;
+                let space = self.model.space_of(&pane).ok_or("terminal.quote: the terminal is in no space")?;
+                // The terminal's own tab first: with several agents open, the conversation beside it is the one meant.
+                let own = space.tabs.iter().filter(|t| t.root.find(&pane).is_some());
+                let shown = own.chain(space.tabs.iter()).flat_map(|t| t.root.panes()).find_map(|n| self.conversation_views.get(&n.id));
                 shown.map(|(v, _)| v.clone()).ok_or("terminal.quote: no conversation is open beside this terminal; open the session's conversation first")?
             }
         };
