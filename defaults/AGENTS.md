@@ -2332,6 +2332,13 @@ doesn't show.
   marks new output). `conversation.scroll {pane?, pages? | to: "bottom" |
   "previous_message" | "next_message"}` scrolls the transcript: negative pages
   go up, `to: "bottom"` jumps, the other two step through your messages.
+- Cmd+F (Ctrl+Shift+F) in a conversation pane opens its find bar: it searches
+  your messages and the agent's replies as shown, also the rows off screen, and
+  leaves tool calls and thinking out. Enter goes to the older match,
+  Shift+Enter to the newer one, Esc in its field closes the bar without an
+  interrupt.
+  `conversation.find {pane?, query?, step?: "older" | "newer"}` does the same
+  and answers `{query, matches, current, searching}`.
 - Consecutive tool calls and thoughts fold into one dim line that says what
   they did, how long they took and how many failed ("Explored 2 files · ran 1
   command · 20s"), and opens into one card per call: shell commands with their

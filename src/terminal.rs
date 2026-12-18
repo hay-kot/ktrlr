@@ -11,7 +11,7 @@ use core_client::{Core, Stream};
 use ghostty_sys::*;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
+use gpui_base::input::{InputEvent, InputState};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -1299,7 +1299,7 @@ impl TerminalView {
         };
         // Re-applied on every open, so a theme change while the bar was closed
         // doesn't leave the field with the old colors.
-        input.update(cx, |state, _| state.set_editor_style(find_input_style()));
+        input.update(cx, |state, _| state.set_editor_style(crate::ui::find_bar::input_style()));
 
         self.search_open = true;
         self.search_keys = true;
@@ -2949,19 +2949,6 @@ fn row_decorations(row: &[vt::Cell], ops: &mut Vec<RowOp>) {
     }
 }
 
-/// The find field's editor colors, following the theme at open time.
-fn find_input_style() -> InputEditorStyle {
-    InputEditorStyle {
-        foreground: crate::settings::color("foreground"),
-        muted_foreground: crate::settings::color("muted"),
-        background: crate::settings::color("input"),
-        border: crate::settings::color("border"),
-        selection: crate::settings::color("selection"),
-        caret: crate::settings::color("foreground"),
-        ..InputEditorStyle::default()
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GridEdge {
     Top,
@@ -3522,16 +3509,10 @@ impl Render for TerminalView {
         let ended = self.ended.clone().or_else(|| self.lost.then(|| "reconnecting to core…".to_owned()));
         let search_input = self.search_open.then(|| self.search_input.clone()).flatten();
         let search_progress = self.grid.borrow().vt.search_progress();
-        let search_label = if self.search_query.is_empty() {
-            String::new()
-        } else if !search_progress.complete {
+        let search_label = if !self.search_query.is_empty() && !search_progress.complete {
             if search_progress.total == 0 { "Searching…".to_owned() } else { format!("{}+", search_progress.total) }
-        } else if search_progress.total == 0 {
-            "No matches".to_owned()
-        } else if let Some(selected) = search_progress.selected {
-            format!("{} / {}", selected + 1, search_progress.total)
         } else {
-            format!("{} matches", search_progress.total)
+            crate::ui::find_bar::count_label(self.search_query.is_empty(), search_progress.total, search_progress.selected)
         };
         let address = self.address.clone();
 
@@ -3792,100 +3773,22 @@ impl Render for TerminalView {
                 )
             })
             .when_some(search_input, |d, input| {
-                d.child(
-                    div()
-                        .flex()
-                        .id(SharedString::from(format!("find-bar-{address}")))
-                        .debug_selector(|| "find-bar".to_owned())
-                        .absolute()
-                        .top_2()
-                        .left_0()
-                        .right_0()
-                        .ml_auto()
-                        .mr_2()
-                        .max_w(px(460.0))
-                        .min_h(px(38.0))
-                        .items_center()
-                        .justify_end()
-                        .overflow_hidden()
-                        .px_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(crate::settings::color("border"))
-                        .bg(crate::settings::color("popover"))
-                        .shadow_md()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(div().flex_1().min_w(px(48.0)).self_stretch().child(Input::new(&input)))
-                        .when(!search_label.is_empty(), |bar| {
-                            bar.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_initial()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    // Keep the preferred slot and its gap shrinkable together.
-                                    .child(div().ml_1().w(px(58.0)).h_0())
-                                    .child(div().pl_1().whitespace_nowrap().text_ellipsis().text_xs().text_color(crate::settings::color("muted")).child(search_label)),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("find-next-{address}")))
-                                .debug_selector(|| "find-up".to_owned())
-                                .flex_none()
-                                .ml_1()
-                                .w(px(26.0))
-                                .h(px(26.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_sm()
-                                .hover(|d| d.bg(crate::settings::color("hover")))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.queue_search_navigation(false, cx);
-                                    this.focus_search_input(window, cx);
-                                }))
-                                .child("↑"),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("find-prev-{address}")))
-                                .debug_selector(|| "find-down".to_owned())
-                                .flex_none()
-                                .ml_1()
-                                .w(px(26.0))
-                                .h(px(26.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_sm()
-                                .hover(|d| d.bg(crate::settings::color("hover")))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.queue_search_navigation(true, cx);
-                                    this.focus_search_input(window, cx);
-                                }))
-                                .child("↓"),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("find-close-{address}")))
-                                .flex_none()
-                                .ml_1()
-                                .w(px(26.0))
-                                .h(px(26.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_sm()
-                                .hover(|d| d.bg(crate::settings::color("hover")))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx)))
-                                .child("×"),
-                        ),
-                )
+                let (step, close) = (cx.entity().downgrade(), cx.entity().downgrade());
+                d.child(crate::ui::find_bar::find_bar(
+                    &address,
+                    &input,
+                    search_label,
+                    // Up is older: Enter's way, since a terminal's newest text is at the bottom.
+                    move |older, window, cx| {
+                        let _ = step.update(cx, |this, cx| {
+                            this.queue_search_navigation(!older, cx);
+                            this.focus_search_input(window, cx);
+                        });
+                    },
+                    move |window, cx| {
+                        let _ = close.update(cx, |this, cx| this.close_search(window, cx));
+                    },
+                ))
             })
             .when_some(ended, |d, why| {
                 d.child(div().absolute().bottom_2().right_3().px_2().py_1().rounded_md().bg(crate::settings::color("raised")).text_color(hsla(vt::theme().fg)).text_xs().child(format!("[{why}]")))

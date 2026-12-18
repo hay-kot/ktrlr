@@ -9,6 +9,7 @@ pub mod copy_button;
 pub mod dialog;
 pub mod file_tree;
 pub mod filter;
+pub mod find_bar;
 pub mod form;
 pub mod form_section;
 pub mod icons;

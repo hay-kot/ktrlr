@@ -288,6 +288,16 @@ Experimental (feature conversation). Scroll a conversation pane's transcript (de
 | `pages` | no |
 | `to` | no |
 
+## `conversation.find`
+
+Experimental (feature conversation). Open the find bar of a conversation pane (default: the focused one, else the only one), as Cmd+F does there. It searches the person's messages and the agent's replies as shown, not their Markdown, also the ones off screen; tool calls and thinking are left out. query replaces the search text; case is ignored unless it has a capital letter. step "older" or "newer" goes to the next match that way and scrolls to it, as Enter and Shift+Enter do. Answers { query, matches, current, searching }: current counts from 1, and searching is true while the index still runs, so ask again for the final count.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `query` | no |
+| `step` | no |
+
 ## `conversation.question`
 
 Experimental (feature conversation). Answer the question card waiting in a conversation pane (default: the focused one, else the only one) as the keyboard does. The card is the agent's own question, else the session's oldest `ktrl ask`: key is one key as an empty composer passes it to the card (1-9 pick an option, the number after the last option goes to Other, enter for Next or Answer, shift-tab back, s skips the shown question of a multi-question ask). other sets the shown question's Other text. Decline and Stop stay clicks. Answers { taken } and fails when no question is waiting.
@@ -1650,7 +1660,7 @@ No arguments.
 
 ## `terminal.search`
 
-Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal.
+Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal. When a conversation pane has the keyboard, open its find bar instead (conversation.find).
 
 No arguments.
 

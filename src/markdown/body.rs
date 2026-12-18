@@ -6,7 +6,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::TextView;
+use gpui_base::{RangeHighlight, RenderedText, TextView, TextViewState};
 
 use super::fences::{self, Density};
 use super::mermaid::card::ColumnWidth;
@@ -26,12 +26,48 @@ pub struct Body {
     machine: Option<String>,
     open_drive: Option<OpenDrive>,
     on_select: Option<OnSelect>,
+    find: Option<Find>,
+}
+
+/// What a find in the view around a body wants it to show: every occurrence of `query` in the text it shows (not the
+/// Markdown source), the `current`th one as the current match, scrolled into view each time `reveal` changes (0 asks
+/// for nothing).
+#[derive(Clone, Debug, Default)]
+pub struct Find {
+    pub query: String,
+    pub current: Option<usize>,
+    pub reveal: u64,
+    /// The last `reveal` done. The view owns it: a row scrolled out of the list loses its own state, and would scroll
+    /// the match into view again when it comes back.
+    pub revealed: std::rc::Rc<std::cell::Cell<u64>>,
+}
+
+/// What a searchable body last painted, so a draw that changes nothing sets no highlights.
+#[derive(Default)]
+struct FindPaint {
+    rendered: Option<RenderedText>,
+    query: String,
+    current: Option<usize>,
+}
+
+/// The text a searchable body of `source` shows once parsed, as its `rendered_text` holds it: the same line breaks,
+/// glossary marks and fences, so a search of text that is not drawn counts the matches the drawn body paints.
+/// Pure, so it runs on the background executor.
+pub fn shown_text(source: &str, typed_lines: bool) -> String {
+    let source = if typed_lines { hard_breaks(source) } else { source.to_owned() };
+    let source = super::glossary::mark(&source).map_or(source, |marked| marked.source);
+    // Only the parse reads the extensions; the column width and density are for drawing.
+    let extensions = std::sync::Arc::new(fences::extensions(ColumnWidth::default(), None, Density::Compact));
+    match gpui_base::text::editor_host::markdown_rendered_text(&source, extensions) {
+        Ok(text) => text.to_string(),
+        Err(_) => source,
+    }
 }
 
 impl Body {
     /// `id` keys the text view's state, so it stays the same while the text is the same item.
     pub fn new(id: impl Into<SharedString>, source: impl Into<String>) -> Self {
-        Body { id: id.into(), source: source.into(), hard_breaks: false, long_form: None, machine: None, open_drive: None, on_select: None }
+        Body { id: id.into(), source: source.into(), hard_breaks: false, long_form: None, machine: None, open_drive: None, on_select: None, find: None }
     }
 
     /// The machine whose output the text is (`None` or `local`: this computer): a loopback link in it names that
@@ -44,6 +80,13 @@ impl Body {
     /// Keeps the line breaks the text was typed with (a comment), as `hard_breaks` does.
     pub fn hard_breaks(mut self, on: bool) -> Self {
         self.hard_breaks = on;
+        self
+    }
+
+    /// Makes the body searchable: it keeps its own text state, so the view around it can find in what it shows. Pass
+    /// `Find::default()` while no find is open, so the state stays the same when one opens.
+    pub fn find(mut self, find: Find) -> Self {
+        self.find = Some(find);
         self
     }
 
@@ -101,7 +144,16 @@ impl RenderOnce for Body {
             Some(marked) => (marked.source, Some(marked.tips)),
             None => (source, None),
         };
-        let view = TextView::markdown(self.id, source).selectable(true).markdown_extensions(fences::extensions(column, None, density)).shared_code_block_highlighter(super::highlight::fences());
+        let view = match self.find {
+            Some(find) => {
+                let state = window.use_keyed_state(SharedString::from(format!("{}/find-state", self.id)), cx, |_, cx| TextViewState::markdown(&source, cx));
+                state.update(cx, |state, cx| state.set_text(&source, cx));
+                paint_find(&self.id, &state, find, window, cx);
+                TextView::new(&state)
+            }
+            None => TextView::markdown(self.id, source),
+        };
+        let view = view.selectable(true).markdown_extensions(fences::extensions(column, None, density)).shared_code_block_highlighter(super::highlight::fences());
         // Marking glossary terms rewrites the source, so the view's ranges are no longer the caller's.
         let remapped = terms.is_some() || self.hard_breaks;
         let view = match terms {
@@ -136,6 +188,41 @@ impl RenderOnce for Body {
             .child(measure)
             .child(view)
     }
+}
+
+/// Marks `find`'s matches in what `state` shows. The text a parse has not landed yet is searched on a later draw, when it
+/// renders, and the current match is revealed once it exists.
+fn paint_find(id: &SharedString, state: &Entity<TextViewState>, find: Find, window: &mut Window, cx: &mut App) {
+    let painted = window.use_keyed_state(SharedString::from(format!("{id}/find-paint")), cx, |_, _| FindPaint::default());
+    let rendered = state.read(cx).rendered_text();
+    let last = painted.read(cx);
+    let same = last.rendered.as_ref() == Some(&rendered) && last.query == find.query && last.current == find.current;
+    let reveal = find.reveal != 0 && find.revealed.get() != find.reveal;
+    if same && !reveal {
+        return;
+    }
+    let ranges = crate::text_search::occurrences(rendered.as_str(), &find.query);
+    let current = find.current.and_then(|at| ranges.get(at).cloned());
+    let revealed = state.update(cx, |state, cx| {
+        if !same {
+            let marks =
+                ranges.iter().enumerate().map(|(at, range)| RangeHighlight::new(range.clone(), crate::settings::color(if Some(at) == find.current { "search_match_current" } else { "search_match" })));
+            if ranges.is_empty() {
+                state.clear_range_highlights(cx);
+            } else if let Err(error) = state.set_range_highlights(marks, cx) {
+                tracing::warn!("find highlights rejected: {error:?}");
+            }
+        }
+        reveal && current.is_some_and(|range| state.reveal_range(range, cx).is_ok())
+    });
+    if revealed {
+        find.revealed.set(find.reveal);
+    }
+    painted.update(cx, |painted, _| {
+        painted.rendered = Some(rendered);
+        painted.query = find.query;
+        painted.current = find.current;
+    });
 }
 
 /// Finishes a mod's Markdown `TextView` as a compact body: fences, diagrams, highlighted code and

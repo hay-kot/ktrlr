@@ -7,6 +7,7 @@
 #### Features
 
 - Select part of an agent's reply and click **Quote** to put it above the message box as a card, with a field for your comment. When you send, the agent gets each quote with your comment, then your message. In a terminal of the session, select text and choose **Quote in conversation** from the right-click menu. Agents and scripts can do the same with `conversation.quote` and `terminal.quote`.
+- Cmd+F (Ctrl+Shift+F on Linux and Windows) in the conversation view searches your messages and the agent's replies, also the ones off screen, in the text as it shows. The bar counts the matches, Enter and Shift+Enter go to the older and newer one and scroll there, and the message tracker lights the turns that have one. Esc in the search field closes it without stopping the agent. `conversation.find` does the same for agents and scripts.
 
 ## [0.1.326] - 2026-12-18
 

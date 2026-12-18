@@ -130,7 +130,7 @@ fn card_words(items: &[Value], ix: usize) -> (String, Option<String>) {
 
 impl ConversationView {
     /// The items the marks stand for. The messages before a folded `/clear` are not in the feed, so they have none.
-    fn tracked(&self) -> &[usize] {
+    pub(super) fn tracked(&self) -> &[usize] {
         let first = match self.facts.cleared {
             Some(cleared) if !self.open.contains(BEFORE_CLEAR) => self.facts.messages.partition_point(|ix| *ix < cleared),
             _ => 0,
@@ -237,6 +237,7 @@ impl ConversationView {
         let pointed = self.tracker.pointed.map(|at| at.min(strip.messages - 1));
         let (lit, under) = (current.map(|at| strip.mark_of(at)), pointed.map(|at| strip.mark_of(at)));
         let in_use = pointed.is_some() || self.tracker.focus.is_focused(window);
+        let found = self.find_marks(self.tracked()).map(|(marked, current)| (marked.into_iter().map(|at| strip.mark_of(at)).collect::<HashSet<usize>>(), current.map(|at| strip.mark_of(at))));
         let mark = move |mark: usize, clear: f32| {
             let kind = if under == Some(mark) {
                 Mark::Pointed
@@ -246,6 +247,12 @@ impl ConversationView {
                 Mark::Other
             };
             let (width, color) = kind.look(clear);
+            // A turn that holds a match keeps its mark's length and takes the find's colour, so the strip shows where they are.
+            let color = match &found {
+                Some((_, current)) if *current == Some(mark) => c("search_match_current"),
+                Some((marked, _)) if marked.contains(&mark) => c("search_match"),
+                _ => color,
+            };
             div()
                 .absolute()
                 .left_0()

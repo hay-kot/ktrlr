@@ -126,6 +126,14 @@ A strip of marks at the left of the conversation has one mark for each message y
 
 The strip hides when you sent fewer than three messages, or when the pane has no room beside the conversation.
 
+### Search the conversation
+
+Press **Cmd+F** (**Ctrl+Shift+F** on Linux and Windows) in a conversation to search your messages and the agent's replies, also the ones you would have to scroll to. It searches the text as it shows, so `**cargo**` matches `cargo`. Tool calls and thinking are left out. Case doesn't matter unless you type a capital letter.
+
+- The bar counts the matches and marks them in the text. The marks of the messages whose turn has a match light up on the strip.
+- **Enter** goes to the older match and **Shift+Enter** to the newer one, and the conversation scrolls to it.
+- **Esc** in the search field closes the bar and returns to the message box. It does not stop the agent. The bar's **×** closes it from anywhere.
+
 ## Approve a plan
 
 When Claude leaves plan mode, its plan shows as a **Plan** card with a note field and three buttons:
@@ -241,6 +249,7 @@ Right-click an agent's pane and pick **New conversation**. The agent starts agai
 | `ktrl conversation mode <session> <mode>` | Set the permission mode. |
 | `ktrl conversation model <session> --model <model> --effort <level>` | Set the model and effort. |
 | `ktrl session read <session>` | Read the last lines and status as text. |
+| `ktrlr do conversation.find --query "text"` | Search the focused conversation pane, as Cmd+F does. `--step older` or `--step newer` goes to the next match. |
 
 Each agent of a session has its own conversation. A session with more than one agent needs `--agent <name>`, such as `--agent claude-2`: without it the command fails and lists the agents. Inside an agent's own terminal, the agent means itself. See the [protocol reference](../docs/ktrl-protocol.md#op-index).
 

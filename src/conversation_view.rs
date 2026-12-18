@@ -20,6 +20,7 @@ use crate::conversation_attachments::{self as attach, Chips};
 use crate::conversation_completions as completions;
 use crate::conversation_draft as draft;
 mod context_meter;
+mod find;
 mod history;
 mod quotes;
 mod session_info;
@@ -237,6 +238,7 @@ pub struct ConversationView {
     /// The feed's place in the window from the last frame: the Quote button shows only over it.
     feed_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     tracker: tracker::Tracker,
+    find: find::Find,
     /// The padding the list's rows were measured with: a width setting change remeasures them.
     seen_padding: Pixels,
     /// The files of the message being written, and the pictures of the images among them, by path.
@@ -799,6 +801,11 @@ impl ConversationView {
         let keys = cx.intercept_keystrokes({
             move |event, window, cx| {
                 let Some(this) = this.upgrade() else { return };
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.read(cx).find_has_keyboard(window, cx) {
+                    this.update(cx, |this, cx| this.close_find(window, cx));
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.read(cx).chip_menu.is_some() && this.update(cx, |this, cx| this.menu_key(&event.keystroke, cx)) {
                     cx.stop_propagation();
                     return;
@@ -928,6 +935,7 @@ impl ConversationView {
             feed_height: std::rc::Rc::new(std::cell::Cell::new(px(0.0))),
             feed_bounds: std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
             tracker,
+            find: find::Find::default(),
             seen_padding: px(0.0),
             files: Chips::default(),
             saving: std::collections::HashMap::new(),
@@ -1559,6 +1567,11 @@ impl ConversationView {
         self.files.holds(path)
     }
 
+    #[cfg(test)]
+    pub fn finding(&self) -> bool {
+        self.find.open
+    }
+
     /// Adds the files as chips at once and then looks at them, since a dropped file can be on a disk that answers late. One
     /// that cannot be attached loses its chip. Answers how many stay (`attached`) and why the rest did not (`refused`).
     pub fn attach(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) -> Task<Value> {
@@ -1817,6 +1830,7 @@ impl ConversationView {
         let body = self
             .link_context(crate::markdown::Body::new(format!("conversation-answer-{id}"), markdown.clone()), cx)
             .long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation))
+            .find(self.body_find(id, 0))
             .on_selection_change(move |selection, _, cx| {
                 let _ = this.update(cx, |view, cx| view.reply_selected(&reply, &source, selection, cx));
             });
@@ -1906,7 +1920,8 @@ impl ConversationView {
             .map(|segment| match segment {
                 Segment::Text(words) => {
                     texts += 1;
-                    self.link_context(user_words(format!("conversation-user-{id}-{texts}"), words), cx).into_any_element()
+                    let words = user_words(format!("conversation-user-{id}-{texts}"), words).find(self.body_find(id, texts - 1));
+                    self.link_context(words, cx).into_any_element()
                 }
                 Segment::Pasted(pasted) => {
                     pastes += 1;
@@ -3878,6 +3893,7 @@ impl Render for ConversationView {
             self.composer.update(cx, |s, cx| s.set_placeholder(words, window, cx));
         }
         self.sync_list();
+        self.refresh_find(cx);
         self.leave_hidden_tracker(window, cx);
         let padding = self.lane_padding();
         if padding != self.seen_padding {
@@ -3922,6 +3938,7 @@ impl Render for ConversationView {
                 .children(self.tracker_strip(window, cx))
                 .child(feed_scrollbar(&self.list))
                 .children(self.jump_button(cx))
+                .children(self.find_bar(cx))
                 .into_any_element()
         };
         let error = self.error.clone().or_else(|| daemon::with_conversation(&self.session, &self.agent, |c| agent_error(&view, c.map_or(&[], |c| &c.items)).map(str::to_owned)));

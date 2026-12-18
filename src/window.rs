@@ -9308,6 +9308,10 @@ impl AppWindow {
                 let r = self.conversation_view_for(a).and_then(|view| view.update(cx, |v, cx| v.scroll_act(a, cx)));
                 self.answer(r);
             }
+            "conversation.find" => {
+                let r = self.conversation_view_for(a).and_then(|view| view.update(cx, |v, cx| v.find_act(a, window, cx)));
+                self.answer(r);
+            }
             n if n.starts_with("diff.") => {
                 let r = self.diff_view_for(a).and_then(|view| view.update(cx, |v, cx| v.act(n, a, window, cx)));
                 self.answer(r);
@@ -10140,6 +10144,11 @@ impl AppWindow {
                 return;
             }
             "terminal.search" => {
+                // Cmd+F is bound to terminal.search; a conversation pane with the keyboard takes it as its own find.
+                if let Some((view, _)) = self.model.focused_pane().and_then(|p| self.conversation_views.get(&p)) {
+                    view.clone().update(cx, |v, cx| v.open_find(window, cx));
+                    return;
+                }
                 let Some(t) = self.focused_terminal(window, cx) else { return self.fail("no focused terminal to search") };
                 t.view.update(cx, |view, cx| view.open_search(window, cx));
                 return;
@@ -28148,6 +28157,11 @@ export default class Probe extends View { render() { return div().child("probe")
         assert_eq!((&answer["attached"], answer["refused"].as_array().unwrap().len()), (&json!(0), 1), "{answer}");
         assert!(!holds(cx, &gone) && holds(cx, &dropped), "a file that cannot be attached loses its chip");
         let _ = std::fs::remove_file(&dropped);
+
+        // Cmd+F is terminal.search: with a conversation pane focused it opens that pane's find bar.
+        view.update(cx, |this, _| this.model.focus_pane("pa"));
+        view.update_in(cx, |this, window, cx| this.run_as("terminal.search", json!({}), true, window, cx));
+        assert!(view.update(cx, |this, cx| this.conversation_views["pa"].0.read(cx).finding()));
 
         // A pane saved before it named its agent gets the name later (`session_spaces::converge`): its view follows the name.
         let shown_agent = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.conversation_views.get("pa").map(|(v, _)| v.read(cx).key().1));

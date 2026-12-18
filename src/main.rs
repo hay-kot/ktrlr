@@ -97,6 +97,7 @@ mod tab_label;
 mod tasks_view;
 mod terminal;
 mod terminal_name;
+mod text_search;
 mod ui;
 mod ui_watch;
 mod update;

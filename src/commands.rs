@@ -159,6 +159,11 @@ pub const COMMANDS: &[Command] = &[
         "Experimental (feature conversation). Scroll a conversation pane's transcript (default: the focused one, else the only one) as the wheel does: pages moves by the pane's height, negative up toward older messages, and may be fractional; to \"bottom\" jumps to the latest and follows new output again, as the jump button and End do. to \"previous_message\" or \"next_message\" goes to the person's message before or after the one that shows, as Alt+Up and Alt+Down do. Scrolled more than a pane's height up, the jump button shows. Answers { following }.",
     ),
     cmd(
+        "conversation.find",
+        &[opt("pane"), opt("query"), opt("step")],
+        "Experimental (feature conversation). Open the find bar of a conversation pane (default: the focused one, else the only one), as Cmd+F does there. It searches the person's messages and the agent's replies as shown, not their Markdown, also the ones off screen; tool calls and thinking are left out. query replaces the search text; case is ignored unless it has a capital letter. step \"older\" or \"newer\" goes to the next match that way and scrolls to it, as Enter and Shift+Enter do. Answers { query, matches, current, searching }: current counts from 1, and searching is true while the index still runs, so ask again for the final count.",
+    ),
+    cmd(
         "conversation.question",
         &[opt("pane"), opt("key"), opt("other")],
         "Experimental (feature conversation). Answer the question card waiting in a conversation pane (default: the focused one, else the only one) as the keyboard does. The card is the agent's own question, else the session's oldest `ktrl ask`: key is one key as an empty composer passes it to the card (1-9 pick an option, the number after the last option goes to Other, enter for Next or Answer, shift-tab back, s skips the shown question of a multi-question ask). other sets the shown question's Other text. Decline and Stop stay clicks. Answers { taken } and fails when no question is waiting.",
@@ -706,7 +711,11 @@ pub const COMMANDS: &[Command] = &[
         &[],
         "Ctrl+V: the clipboard's image as a file on the focused terminal's machine, when that's another one; on Windows, paste clipboard text; otherwise Ctrl+V goes to the terminal.",
     ),
-    cmd("terminal.search", &[], "Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal."),
+    cmd(
+        "terminal.search",
+        &[],
+        "Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal. When a conversation pane has the keyboard, open its find bar instead (conversation.find).",
+    ),
     cmd("sessions.focus", &[], "Move the keyboard to the sessions tree in the sidebar: arrows move and open or close, Enter opens a session or terminal, Escape goes back."),
     cmd("agent.focus", &[req("terminal")], "Show an agent (sub-agents too)."),
     cmd(
