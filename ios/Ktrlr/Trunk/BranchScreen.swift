@@ -245,7 +245,8 @@ struct BranchScreen: View {
         switch shown?.target {
         case .chat(let agent):
             ChatScreen(chat: chat, needs: needs, draft: Binding(get: { drafts[agent] ?? "" }, set: { drafts[agent] = $0 }))
-        case .terminal(let address) where session.state != "stopped":
+        // No check of the session's state: a terminal that a stopped session still lists outlived the stop.
+        case .terminal(let address):
             ComposingTerminal { cols, rows, palette, listener in
                 try await store.openTerminal(address: address, cols: cols, rows: rows, palette: palette, listener: listener)
             }
@@ -254,7 +255,7 @@ struct BranchScreen: View {
         case .stopped where session.state != "stopped":
             ContentUnavailableView("Stopped", systemImage: "stop.circle", description: Text("\(shown?.name ?? "This agent") is not running."))
                 .safeAreaInset(edge: .bottom, spacing: 0) { needsDock(needs) }
-        case .terminal, .stopped, nil:
+        case .stopped, nil:
             if session.state == "stopped" {
                 stopped(session)
             } else {
@@ -270,7 +271,7 @@ struct BranchScreen: View {
             .padding(.bottom, 8)
     }
 
-    /// A stopped session has no terminal to show. A stopped chat still shows its conversation, with Start in the menu.
+    /// A stopped session mostly has no terminal to show. A stopped chat still shows its conversation, with Start in the menu.
     private func stopped(_ session: Session) -> some View {
         ContentUnavailableView {
             Label("Stopped", systemImage: "stop.circle")

@@ -278,6 +278,27 @@ async fn a_missed_notice_and_a_machine_event_read_everything_again() {
 }
 
 #[tokio::test]
+async fn a_session_that_stops_keeps_the_terminal_that_outlives_it() {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    daemon.handshake(&replies(vec![session("local/s-1", "api work", "working")])).await;
+    rig.heard.snapshot(|_| true).await;
+
+    let mut stopped = session("local/s-1", "api work", "idle");
+    stopped["state"] = json!("stopped");
+    stopped["terminals"] = json!([]);
+    let mut after = replies(vec![stopped.clone()]);
+    after.terminals =
+        json!({"terminals": [{"address": "t7", "argv": ["svx", "_run", "stack", "api"], "state": "live", "machine": "local", "labels": {"ktrlr.session": "s-1", "ktrlr.terminal": "api"}}]});
+    daemon.events.event("session.updated", stopped).await;
+    daemon.calls.handshake_reads(&after).await;
+    let snapshot = rig.heard.snapshot(|s| s.sessions[0].state == "stopped").await;
+    assert_eq!(snapshot.sessions[0].terminals.iter().map(|t| (t.address.as_str(), t.name.as_str())).collect::<Vec<_>>(), [("t7", "api")]);
+    assert!(snapshot.loose_terminals.is_empty(), "it is not a terminal without a session");
+}
+
+#[tokio::test]
 async fn a_dropped_link_reconnects_and_reads_again() {
     let mut rig = Rig::new(None);
     let mut daemon = rig.pipe();

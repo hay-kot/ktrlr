@@ -263,7 +263,8 @@ private struct SessionBranch: View {
     private static let iconLimit = 4
 
     private var session: Session { row.session }
-    private var isStopped: Bool { session.state == "stopped" }
+    /// As the core's tree sorts it: a stopped session with a terminal that still runs draws as a running one, so its parts show.
+    private var isStopped: Bool { session.state == "stopped" && session.terminals.isEmpty }
     private var inset: CGFloat { isStopped ? TreeInset.stopped : TreeInset.session }
 
     /// All parts of the session, also those the filter hides.
@@ -338,7 +339,7 @@ private struct SessionBranch: View {
 
     private var spoken: String {
         let count = parts.count
-        return [session.name, isStopped ? "stopped" : nil, count > 1 ? "\(count) parts" : row.parts.first?.name, asks ? "needs you" : nil].compactMap { $0 }.joined(separator: ", ")
+        return [session.name, session.state == "stopped" ? "stopped" : nil, count > 1 ? "\(count) parts" : row.parts.first?.name, asks ? "needs you" : nil].compactMap { $0 }.joined(separator: ", ")
     }
 }
 

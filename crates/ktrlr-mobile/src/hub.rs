@@ -567,7 +567,8 @@ async fn follow_names(inner: Arc<Inner>) {
 async fn read_all(client: &RpcClient) -> Result<Snapshot, HubError> {
     let (sessions, machines, terminals) = tokio::try_join!(client.call("session.list", json!({})), client.call("machine.list", json!({})), client.call("terminal.list", json!({})))?;
     let bad = |what: &str, e: String| HubError::Failed { kind: "internal".into(), message: format!("bad {what} reply: {e}") };
-    let (sessions, statuses) = model::decode_sessions(&sessions).map_err(|e| bad("session.list", e))?;
+    let (mut sessions, statuses) = model::decode_sessions(&sessions).map_err(|e| bad("session.list", e))?;
+    model::adopt_labelled_terminals(&mut sessions, &terminals);
     let machines = model::merge_machines(&machines, &statuses).map_err(|e| bad("machine.list", e))?;
     let loose_terminals: Vec<LooseTerminal> = model::loose_terminals(&sessions, &terminals);
     Ok(Snapshot { as_of_ms: 0, sessions, machines, loose_terminals, ..Snapshot::default() })
@@ -606,6 +607,10 @@ fn apply_event(snapshot: &mut Snapshot, kind: &Value, data: &Value, dirty: &mut 
         }
         "session.created" | "session.updated" => {
             let Ok(mut session) = model::decode_session(data, false) else { return Applied::Reread };
+            // A stopped session's row lists no terminals, and only terminal.list says which of them outlived the stop.
+            if session.state == "stopped" {
+                return Applied::Reread;
+            }
             session.stale = snapshot.machines.iter().any(|m| m.name == session.machine && m.stale);
             let position = snapshot.sessions.iter().position(|s| s.id == session.id);
             match (position, model::is_listed(&session.state)) {

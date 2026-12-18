@@ -414,7 +414,7 @@ pub fn merge_machines(listed: &Value, statuses: &[MachineStatus]) -> Result<Vec<
     Ok(machines)
 }
 
-/// The daemon lists no names for loose terminals, so a row shows the command: the program and, after an interpreter, its script.
+/// A terminal without a name of its own shows the command: the program and, after an interpreter, its script.
 pub(crate) fn command_name(terminal: &Value) -> String {
     let base = |arg: &Value| arg.as_str().map(|a| a.rsplit('/').next().unwrap_or(a).to_owned());
     match (base(&terminal["argv"][0]), base(&terminal["argv"][1])) {
@@ -430,6 +430,34 @@ pub fn decode_workspace_names(reply: &Value) -> Vec<WorkspaceName> {
     reply["workspaces"].as_array().into_iter().flatten().map(|row| WorkspaceName { id: text(row, "id"), name: text(row, "name") }).filter(|w| !w.id.is_empty()).collect()
 }
 
+/// A terminal's own name, the `ktrlr.terminal` label the daemon gave it, before the command it runs: two services of one stack run
+/// the same command.
+fn labelled_name(terminal: &Value) -> String {
+    terminal["labels"]["ktrlr.terminal"].as_str().filter(|name| !name.is_empty()).map_or_else(|| command_name(terminal), str::to_owned)
+}
+
+/// Gives each session the live terminals of `terminal.list` that carry its `ktrlr.session` label and that its own row leaves out. A
+/// stopped session's row lists no terminals, but a terminal can outlive the stop, and it still belongs to that session.
+pub fn adopt_labelled_terminals(sessions: &mut [Session], listed: &Value) {
+    for terminal in listed["terminals"].as_array().into_iter().flatten() {
+        let (Some(address), Some(session)) = (terminal["address"].as_str(), terminal["labels"]["ktrlr.session"].as_str()) else { continue };
+        if sessions.iter().any(|s| s.terminals.iter().any(|t| t.address == address)) {
+            continue;
+        }
+        let machine = terminal["machine"].as_str().map_or_else(|| machine_of(address), str::to_owned);
+        let id = format!("{machine}/{session}");
+        let Some(owner) = sessions.iter_mut().find(|s| s.id == id) else { continue };
+        owner.terminals.push(SessionTerminal {
+            address: address.to_owned(),
+            name: labelled_name(terminal),
+            role: terminal["labels"]["ktrlr.role"].as_str().unwrap_or("terminal").to_owned(),
+            status: Some(terminal["report"]["state"].as_str().or(terminal["state"].as_str()).unwrap_or("idle").to_owned()),
+            machine,
+            ..SessionTerminal::default()
+        });
+    }
+}
+
 /// Live terminals of `terminal.list` that no listed session owns.
 pub fn loose_terminals(sessions: &[Session], listed: &Value) -> Vec<LooseTerminal> {
     let owned: HashSet<&str> = sessions.iter().flat_map(|s| s.terminals.iter()).map(|t| t.address.as_str()).collect();
@@ -442,7 +470,7 @@ pub fn loose_terminals(sessions: &[Session], listed: &Value) -> Vec<LooseTermina
             let address = t["address"].as_str().unwrap_or_default().to_owned();
             LooseTerminal {
                 machine: t["machine"].as_str().map_or_else(|| machine_of(&address), str::to_owned),
-                name: command_name(t),
+                name: labelled_name(t),
                 status: Some(t["report"]["state"].as_str().or(t["state"].as_str()).unwrap_or("idle").to_owned()),
                 address,
                 held: None,
@@ -572,6 +600,37 @@ mod tests {
         let statuses = [MachineStatus { name: "ghost".into(), state: "offline".into(), stale: true, as_of_ms: None, error: Some("gone".into()) }];
         let machines = merge_machines(&json!({"machines": []}), &statuses).unwrap();
         assert_eq!((machines[0].name.as_str(), machines[0].link.as_str()), ("ghost", "offline"));
+    }
+
+    /// The shape of t-dsyr409j: a stopped session whose two services still run, both started by the same command.
+    fn two_services_of_a_stopped_session() -> (Session, Value) {
+        let owner = Session { id: "local/s-1".into(), machine: "local".into(), state: "stopped".into(), ..Default::default() };
+        let service = |address: &str, name: &str| {
+            json!({"address": address, "machine": "local", "state": "live", "argv": ["/opt/bin/svx", "_run", "pantry--fleet", name],
+                "labels": {"ktrlr.session": "s-1", "ktrlr.terminal": name, "ktrlr.keep": "0"}, "report": null})
+        };
+        (owner, json!({"terminals": [service("t1", "api"), service("t2", "ui")]}))
+    }
+
+    #[test]
+    fn a_live_terminal_of_a_stopped_session_stays_with_its_session_under_its_own_name() {
+        let (owner, listed) = two_services_of_a_stopped_session();
+        let mut sessions = [owner, Session { id: "box/s-1".into(), machine: "box".into(), ..Default::default() }];
+        adopt_labelled_terminals(&mut sessions, &listed);
+        let adopted: Vec<_> = sessions[0].terminals.iter().map(|t| (t.address.as_str(), t.name.as_str(), t.role.as_str(), t.status.as_deref())).collect();
+        assert_eq!(adopted, [("t1", "api", "terminal", Some("live")), ("t2", "ui", "terminal", Some("live"))]);
+        assert!(sessions[1].terminals.is_empty(), "a session of the same id on another machine is not the owner");
+        assert!(loose_terminals(&sessions, &listed).is_empty(), "and none of them is loose");
+
+        adopt_labelled_terminals(&mut sessions, &listed);
+        assert_eq!(sessions[0].terminals.len(), 2, "a terminal its session already lists is not added twice");
+    }
+
+    #[test]
+    fn a_labelled_terminal_whose_session_is_not_listed_is_loose_under_its_own_name() {
+        let (_, listed) = two_services_of_a_stopped_session();
+        let names: Vec<_> = loose_terminals(&[], &listed).into_iter().map(|t| t.name).collect();
+        assert_eq!(names, ["api", "ui"], "never twice the command's name");
     }
 
     #[test]

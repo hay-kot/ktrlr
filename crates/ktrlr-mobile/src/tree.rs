@@ -174,8 +174,9 @@ pub fn session_place(snapshot: &Snapshot, session: &Session) -> String {
     }
 }
 
+/// A stopped session folds behind its group's "N stopped" row, unless a terminal of it still runs: that one must stay in reach.
 fn is_stopped(session: &Session) -> bool {
-    session.state == "stopped"
+    session.state == "stopped" && session.terminals.is_empty()
 }
 
 fn by_name(a: &TreeSession, b: &TreeSession) -> Ordering {
@@ -631,6 +632,14 @@ mod tests {
         all.machines = vec![Machine { name: "attic".into(), stale: true, ..Machine::default() }];
         let tree = trunk(&all, String::new());
         assert_eq!(tree[0].machines.iter().map(|m| (m.name.as_str(), m.offline)).collect::<Vec<_>>(), [("local", false), ("box", false), ("attic", true)]);
+    }
+
+    #[test]
+    fn a_stopped_session_with_a_live_terminal_shows_it_and_does_not_fold_away() {
+        let service = |address: &str, name: &str| SessionTerminal { address: address.into(), name: name.into(), role: "terminal".into(), machine: "local".into(), ..Default::default() };
+        let stopped = |id: &str, name: &str| Session { state: "stopped".into(), ..code(id, name, "acme/api") };
+        let all = snapshot(vec![Session { terminals: vec![service("t1", "api"), service("t2", "ui")], ..stopped("local/1", "menus") }, stopped("local/2", "old")]);
+        assert_eq!(outline(&all, ""), ["Sessions local > acme/api: menus[api,ui] (old)"]);
     }
 
     #[test]

@@ -16,6 +16,10 @@
 - The iPhone app is made of pages that you leave with a swipe from the left edge. The bar at the bottom is gone: the tree has one row at the top with the plus, and a sidebar lists **Needs you**, **Sessions**, **Machines** and **Settings**. Open it with its button or with a swipe from the left edge of the tree. **Needs you** is a page of its own, and the amber mark at the top of every page counts the questions that wait elsewhere. Pull the tree down to filter it; the choice between chats, sessions and terminals is gone, since each section folds.
 - Sections, sessions and tool calls in the iPhone app open and fold faster, and all at the same speed. With Reduce Motion they do not move.
 
+#### Fixes
+
+- A terminal that still runs after its session stopped shows under that session in the iPhone app, with its own name. It no longer shows under **Terminals** with the name of its command, where two services of one stack looked the same.
+
 ### Chats
 
 #### Improvements
