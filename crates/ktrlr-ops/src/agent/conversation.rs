@@ -495,6 +495,19 @@ pub struct ConversationView {
     /// The prompts queued for the agent (`conversation.queue`), in the order they go out; empty when none waits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<QueuedMessage>,
+    /// What `conversation.send` does while a turn runs, as the agent's protocol allows: absent until the agent's process is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steer: Option<Steer>,
+}
+
+/// How a message sent during a turn reaches the agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Steer {
+    /// The agent's protocol takes it mid-turn, and the agent reads it at its next safe step.
+    Native,
+    /// The protocol has no steer: the daemon holds the message at the front of the queue and writes it when the turn ends.
+    AfterTurn,
 }
 
 /// A prompt held in a conversation's queue until the agent's turn ends.
@@ -639,7 +652,8 @@ pub struct ConversationSendIn {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub start: bool,
     /// The id of an item with `not_sent`: this message takes its place. Fails with kind not_found when the conversation
-    /// holds no such item, so a message that is already on its way again does not go twice.
+    /// holds no such item, so a message that is already on its way again does not go twice. An agent with no steer holds the
+    /// message in the queue while a turn runs; the item leaves `not_sent` at once.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<String>,
@@ -674,7 +688,7 @@ impl Op for ConversationSend {
         toolset: TOOLSET,
         summary: "Send a message to a session's agent in the conversation view (experimental)",
         guidance: "Start the agent's process when none runs (resuming the session's conversation), then send the message as the next turn. \
-                   A message sent while the agent works is queued by the agent and runs after the turn. \
+                   A message sent while the agent works steers the running turn: the agent takes it at its next safe step (the view's steer says how: native, or after_turn when the agent has no steer and the daemon queues the message at the front of the conversation's queue to go when the turn ends). \
                    attachments are files on the session's machine, each an absolute path of a file that exists. The agent's own CLI takes them its own way: \
                    claude gets the paths in the prompt text, as its own paste does (it reads an image from a path); codex gets an image as a localImage input item and any other file as a path in the text; \
                    pi gets an image as an image on the prompt and any other file as a path in the text. \
@@ -1437,7 +1451,7 @@ impl Op for ConversationQueueSend {
         toolset: TOOLSET,
         summary: "Send a queued message now, without waiting for the turn to end (experimental)",
         guidance: "Write one waiting prompt to the agent now, whatever its place in the queue and whether a turn runs, through the same path as conversation.send (a message sent while the agent works joins its turn). \
-                   The other prompts keep their places. Fails with kind not_found when the conversation has no waiting prompt of that id, and as conversation.send fails when the agent does not take it. Answers the conversation view without items.",
+                   The other prompts keep their places. For an agent with no steer (the view's steer is after_turn) while a turn runs, the prompt does not go now: it moves to the front of the queue and goes when the turn ends. Fails with kind not_found when the conversation has no waiting prompt of that id, and as conversation.send fails when the agent does not take it. Answers the conversation view without items.",
     };
     type In = ConversationQueueItemIn;
     type Out = ConversationView;

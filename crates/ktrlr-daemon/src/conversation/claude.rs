@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 use ::workspaces::driver::{self, Conversation, Driver};
 use ktrlr_ops::agent::conversation::{
-    BackgroundStatus, BackgroundTask, CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, TodoStep, ToolCall, ToolKind, ToolStatus,
+    BackgroundStatus, BackgroundTask, CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, Steer, TodoStep, ToolCall, ToolKind, ToolStatus,
 };
 use ktrlr_proto::RpcError;
 use serde_json::{Value, json};
@@ -1547,6 +1547,11 @@ impl FoldApi for Fold {
         record["type"] == "control_response"
     }
 
+    /// claude takes a message written mid-turn as a queued command.
+    fn steer(&self) -> Steer {
+        Steer::Native
+    }
+
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
         vec![user_message(text, attachments)]
     }
@@ -1597,6 +1602,15 @@ impl FoldApi for Fold {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_mid_turn_is_written_at_once_as_claude_queues_it() {
+        let mut fold = Fold::default();
+        assert_eq!(FoldApi::steer(&fold), Steer::Native);
+        let out = FoldApi::send(&mut fold, "also this", &Attachments::default());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["type"], "user");
+    }
 
     #[test]
     fn a_past_conversation_is_titled_by_its_rename_else_the_persons_first_message() {

@@ -19,7 +19,7 @@ use super::attachments::Attachments;
 use super::store::TranscriptStore;
 use super::{ModelNews, Refused, Settings, Signal, Slot, Transcript};
 use crate::Inner;
-use ktrlr_ops::agent::conversation::{CommandChoice, Item, ItemKind, ModeInfo, ModelChoice, QUESTION_TOOL, TodoStep, ToolCall, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{CommandChoice, Item, ItemKind, ModeInfo, ModelChoice, QUESTION_TOOL, Steer, TodoStep, ToolCall, ToolKind, ToolStatus};
 
 /// The protocol version the fold speaks.
 const PROTOCOL_VERSION: u64 = 1;
@@ -803,6 +803,11 @@ impl FoldApi for Fold {
         !self.queued.is_empty()
     }
 
+    /// `session/prompt` has no steer: a message sent mid-turn waits in the daemon's queue (`queue::hold_until_turn_ends`).
+    fn steer(&self) -> Steer {
+        Steer::AfterTurn
+    }
+
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
         match self.session.clone().filter(|_| !self.loading) {
             Some(session) => vec![self.prompt(&session, text, attachments)],
@@ -928,6 +933,12 @@ mod tests {
         let (_, signal, _) = run(&mut fold, &mut items, json!({ "id": 2, "result": { "sessionId": "s-1" } }));
         assert_eq!(signal, Signal::SessionId("s-1".into()));
         (fold, items)
+    }
+
+    #[test]
+    fn acp_cannot_steer_a_turn_so_the_daemon_holds_the_message_until_it_ends() {
+        let (fold, _) = opened();
+        assert_eq!(fold.steer(), Steer::AfterTurn);
     }
 
     #[test]

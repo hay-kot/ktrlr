@@ -16444,7 +16444,7 @@ const QUEUE_PI: &str = r#"#!/bin/bash
 printf '%s\n' "$*" >> "$0.args"
 while [ -e "$0.cold" ]; do sleep 0.05; done
 printf '%s\n' '{"id":"state-1","type":"response","command":"get_state","success":true,"data":{}}'
-log() { printf '%s\n' "$1" | sed -e 's/.*"message":"\([^"]*\)".*/\1/' >> "$0.prompts"; }
+log() { printf '%s\n' "$1" >> "$0.raw"; printf '%s\n' "$1" | sed -e 's/.*"message":"\([^"]*\)".*/\1/' >> "$0.prompts"; }
 : > "$0.backlog"
 n=0
 while true; do
@@ -16764,4 +16764,164 @@ fn a_queued_prompt_that_fails_before_it_is_written_ends_up_as_not_sent() {
     wait_for_prompts(&pi, &["next"]);
     end_turn(&pi, 1);
     conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+}
+
+/// A fake ACP agent for the prompt queue. It answers each prompt with a turn that lasts until the file `$0.go<n>`
+/// exists (n counts its turns). It writes the text of every prompt it reads to `$0.prompts`, and the ones that arrive
+/// while a turn runs also to `$0.midturn`: before it answers, it reads what the daemon wrote late.
+#[cfg(unix)]
+const QUEUE_ACP: &str = r#"#!/bin/bash
+send() { printf '%s\n' "$1"; }
+log() { printf '%s\n' "$1" | sed -e 's/.*"text":"\([^"]*\)".*/\1/'; }
+n=0
+while true; do
+  IFS= read -r line || break
+  case "$line" in
+    *'"method":"initialize"'*) send '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}' ;;
+    *'"method":"session/new"'*) send '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"acp-q"}}' ;;
+    *'"method":"session/prompt"'*)
+      log "$line" >> "$0.prompts"
+      n=$((n + 1))
+      prompt=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      while [ ! -e "$0.go$n" ]; do
+        if IFS= read -r -t 1 more; then
+          case "$more" in *'"method":"session/prompt"'*) log "$more" | tee -a "$0.midturn" >> "$0.prompts" ;; esac
+        fi
+      done
+      while IFS= read -r -t 0.3 more; do
+        case "$more" in *'"method":"session/prompt"'*) log "$more" | tee -a "$0.midturn" >> "$0.prompts" ;; esac
+      done
+      send "{\"jsonrpc\":\"2.0\",\"id\":$prompt,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+  esac
+done
+"#;
+
+/// A session whose agent is the queue ACP agent, in the conversation view and idle.
+#[cfg(unix)]
+fn queue_acp(h: &Harness, name: &str) -> (String, PathBuf) {
+    let mut conn = h.conn();
+    let acp = executable(&h.dir.path().join("bin/gemini"), QUEUE_ACP);
+    let id = create_id(&mut conn, json!({"name": name, "path": h.folder(name), "agent": acp.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["agent_session_id"] == "acp-q");
+    (id, acp)
+}
+
+fn queued_texts(view: &Value) -> Vec<String> {
+    view["queue"].as_array().map(|rows| rows.iter().map(|r| r["text"].as_str().unwrap().to_owned()).collect()).unwrap_or_default()
+}
+
+/// An ACP agent has no steer: a message sent while its prompt runs waits at the front of the queue, never a second
+/// `session/prompt`, and goes when the turn ends.
+#[cfg(unix)]
+#[test]
+fn a_message_sent_during_an_acp_turn_waits_at_the_front_of_the_queue_and_goes_when_the_turn_ends() {
+    let h = Harness::start();
+    let (id, acp) = queue_acp(&h, "acp-steer");
+    let mut conn = h.conn();
+    let idle = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!(idle["steer"], "after_turn", "{idle}");
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&acp, &["one"]);
+
+    let view = conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    assert_eq!((queued_texts(&view), view["status"].as_str()), (vec!["two".to_owned()], Some("working")), "{view}");
+    queue_up(&mut conn, &id, "q-late", "late");
+    let view = conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    assert_eq!(queued_texts(&view), ["three", "two", "late"], "a steer goes ahead of the prompts queued before it: {view}");
+    assert!(!texts(&view).contains(&"user: three".to_owned()), "a held message is no message yet: {view}");
+
+    end_turn(&acp, 1);
+    wait_for_prompts(&acp, &["one", "three"]);
+    end_turn(&acp, 2);
+    wait_for_prompts(&acp, &["one", "three", "two"]);
+    end_turn(&acp, 3);
+    wait_for_prompts(&acp, &["one", "three", "two", "late"]);
+    end_turn(&acp, 4);
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty() && texts(v).contains(&"user: late".to_owned()));
+    assert!(unsent(&done).is_empty(), "{done}");
+    assert!(!Path::new(&format!("{}.midturn", acp.display())).exists(), "no second session/prompt went to the agent during a turn");
+}
+
+/// pi takes a message sent while it runs as a steer, so it is written at once and the queue stays empty.
+#[cfg(unix)]
+#[test]
+fn a_message_sent_during_a_pi_run_steers_it_at_once() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "pi-steer");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+    let view = conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    assert_eq!((view["steer"].as_str(), queued(&view)), (Some("native"), Vec::<String>::new()), "{view}");
+    wait_for_prompts(&pi, &["one", "two"]);
+    let raw = std::fs::read_to_string(format!("{}.raw", pi.display())).unwrap();
+    let lines: Vec<&str> = raw.lines().collect();
+    assert!(!lines[0].contains("streamingBehavior") && lines[1].contains(r#""streamingBehavior":"steer""#), "{raw}");
+    end_turn(&pi, 1);
+    end_turn(&pi, 2);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+}
+
+/// Send now has no steer to use on an ACP agent in a turn: the prompt moves to the front of the queue and goes when the
+/// turn ends, and the agent never reads a second `session/prompt` meanwhile.
+#[cfg(unix)]
+#[test]
+fn send_now_on_an_acp_agent_in_a_turn_moves_the_prompt_to_the_front_of_the_queue() {
+    let h = Harness::start();
+    let (id, acp) = queue_acp(&h, "acp-send-now");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&acp, &["one"]);
+    queue_up(&mut conn, &id, "q-a", "aye");
+    queue_up(&mut conn, &id, "q-b", "bee");
+
+    let view = conn.call("conversation.queue_send", json!({"session": id, "id": "q-b"})).unwrap();
+    assert_eq!((queued(&view), view["status"].as_str()), (vec!["q-b".to_owned(), "q-a".to_owned()], Some("working")), "{view}");
+    assert_eq!(kind(&conn.call("conversation.queue_send", json!({"session": id, "id": "q-gone"})).unwrap_err()), "not_found");
+    assert_eq!(read_prompts(&acp), ["one"]);
+
+    end_turn(&acp, 1);
+    wait_for_prompts(&acp, &["one", "bee"]);
+    end_turn(&acp, 2);
+    wait_for_prompts(&acp, &["one", "bee", "aye"]);
+    end_turn(&acp, 3);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty() && texts(v).contains(&"user: aye".to_owned()));
+    assert!(!Path::new(&format!("{}.midturn", acp.display())).exists(), "no second session/prompt went to the agent during a turn");
+}
+
+/// A message that replaces an unsent one, sent in an ACP turn, leaves the Not sent bubble at once and waits at the front of
+/// the queue.
+#[cfg(unix)]
+#[test]
+fn a_message_replacing_an_unsent_one_waits_for_the_end_of_an_acp_turn() {
+    let h = Harness::start();
+    let (id, acp) = queue_acp(&h, "acp-replaces");
+    let mut conn = h.conn();
+    let gone = h.dir.path().join("gone.txt").to_string_lossy().into_owned();
+    conn.call("conversation.queue", json!({"session": id, "id": "q-gone", "text": "see the file", "attachments": [gone]})).unwrap();
+    let parked = conversation_until(&mut conn, &id, |v| !unsent(v).is_empty());
+    assert_eq!(unsent(&parked)[0].0, "q-gone", "{parked}");
+
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&acp, &["one"]);
+    let refused = conn.call("conversation.send", json!({"session": id, "text": "x", "replaces": "no-such-item"})).unwrap_err();
+    assert_eq!(kind(&refused), "not_found", "{refused}");
+    queue_up(&mut conn, &id, "q-late", "late");
+
+    let view = conn.call("conversation.send", json!({"session": id, "text": "see it now", "replaces": "q-gone"})).unwrap();
+    assert_eq!(queued_texts(&view), ["see it now", "late"], "{view}");
+    let shown = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert!(unsent(&shown).is_empty(), "the replaced item is no longer not sent: {shown}");
+    assert_eq!(read_prompts(&acp), ["one"]);
+    let again = conn.call("conversation.send", json!({"session": id, "text": "twice", "replaces": "q-gone"})).unwrap_err();
+    assert_eq!(kind(&again), "not_found", "it cannot go twice: {again}");
+
+    end_turn(&acp, 1);
+    wait_for_prompts(&acp, &["one", "see it now"]);
+    end_turn(&acp, 2);
+    wait_for_prompts(&acp, &["one", "see it now", "late"]);
+    end_turn(&acp, 3);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty() && texts(v).contains(&"user: late".to_owned()));
+    assert!(!Path::new(&format!("{}.midturn", acp.display())).exists(), "no second session/prompt went to the agent during a turn");
 }

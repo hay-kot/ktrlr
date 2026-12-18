@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use ktrlr_ops::agent::conversation::{
     ConversationQueueIn, ConversationQueueItemIn, ConversationQueueMoveIn, ConversationQueueRemoved, ConversationSendIn, ConversationStatus, ConversationView, Item, ItemKind, NotSent, QueuedMessage,
+    Steer,
 };
-use ktrlr_proto::RpcError;
+use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::{QueueState, QueuedPrompt, Timestamp};
 
-use super::{ConvKey, Inner, adapter, agent_word, now_ms, publish_changed, publish_item, resolve, send, slot, unsent, view_of};
+use super::{ConvKey, Inner, adapter, agent_word, now_ms, publish_changed, publish_item, publish_restarted, resolve, send, slot, take_unsent, unsent, view_of};
 use crate::errors::store_error;
 
 /// The waiting prompts of conversation `key`, as clients see them.
@@ -57,6 +58,59 @@ pub(super) fn queue(inner: &Arc<Inner>, input: ConversationQueueIn) -> Result<Co
     view_of(&state, &key, agent_word(&state, &key), false)
 }
 
+/// Whether the conversation's agent has no steer and a turn runs: a message written now would be a second prompt in the
+/// turn, so it waits in the queue for the turn's end instead.
+fn waits_for_turn_end(state: &crate::State, key: &ConvKey) -> bool {
+    state.conversations.by_key.get(key).is_some_and(|c| super::in_turn(c.status) && c.process.is_some() && c.driver.as_ref().is_some_and(|d| d.steer() == Steer::AfterTurn))
+}
+
+/// Gives waiting prompt `id` the first place in the conversation's queue, so it is the next one written.
+fn put_first(state: &mut crate::State, key: &ConvKey, id: &str) -> Result<(), RpcError> {
+    let mut order: Vec<String> = state.sessions.queue(&key.session, &key.agent).map_err(store_error)?.into_iter().filter(|row| row.state == QueueState::Waiting).map(|row| row.id).collect();
+    let Some(at) = order.iter().position(|waiting| waiting == id) else {
+        return Err(RpcError::new(ErrorKind::NotFound, format!("the conversation has no waiting prompt {id}")));
+    };
+    let first = order.remove(at);
+    order.insert(0, first);
+    state.sessions.queue_reorder(&key.session, &key.agent, &order).map_err(store_error)
+}
+
+/// `conversation.send` while a turn runs, for an agent whose protocol has no steer (`Steer::AfterTurn`): the message goes to the
+/// front of the queue, so it is the next prompt written when the turn ends. A message that replaces an unsent one takes
+/// that item out of the conversation, as `send` does. None when `send` writes it as usual: the agent can steer, no turn
+/// runs, or the item it replaces is not there (`send` then fails with not_found).
+pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendIn) -> Result<Option<ConversationView>, RpcError> {
+    let Ok((key, machine, _)) = key_of(inner, &input.session, input.terminal.as_deref()) else { return Ok(None) };
+    let new = QueuedPrompt {
+        id: format!("steer-{}", sessions::new_uuid()),
+        machine,
+        session: key.session.clone(),
+        agent: key.agent.clone(),
+        seq: 0,
+        text: input.text.clone(),
+        attachments: input.attachments.clone(),
+        created_at: Timestamp(i64::try_from(now_ms()).unwrap_or(i64::MAX)),
+        state: QueueState::Waiting,
+    };
+    let mut state = inner.state();
+    let replaced_is_there = |state: &crate::State| input.replaces.as_ref().is_none_or(|id| state.conversations.by_key.get(&key).is_some_and(|c| c.not_sent.iter().any(|item| item.id == *id)));
+    // The turn's end writes the head of the queue under the same lock, so a turn that ends after this check finds the row.
+    if !waits_for_turn_end(&state, &key) || !replaced_is_there(&state) {
+        return Ok(None);
+    }
+    state.sessions.queue_add(&new).map_err(store_error)?;
+    put_first(&mut state, &key, &new.id)?;
+    if let Some(replaces) = &input.replaces {
+        if let Some(conversation) = state.conversations.by_key.get_mut(&key) {
+            take_unsent(conversation, replaces)?;
+        }
+        unsent::keep(inner, &state, &key);
+        publish_restarted(&mut state, &key);
+    }
+    publish_changed(&mut state, &key);
+    view_of(&state, &key, agent_word(&state, &key), false).map(Some)
+}
+
 /// `conversation.queue_move`.
 pub(super) fn move_prompts(inner: &Arc<Inner>, input: ConversationQueueMoveIn) -> Result<ConversationView, RpcError> {
     let (key, ..) = key_of(inner, &input.session, input.terminal.as_deref())?;
@@ -76,9 +130,18 @@ pub(super) fn remove(inner: &Arc<Inner>, input: ConversationQueueItemIn) -> Resu
     Ok(ConversationQueueRemoved { view, removed: message(removed) })
 }
 
-/// `conversation.queue_send`: writes the prompt now, whatever the turn does.
+/// `conversation.queue_send`: writes the prompt now, whatever the turn does. An agent without a steer and a running turn
+/// cannot take it: the prompt goes first in the queue instead.
 pub(super) fn send_now(inner: &Arc<Inner>, input: ConversationQueueItemIn) -> Result<ConversationView, RpcError> {
     let (key, ..) = key_of(inner, &input.session, input.terminal.as_deref())?;
+    {
+        let mut state = inner.state();
+        if waits_for_turn_end(&state, &key) {
+            put_first(&mut state, &key, &input.id)?;
+            publish_changed(&mut state, &key);
+            return view_of(&state, &key, agent_word(&state, &key), false);
+        }
+    }
     let prompt = {
         let mut state = inner.state();
         let prompt = state.sessions.queue_take(&key.session, &key.agent, &input.id).map_err(store_error)?;

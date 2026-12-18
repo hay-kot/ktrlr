@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ::workspaces::driver::{self, Conversation, Driver};
-use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModelChoice, QUESTION_TOOL, ToolCall, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModelChoice, QUESTION_TOOL, Steer, ToolCall, ToolKind, ToolStatus};
 use ktrlr_proto::RpcError;
 use serde_json::{Value, json};
 
@@ -589,8 +589,12 @@ impl FoldApi for Fold {
         (changed, signal, replies)
     }
 
-    /// The records that send the person's text. A prompt sent while a run goes must say how pi queues it: as a
-    /// follow-up, it waits for the run to finish, the way claude queues a message sent mid-turn.
+    fn steer(&self) -> Steer {
+        Steer::Native
+    }
+
+    /// The records that send the person's text. A prompt sent while a run goes must say how pi queues it: as a steer,
+    /// pi delivers it after the current assistant turn finishes its tool calls, before its next model call.
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
         self.requests += 1;
         let (images, unread) = prompt_images(attachments);
@@ -600,7 +604,7 @@ impl FoldApi for Fold {
             prompt["images"] = Value::Array(images);
         }
         if self.running {
-            prompt["streamingBehavior"] = json!("followUp");
+            prompt["streamingBehavior"] = json!("steer");
         }
         vec![prompt]
     }
@@ -1231,11 +1235,12 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_during_a_run_queues_as_a_follow_up() {
+    fn a_prompt_during_a_run_steers_it() {
         let mut fold = Fold::default();
         assert!(fold.send("first", &Attachments::default())[0].get("streamingBehavior").is_none());
         fold.apply(&mut Transcript::default(), &json!({"type":"agent_start"}));
-        assert_eq!(fold.send("second", &Attachments::default())[0]["streamingBehavior"], "followUp");
+        assert_eq!(fold.send("second", &Attachments::default())[0]["streamingBehavior"], "steer");
+        assert_eq!(fold.steer(), Steer::Native);
         fold.apply(&mut Transcript::default(), &json!({"type":"agent_settled","aborted":false}));
         assert!(fold.send("third", &Attachments::default())[0].get("streamingBehavior").is_none());
         assert_eq!(fold.interrupt()[0]["type"], "abort");

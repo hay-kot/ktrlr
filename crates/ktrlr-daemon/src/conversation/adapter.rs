@@ -13,7 +13,7 @@ use super::attachments::Attachments;
 use super::store::TranscriptStore;
 use super::{Agent, ModelNews, Settings, Signal, Slot, Transcript};
 use crate::Inner;
-use ktrlr_ops::agent::conversation::{Item, ItemKind, ModeInfo, TodoStatus, TodoStep, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{Item, ItemKind, ModeInfo, Steer, TodoStatus, TodoStep, ToolKind, ToolStatus};
 
 /// An agent CLI's side of the conversation view that needs no running process. An agent that lacks a feature keeps
 /// the default, which says so (pi has no modes).
@@ -197,6 +197,9 @@ pub(crate) trait Fold: Send {
     fn is_reply(&self, record: &Value) -> bool {
         record.get("method").is_none() && record.get("id").is_some()
     }
+
+    /// What a message sent while a turn runs does: reaches the turn at the agent's next safe step, or waits for the turn to end.
+    fn steer(&self) -> Steer;
 
     /// The records that send the person's text.
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value>;

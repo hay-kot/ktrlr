@@ -1100,6 +1100,7 @@ fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord,
         context: conversation.and_then(|c| ContextUse::of(c.context_used?, c.context_window?)),
         commands: conversation.map(|c| with_terminal_commands(c.commands.clone(), c.agent)).unwrap_or_default(),
         queue: queue::waiting(state, key),
+        steer: conversation.and_then(|c| c.driver.as_ref()).map(|d| d.steer()),
     }
 }
 
@@ -3312,6 +3313,9 @@ pub fn conversation_handlers(router: &mut Router) {
     });
     router.bind_free::<ConversationSend>(|inner, caller, mut input| {
         input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        if let Some(view) = queue::hold_until_turn_ends(inner, &input)? {
+            return Ok(view);
+        }
         send(inner, input)
     });
     router.bind_free::<ConversationShell>(|inner, caller, mut input| {
