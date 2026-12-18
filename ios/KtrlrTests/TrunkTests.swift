@@ -67,14 +67,57 @@ final class TrunkTests: XCTestCase {
         XCTAssertEqual(found, ["Log", "log"])
     }
 
-    func testNeedsYouIsOnScreenOnlyWhileNothingIsOverIt() {
+    func testNeedsYouIsOnScreenOnlyWhileItsPageShows() {
         let nav = AppNavigation()
         nav.showNeedsYou()
+        XCTAssertEqual(nav.path.count, 1)
+        XCTAssertFalse(nav.location.onNeedsYou, "pushed is not yet on screen")
+        nav.needsYouAppeared()
         XCTAssertTrue(nav.location.onNeedsYou)
         nav.open(session: "local/s-1")
-        XCTAssertFalse(nav.location.onNeedsYou)
+        nav.needsYouDisappeared()
+        XCTAssertFalse(nav.location.onNeedsYou, "a session over it covers it")
         nav.showTree()
         XCTAssertTrue(nav.path.isEmpty)
         XCTAssertFalse(nav.location.onNeedsYou)
+    }
+
+    func testTheSidebarOpensOnlyOnTheTree() {
+        let nav = AppNavigation()
+        nav.openSidebar()
+        XCTAssertTrue(nav.sidebarOpen)
+        nav.closeSidebar()
+        nav.push(Place.settings)
+        nav.openSidebar()
+        XCTAssertFalse(nav.sidebarOpen, "a pushed page owns the left edge for its back swipe")
+        nav.showTree()
+        nav.openSidebar()
+        nav.open(session: "local/s-1")
+        XCTAssertFalse(nav.sidebarOpen, "opening a session closes it")
+    }
+
+    func testAPickInTheSidebarClosesItAndPushesThePage() {
+        let nav = AppNavigation()
+        nav.openSidebar()
+        nav.go(to: .settings)
+        XCTAssertFalse(nav.sidebarOpen)
+        XCTAssertEqual(nav.path.count, 1)
+        nav.showTree()
+        nav.openSidebar()
+        nav.go(to: .needsYou)
+        XCTAssertFalse(nav.sidebarOpen)
+        XCTAssertEqual(nav.path.count, 1)
+    }
+
+    func testTheDrawerIsAsWideAsDrawnAndSettlesWhereTheFingerWouldRest() {
+        XCTAssertEqual(SidebarLayout.width(in: 402), 304)
+        XCTAssertEqual(SidebarLayout.width(in: 320), 256, "80 percent of a narrow screen")
+        XCTAssertEqual(SidebarLayout.progress(translation: -20, width: 304), 0)
+        XCTAssertEqual(SidebarLayout.progress(translation: 152, width: 304), 0.5)
+        XCTAssertEqual(SidebarLayout.progress(translation: 900, width: 304), 1)
+        XCTAssertFalse(SidebarLayout.opens(translation: 100, velocity: 0, width: 304))
+        XCTAssertTrue(SidebarLayout.opens(translation: 200, velocity: 0, width: 304))
+        XCTAssertTrue(SidebarLayout.opens(translation: 100, velocity: 1200, width: 304), "a short flick opens it")
+        XCTAssertFalse(SidebarLayout.opens(translation: 200, velocity: -1200, width: 304), "a flick back closes it")
     }
 }

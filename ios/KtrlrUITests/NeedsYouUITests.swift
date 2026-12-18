@@ -1,6 +1,6 @@
 import XCTest
 
-/// The need-you mode of the tree against a scratch hub with two blocked sessions: one whose agent draws a numbered menu (a tap sends
+/// The Needs you page against a scratch hub with two blocked sessions: one whose agent draws a numbered menu (a tap sends
 /// the digit and the terminal shows what it got) and one that waits on a dialog with no menu (the row opens the terminal). Needs
 /// TEST_RUNNER_KTRLR_POKE_DAEMON, _CORE, TEST_RUNNER_POKE_SHOT_DIR, TEST_RUNNER_POKE_ASK_SESSION (the menu session's name) and
 /// TEST_RUNNER_POKE_TRUST_SESSION (the other one's); skipped without them. Every wait is on something the app shows, never on time.
@@ -17,13 +17,14 @@ final class NeedsYouUITests: XCTestCase {
         app.launchEnvironment = ["KTRLR_POKE_DAEMON": daemon, "KTRLR_POKE_CORE": core]
         app.launch()
 
-        let needYou = app.buttons["need-you"]
-        XCTAssertTrue(needYou.waitForExistence(timeout: 60), "the need-you button is in the bottom bar")
-        try waitFor(needYou, "label CONTAINS '2'", "the button counts both blocked sessions")
+        let waiting = app.buttons["waiting"]
+        XCTAssertTrue(waiting.waitForExistence(timeout: 60), "the mark is in the tree's header")
+        try waitFor(waiting, "label CONTAINS '2'", "the mark counts both blocked sessions")
         try save(app, shots, "sessions-badge.png")
 
-        needYou.tap()
-        try waitFor(needYou, "isSelected == true", "the mode is on")
+        waiting.tap()
+        let pageBack = app.buttons["page-back"]
+        XCTAssertTrue(pageBack.waitForExistence(timeout: 30), "the mark opens the Needs you page: several wait")
         let askRow = app.descendants(matching: .any)["needs-you-\(ask)"]
         XCTAssertTrue(askRow.waitForExistence(timeout: 30), "the menu question is listed")
         XCTAssertTrue(app.descendants(matching: .any)["needs-you-\(trust)"].exists, "so is the dialog")
@@ -38,16 +39,18 @@ final class NeedsYouUITests: XCTestCase {
         try save(app, shots, "needs-you-sent.png")
         try waitFor(askRow, "exists == false", "the answered question leaves the list")
 
-        try waitFor(needYou, "label CONTAINS '1'", "the count drops to one: it reads the same source as the list")
-        needYou.tap()
-        try waitFor(needYou, "isSelected == false", "the mode is off, back on the tree")
+        XCTAssertTrue(app.descendants(matching: .any)["needs-you-\(trust)"].exists, "the dialog is still listed")
+        pageBack.tap()
+        app.waitUntilGone(pageBack, "the page closes, back on the tree")
+        try waitFor(waiting, "label CONTAINS '1'", "the count drops to one: it reads the same source as the list")
         app.buttons["session-\(ask)"].tap()
         let terminal = terminalElement(app)
         XCTAssertTrue(terminal.waitForExistence(timeout: 30), "the terminal opens")
         try waitForText("chose 2", in: terminal)
         app.goBack()
 
-        needYou.tap()
+        app.openSidebar()
+        app.buttons["sidebar-needs-you"].tap()
         let open = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-open-terminal-'")).firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 30), "a dialog with no menu opens its terminal")
         open.tap()
@@ -65,9 +68,12 @@ final class NeedsYouUITests: XCTestCase {
         try waitForText("continued", in: terminalElement(app))
         app.goBack()
 
-        try waitFor(needYou, "label == 'Nothing needs you' AND isEnabled == false AND isSelected == false", "nothing needs you once both are answered, and the mode ends by itself")
-        XCTAssertTrue(app.buttons["session-\(trust)"].exists, "the tree is back")
+        XCTAssertTrue(app.staticTexts["Nothing needs you"].waitForExistence(timeout: 60), "nothing needs you once both are answered, and the page stays to say so")
         try save(app, shots, "needs-you-empty.png")
+        pageBack.tap()
+        app.waitUntilGone(pageBack, "the page closes")
+        XCTAssertTrue(app.buttons["session-\(trust)"].exists, "the tree is back")
+        app.waitUntilGone(waiting, "no mark while nothing waits")
     }
 
     /// The terminal on screen. A query by identifier alone would be ambiguous while a page is still leaving.

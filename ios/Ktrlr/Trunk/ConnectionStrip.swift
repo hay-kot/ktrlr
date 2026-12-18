@@ -118,7 +118,7 @@ private struct ConnectionSheet: View {
                     if hubError != nil, let device = devices.store.active {
                         Button("Routes") {
                             dismiss()
-                            nav.path.append(SettingsPlace.routes(device.id))
+                            nav.path.append(Place.routes(device.id))
                         }
                         .accessibilityIdentifier("connection-routes")
                     }

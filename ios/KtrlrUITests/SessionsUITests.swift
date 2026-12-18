@@ -1,7 +1,7 @@
 import XCTest
 
 /// The tree against a scratch hub that has the sessions named in the environment (a repo session, its lane, and one outside
-/// that lane): the tree renders, a lane in the filter menu narrows it, a tap opens the session's terminal under a header of at least
+/// that lane): the tree renders, a pull shows the filter and a lane in its menu narrows the tree, a tap opens the session's terminal under a header of at least
 /// 48 pt, an edge swipe goes back, and Settings lists the hub's machines.
 /// Needs TEST_RUNNER_KTRLR_POKE_DAEMON, _CORE, TEST_RUNNER_POKE_SHOT_DIR, TEST_RUNNER_POKE_SESSION (the session that opens a
 /// terminal), TEST_RUNNER_POKE_OTHER_SESSION (one outside the lane) and TEST_RUNNER_POKE_LANE (a tag of the first one); skipped
@@ -26,8 +26,10 @@ final class SessionsUITests: XCTestCase {
         app.waitUntilConnected()
         try save(app, shots, "sessions.png")
 
+        XCTAssertFalse(app.textFields["filter"].exists, "the filter is hidden at rest")
+        app.pullToFilter()
         let filterMenu = app.buttons["filter-menu"]
-        XCTAssertTrue(filterMenu.waitForExistence(timeout: 30), "the filter menu is in the bottom bar")
+        XCTAssertTrue(filterMenu.waitForExistence(timeout: 30), "the filter menu is in the filter row")
         filterMenu.tap()
         let token = lane.contains(" ") ? "tag:\"\(lane)\"" : "tag:\(lane)"
         let laneChoice = app.buttons.matching(NSPredicate(format: "identifier ==[c] %@", "filter-\(token)")).firstMatch

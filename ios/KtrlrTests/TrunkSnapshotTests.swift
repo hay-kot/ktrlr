@@ -4,7 +4,7 @@ import XCTest
 
 @testable import Ktrlr
 
-/// Draws the tree, the open branch and the questions in dark, light and at a large text size, on two phone widths. The checks are on the
+/// Draws the tree, the sidebar, the Needs you page, the open branch and the questions in dark, light and at a large text size, on two phone widths. The checks are on the
 /// header's height, which must not change between states; the pictures are written only when TRUNK_SNAPSHOTS names a folder (pass it as
 /// TEST_RUNNER_TRUNK_SNAPSHOTS), for a person to look at.
 @MainActor
@@ -107,11 +107,28 @@ final class TrunkSnapshotTests: XCTestCase {
         let store = await store()
         for look in looks {
             _ = try shoot("tree", look, store, TrunkScreen())
-            let nav = AppNavigation()
-            nav.onlyNeedsYou = true
-            _ = try shoot("needs-you", look, store, nav: nav, TrunkScreen())
+            _ = try shoot("needs-you", look, store, NeedsYouScreen())
             _ = try shoot("stopped-open", look, store, open: ["stopped:local/repo:acme/recipes"], TrunkScreen())
             _ = try shoot("filtered", look, store, TreeList(sections: trunk(snapshot: store.snapshot, query: "re"), filter: "re", lifecycle: SessionLifecycle()))
+        }
+    }
+
+    func testTheSidebarDraws() async throws {
+        let store = await store()
+        for look in looks {
+            let nav = AppNavigation()
+            nav.openSidebar()
+            _ = try shoot("sidebar", look, store, nav: nav, SidebarHost { TrunkScreen() })
+            _ = try shoot("sidebar-closed", look, store, SidebarHost { TrunkScreen() })
+        }
+    }
+
+    func testTheNeedsYouPageDrawsEmptyWhenNothingWaits() async throws {
+        var calm = oneMachine
+        calm.needsYou = []
+        let store = await store(calm)
+        for look in looks {
+            _ = try shoot("needs-you-empty", look, store, NeedsYouScreen())
         }
     }
 
@@ -139,14 +156,40 @@ final class TrunkSnapshotTests: XCTestCase {
         }
     }
 
-    func testEveryButtonOfTheBarIsAFullTarget() async throws {
+    private struct FilterRowHost: View {
+        @State var filter: String
+        @FocusState private var isTyping: Bool
+
+        var body: some View {
+            FilterRow(filter: $filter, isTyping: $isTyping) {}
+        }
+    }
+
+    func testTheFilterRowKeepsItsHeightWithAndWithoutText() async throws {
+        var tagged = oneMachine
+        tagged.sessions[0].tags = ["lane"]
+        let store = await store(tagged)
+        for look in looks {
+            var heights: Set<CGFloat> = []
+            for text in ["", "log"] {
+                heights.insert(try shoot(text.isEmpty ? "filter-row" : "filter-row-typed", look, store, fitted: true, FilterRowHost(filter: text)).height)
+            }
+            XCTAssertEqual(heights.count, 1, "\(look.name): the menu and Cancel take the same room \(heights)")
+            XCTAssertGreaterThanOrEqual(heights.first ?? 0, 44, "a full target")
+        }
+    }
+
+    func testTheTreeHeaderIsOneRowOf48PointsAndItsButtonsAreFullTargets() async throws {
         let store = await store()
         for look in looks {
-            for isTyped in [false, true] {
-                let bar = TrunkBar(filter: .constant(isTyped ? "log" : ""), creating: .constant(false), startingTerminal: .constant(false))
-                let height = try shoot("bar", look, store, fitted: true, bar).height
-                XCTAssertGreaterThanOrEqual(height, 48 * 2 + 8 * 3, "two rows of 48 pt, 8 pt apart")
+            let header = PageHeader(title: "Sessions") {
+                HeaderIcon(symbol: "sidebar.left")
+            } trailing: {
+                PageMark()
+                HeaderIcon(symbol: "plus")
             }
+            let height = try shoot("tree-header", look, store, fitted: true, header).height
+            XCTAssertEqual(height, 48, accuracy: 0.5, "\(look.name): one row, also with large text")
         }
     }
 
@@ -157,7 +200,7 @@ final class TrunkSnapshotTests: XCTestCase {
             var heights: Set<CGFloat> = []
             for (name, isOpen, asks) in [("closed", false, false), ("asks", false, true), ("open", true, true)] {
                 let header = BranchHeader(
-                    program: "terminal", title: "dev server", detail: session.name, spoken: "dev server", isOpen: .constant(isOpen), showAsking: asks ? {} : nil
+                    program: "terminal", title: "dev server", detail: session.name, spoken: "dev server", isOpen: .constant(isOpen), waiting: asks ? 1 : 0
                 ) { Color.clear.frame(width: 48, height: 48) }
                 heights.insert(try shoot("header-\(name)", look, store, fitted: true, header).height)
             }

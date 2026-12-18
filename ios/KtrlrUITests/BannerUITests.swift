@@ -22,8 +22,8 @@ final class BannerUITests: XCTestCase {
         app.launch()
 
         // What the app finds when it loads is not new.
-        let chip = app.buttons["need-you"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 60), "the need-you button shows")
+        let chip = app.buttons["waiting"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 60), "the mark shows in the header")
         try waitFor(chip, "label CONTAINS '1'", "the question that was there from the start is counted")
         let banner = app.descendants(matching: .any)["banner"]
         XCTAssertFalse(banner.exists, "no banner for it")

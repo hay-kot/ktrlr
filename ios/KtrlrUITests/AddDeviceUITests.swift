@@ -96,7 +96,7 @@ final class AddDeviceUITests: XCTestCase {
             connect(app)
         }
         XCTAssertTrue(sessions.waitForExistence(timeout: 90), "the demo sessions show in the tree")
-        XCTAssertTrue(app.textFields["filter"].exists, "the tree is the home screen")
+        XCTAssertTrue(app.buttons["sidebar"].exists, "the tree is the home screen")
         try save(app, hub.shots, "add-device-sessions.png")
 
         return app

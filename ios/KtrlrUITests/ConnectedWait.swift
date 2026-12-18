@@ -1,18 +1,18 @@
 import XCTest
 
 extension XCUIApplication {
-    /// Waits until the hub is connected: the New menu in the bottom bar is enabled only then.
+    /// Waits until the hub is connected: the New menu in the tree's header is enabled only then.
     func waitUntilConnected(file: StaticString = #filePath, line: UInt = #line) {
         let connected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND isEnabled == true"), object: buttons["new"])
         XCTAssertEqual(XCTWaiter().wait(for: [connected], timeout: 60), .completed, "the New menu is enabled, so the hub is connected", file: file, line: line)
     }
 
-    /// Scrolls the tree until `row` is in it and clear of the bars: the list holds only the rows near the screen, and one under the bottom
-    /// bar counts as hittable while a tap there lands on the bar.
+    /// Scrolls the tree until `row` is in it and clear of the header and the connection strip: the list holds only the rows near the screen,
+    /// and one under the strip counts as hittable while a tap there lands on the strip.
     func reach(_ row: XCUIElement, _ message: String, timeout: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line) {
         let tree = descendants(matching: .any)["tree"].firstMatch
         XCTAssertTrue(tree.waitForExistence(timeout: 30), "the tree is on the screen", file: file, line: line)
-        let bottom = buttons["new"].frame.minY - 60
+        let bottom = tree.frame.maxY - 60
         let isClear = { row.exists && row.frame.minY > tree.frame.minY + 48 && row.frame.maxY < bottom }
         let deadline = Date(timeIntervalSinceNow: timeout)
         repeat {
@@ -74,19 +74,45 @@ extension XCUIApplication {
         waitUntilGone(buttons["branch-close"], "the branch closes on the part", file: file, line: line)
     }
 
-    /// Pushes Settings from the gear on the tree.
-    func openSettings(file: StaticString = #filePath, line: UInt = #line) {
-        let gear = buttons["settings"]
-        XCTAssertTrue(gear.waitForExistence(timeout: 30), "the tree has its gear", file: file, line: line)
-        gear.tap()
-        XCTAssertTrue(navigationBars["Settings"].waitForExistence(timeout: 30), "Settings opens", file: file, line: line)
+    /// Opens the sidebar from its button in the tree's header.
+    func openSidebar(file: StaticString = #filePath, line: UInt = #line) {
+        let button = buttons["sidebar"]
+        XCTAssertTrue(button.waitForExistence(timeout: 30), "the tree has its sidebar button", file: file, line: line)
+        button.tap()
+        XCTAssertTrue(buttons["sidebar-settings"].waitForExistence(timeout: 30), "the sidebar opens", file: file, line: line)
     }
 
-    /// Goes back from Settings to the tree with the system's back button.
+    /// Pushes Settings from the sidebar.
+    func openSettings(file: StaticString = #filePath, line: UInt = #line) {
+        openSidebar(file: file, line: line)
+        buttons["sidebar-settings"].tap()
+        XCTAssertTrue(buttons["page-back"].waitForExistence(timeout: 30), "Settings opens under its own header", file: file, line: line)
+    }
+
+    /// Goes back from Settings to the tree with the header's back button.
     func closeSettings(file: StaticString = #filePath, line: UInt = #line) {
-        let bar = navigationBars["Settings"]
-        bar.buttons.element(boundBy: 0).tap()
-        waitUntilGone(bar, "Settings closes", file: file, line: line)
+        let back = buttons["page-back"]
+        back.tap()
+        waitUntilGone(back, "Settings closes", file: file, line: line)
+    }
+
+    /// Pulls the tree down until the filter row shows, and returns its field.
+    @discardableResult
+    func pullToFilter(file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let tree = descendants(matching: .any)["tree"].firstMatch
+        XCTAssertTrue(tree.waitForExistence(timeout: 30), "the tree is on the screen", file: file, line: line)
+        let field = textFields["filter"]
+        let deadline = Date(timeIntervalSinceNow: 60)
+        while !field.exists, Date() < deadline {
+            tree.swipeDown(velocity: .slow)
+        }
+        XCTAssertTrue(field.exists, "a pull on the tree shows the filter", file: file, line: line)
+        return field
+    }
+
+    /// A swipe from the left edge of the screen to the right.
+    func swipeFromLeftEdge() {
+        coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5)).press(forDuration: 0.1, thenDragTo: coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)))
     }
 
     func waitUntilGone(_ element: XCUIElement, _ message: String, file: StaticString = #filePath, line: UInt = #line) {

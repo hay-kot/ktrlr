@@ -30,7 +30,7 @@ final class LockUITests: XCTestCase {
         let button = app.buttons["lock-unlock"]
         XCTAssertTrue(button.waitForExistence(timeout: 30), "the cover has an Unlock button")
         button.tap()
-        XCTAssertTrue(app.buttons["settings"].waitForExistence(timeout: 10), "the app shows after Unlock")
+        XCTAssertTrue(app.buttons["sidebar"].waitForExistence(timeout: 10), "the app shows after Unlock")
         XCTAssertFalse(app.otherElements["lock-cover"].exists, "the cover is gone")
     }
 
@@ -51,7 +51,7 @@ final class LockUITests: XCTestCase {
         XCTAssertTrue(button.waitForExistence(timeout: 30))
         button.tap()
         XCTAssertTrue(app.staticTexts["lock-failure"].waitForExistence(timeout: 10), "the cover says why")
-        XCTAssertFalse(app.buttons["settings"].isHittable, "the app stays under the cover")
+        XCTAssertFalse(app.buttons["sidebar"].isHittable, "the app stays under the cover")
         app.terminate()
     }
 
@@ -91,7 +91,7 @@ final class LockUITests: XCTestCase {
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
         app.activate()
-        XCTAssertTrue(app.buttons["settings"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["sidebar"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.otherElements["lock-cover"].exists, "a short trip does not lock")
 
         // Immediately: any trip locks, and the cover shows before Unlock.
@@ -100,7 +100,7 @@ final class LockUITests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
         app.activate()
         XCTAssertTrue(app.otherElements["lock-cover"].waitForExistence(timeout: 10), "the cover shows after the app was in the background")
-        XCTAssertFalse(app.buttons["settings"].isHittable, "nothing under the cover can be tapped")
+        XCTAssertFalse(app.buttons["sidebar"].isHittable, "nothing under the cover can be tapped")
         unlock(app)
 
         setLockAfter(app, "1 min")

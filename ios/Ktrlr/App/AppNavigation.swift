@@ -13,26 +13,28 @@ struct LooseTerminalRef: Hashable {
     let machine: String
 }
 
-/// The screens behind the gear.
-enum SettingsPlace: Hashable {
+/// The pages the sidebar and the marks lead to, pushed over the tree.
+enum Place: Hashable {
+    case needsYou
     case settings
     case machines
     case routes(UUID)
 }
 
-/// Where the person is: what is pushed over the tree, whether the tree is cut down to what needs them, and which session or terminal is
-/// on screen. The banner reads it to stay quiet about what the person already sees, and writes it to open what a banner is about.
+/// Where the person is: what is pushed over the tree, whether the sidebar is open, whether the Needs you page shows, and which session or
+/// terminal is on screen. The banner reads it to stay quiet about what the person already sees, and writes it to open what a banner is about.
 @MainActor @Observable
 final class AppNavigation {
     var path = NavigationPath()
-    var onlyNeedsYou = false
+    private(set) var sidebarOpen = false
     /// Moves on with each `open`, so opening the part a session was opened on before still leads back to it.
     private(set) var opened = 0
+    private(set) var needsYouOnScreen = false
     private(set) var sessionOnScreen: String?
     private(set) var terminalOnScreen: String?
 
     var location: BannerLocation {
-        BannerLocation(onNeedsYou: path.isEmpty && onlyNeedsYou, session: sessionOnScreen, terminal: terminalOnScreen)
+        BannerLocation(onNeedsYou: needsYouOnScreen, session: sessionOnScreen, terminal: terminalOnScreen)
     }
 
     /// Opens a screen from the tree. A second tap before the first screen is in does nothing, so the same screen is never pushed twice.
@@ -41,28 +43,58 @@ final class AppNavigation {
         path.append(place)
     }
 
+    /// Only the tree has a sidebar: a page or a chat over it owns the left edge for its back swipe.
+    func openSidebar() {
+        guard path.isEmpty else { return }
+        sidebarOpen = true
+    }
+
+    func closeSidebar() {
+        sidebarOpen = false
+    }
+
+    /// Closes the sidebar and pushes the page its row names.
+    func go(to place: Place) {
+        sidebarOpen = false
+        push(place)
+    }
+
     func open(session id: String) {
         open(SessionRef(id: id))
     }
 
     func open(_ session: SessionRef) {
         opened += 1
+        sidebarOpen = false
         path = NavigationPath([session])
     }
 
     func open(terminal: LooseTerminalRef) {
+        sidebarOpen = false
         path = NavigationPath([terminal])
     }
 
+    /// Where a question is: its session or its terminal, else the page of all of them.
+    func open(_ place: QuestionPlace?) {
+        switch place {
+        case .session(let session): open(session)
+        case .looseTerminal(let terminal): open(terminal: terminal)
+        case nil: showNeedsYou()
+        }
+    }
+
     func showTree() {
-        onlyNeedsYou = false
+        sidebarOpen = false
         path = NavigationPath()
     }
 
     func showNeedsYou() {
-        onlyNeedsYou = true
-        path = NavigationPath()
+        sidebarOpen = false
+        path = NavigationPath([Place.needsYou])
     }
+
+    func needsYouAppeared() { needsYouOnScreen = true }
+    func needsYouDisappeared() { needsYouOnScreen = false }
 
     func sessionAppeared(_ id: String) { sessionOnScreen = id }
     func sessionDisappeared(_ id: String) { if sessionOnScreen == id { sessionOnScreen = nil } }

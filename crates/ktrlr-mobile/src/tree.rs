@@ -112,7 +112,6 @@ pub struct FilterChoice {
 /// The filter menu, only with choices that have something behind them.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct FilterChoices {
-    pub show: Vec<FilterChoice>,
     /// Empty with one machine: there is nothing to choose.
     pub machines: Vec<FilterChoice>,
     /// Most used first.
@@ -497,15 +496,9 @@ fn counted(names: impl Iterator<Item = String>) -> Vec<(String, u32)> {
 
 #[uniffi::export]
 pub fn filter_choices(snapshot: &Snapshot) -> FilterChoices {
-    let of_kind = |chat: bool| snapshot.sessions.iter().filter(|s| (s.kind == "chat") == chat).count() as u32;
-    let show = [("Chats", "chats", of_kind(true)), ("Sessions", "sessions", of_kind(false)), ("Terminals", "terminals", snapshot.loose_terminals.len() as u32)];
     let machines = counted(snapshot.sessions.iter().map(|s| s.machine.clone()).chain(snapshot.loose_terminals.iter().map(|t| t.machine.clone())));
     let choices = |key: &str, names: Vec<(String, u32)>| names.into_iter().map(|(name, count)| FilterChoice { token: token(key, &name), label: name, count }).collect::<Vec<_>>();
-    FilterChoices {
-        show: show.into_iter().filter(|(_, _, count)| *count > 0).map(|(label, value, count)| FilterChoice { label: label.into(), token: token("show", value), count }).collect(),
-        machines: if machines.len() > 1 { choices("machine", machines) } else { Vec::new() },
-        tags: choices("tag", counted(snapshot.sessions.iter().flat_map(|s| s.tags.iter().cloned()))),
-    }
+    FilterChoices { machines: if machines.len() > 1 { choices("machine", machines) } else { Vec::new() }, tags: choices("tag", counted(snapshot.sessions.iter().flat_map(|s| s.tags.iter().cloned()))) }
 }
 
 #[cfg(test)]
@@ -804,9 +797,8 @@ mod tests {
         b.tags = vec!["lane".into()];
         let all = snapshot(vec![a, b, chat("local/3", "pm", "homelab"), code("Ünal/4", "c", "acme/api")]);
         let choices = filter_choices(&all);
-        assert_eq!(choices.show.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Chats", "Sessions"], "in the order of the bands, nothing behind Terminals");
         assert_eq!(choices.tags.iter().map(|c| (c.label.as_str(), c.count)).collect::<Vec<_>>(), [("Lane", 2), ("5\" pipe", 1), ("7\"", 1), ("On Hold", 1)]);
-        for choice in choices.show.iter().chain(&choices.machines).chain(&choices.tags) {
+        for choice in choices.machines.iter().chain(&choices.tags) {
             let found: u32 = trunk(&all, choice.token.clone()).iter().map(|s| s.count).sum();
             assert_eq!(found, choice.count, "{}", choice.token);
         }

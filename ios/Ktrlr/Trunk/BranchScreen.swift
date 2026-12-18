@@ -63,7 +63,7 @@ struct BranchScreen: View {
             if let session {
                 let shown = shown(session)
                 let needs = partNeeds(items: store.needsYou, session: session, shown: shown?.id)
-                header(session, shown: shown, asking: needs.elsewhere)
+                header(session, shown: shown)
                 ZStack(alignment: .top) {
                     content(session, shown: shown, needs: needs.here)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -87,9 +87,7 @@ struct BranchScreen: View {
         .sessionLifecycle(lifecycle)
         .onChange(of: Asked(part: ref.part, turn: nav.opened)) { _, asks in
             guard let part = asks.part else { return }
-            asked = part
-            current = nil
-            isOpen = false
+            show(asked: part)
         }
         .onChange(of: latchable, initial: true) { _, part in
             guard let part else { return }
@@ -108,16 +106,19 @@ struct BranchScreen: View {
         .onAppear {
             nav.sessionAppeared(ref.id)
             lifecycle.onRecycled = { _ in dismiss() }
-            lifecycle.onAdded = { _, part in
-                asked = part
-                current = nil
-                isOpen = false
-            }
+            lifecycle.onAdded = { _, part in show(asked: part) }
         }
         .onDisappear {
             nav.sessionDisappeared(ref.id)
             chat.close()
         }
+    }
+
+    /// Opens the part a question names, as the banner does for a question of this session.
+    private func show(asked part: String?) {
+        asked = part
+        current = nil
+        isOpen = false
     }
 
     private func choose(_ part: String) {
@@ -127,15 +128,23 @@ struct BranchScreen: View {
         isOpen = false
     }
 
-    private func header(_ session: Session, shown: TreePart?, asking: String?) -> some View {
+    /// The questions this screen does not show: those of other sessions and terminals, and of this session's other parts.
+    private func waiting(_ session: Session, shown: TreePart?) -> WaitingRule {
+        WaitingRule(items: store.needsYou, session: session.id) { item in
+            item.session == session.id && partNeeds(items: [item], session: session, shown: shown?.id).elsewhere == nil
+        }
+    }
+
+    private func header(_ session: Session, shown: TreePart?) -> some View {
+        let waiting = waiting(session, shown: shown)
         let parts = parts(session)
         let index = parts.firstIndex { $0.id == shown?.id }
         return BranchHeader(
             program: shown?.program, title: shown?.name ?? session.name, detail: shown == nil ? nil : session.name,
             spoken: shown.flatMap { part in index.map { part.spoken(position: $0 + 1, of: parts.count, session: session.name) } } ?? session.name,
             isOpen: Binding(get: { isOpen }, set: setOpen),
-            hasOtherParts: parts.count > 1,
-            showAsking: asking.map { part in { choose(part) } },
+            waiting: waiting.count,
+            showWaiting: { nav.follow(waiting.target) { show(asked: $0) } },
             offset: drag,
             swipe: HeaderSwipe(
                 moved: { x in
@@ -317,7 +326,11 @@ struct LooseTerminalScreen: View {
         let row = row
         let name = row.map { lifecycle.name(of: $0.target, $0.name) } ?? terminal.name
         VStack(spacing: 0) {
-            BranchHeader(program: "terminal", title: name, detail: machine, spoken: "\(name), terminal on \(machine)", renaming: lifecycle.renaming == nil ? nil : lifecycle) {
+            let waiting = WaitingRule(items: store.needsYou) { $0.session == nil && $0.terminal == terminal.address }
+            BranchHeader(
+                program: "terminal", title: name, detail: machine, spoken: "\(name), terminal on \(machine)", waiting: waiting.count, showWaiting: { nav.follow(waiting.target) },
+                renaming: lifecycle.renaming == nil ? nil : lifecycle
+            ) {
                 if let row {
                     Menu { LooseActionButtons(row: row, lifecycle: lifecycle) } label: {
                         Image(systemName: "ellipsis")

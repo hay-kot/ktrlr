@@ -11,6 +11,21 @@ struct SettingsScreen: View {
     #endif
 
     var body: some View {
+        VStack(spacing: 0) {
+            PageHeader(title: "Settings") { PageMark() }
+            list
+        }
+        .noNavigationBar()
+        .navigationTitle("Settings")
+        .confirmationDialog("Remove \(removing?.name ?? "this device")?", isPresented: removingShown, titleVisibility: .visible, presenting: removing) { device in
+            Button("Remove", role: .destructive) { devices.remove(device, from: store) }
+                .accessibilityIdentifier("settings-remove-confirm")
+        } message: { _ in
+            Text("This iPhone forgets the hub and its host key. The key stays in the hub's authorized_keys until you delete it there.")
+        }
+    }
+
+    private var list: some View {
         @Bindable var lock = lock
         return List {
             if devices.devices.isEmpty {
@@ -41,7 +56,7 @@ struct SettingsScreen: View {
             }
             if store.hasHub {
                 Section {
-                    NavigationLink(value: SettingsPlace.machines) {
+                    NavigationLink(value: Place.machines) {
                         LabeledContent("Machines", value: "\(store.snapshot.machines.count)")
                     }
                     .accessibilityIdentifier("settings-machines")
@@ -80,14 +95,6 @@ struct SettingsScreen: View {
             .themedRows()
         }
         .themedList()
-        .navigationTitle("Settings")
-        .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Remove \(removing?.name ?? "this device")?", isPresented: removingShown, titleVisibility: .visible, presenting: removing) { device in
-            Button("Remove", role: .destructive) { devices.remove(device, from: store) }
-                .accessibilityIdentifier("settings-remove-confirm")
-        } message: { _ in
-            Text("This iPhone forgets the hub and its host key. The key stays in the hub's authorized_keys until you delete it there.")
-        }
     }
 
     @ViewBuilder

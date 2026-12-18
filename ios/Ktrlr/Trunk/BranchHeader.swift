@@ -1,8 +1,8 @@
 import KtrlrCore
 import SwiftUI
 
-/// The one row over every chat and terminal: back, this part, its session in the quiet tone, the mark that another part asks, the arrow
-/// that opens the branch, and the dots. While the branch is open it names the session in full.
+/// The one row over every chat and terminal: back, this part, its session in the quiet tone, the mark for the questions that wait elsewhere,
+/// the arrow that opens the branch, and the dots. While the branch is open it names the session in full.
 struct BranchHeader<Actions: View>: View {
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -13,10 +13,9 @@ struct BranchHeader<Actions: View>: View {
     let spoken: String
     /// Whether the branch is open; nil for a terminal without a session, which has none.
     var isOpen: Binding<Bool>?
-    /// Whether the session has other parts. The mark keeps its place then, so the names do not move when a question comes or goes.
-    var hasOtherParts = false
-    /// Goes to the part that waits longest. Nil when no other part asks.
-    var showAsking: (() -> Void)?
+    /// How many questions wait outside this screen. The mark keeps its place, so the names do not move when a question comes or goes.
+    var waiting = 0
+    var showWaiting: () -> Void = {}
     /// How far a swipe has moved the names.
     var offset: CGFloat = 0
     var swipe: HeaderSwipe?
@@ -34,18 +33,9 @@ struct BranchHeader<Actions: View>: View {
                 .accessibilityIdentifier("branch-back")
                 .allowsHitTesting(renaming == nil)
             names
-            if !opened, hasOtherParts || showAsking != nil {
-                Button { showAsking?() } label: {
-                    AskMark().frame(width: 48, height: 48).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Another part needs you")
-                .accessibilityHint("Opens it")
-                .accessibilityIdentifier("branch-asks")
-                .opacity(showAsking == nil ? 0 : 1)
-                .disabled(showAsking == nil)
-                .accessibilityHidden(showAsking == nil)
-                .allowsHitTesting(renaming == nil)
+            if !opened {
+                WaitingMark(count: waiting, keepsRoom: true, identifier: "branch-asks", action: showWaiting)
+                    .allowsHitTesting(renaming == nil)
             }
             if let isOpen {
                 Button { isOpen.wrappedValue.toggle() } label: { icon(opened ? "chevron.up" : "chevron.down") }

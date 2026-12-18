@@ -93,17 +93,18 @@ The iPhone app is one tree with the sections of the desktop sidebar: **Chats**, 
 - Tap a section to fold it.
 - Stopped sessions are behind a row such as **4 stopped**. Tap it to see them.
 - The row at the top of a chat or terminal names it and its session. Tap the names to see the session's other agents and terminals, or swipe the row sideways to go to the next one.
-- An amber mark means that something waits for your answer. Tap **need you** at the bottom to see only those questions.
-- Type in **Filter** to search, or tap the funnel to pick a machine, a tag or a kind.
+- An amber mark means that something waits for your answer. The mark at the top of every page counts the questions that wait elsewhere. Tap it to go to the question, or to **Needs you** when several wait.
+- Pull the tree down a little to show **Filter**. Type to search, or tap the funnel to pick a machine or a tag. **Cancel** puts it away. A longer pull refreshes.
 - Touch and hold a session to fold it, or to stop, start, rename or recycle it.
 - Touch and hold an agent or terminal to rename it, copy its name or close it. A swipe to the left on its row also closes it. The app asks first.
-- Tap the gear for the settings and the list of machines.
+- Tap the sidebar button at the top left, or swipe from the left edge, for the places of the app: **Needs you**, **Sessions**, **Machines** and **Settings**.
+- Swipe from the left edge of any other page to go back.
 
 A message that the agent never got stays in the chat as **Not sent**, with the reason. Tap **Send again** to send it with its files, or **Dismiss** to drop it. The app never sends it again on its own.
 
 ### Start a terminal from the iPhone
 
-1. Tap **+** at the bottom, then **New terminal**.
+1. Tap **+** at the top of the tree, then **New terminal**.
 2. With several machines, pick the **Machine**.
 3. Tap **Folder** to start somewhere else than the home folder. Pick a repository's checkout, or type a path such as `~/code`.
 4. Tap **Start terminal**.
@@ -127,7 +128,7 @@ The desktop shows the same name. An agent or terminal has no **Rename** until a 
 
 ### Resume a conversation from the iPhone
 
-1. Tap **+** at the bottom, then **New session**.
+1. Tap **+** at the top of the tree, then **New session**.
 2. Pick the repository and the agent, or pick **Chat** and a workspace.
 3. Tap **Conversation** and pick a past conversation. Type to search.
 4. Type a **Prompt** if you want to send a message at once. Tap **Create session**.

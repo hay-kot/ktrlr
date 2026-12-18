@@ -83,17 +83,20 @@ struct RootView: View {
     var body: some View {
         @Bindable var nav = nav
         @Bindable var devices = devices
-        NavigationStack(path: $nav.path) {
-            TrunkScreen()
-                .navigationDestination(for: SessionRef.self) { BranchScreen(ref: $0).id($0.id) }
-                .navigationDestination(for: LooseTerminalRef.self) { LooseTerminalScreen(terminal: $0) }
-                .navigationDestination(for: SettingsPlace.self) { place in
-                    switch place {
-                    case .settings: SettingsScreen()
-                    case .machines: MachinesScreen()
-                    case .routes(let device): RoutesScreen(deviceID: device)
+        SidebarHost {
+            NavigationStack(path: $nav.path) {
+                TrunkScreen()
+                    .navigationDestination(for: SessionRef.self) { BranchScreen(ref: $0).id($0.id) }
+                    .navigationDestination(for: LooseTerminalRef.self) { LooseTerminalScreen(terminal: $0) }
+                    .navigationDestination(for: Place.self) { place in
+                        switch place {
+                        case .needsYou: NeedsYouScreen()
+                        case .settings: SettingsScreen()
+                        case .machines: MachinesScreen()
+                        case .routes(let device): RoutesScreen(deviceID: device)
+                        }
                     }
-                }
+            }
         }
         .onOpenURL { url in
             guard url.scheme == "ktrlr", url.host() == "pair" else { return }
@@ -111,6 +114,9 @@ struct RootView: View {
                     devices.changedKeyDismissed = true
                 }
             }
+        }
+        .onChange(of: nav.path.isEmpty) { _, isEmpty in
+            if !isEmpty { nav.closeSidebar() }
         }
         .onChange(of: store.link) { _, link in devices.record(link: link) }
         .overlay(alignment: .top) {

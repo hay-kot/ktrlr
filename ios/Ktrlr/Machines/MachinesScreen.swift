@@ -6,10 +6,13 @@ struct MachinesScreen: View {
     @Environment(HubStore.self) private var store
 
     var body: some View {
-        content
-            .themedList()
-            .navigationTitle("Machines")
-            .navigationBarTitleDisplayMode(.inline)
+        VStack(spacing: 0) {
+            PageHeader(title: "Machines") { PageMark() }
+            content
+                .themedList()
+        }
+        .noNavigationBar()
+        .navigationTitle("Machines")
     }
 
     @ViewBuilder
