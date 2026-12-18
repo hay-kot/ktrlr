@@ -10416,6 +10416,65 @@ fn a_turns_status_changes_carry_no_items_so_the_streamed_feed_survives_them() {
     assert!(shown["agent_name"].is_string() && shown["terminal"] == shown["agent_name"], "{shown}");
 }
 
+/// A `claude` that changes the checkout through its shell, with no edit call: each turn n adds a line to seed.txt and
+/// writes made<n>.txt.
+const SHELL_EDITING_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      n=$((n+1))
+      printf 'turn %s\n' "$n" >> seed.txt
+      printf 'new\n' > "made$n.txt"
+      printf '%s\n' '{"type":"assistant","message":{"id":"m'$n'","content":[{"type":"text","text":"done"}]}}'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+/// A finished turn names what it changed in the checkout, read from snapshots of the work tree taken when it began and
+/// ended, so changes the agent made through its shell count. Its diff reads with base `turn`, each turn holds only its
+/// own changes, and the turns survive a restart of the daemon.
+#[test]
+fn a_finished_turn_names_the_files_it_changed_and_reads_their_diff() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), SHELL_EDITING_CLAUDE);
+    let folder = h.folder("turns");
+    let dir = Path::new(&folder);
+    std::fs::write(dir.join("seed.txt"), "seed\n").unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "seed"]);
+    let id = create_id(&mut conn, json!({"name": "turns", "path": folder, "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let files =
+        |turn: &Value| -> Vec<(String, String)> { turn["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().to_owned(), f["status"].as_str().unwrap().to_owned())).collect() };
+    let pair = |path: &str, status: &str| (path.to_owned(), status.to_owned());
+
+    conn.call("conversation.send", json!({"session": id, "text": "change things"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["turns"].as_array().is_some_and(|t| t.len() == 1));
+    let first = view["turns"][0].clone();
+    assert_eq!(files(&first), [pair("made1.txt", "added"), pair("seed.txt", "modified")], "{first}");
+    assert_eq!((first["changed"].as_u64(), first["additions"].as_u64(), first["deletions"].as_u64()), (Some(2), Some(2), Some(0)), "{first}");
+    assert!(first["started_at"].as_u64().unwrap() <= first["ended_at"].as_u64().unwrap(), "{first}");
+    let read = conn.call("diff.files", json!({"session": id, "base": "turn", "from": first["from"], "to": first["to"], "paths": ["seed.txt"]})).unwrap();
+    let rows = read["files"][0]["hunks"][0]["rows"].as_array().unwrap();
+    assert!(rows.iter().any(|r| r["kind"] == "addition" && r["text"] == "turn 1"), "{read}");
+
+    conn.call("conversation.send", json!({"session": id, "text": "again"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["turns"].as_array().is_some_and(|t| t.len() == 2));
+    assert_eq!(files(&view["turns"][1]), [pair("made2.txt", "added"), pair("seed.txt", "modified")], "only the second turn's own changes: {view}");
+    assert_eq!(git_out(dir, &["diff", "--cached", "--name-only"]), "", "the real index stays as it was");
+
+    let mut h = h;
+    h.restart();
+    let mut conn = h.conn();
+    let view = conversation_until(&mut conn, &id, |v| v["turns"].as_array().is_some_and(|t| t.len() == 2));
+    assert_eq!(view["turns"][0], first, "{view}");
+}
+
 /// A `claude` whose turn n says "first n", waits for the file `$0.go<n>`, then says "second n" and ends the turn.
 const PAUSING_CLAUDE: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$0.args"

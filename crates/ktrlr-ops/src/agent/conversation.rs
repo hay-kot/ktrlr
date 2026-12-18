@@ -492,6 +492,10 @@ pub struct ConversationView {
     /// `skills/list`, pi `get_commands`); empty until it has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<CommandChoice>,
+    /// What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A
+    /// `conversation.changed` event that does not change them leaves the field out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<TurnChanges>,
     /// The prompts queued for the agent (`conversation.queue`), in the order they go out; empty when none waits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<QueuedMessage>,
@@ -521,6 +525,24 @@ pub struct QueuedMessage {
     pub attachments: Vec<String>,
     /// Its place in the conversation's queue, oldest first. Only the order of `seq` means something, not its size.
     pub seq: i64,
+}
+
+/// What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree
+/// when it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnChanges {
+    /// When the turn began and ended (ms since the Unix epoch).
+    pub started_at: u64,
+    pub ended_at: u64,
+    /// The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.
+    pub from: String,
+    pub to: String,
+    /// How many files changed, and their added and removed lines.
+    pub changed: u32,
+    pub additions: u32,
+    pub deletions: u32,
+    /// The changed files sorted by path, at most 200 (`changed` counts them all).
+    pub files: Vec<gitdiff::ChangedFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

@@ -32,6 +32,7 @@ pub(crate) mod skills;
 pub(crate) mod store;
 pub(crate) mod swap;
 pub(crate) mod task_output;
+mod turn_changes;
 mod unsent;
 pub(crate) mod write;
 
@@ -470,6 +471,8 @@ struct Conversation {
     unbegun: bool,
     /// A queued prompt was taken and its write has not ended: no other one goes until it does (`queue::deliver_next`).
     queue_writing: bool,
+    /// What the finished turns changed in the checkout, and the snapshot the running turn began from.
+    turns: turn_changes::Turns,
 }
 
 impl Conversation {
@@ -1101,6 +1104,7 @@ fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord,
         commands: conversation.map(|c| with_terminal_commands(c.commands.clone(), c.agent)).unwrap_or_default(),
         queue: queue::waiting(state, key),
         steer: conversation.and_then(|c| c.driver.as_ref()).map(|d| d.steer()),
+        turns: conversation.map(|c| c.turns.done.clone()).unwrap_or_default(),
     }
 }
 
@@ -1145,7 +1149,9 @@ fn publish_changed(state: &mut State, key: &ConvKey) {
     let Ok(session) = state.sessions.get(&key.session) else { return };
     let Ok(view) = view_of(state, key, agent_word(state, key), false) else { return };
     let mut data = serde_json::to_value(view).expect("a view is JSON");
-    data.as_object_mut().expect("a view is an object").remove("items");
+    let fields = data.as_object_mut().expect("a view is an object");
+    fields.remove("items");
+    fields.remove("turns");
     state.hub.publish(Topic::Sessions, "conversation.changed", data);
     publish(state, &session, "session.updated");
     crate::agent_alerts::view_agent_moved(state, &key.session, &key.agent);
@@ -1170,6 +1176,7 @@ fn load(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<(), RpcError> {
         return Ok(());
     }
     unsent::bring_back(inner, key, agent);
+    turn_changes::bring_back(inner, key, agent);
     if agent.adapter().history_from_process() {
         entry(&mut inner.state(), key, agent).loaded = true;
         if slot.conversation().is_some_and(|id| has_transcript(inner, session, agent, id)) {
@@ -1897,6 +1904,7 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
     let (slot, agent) = conversation_session(inner, &input.session, input.terminal.as_deref())?;
     let attachments = Attachments::read(&input.attachments, agent.adapter().takes_image_bytes())?;
     load(inner, &slot, agent)?;
+    let from = turn_changes::before_send(inner, &slot.key);
     let (stdin, message, tickets) = {
         let (stdin, mut state) = running(inner, &slot, agent)?;
         // Unique across daemons: a hosted agent outlives the daemon that started it, and the next daemon replays the
@@ -1929,6 +1937,7 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         if began {
             conversation.turn_started_at = Some(now);
             conversation.unbegun = false;
+            turn_changes::begin(conversation, from, now);
         }
         conversation.status = ConversationStatus::Working;
         conversation.error = None;
@@ -1946,6 +1955,9 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         if input.replaces.is_some() {
             unsent::keep(inner, &state, &slot.key);
             publish_restarted(&mut state, &slot.key);
+        }
+        if began {
+            turn_changes::keep(inner, &state, &slot.key);
         }
         publish_item(&mut state, &slot.key, &item);
         publish_changed(&mut state, &slot.key);
@@ -2079,6 +2091,7 @@ fn end_agent(inner: &Arc<Inner>, key: &ConvKey, generation: u64, error: &str) {
     conversation.error = Some(error.to_owned());
     stop_process(process);
     unsent::keep(inner, &state, key);
+    turn_changes::settle(inner, &mut state, key);
     publish_restarted(&mut state, key);
     publish_changed(&mut state, key);
 }
@@ -2624,6 +2637,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
     let driver = agent.adapter().reattach_fold(inner, &slot, &settings_of(&slot.agent)).map_err(|e| e.message)?;
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
     unsent::bring_back(inner, &slot.key, agent);
+    turn_changes::bring_back(inner, &slot.key, agent);
     let stdin: Input = Arc::new(found.stdin);
     let input = Arc::clone(&stdin);
     let mend = found.torn.then(|| stdin.mend());
@@ -2756,6 +2770,7 @@ fn process_ended(inner: &Arc<Inner>, key: &ConvKey, generation: u64, failed: boo
         conversation.error = Some(if tail.is_empty() { "the agent's process ended".to_owned() } else { tail.to_owned() });
     }
     unsent::keep(inner, &state, key);
+    turn_changes::settle(inner, &mut state, key);
     if changed {
         publish_restarted(&mut state, key);
     }
@@ -2894,6 +2909,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     let ready_on_record = driver.ready_on_record();
     let mut news = driver.take_news();
     let mut status_moved = false;
+    let mut began_unsent = false;
     let mut mode_seen = news.mode.take();
     let mut model_seen = None;
     if let Some((refused, message)) = news.refused.take() {
@@ -2940,6 +2956,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         }
         // A turn nobody sent: the view shows it working until its result, as a terminal does.
         Signal::TurnBegan if conversation.status == ConversationStatus::Idle => {
+            began_unsent = !conversation.replaying;
             conversation.turn_started_at = Some(wall);
             conversation.status = ConversationStatus::Working;
             conversation.error = None;
@@ -3003,6 +3020,12 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         if status_moved {
             publish_changed(&mut state, key);
         }
+    }
+    if status_moved {
+        turn_changes::settle(inner, &mut state, key);
+    }
+    if began_unsent {
+        turn_changes::begin_unsent(inner, &state, key, wall);
     }
     let stale = adopted.filter(|id| agent_rows::row(&state, session_id, &key.agent).is_ok_and(|row| row.conversation.as_deref() != Some(id.as_str())));
     committed();
@@ -3130,6 +3153,7 @@ fn task_stop(inner: &Arc<Inner>, input: ConversationTaskIn) -> Result<Conversati
 pub(crate) fn forget(inner: &Inner, session: &str) {
     inner.state().conversations.forget(session);
     unsent::forget(inner, session);
+    turn_changes::forget(inner, session);
     host::end_session(inner, session);
 }
 

@@ -4038,6 +4038,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -4182,6 +4236,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -4491,6 +4557,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -4642,6 +4728,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4804,6 +4947,13 @@
               "integer",
               "null"
             ]
+          },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -5037,6 +5187,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -5181,6 +5385,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -5490,6 +5706,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -5641,6 +5877,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -5803,6 +6096,13 @@
               "integer",
               "null"
             ]
+          },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -5957,6 +6257,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -6101,6 +6455,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -6410,6 +6776,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -6561,6 +6947,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -6723,6 +7166,13 @@
               "integer",
               "null"
             ]
+          },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -7195,6 +7645,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -7339,6 +7843,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -7648,6 +8164,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -7799,6 +8335,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7961,6 +8554,13 @@
               "integer",
               "null"
             ]
+          },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -8115,6 +8715,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -8259,6 +8913,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -8568,6 +9234,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -8719,6 +9405,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -8881,6 +9624,13 @@
               "integer",
               "null"
             ]
+          },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -9044,6 +9794,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -9188,6 +9992,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -9497,6 +10313,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -9648,6 +10484,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -9810,6 +10703,13 @@
               "integer",
               "null"
             ]
+          },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -9963,6 +10863,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -10107,6 +11061,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -10416,6 +11382,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -10567,6 +11553,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -10729,6 +11772,13 @@
               "integer",
               "null"
             ]
+          },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -11071,6 +12121,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -11215,6 +12319,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -11524,6 +12640,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -11675,6 +12811,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -11837,6 +13030,13 @@
               "integer",
               "null"
             ]
+          },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -11994,6 +13194,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -12138,6 +13392,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -12447,6 +13713,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -12598,6 +13884,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -12761,6 +14104,13 @@
               "null"
             ]
           },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
+          },
           "view": {
             "$ref": "#/$defs/AgentView"
           }
@@ -12914,6 +14264,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -13058,6 +14462,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -13367,6 +14783,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -13518,6 +14954,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -13685,6 +15178,13 @@
               "null"
             ]
           },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
+          },
           "view": {
             "$ref": "#/$defs/AgentView"
           }
@@ -13839,6 +15339,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -13983,6 +15537,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -14292,6 +15858,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -14443,6 +16029,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -14605,6 +16248,13 @@
               "integer",
               "null"
             ]
+          },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -14777,6 +16427,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -14921,6 +16625,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -15230,6 +16946,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -15381,6 +17117,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -15543,6 +17336,13 @@
               "integer",
               "null"
             ]
+          },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -15697,6 +17497,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -15841,6 +17695,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -16150,6 +18016,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -16301,6 +18187,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -16463,6 +18406,13 @@
               "integer",
               "null"
             ]
+          },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -16612,6 +18562,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -16756,6 +18760,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -17065,6 +19081,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -17216,6 +19252,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -17378,6 +19471,13 @@
               "integer",
               "null"
             ]
+          },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -17553,6 +19653,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -17697,6 +19851,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -18006,6 +20172,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -18157,6 +20343,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -18319,6 +20562,13 @@
               "integer",
               "null"
             ]
+          },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -18558,6 +20808,60 @@
             ],
             "type": "object"
           },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -18702,6 +21006,18 @@
                 "type": "string"
               }
             ]
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
           },
           "HarnessEvent": {
             "properties": {
@@ -19011,6 +21327,26 @@
             ],
             "type": "object"
           },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
           "Steer": {
             "description": "How a message sent during a turn reaches the agent.",
             "oneOf": [
@@ -19162,6 +21498,63 @@
                 "type": "string"
               }
             ]
+          },
+          "TurnChanges": {
+            "description": "What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree\nwhen it began, whoever made the change (the agent's edits and commands, or the person's own during the turn).",
+            "properties": {
+              "additions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "description": "How many files changed, and their added and removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "The changed files sorted by path, at most 200 (`changed` counts them all).",
+                "items": {
+                  "$ref": "#/$defs/ChangedFile"
+                },
+                "type": "array"
+              },
+              "from": {
+                "description": "The snapshots of the work tree, for `diff.*` with base `turn`. Git removes them a while after the turn.",
+                "type": "string"
+              },
+              "started_at": {
+                "description": "When the turn began and ended (ms since the Unix epoch).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "ended_at",
+              "from",
+              "to",
+              "changed",
+              "additions",
+              "deletions",
+              "files"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -19324,6 +21717,13 @@
               "integer",
               "null"
             ]
+          },
+          "turns": {
+            "description": "What each finished turn changed in the session's checkout, oldest first; empty for a folder outside git. A\n`conversation.changed` event that does not change them leaves the field out.",
+            "items": {
+              "$ref": "#/$defs/TurnChanges"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -20285,6 +22685,11 @@
                 "const": "commit",
                 "description": "`commit` against its parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "What one conversation turn changed: snapshot `to` against snapshot `from`, as a conversation's `turns` name them.",
+                "type": "string"
               }
             ]
           }
@@ -20310,9 +22715,23 @@
               "null"
             ]
           },
+          "from": {
+            "description": "For base turn: the snapshot taken when the turn began.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
             "description": "The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.",
             "type": "string"
+          },
+          "to": {
+            "description": "For base turn: the snapshot taken when the turn ended.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -20356,6 +22775,11 @@
               {
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
+                "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -20505,6 +22929,20 @@
                   "string",
                   "null"
                 ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "type": "object"
@@ -20627,6 +23065,11 @@
                 "const": "commit",
                 "description": "`commit` against its parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "What one conversation turn changed: snapshot `to` against snapshot `from`, as a conversation's `turns` name them.",
+                "type": "string"
               }
             ]
           }
@@ -20653,10 +23096,11 @@
             ]
           },
           "from": {
-            "description": "The first line to show, numbered as in the target's newer side.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
+            "description": "For base turn: the snapshot taken when the turn began.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "path": {
             "description": "A path from diff.changes.",
@@ -20667,10 +23111,11 @@
             "type": "string"
           },
           "to": {
-            "description": "The last line to show.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
+            "description": "For base turn: the snapshot taken when the turn ended.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -20791,6 +23236,11 @@
                 "const": "commit",
                 "description": "`commit` against its parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "What one conversation turn changed: snapshot `to` against snapshot `from`, as a conversation's `turns` name them.",
+                "type": "string"
               }
             ]
           }
@@ -20816,6 +23266,13 @@
               "null"
             ]
           },
+          "from": {
+            "description": "For base turn: the snapshot taken when the turn began.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "paths": {
             "description": "Paths from diff.changes, relative to the checkout's top folder. At most 200.",
             "items": {
@@ -20826,6 +23283,13 @@
           "session": {
             "description": "The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.",
             "type": "string"
+          },
+          "to": {
+            "description": "For base turn: the snapshot taken when the turn ended.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -21501,6 +23965,11 @@
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "type": "string"
               }
             ]
           },
@@ -22049,6 +24518,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
@@ -22244,6 +24727,11 @@
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "type": "string"
               }
             ]
           },
@@ -22792,6 +25280,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
@@ -22940,6 +25442,11 @@
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "type": "string"
               }
             ]
           },
@@ -23488,6 +25995,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
@@ -23711,6 +26232,11 @@
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "type": "string"
               }
             ]
           },
@@ -24259,6 +26785,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
@@ -26088,6 +28628,11 @@
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "type": "string"
               }
             ]
           },
@@ -26636,6 +29181,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
@@ -46285,6 +48844,11 @@
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "type": "string"
               }
             ]
           },
@@ -47117,6 +49681,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
@@ -47260,6 +49838,11 @@
                 "const": "commit",
                 "description": "`commit` against its parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "What one conversation turn changed: snapshot `to` against snapshot `from`, as a conversation's `turns` name them.",
+                "type": "string"
               }
             ]
           },
@@ -47340,6 +49923,13 @@
             ],
             "description": "Default: `start_side`."
           },
+          "from": {
+            "description": "For base turn: the snapshot taken when the turn began.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "description": "Edit this comment of the draft (`box/rc-1a2b3c4d` for another machine's): only its text changes.",
             "type": [
@@ -47385,6 +49975,13 @@
           "text": {
             "description": "What the agent should do. At most 8000 characters.",
             "type": "string"
+          },
+          "to": {
+            "description": "For base turn: the snapshot taken when the turn ended.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "version": {
             "description": "The file's `version` from `diff.files` that the person read. A file whose diff changed since is refused, so a comment\nnever lands on lines that moved.",
@@ -47468,6 +50065,11 @@
               {
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
+                "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -48301,6 +50903,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
@@ -48506,6 +51122,11 @@
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "type": "string"
               }
             ]
           },
@@ -49338,6 +51959,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
@@ -49598,6 +52233,11 @@
               {
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
+                "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
                 "type": "string"
               }
             ]
@@ -50231,6 +52871,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
@@ -50935,6 +53589,11 @@
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "type": "string"
               }
             ]
           },
@@ -51359,6 +54018,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
@@ -51595,6 +54268,11 @@
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "type": "string"
               }
             ]
           },
@@ -52427,6 +55105,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
@@ -52618,6 +55310,11 @@
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "type": "string"
               }
             ]
           },
@@ -53450,6 +56147,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
@@ -53725,6 +56436,11 @@
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "type": "string"
               }
             ]
           },
@@ -54557,6 +57273,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
@@ -54753,6 +57483,11 @@
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "type": "string"
               }
             ]
           },
@@ -55585,6 +58320,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
@@ -55791,6 +58540,11 @@
                 "const": "commit",
                 "description": "One commit (`commit`) against its first parent.",
                 "type": "string"
+              },
+              {
+                "const": "turn",
+                "description": "The checkout as a conversation turn left it (`to`) against how it was when the turn began (`from`): two\nsnapshots from `Repo::snapshot`.",
+                "type": "string"
               }
             ]
           },
@@ -56623,6 +59377,20 @@
               },
               "commit": {
                 "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "For `turn`: the snapshot taken when the turn began.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "description": "For `turn`: the snapshot taken when the turn ended.",
                 "type": [
                   "string",
                   "null"
