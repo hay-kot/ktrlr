@@ -37,6 +37,33 @@ final class AddDeviceModel {
         case message(String)
     }
 
+    /// Where the person is while nothing is asked of them: the three ways in, the camera, the form, or a code that was read.
+    enum Step: Equatable {
+        case ways
+        case scan
+        case form
+        case code
+    }
+
+    /// What a pairing code said about the hub, shown before the first connect.
+    struct CodeOffer: Equatable {
+        let name: String
+        let host: String
+        let fingerprint: String
+        let algorithm: String
+    }
+
+    /// The one content the sheet shows.
+    enum Screen: Equatable {
+        case ways
+        case scan
+        case form
+        case code(CodeOffer)
+        case trust(TrustOffer)
+        case key
+        case changed(pinned: String, offered: HostKey)
+    }
+
     var name = ""
     var host = ""
     var portText = "22"
@@ -46,7 +73,10 @@ final class AddDeviceModel {
     var primaryRouteName = ""
     /// A second address of the same hub (a Tailscale name next to a home LAN one), or nil for none.
     var second: RouteDraft?
-    private(set) var phase = Phase.editing
+    private(set) var phase = Phase.editing { didSet { settle() } }
+    private(set) var step = Step.ways { didSet { settle() } }
+    /// Stays as it is while a connect runs, so the button that started it shows the wait.
+    private(set) var screen = Screen.ways
     private(set) var lastAdded: Device?
     /// Why the last scanned or pasted pairing code was not used.
     private(set) var codeError: String?
@@ -76,8 +106,10 @@ final class AddDeviceModel {
     }
 
     /// Fills the form from a pairing code the desktop showed. The code's host key is pinned for the addresses it names, so
-    /// connecting to them asks for no trust. A code that does not read leaves the form as it was.
+    /// connecting to them asks for no trust. A code that does not read leaves the form as it was. A code is not taken while a
+    /// connect runs: that attempt would save its device under the new code's form.
     func apply(code: String) {
+        guard phase != .connecting else { return }
         do {
             let pairing = try decodePairing(code: code)
             // The form holds two addresses; a code with more keeps its LAN host and its first extra.
@@ -104,8 +136,56 @@ final class AddDeviceModel {
             pinned = nil
             target = ""
             phase = .editing
+            step = .code
         } catch {
             codeError = error.plainText
+            if phase == .editing { step = .ways }
+        }
+    }
+
+    func show(_ step: Step) {
+        // The person turned the code's key down, so a form opened by hand after it must not carry the code's pin.
+        if case .code = screen, step == .ways { forgetCode() }
+        if case .failed = phase { phase = .editing }
+        self.step = step
+    }
+
+    /// The title bar's back: from this iPhone's key to the form, where a wrong user can be put right, else to the ways in.
+    func back() {
+        if case .key = screen { backToForm() } else { show(.ways) }
+    }
+
+    private func forgetCode() {
+        name = ""
+        user = ""
+        host = ""
+        portText = "22"
+        primaryRouteName = ""
+        primaryRule = RuleDraft(kind: .wifi)
+        second = nil
+        codeKey = nil
+        codeHosts = []
+    }
+
+    private var codeOffer: CodeOffer? {
+        guard let codePin, let fingerprint = codeFingerprint else { return nil }
+        return CodeOffer(name: displayName, host: host.trimmed, fingerprint: fingerprint, algorithm: String(codePin.prefix { $0 != " " }))
+    }
+
+    private func settle() {
+        switch phase {
+        case .connecting, .added: return
+        case .trust(let offer): screen = .trust(offer)
+        case .changed(let pinned, let offered): screen = .changed(pinned: pinned, offered: offered)
+        case .failed(.keyRefused): screen = .key
+        case .failed(.message): screen = .form
+        case .editing:
+            switch step {
+            case .ways: screen = .ways
+            case .scan: screen = .scan
+            case .form: screen = .form
+            case .code: screen = codeOffer.map(Screen.code) ?? .form
+            }
         }
     }
 
@@ -185,10 +265,11 @@ final class AddDeviceModel {
     /// The person declined the key, or closed the changed-key sheet: back to the form, nothing pinned.
     func backToForm() {
         if case .trust = phase { pinned = nil; probe = nil; target = "" }
+        step = .form
         phase = .editing
     }
 
-    private var displayName: String {
+    var displayName: String {
         let typed = name.trimmed
         return typed.isEmpty ? host.trimmed : typed
     }

@@ -126,17 +126,19 @@ struct AppearanceSection: View {
     @AppStorage(Appearance.lightThemeKey) private var lightTheme = Appearance.defaultLight
 
     var body: some View {
+        let appearance = Appearance(mode: mode, darkTheme: darkTheme, lightTheme: lightTheme)
         Section {
             Picker("Mode", selection: $mode) {
                 ForEach(AppearanceMode.allCases) { Text($0.title).tag($0.rawValue) }
             }
+            .pickerStyle(.segmented)
             .accessibilityIdentifier("settings-appearance-mode")
-            Picker("Dark theme", selection: $darkTheme) {
-                ForEach(Theme.dark, id: \.name) { Text($0.name).tag($0.name) }
+            NavigationLink(value: Place.theme(dark: true)) {
+                LabeledContent("Dark theme", value: appearance.resolvedDark.name)
             }
             .accessibilityIdentifier("settings-dark-theme")
-            Picker("Light theme", selection: $lightTheme) {
-                ForEach(Theme.light, id: \.name) { Text($0.name).tag($0.name) }
+            NavigationLink(value: Place.theme(dark: false)) {
+                LabeledContent("Light theme", value: appearance.resolvedLight.name)
             }
             .accessibilityIdentifier("settings-light-theme")
         } header: {

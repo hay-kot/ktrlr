@@ -26,7 +26,7 @@ final class PokeUITests: XCTestCase {
         row.tap()
 
         app.waitForBranchTitle(fixture)
-        let terminal = app.descendants(matching: .any)["terminal"]
+        let terminal = app.terminalView
         try waitForText("Catalog first", in: terminal)
         try save(app, shots, "poke-terminal-fit.png")
         terminal.tap()
@@ -48,7 +48,7 @@ final class PokeUITests: XCTestCase {
         app.launchEnvironment = ["KTRLR_POKE_DAEMON": daemon, "KTRLR_POKE_CORE": core]
         app.launch()
         app.buttons["terminal-\(env["POKE_FIXTURE_NAME"] ?? "bash fixture.sh")"].tap()
-        try waitForText("Catalog first", in: app.descendants(matching: .any)["terminal"])
+        try waitForText("Catalog first", in: app.terminalView)
         try Data().write(to: URL(fileURLWithPath: ready))
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 120), "the app left the foreground")
     }

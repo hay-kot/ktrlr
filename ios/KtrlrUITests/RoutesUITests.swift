@@ -49,8 +49,8 @@ final class RoutesUITests: XCTestCase {
         app.openSettings()
         let via = app.staticTexts["device-route-in-use"]
         XCTAssertTrue(via.waitForExistence(timeout: 60), "Settings names the route in use")
-        let expectation = expectation(for: NSPredicate(format: "label == %@", "via \(route)"), evaluatedWith: via)
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 90), .completed, "the device row says 'via \(route)', not '\(via.label)'")
+        let expectation = expectation(for: NSPredicate(format: "label ENDSWITH %@", "via \(route)"), evaluatedWith: via)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 90), .completed, "the hub row says 'via \(route)', not '\(via.label)'")
         return via
     }
 

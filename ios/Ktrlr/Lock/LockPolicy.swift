@@ -15,9 +15,9 @@ enum LockAfter: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .immediately: "Immediately"
-        case .oneMinute: "1 min"
-        case .fiveMinutes: "5 min"
-        case .fifteenMinutes: "15 min"
+        case .oneMinute: "1 minute"
+        case .fiveMinutes: "5 minutes"
+        case .fifteenMinutes: "15 minutes"
         case .never: "Never"
         }
     }

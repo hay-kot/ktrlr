@@ -151,8 +151,7 @@ final class TerminalPolishUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 60), "the fixture terminal is listed")
         row.tap()
         app.waitForBranchTitle(fixture)
-        // The header's terminal icon has the same identifier: the system names a symbol's image after the symbol.
-        return app.descendants(matching: .any).matching(identifier: "terminal").firstMatch
+        return app.terminalView
     }
 
     /// The edit menu's item: the menu lists it under more than one element.

@@ -22,6 +22,19 @@
 
 - The iPhone app shows a message that the agent never got as Not sent, with the reason. **Send again** sends it with its files, and **Dismiss** drops it. When the computer does not answer, the app says that the message may still have gone and leaves the next step to you.
 
+### Settings
+
+#### Improvements
+
+- Settings in the iPhone app has one **Hub** section with the device, **Machines**, **Routes**, **This iPhone's key** and **Remove device**. Routes, the key, the themes and **Lock after** open as pages of their own, and **Remove device** asks in a sheet.
+
+### Machines
+
+#### Improvements
+
+- **Add a device** in the iPhone app is one sheet that starts with three ways in: scan the code, paste the link or enter it by hand. A pairing code shows the hub's host key before the app connects, and this iPhone's key shows only when the hub does not know it yet.
+- The Machines page in the iPhone app has two sections, **Reached by this iPhone** and **Reached by the hub**. Each machine shows a status colour and its state in words.
+
 ## [0.1.324] - 2026-12-17
 
 ### Sessions

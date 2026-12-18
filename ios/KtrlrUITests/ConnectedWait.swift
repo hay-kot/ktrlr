@@ -26,6 +26,11 @@ extension XCUIApplication {
         XCTAssertTrue(isClear(), message, file: file, line: line)
     }
 
+    /// The terminal on screen. The header's terminal icon is an image with the same identifier (the system names a symbol's image after the symbol), so the query names the type.
+    var terminalView: XCUIElement {
+        textViews["terminal"]
+    }
+
     /// The header's title of the session or terminal on screen whose name contains `name`.
     func branchTitle(_ name: String) -> XCUIElement {
         descendants(matching: .any).matching(NSPredicate(format: "identifier == 'branch-title' AND label CONTAINS %@", name)).firstMatch

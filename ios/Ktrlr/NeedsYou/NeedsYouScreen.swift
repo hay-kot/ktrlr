@@ -26,7 +26,7 @@ struct NeedsYouScreen: View {
     @ViewBuilder
     private var content: some View {
         if !store.hasHub {
-            NoDevice(reason: "Add a device to see what needs you.")
+            NoDevice()
         } else if !store.hasData {
             HubNoData()
         } else if store.needsYou.isEmpty {

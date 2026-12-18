@@ -22,6 +22,8 @@ final class LockUITests: XCTestCase {
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
         picker.tap()
         app.buttons[title].tap()
+        app.buttons["page-back"].tap()
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
         XCTAssertTrue(picker.label.contains(title), "the picker shows \(title): \(picker.label)")
         app.closeSettings()
     }
@@ -76,7 +78,7 @@ final class LockUITests: XCTestCase {
         continueAfterFailure = false
         var app = launch()
         unlock(app)
-        setLockAfter(app, "5 min")
+        setLockAfter(app, "5 minutes")
         try shot(app, "lock-settings.png")
         app.terminate()
 
@@ -84,7 +86,7 @@ final class LockUITests: XCTestCase {
         unlock(app)
         app.openSettings()
         XCTAssertTrue(app.buttons["settings-lock-after"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["settings-lock-after"].label.contains("5 min"), "the setting survived a relaunch")
+        XCTAssertTrue(app.buttons["settings-lock-after"].label.contains("5 minutes"), "the setting survived a relaunch")
         app.closeSettings()
 
         // Inside the 5 minutes the app comes back unlocked.
@@ -103,7 +105,7 @@ final class LockUITests: XCTestCase {
         XCTAssertFalse(app.buttons["sidebar"].isHittable, "nothing under the cover can be tapped")
         unlock(app)
 
-        setLockAfter(app, "1 min")
+        setLockAfter(app, "1 minute")
         app.terminate()
     }
 }

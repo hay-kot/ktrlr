@@ -65,6 +65,44 @@ struct SheetFooter: View {
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 10, style: .continuous) }
 }
 
+/// The top row of a full sheet: a way back when its content changed, the title at the left and the X at the right.
+struct SheetTitle: View {
+    @Environment(\.theme) private var theme
+    let title: String
+    var back: (() -> Void)?
+    var closeIdentifier = "sheet-close"
+    var canClose = true
+    let close: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if let back {
+                Button(action: back) { HeaderIcon(symbol: "chevron.left") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Back")
+                    .accessibilityIdentifier("sheet-back")
+            }
+            Text(title)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(theme.color("foreground"))
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+                .padding(.leading, back == nil ? 20 : 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("sheet-title")
+            Button(action: close) { HeaderIcon(symbol: "xmark") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier(closeIdentifier)
+                .disabled(!canClose)
+                .opacity(canClose ? 1 : 0.4)
+        }
+        .frame(minHeight: 56)
+        .padding(.top, 6)
+    }
+}
+
 /// A small sheet as tall as what it says: a title, the name of what it is about, the words, and the footer.
 struct ActionSheet<Content: View>: View {
     @Environment(\.theme) private var theme
@@ -88,7 +126,7 @@ struct ActionSheet<Content: View>: View {
                         .foregroundStyle(theme.color("foreground"))
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("sheet-title")
-                    Text(name).foregroundStyle(theme.color("foreground"))
+                    if !name.isEmpty { Text(name).foregroundStyle(theme.color("foreground")) }
                 }
                 content
             }

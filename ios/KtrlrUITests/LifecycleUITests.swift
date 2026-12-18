@@ -37,7 +37,7 @@ final class LifecycleUITests: XCTestCase {
             start.tap()
             app.waitUntilGone(start, "the sheet closes once it started")
             let title = app.branchTitle(name).waitForExistence(timeout: 60)
-            let landed = app.descendants(matching: .any)[lands].waitForExistence(timeout: 60)
+            let landed = (lands == "terminal" ? app.terminalView : app.descendants(matching: .any)[lands]).waitForExistence(timeout: 60)
             try save(app, shots, "lifecycle-added-\(shot).png")
             XCTAssertTrue(title && landed, "\(name) is on the screen in its \(lands)")
             if !app.descendants(matching: .any)["branch"].exists { app.openBranch() }
@@ -103,7 +103,7 @@ final class LifecycleUITests: XCTestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 30), "a stopped session's screen offers Start")
         try save(app, shots, "lifecycle-stopped.png")
         start.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["terminal"].waitForExistence(timeout: 60), "the started session's terminal opens")
+        XCTAssertTrue(app.terminalView.waitForExistence(timeout: 60), "the started session's terminal opens")
         app.goBack()
 
         app.reach(dirty, "the session with work at risk is listed")

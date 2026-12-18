@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// This iPhone's public key and the command that puts it on the hub, with Copy and Share. The Add a device form and the device's key
-/// screen in Settings both show it.
+/// The command that puts this iPhone's key on the hub, and the key alone, each with Copy. Add a device shows it when the hub refused
+/// the key, and Settings shows it again.
 struct KeyCard: View {
     let keys: KeyStore
     @State private var copied: Copied?
@@ -10,27 +10,6 @@ struct KeyCard: View {
 
     var body: some View {
         Section {
-            Text(keys.authorizedKeysLine)
-                .font(.caption.monospaced())
-                .textSelection(.enabled)
-                .accessibilityIdentifier("device-key-line")
-            Button {
-                copy(keys.authorizedKeysLine, as: .key)
-            } label: {
-                Label(copied == .key ? "Copied" : "Copy key", systemImage: copied == .key ? "checkmark" : "doc.on.doc")
-            }
-            .accessibilityIdentifier("copy-key")
-            ShareLink(item: keys.authorizedKeysLine) {
-                Label("Share key", systemImage: "square.and.arrow.up")
-            }
-            .accessibilityIdentifier("share-key")
-        } header: {
-            Text("This iPhone's key")
-        } footer: {
-            Text("The hub lets this iPhone in when its authorized_keys has this line. The key is made on this iPhone (\(keys.kindDescription)). Its private half never leaves it.")
-        }
-        .themedRows()
-        Section {
             Text(keys.addCommand)
                 .font(.caption.monospaced())
                 .textSelection(.enabled)
@@ -38,13 +17,34 @@ struct KeyCard: View {
             Button {
                 copy(keys.addCommand, as: .command)
             } label: {
-                Label(copied == .command ? "Copied" : "Copy command", systemImage: copied == .command ? "checkmark" : "terminal")
+                Label(copied == .command ? "Copied" : "Copy command", systemImage: copied == .command ? "checkmark" : "doc.on.doc")
             }
             .accessibilityIdentifier("copy-command")
+            ShareLink(item: keys.addCommand) {
+                Label("Share", systemImage: "square.and.arrow.up")
+            }
+            .accessibilityIdentifier("share-key")
         } header: {
-            Text("Add it on the hub")
+            Text("Run on the hub")
         } footer: {
-            Text("Run this in a shell on the hub, as the user you connect with. A hub that signs you in another way needs no key.")
+            Text("In a shell on the hub, as the user you connect with.")
+        }
+        .themedRows()
+        Section {
+            Text(keys.authorizedKeysLine)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+                .accessibilityIdentifier("device-key-line")
+            Button {
+                copy(keys.authorizedKeysLine, as: .key)
+            } label: {
+                Label(copied == .key ? "Copied" : "Copy key", systemImage: copied == .key ? "checkmark" : "key")
+            }
+            .accessibilityIdentifier("copy-key")
+        } header: {
+            Text("Only the key")
+        } footer: {
+            Text("The key is made on this iPhone (\(keys.kindDescription)). Its private half never leaves it.")
         }
         .themedRows()
     }
@@ -64,15 +64,18 @@ struct DeviceKeyScreen: View {
     @Environment(DeviceManager.self) private var devices
 
     var body: some View {
-        List {
-            if let keys = try? devices.keys() {
-                KeyCard(keys: keys)
-            } else {
-                ContentUnavailableView("No key", systemImage: "key", description: Text("This iPhone could not make or read its key."))
+        VStack(spacing: 0) {
+            PageHeader(title: "This iPhone's key") { PageMark() }
+            List {
+                if let keys = try? devices.keys() {
+                    KeyCard(keys: keys)
+                } else {
+                    ContentUnavailableView("No key", systemImage: "key", description: Text("This iPhone could not make or read its key."))
+                }
             }
+            .themedList()
         }
-        .themedList()
+        .noNavigationBar()
         .navigationTitle("This iPhone's key")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }

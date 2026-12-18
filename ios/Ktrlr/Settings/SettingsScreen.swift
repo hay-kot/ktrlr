@@ -5,6 +5,7 @@ struct SettingsScreen: View {
     @Environment(HubStore.self) private var store
     @Environment(DeviceManager.self) private var devices
     @Environment(AppLock.self) private var lock
+    @Environment(\.theme) private var theme
     @State private var removing: Device?
     #if DEBUG
     @State private var debugSSID = ""
@@ -17,23 +18,27 @@ struct SettingsScreen: View {
         }
         .noNavigationBar()
         .navigationTitle("Settings")
-        .confirmationDialog("Remove \(removing?.name ?? "this device")?", isPresented: removingShown, titleVisibility: .visible, presenting: removing) { device in
-            Button("Remove", role: .destructive) { devices.remove(device, from: store) }
-                .accessibilityIdentifier("settings-remove-confirm")
-        } message: { _ in
-            Text("This iPhone forgets the hub and its host key. The key stays in the hub's authorized_keys until you delete it there.")
+        .sheet(item: $removing) { device in
+            ActionSheet(title: "Remove \(device.name)?", name: "", cancelIdentifier: "settings-remove-cancel",
+                        primary: SheetPrimary(title: "Remove", isDanger: true, identifier: "settings-remove-confirm") {
+                            removing = nil
+                            devices.remove(device, from: store)
+                        }, dismiss: { removing = nil }) {
+                Text("This iPhone forgets the hub and its host key. The key stays in the hub's authorized_keys until you delete it there.")
+                    .foregroundStyle(theme.color("muted"))
+            }
         }
     }
 
     private var list: some View {
-        @Bindable var lock = lock
-        return List {
+        List {
             if devices.devices.isEmpty {
                 emptySection
             } else {
                 ForEach(devices.devices) { device in
                     Section {
                         DeviceRow(device: device)
+                        if store.hasHub { machinesLink }
                         NavigationLink {
                             RoutesScreen(deviceID: device.id)
                         } label: {
@@ -43,36 +48,28 @@ struct SettingsScreen: View {
                         NavigationLink {
                             DeviceKeyScreen()
                         } label: {
-                            Label("Copy key again", systemImage: "key")
+                            Text("This iPhone's key")
                         }
                         .accessibilityIdentifier("settings-copy-key")
-                        Button("Remove device", role: .destructive) { removing = device }
-                            .accessibilityIdentifier("settings-remove-device")
+                        Button { removing = device } label: {
+                            Text("Remove device")
+                                .foregroundStyle(theme.color("danger"))
+                        }
+                        .accessibilityIdentifier("settings-remove-device")
                     } header: {
-                        Text("Device")
+                        Text("Hub")
                     }
                     .themedRows()
                 }
             }
-            if store.hasHub {
-                Section {
-                    NavigationLink(value: Place.machines) {
-                        LabeledContent("Machines", value: "\(store.snapshot.machines.count)")
-                    }
-                    .accessibilityIdentifier("settings-machines")
-                }
-                .themedRows()
-            }
             AppearanceSection()
             Section {
-                Picker("Lock after", selection: $lock.lockAfter) {
-                    ForEach(LockAfter.allCases) { Text($0.title).tag($0) }
+                NavigationLink(value: Place.lockAfter) {
+                    LabeledContent("Lock after", value: lock.lockAfter.title)
                 }
                 .accessibilityIdentifier("settings-lock-after")
             } header: {
                 Text("Security")
-            } footer: {
-                Text("Face ID or the passcode unlocks Ktrlr after this long in the background. It always asks on a fresh launch.")
             }
             .themedRows()
             #if DEBUG
@@ -103,6 +100,7 @@ struct SettingsScreen: View {
             #if DEBUG
             if store.hasHub {
                 LabeledContent("Hub", value: "Debug bridge")
+                machinesLink
             }
             #endif
             Button {
@@ -112,15 +110,29 @@ struct SettingsScreen: View {
             }
             .accessibilityIdentifier("settings-add-device")
         } header: {
-            Text("Device")
+            Text("Hub")
         } footer: {
             Text("The hub is the machine that runs ktrl. This iPhone reaches it over ssh.")
         }
         .themedRows()
     }
 
-    private var removingShown: Binding<Bool> {
-        Binding { removing != nil } set: { if !$0 { removing = nil } }
+    private var machinesLink: some View {
+        NavigationLink(value: Place.machines) {
+            LabeledContent("Machines", value: machinesValue)
+        }
+        .accessibilityIdentifier("settings-machines")
+    }
+
+    /// The hub's count, and how many of them the hub cannot reach.
+    private var machinesValue: String {
+        let machines = store.snapshot.machines
+        let offline = machines.filter { StatusTable.linkEntry($0.link).word == "offline" }.count
+        switch offline {
+        case 0: return "\(machines.count)"
+        case 1: return "\(machines.count), one offline"
+        default: return "\(machines.count), \(offline) offline"
+        }
     }
 }
 
@@ -136,21 +148,13 @@ struct DeviceRow: View {
                 StatusMark(entry: StatusTable.linkEntry(linkWord), size: 18)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(device.name).font(.body.weight(.medium))
-                    Text(device.address(route: store.routeInUse))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    addressLine
                 }
                 Spacer()
                 Text(stateText)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(theme.color(StatusTable.linkEntry(linkWord).token))
                     .accessibilityIdentifier("device-link-state")
-            }
-            if let label = store.routeLabel {
-                Label("via \(label)", systemImage: "arrow.triangle.branch")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("device-route-in-use")
             }
             if let postQuantum = postQuantum {
                 KexChip(postQuantum: postQuantum)
@@ -165,6 +169,21 @@ struct DeviceRow: View {
         .padding(.vertical, 2)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("device-\(device.name)")
+    }
+
+    @ViewBuilder
+    private var addressLine: some View {
+        let address = device.address(route: store.routeInUse)
+        if let label = store.routeLabel {
+            Text("\(address), via \(label)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("device-route-in-use")
+        } else {
+            Text(address)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 
     private var linkWord: String {

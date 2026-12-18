@@ -110,7 +110,7 @@ final class ChatUITests: XCTestCase {
 
         // The shell part opens the session's terminal in place, and Chat comes back.
         app.openPart("shell")
-        XCTAssertTrue(any(app, "terminal").waitForExistence(timeout: 60), "the terminal opens")
+        XCTAssertTrue(app.terminalView.waitForExistence(timeout: 60), "the terminal opens")
         XCTAssertFalse(composer.exists, "Chat is gone while the terminal shows")
         app.openPart("claude")
         XCTAssertTrue(composer.waitForExistence(timeout: 30), "Chat is back")
@@ -146,7 +146,7 @@ final class ChatUITests: XCTestCase {
         let terminalRow = app.buttons["session-\(terminalSession)"]
         XCTAssertTrue(terminalRow.waitForExistence(timeout: 30))
         terminalRow.tap()
-        XCTAssertTrue(any(app, "terminal").waitForExistence(timeout: 60), "the session opens on the terminal")
+        XCTAssertTrue(app.terminalView.waitForExistence(timeout: 60), "the session opens on the terminal")
     }
 
     private func any(_ app: XCUIApplication, _ id: String) -> XCUIElement {

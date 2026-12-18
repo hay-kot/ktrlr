@@ -2,30 +2,31 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-/// The camera sheet of Scan a code. It ends with the first ktrlr pairing link it sees; other codes are ignored.
-struct CodeScannerSheet: View {
-    @Environment(\.dismiss) private var dismiss
+/// The camera of Scan the code. It ends with the first ktrlr pairing link it sees; other codes are ignored.
+struct ScanStep: View {
     @Environment(\.openURL) private var openURL
+    @Environment(\.theme) private var theme
     let found: (String) -> Void
     @State private var access = AVCaptureDevice.authorizationStatus(for: .video)
+    @State private var seen: String?
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 14) {
             Group {
                 switch access {
                 case .authorized:
-                    CodeScanner(found: found)
-                        .ignoresSafeArea(edges: .bottom)
-                        .overlay(alignment: .bottom) {
-                            Text("Point the camera at the code on the desktop")
-                                .font(.subheadline)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .background(.regularMaterial, in: Capsule())
-                                .padding(.bottom, 32)
-                        }
+                    CodeScanner { code in
+                        guard seen == nil else { return }
+                        seen = code
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(theme.color(seen == nil ? "foreground" : "accent"), lineWidth: 3)
+                            .padding(36)
+                            .accessibilityHidden(true)
+                    }
                 case .notDetermined:
-                    ProgressView()
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 default:
                     ContentUnavailableView {
                         Label("No camera access", systemImage: "camera")
@@ -38,18 +39,23 @@ struct CodeScannerSheet: View {
                     }
                 }
             }
-            .navigationTitle("Scan a code")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Text("Point the camera at the code on the computer.")
+                .foregroundStyle(theme.color("muted"))
+            PasteLinkRow(title: "Paste the link instead", apply: found)
         }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 12)
         .task {
             if access == .notDetermined {
                 access = await AVCaptureDevice.requestAccess(for: .video) ? .authorized : .denied
             }
+        }
+        // The frame shows the find for a moment before the next content takes its place.
+        .task(id: seen) {
+            guard let seen else { return }
+            try? await Task.sleep(for: .milliseconds(350))
+            found(seen)
         }
     }
 }

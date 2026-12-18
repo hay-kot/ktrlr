@@ -46,8 +46,15 @@ final class AddDeviceUITests: XCTestCase {
         try save(app, hub.shots, "first-launch.png")
         start.tap()
 
+        // The sheet opens on the ways in. Without a camera, as on the simulator, Scan is not offered.
+        let byHand = app.buttons["add-device-by-hand"]
+        XCTAssertTrue(byHand.waitForExistence(timeout: 30), "the sheet offers the ways to name the hub")
+        XCTAssertTrue(app.descendants(matching: .any)["add-device-paste"].exists, "pasting the link is one of them")
+        try save(app, hub.shots, "add-device-ways.png")
+        byHand.tap()
+
         let host = app.textFields["add-device-host"]
-        XCTAssertTrue(host.waitForExistence(timeout: 30), "the form opens")
+        XCTAssertTrue(host.waitForExistence(timeout: 30), "the form takes the sheet's place")
         try type("Demo hub", into: app.textFields["add-device-name"])
         try type(hub.host, into: host)
         try replace(in: app.textFields["add-device-port"], with: hub.port)
@@ -55,25 +62,17 @@ final class AddDeviceUITests: XCTestCase {
         app.keyboards.buttons["Done"].tap()
         try save(app, hub.shots, "add-device.png")
 
-        // The key is shown from the start, with the command that adds it.
-        let keyLine = app.staticTexts["device-key-line"]
-        XCTAssertTrue(scrollTo(keyLine, in: app), "the key is on the form")
-        XCTAssertTrue(keyLine.label.hasPrefix("ecdsa-sha2-nistp256 AAAA"), keyLine.label)
-        XCTAssertTrue(scrollTo(app.staticTexts["device-key-command"], in: app), "the command is on the form")
-        XCTAssertTrue(app.staticTexts["device-key-command"].label.contains(">> ~/.ssh/authorized_keys"))
-        let line = keyLine.label
-
         connect(app)
-        // First use of the host key: the trust sheet, with the fingerprint the hub printed.
+        // First use of the host key: the same sheet asks, with the fingerprint the hub printed.
         let fingerprint = app.staticTexts["trust-fingerprint"]
-        XCTAssertTrue(fingerprint.waitForExistence(timeout: 60), "the trust sheet shows")
+        XCTAssertTrue(fingerprint.waitForExistence(timeout: 60), "the sheet asks whether to trust the hub")
         XCTAssertEqual(fingerprint.label, hub.fingerprint)
         XCTAssertTrue(app.descendants(matching: .any)["kex-chip"].exists, "with the key exchange chip")
         try save(app, hub.shots, "trust-sheet.png")
         app.buttons["trust-confirm"].tap()
 
-        // A hub that does not know the key yet refuses it: the form says so and keeps the key in reach. A hub that has the key from an
-        // earlier run (the app's key is kept across launches) lets the device in at once.
+        // A hub that does not know the key yet refuses it: the sheet shows the key with the command that adds it. A hub that has the key
+        // from an earlier run (the app's key is kept across launches) lets the device in at once.
         let status = app.descendants(matching: .any)["add-device-status"]
         let sessions = app.buttons["session-\(hub.session)"]
         var refused = false
@@ -81,9 +80,15 @@ final class AddDeviceUITests: XCTestCase {
             refused = status.waitForExistence(timeout: 5)
         }
         if refused {
-            XCTAssertTrue(status.label.contains("not on the hub yet"), status.label)
-            _ = scrollTo(app.buttons["copy-command"], in: app)
+            XCTAssertTrue(status.label.contains("does not know this iPhone yet"), status.label)
+            XCTAssertTrue(app.staticTexts["device-key-command"].label.contains(">> ~/.ssh/authorized_keys"), "the command that adds the key")
+            XCTAssertTrue(app.buttons["copy-command"].exists)
             try save(app, hub.shots, "copy-key.png")
+            let keyLine = app.staticTexts["device-key-line"]
+            XCTAssertTrue(scrollTo(keyLine, in: app), "the key alone is under the command")
+            XCTAssertTrue(keyLine.label.hasPrefix("ecdsa-sha2-nistp256 AAAA"), keyLine.label)
+            let line = keyLine.label
+            _ = scrollTo(app.buttons["copy-key"], in: app)
             app.buttons["copy-key"].tap()
             XCTAssertTrue(app.buttons["copy-key"].label.contains("Copied"), "Copy key says it copied")
 
@@ -136,7 +141,7 @@ final class AddDeviceUITests: XCTestCase {
         row.tap()
 
         app.waitForBranchTitle(name)
-        let terminal = app.descendants(matching: .any)["terminal"]
+        let terminal = app.terminalView
         try waitForText("pick one", in: terminal)
         terminal.tap()
         let two = app.buttons["key-2"]
@@ -147,7 +152,7 @@ final class AddDeviceUITests: XCTestCase {
     }
 
     /// Opens the demo hub's pairing link as the Camera app would. Needs TEST_RUNNER_ADD_DEVICE_PAIR_LINK too: the link the hub prints.
-    func testAPairingLinkFillsTheFormPinsTheHostKeyAndSkipsTheTrustSheet() throws {
+    func testAPairingLinkShowsItsHostKeyToTrustAndConnectsWithItPinned() throws {
         let hub = try hub()
         guard let link = ProcessInfo.processInfo.environment["ADD_DEVICE_PAIR_LINK"], let url = URL(string: link) else { throw XCTSkip("needs TEST_RUNNER_ADD_DEVICE_PAIR_LINK") }
         continueAfterFailure = false
@@ -155,40 +160,31 @@ final class AddDeviceUITests: XCTestCase {
         XCTAssertTrue(app.buttons["empty-add-device"].waitForExistence(timeout: 60), "the app is up with no device")
         app.open(url)
 
-        let host = app.textFields["add-device-host"]
-        XCTAssertTrue(host.waitForExistence(timeout: 30), "the link opens Add a device")
-        XCTAssertEqual(host.value as? String, hub.host)
-        XCTAssertEqual(app.textFields["add-device-port"].value as? String, hub.port)
-        XCTAssertEqual(app.textFields["add-device-user"].value as? String, hub.user)
-        try save(app, hub.shots, "pairing-filled.png")
-        let fingerprint = app.staticTexts["add-device-code-fingerprint"]
-        XCTAssertTrue(scrollTo(fingerprint, in: app), "the form shows the code's host key")
+        // The code names the host key, so the sheet shows it before anything is dialled and says where it is from.
+        let fingerprint = app.staticTexts["trust-fingerprint"]
+        XCTAssertTrue(fingerprint.waitForExistence(timeout: 30), "the link opens Add a device on the hub's key")
         XCTAssertEqual(fingerprint.label, hub.fingerprint)
+        XCTAssertTrue(app.descendants(matching: .any)["trust-from-code"].exists, "it says the key is the code's")
         try save(app, hub.shots, "pairing-host-key.png")
-        let keyLine = app.staticTexts["device-key-line"]
-        XCTAssertTrue(scrollTo(keyLine, in: app))
-        let line = keyLine.label
+        app.buttons["trust-confirm"].tap()
 
-        connect(app)
         let status = app.descendants(matching: .any)["add-device-status"]
         let sessions = app.buttons["session-\(hub.session)"]
-        // The refusal shows under the Connect button, below the fold: the form is a List, which holds only the rows near the screen.
         var refused = false
         for _ in 0..<18 where !sessions.exists && !refused {
             refused = status.waitForExistence(timeout: 5)
-            if !refused && !sessions.exists { app.swipeUp() }
         }
         try save(app, hub.shots, "pairing-after-connect.png")
-        XCTAssertFalse(app.staticTexts["trust-fingerprint"].exists, "a code's key needs no trust sheet")
         if refused {
+            let keyLine = app.staticTexts["device-key-line"]
+            XCTAssertTrue(scrollTo(keyLine, in: app), "the key alone is under the command")
             let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: hub.authorized))
             try handle.seekToEnd()
-            try handle.write(contentsOf: Data((line + "\n").utf8))
+            try handle.write(contentsOf: Data((keyLine.label + "\n").utf8))
             try handle.close()
             connect(app)
         }
         XCTAssertTrue(sessions.waitForExistence(timeout: 90), "the demo sessions show in the tree")
-        XCTAssertFalse(app.staticTexts["trust-fingerprint"].exists)
         try save(app, hub.shots, "pairing-sessions.png")
     }
 
@@ -222,9 +218,7 @@ final class AddDeviceUITests: XCTestCase {
     // MARK: Helpers
 
     private func connect(_ app: XCUIApplication) {
-        let button = app.buttons["add-device-connect"]
-        _ = scrollTo(button, in: app)
-        button.tap()
+        app.buttons["add-device-connect"].tap()
     }
 
     private func type(_ text: String, into field: XCUIElement) throws {
@@ -234,12 +228,13 @@ final class AddDeviceUITests: XCTestCase {
     }
 
     private func replace(in field: XCUIElement, with text: String) throws {
+        // A double tap on the text, which sits at the field's trailing edge, selects it, so typing takes its place.
         field.tap()
-        let current = (field.value as? String) ?? ""
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count) + text)
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).doubleTap()
+        field.typeText(text)
     }
 
-    /// Scrolls the form until the element is on screen; the form is a List, which draws lazily.
+    /// Scrolls the sheet until the element is on screen; its content is a List, which draws lazily.
     private func scrollTo(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
         var swipes = 0
         while !(element.exists && element.isHittable) && swipes < 8 {

@@ -31,18 +31,31 @@ struct LabeledField: View {
     }
 }
 
-/// The picker for when a route is used, and the Wi-Fi names it needs.
+/// When a route is used, one row with a tick for each choice, and the Wi-Fi names it needs.
 struct RuleEditor: View {
+    @Environment(\.theme) private var theme
     @Binding var rule: RuleDraft
     let idPrefix: String
 
     var body: some View {
-        Picker("Use", selection: $rule.kind) {
-            ForEach(RuleDraft.Kind.allCases) { kind in
-                Text(kind.rawValue).tag(kind)
+        ForEach(RuleDraft.Kind.allCases) { kind in
+            Button {
+                rule.kind = kind
+            } label: {
+                HStack {
+                    Text(kind.rawValue)
+                    Spacer()
+                    Image(systemName: "checkmark")
+                        .fontWeight(.semibold)
+                        .opacity(rule.kind == kind ? 1 : 0)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
             }
+            .foregroundStyle(theme.color("foreground"))
+            .accessibilityAddTraits(rule.kind == kind ? .isSelected : [])
+            .accessibilityIdentifier("\(idPrefix)-rule-\(kind.id)")
         }
-        .accessibilityIdentifier("\(idPrefix)-rule")
         if rule.kind == .wifi {
             LabeledField(title: "Wi-Fi names", text: $rule.namesText, prompt: "Home, Home 5G", kind: .literal, identifier: "\(idPrefix)-ssids")
         }

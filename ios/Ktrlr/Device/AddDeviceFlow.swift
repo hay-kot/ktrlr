@@ -1,15 +1,16 @@
 import KtrlrCore
 import SwiftUI
 
-/// Add a device: where the hub is, this iPhone's key to put on it, then Connect. The host key is trusted on first use in a sheet.
+/// Add a device, one sheet that changes its content: the three ways in, the camera, the form, the host key to trust, this iPhone's
+/// key when the hub does not know it yet, and a host key that differs. `AddDeviceModel.screen` says which one shows.
 struct AddDeviceFlow: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.theme) private var theme
     @State private var model: AddDeviceModel
     private let added: (Device) -> Void
 
     private enum Field { case name, user }
     @FocusState private var focus: Field?
-    @State private var scanning = false
 
     init(model: AddDeviceModel, added: @escaping (Device) -> Void) {
         _model = State(initialValue: model)
@@ -17,184 +18,276 @@ struct AddDeviceFlow: View {
     }
 
     var body: some View {
-        @Bindable var model = model
-        NavigationStack {
-            Form {
-                PairingCodeSection(error: model.codeError, scan: CodeScanner.hasCamera ? { scanning = true } : nil) { model.apply(code: $0) }
-                Section {
-                    LabeledField(title: "Name", text: $model.name, prompt: "Studio", identifier: "add-device-name")
-                        .focused($focus, equals: .name)
-                        .submitLabel(.next)
-                    LabeledField(title: "User", text: $model.user, prompt: "your login on the hub", kind: .literal, identifier: "add-device-user")
-                        .focused($focus, equals: .user)
-                        .submitLabel(.done)
-                } header: {
-                    Text("The hub")
-                } footer: {
-                    Text("The machine that runs ktrl and reaches your other machines.")
-                }
-                .themedRows()
-                addressSections
-                if let fingerprint = model.codeFingerprint {
-                    Section {
-                        Text(fingerprint)
-                            .font(.callout.monospaced())
-                            .textSelection(.enabled)
-                            .accessibilityIdentifier("add-device-code-fingerprint")
-                    } header: {
-                        Text("Host key")
-                    } footer: {
-                        Text("From the pairing code. Ktrlr connects only to a hub that offers this key.")
-                    }
-                    .themedRows()
-                }
-                KeyCard(keys: model.keys)
-                connectSection
-            }
-            .themedList()
-            .navigationTitle("Add a device")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .accessibilityIdentifier("add-device-cancel")
-                }
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .onSubmit { focus = nil }
-            .sheet(isPresented: $scanning) {
-                CodeScannerSheet { code in
-                    scanning = false
-                    model.apply(code: code)
-                }
-            }
-            .sheet(item: trustOffer) { offer in
-                TrustSheet(host: model.host.trimmingCharacters(in: .whitespaces), offer: offer) {
-                    Task { await model.trust(offer) }
-                } cancel: {
-                    model.backToForm()
-                }
-            }
-            .sheet(isPresented: changedKey) {
-                if case .changed(let pinned, let offered) = model.phase {
-                    ChangedKeySheet(name: model.host, pinned: pinned, offered: offered, remove: nil) {
-                        model.backToForm()
-                    }
-                }
-            }
-            .onChange(of: model.phase) { _, phase in
-                if phase == .added, let device = addedDevice { added(device) }
-            }
+        VStack(spacing: 0) {
+            SheetTitle(title: title, back: canGoBack ? { model.back() } : nil, closeIdentifier: "add-device-close", canClose: model.phase != .connecting) { dismiss() }
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+        .background(theme.color("background"))
+        .presentationBackground(theme.color("background"))
+        .interactiveDismissDisabled(model.phase == .connecting)
+        .onChange(of: model.phase) { _, phase in
+            if phase == .added, let device = model.lastAdded { added(device) }
+        }
+    }
+
+    private var title: String {
+        switch model.screen {
+        case .ways: "Add a device"
+        case .scan: "Scan the code"
+        case .form: "Enter it by hand"
+        case .code, .trust: "Trust this hub?"
+        case .key: "This iPhone's key"
+        case .changed: "Host key changed"
+        }
+    }
+
+    private var canGoBack: Bool {
+        guard model.phase != .connecting else { return false }
+        switch model.screen {
+        case .scan, .form, .code, .key: return true
+        case .ways, .trust, .changed: return false
         }
     }
 
     @ViewBuilder
-    private var addressSections: some View {
-        @Bindable var model = model
-        if let second = model.second {
-            let draft = Binding(get: { second }, set: { model.second = $0 })
-            AddressSection(
-                title: sectionTitle(model.primaryRouteName, fallback: "First address"), name: $model.primaryRouteName, host: $model.host,
-                portText: $model.portText, rule: $model.primaryRule, namePrompt: "Home Wi-Fi",
-                ids: AddressIDs(name: "add-device-first-name", host: "add-device-host", port: "add-device-port", rulePrefix: "add-device-first"))
-            AddressSection(
-                title: sectionTitle(second.name, fallback: "Second address"), name: draft.name, host: draft.host, portText: draft.portText,
-                rule: draft.rule, namePrompt: "Away",
-                ids: AddressIDs(name: "add-device-second-name", host: "add-device-second-host", port: "add-device-second-port", rulePrefix: "add-device-second"))
-            Section {
-                Button("Remove the second address", role: .destructive) { model.removeSecondAddress() }
-                    .accessibilityIdentifier("add-device-remove-second-route")
-            }
-            .themedRows()
-        } else {
-            AddressSection(
-                title: "Address", name: nil, host: $model.host, portText: $model.portText,
-                ids: AddressIDs(name: "", host: "add-device-host", port: "add-device-port", rulePrefix: ""),
-                singleFooter: "The app uses this address on every network.")
-            Section {
-                Button {
-                    model.addSecondAddress()
-                } label: {
-                    Label("Add a second address", systemImage: "plus.circle")
+    private var content: some View {
+        switch model.screen {
+        case .ways:
+            WaysStep(error: model.codeError, scan: CodeScanner.hasCamera ? { model.show(.scan) } : nil, byHand: { model.show(.form) }) { model.apply(code: $0) }
+        case .scan:
+            ScanStep { model.apply(code: $0) }
+        case .form:
+            form
+        case .code(let offer):
+            TrustStep(name: offer.name, host: offer.host, fingerprint: offer.fingerprint, algorithm: offer.algorithm, exchange: nil, fromCode: true)
+        case .trust(let offer):
+            TrustStep(
+                name: model.name, host: model.host.trimmingCharacters(in: .whitespaces), fingerprint: offer.hostKey.sha256, algorithm: offer.hostKey.algorithm,
+                exchange: (offer.kex, offer.postQuantum), fromCode: false)
+        case .key:
+            List {
+                Section {
+                    Text("The hub does not know this iPhone yet. Run this on the hub, as the user \(model.user.trimmingCharacters(in: .whitespaces)). Then try again.")
+                        .accessibilityIdentifier("add-device-status")
                 }
-                .accessibilityIdentifier("add-device-second-route")
-            } footer: {
-                Text("For a hub with more than one address, such as one at home and one for away: the app picks the address that fits the network it is on, and does not dial the others.")
+                .themedRows()
+                KeyCard(keys: model.keys)
             }
-            .themedRows()
+            .themedList()
+        case .changed(let pinned, let offered):
+            ChangedKeyBody(name: model.displayName, pinned: pinned, offered: offered)
         }
+    }
+
+    @ViewBuilder
+    private var footer: some View {
+        let isConnecting = model.phase == .connecting
+        switch model.screen {
+        case .ways, .scan:
+            SheetFooter(cancel: "Cancel", cancelIdentifier: "add-device-cancel") { dismiss() }
+        case .form:
+            let title = if case .failed = model.phase { "Try again" } else { "Connect" }
+            SheetFooter(
+                cancel: "Cancel", canCancel: !isConnecting, cancelIdentifier: "add-device-cancel",
+                primary: SheetPrimary(title: title, isWorking: isConnecting, isEnabled: model.canConnect, identifier: "add-device-connect") {
+                    focus = nil
+                    Task { await model.connect() }
+                }
+            ) { dismiss() }
+        case .code:
+            SheetFooter(
+                cancel: "Cancel", canCancel: !isConnecting, cancelIdentifier: "trust-cancel",
+                primary: SheetPrimary(title: "Trust and connect", isWorking: isConnecting, isEnabled: model.canConnect, identifier: "trust-confirm") {
+                    Task { await model.connect() }
+                }
+            ) { model.show(.ways) }
+        case .trust(let offer):
+            SheetFooter(
+                cancel: "Cancel", canCancel: !isConnecting, cancelIdentifier: "trust-cancel",
+                primary: SheetPrimary(title: "Trust and connect", isWorking: isConnecting, identifier: "trust-confirm") {
+                    Task { await model.trust(offer) }
+                }
+            ) { model.backToForm() }
+        case .key:
+            SheetFooter(
+                cancel: "Cancel", canCancel: !isConnecting, cancelIdentifier: "add-device-cancel",
+                primary: SheetPrimary(title: "Try again", isWorking: isConnecting, identifier: "add-device-connect") {
+                    Task { await model.connect() }
+                }
+            ) { dismiss() }
+        case .changed:
+            SheetFooter(cancel: "Close", cancelIdentifier: "changed-cancel") { model.backToForm() }
+        }
+    }
+
+    private var form: some View {
+        @Bindable var model = model
+        return Form {
+            if let second = model.second {
+                let draft = Binding(get: { second }, set: { model.second = $0 })
+                Section {
+                    nameAndUser
+                } header: {
+                    Text("The hub")
+                }
+                .themedRows()
+                AddressSection(
+                    title: sectionTitle(model.primaryRouteName, fallback: "First address"), name: $model.primaryRouteName, host: $model.host,
+                    portText: $model.portText, rule: $model.primaryRule, namePrompt: "Home Wi-Fi",
+                    ids: AddressIDs(name: "add-device-first-name", host: "add-device-host", port: "add-device-port", rulePrefix: "add-device-first"))
+                AddressSection(
+                    title: sectionTitle(second.name, fallback: "Second address"), name: draft.name, host: draft.host, portText: draft.portText,
+                    rule: draft.rule, namePrompt: "Away",
+                    ids: AddressIDs(name: "add-device-second-name", host: "add-device-second-host", port: "add-device-second-port", rulePrefix: "add-device-second"))
+                Section {
+                    Button("Remove the second address") { model.removeSecondAddress() }
+                        .foregroundStyle(theme.color("danger"))
+                        .accessibilityIdentifier("add-device-remove-second-route")
+                }
+                .themedRows()
+            } else {
+                Section {
+                    nameAndUser
+                    LabeledField(title: "Host", text: $model.host, prompt: "studio.example.net", kind: .host, identifier: "add-device-host")
+                    LabeledField(title: "Port", text: $model.portText, kind: .number, identifier: "add-device-port")
+                    Button {
+                        model.addSecondAddress()
+                    } label: {
+                        Label("Add a second address", systemImage: "plus")
+                    }
+                    .accessibilityIdentifier("add-device-second-route")
+                } footer: {
+                    Text("The hub is the computer that runs ktrl. A second address is for a hub you reach one way at home and another way when you are away.")
+                }
+                .themedRows()
+            }
+            if let fingerprint = model.codeFingerprint {
+                Section {
+                    Text(fingerprint)
+                        .font(.callout.monospaced())
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("add-device-code-fingerprint")
+                } header: {
+                    Text("Host key")
+                } footer: {
+                    Text("From the pairing code. Ktrlr connects only to a hub that offers this key.")
+                }
+                .themedRows()
+            }
+            if case .failed(.message(let message)) = model.phase {
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Could not connect").fontWeight(.semibold)
+                        Text(message)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("add-device-status")
+                }
+                .themedRows()
+            }
+        }
+        .themedList()
+        .scrollDismissesKeyboard(.interactively)
+        .onSubmit { focus = nil }
+        .disabled(model.phase == .connecting)
+    }
+
+    @ViewBuilder
+    private var nameAndUser: some View {
+        @Bindable var model = model
+        LabeledField(title: "Name", text: $model.name, prompt: "Studio", identifier: "add-device-name")
+            .focused($focus, equals: .name)
+            .submitLabel(.next)
+        LabeledField(title: "User", text: $model.user, prompt: "your login on the hub", kind: .literal, identifier: "add-device-user")
+            .focused($focus, equals: .user)
+            .submitLabel(.done)
     }
 
     private func sectionTitle(_ typed: String, fallback: String) -> String {
         let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty ? fallback : name
     }
+}
 
-    private var addedDevice: Device? {
-        model.lastAdded
-    }
+/// The three ways to name the hub. Scan leads, since the code also carries the host key.
+private struct WaysStep: View {
+    @Environment(\.theme) private var theme
+    let error: String?
+    /// Nil on a device with no camera.
+    let scan: (() -> Void)?
+    let byHand: () -> Void
+    let apply: (String) -> Void
 
-    @ViewBuilder
-    private var connectSection: some View {
-        Section {
-            Button {
-                focus = nil
-                Task { await model.connect() }
-            } label: {
-                HStack {
-                    Text(connectTitle).fontWeight(.semibold)
-                    Spacer()
-                    if model.phase == .connecting { ProgressView() }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("On the computer, open **Settings > Machines** in ktrlr and click **Pair a phone**. It shows a code.")
+                    .foregroundStyle(theme.color("foreground"))
+                if let error {
+                    Text(error)
+                        .foregroundStyle(theme.color("danger"))
+                        .accessibilityIdentifier("add-device-code-error")
                 }
-            }
-            .disabled(!model.canConnect)
-            .accessibilityIdentifier("add-device-connect")
-        } footer: {
-            status
-        }
-        .themedRows()
-    }
-
-    private var connectTitle: String {
-        switch model.phase {
-        case .connecting: "Connecting..."
-        case .failed: "Try again"
-        default: "Connect"
-        }
-    }
-
-    @ViewBuilder
-    private var status: some View {
-        if case .failed(let failure) = model.phase {
-            VStack(alignment: .leading, spacing: 4) {
-                switch failure {
-                case .keyRefused:
-                    Text("This iPhone's key is not on the hub yet").fontWeight(.semibold)
-                    Text("Add the key with the command above, then try again.")
-                case .message(let message):
-                    Text("Could not connect").fontWeight(.semibold)
-                    Text(message)
+                VStack(spacing: 10) {
+                    if let scan {
+                        Button(action: scan) {
+                            Label("Scan the code", systemImage: "qrcode.viewfinder")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(theme.color("accent_foreground"))
+                                .frame(maxWidth: .infinity, minHeight: 50)
+                                .background(theme.color("accent"), in: shape)
+                                .contentShape(shape)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("add-device-scan")
+                    }
+                    PasteLinkRow(title: "Paste the link", apply: apply)
+                    Button(action: byHand) {
+                        Text("Enter it by hand")
+                            .foregroundStyle(theme.color("accent"))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("add-device-by-hand")
                 }
+                Text("The code holds the address and the host key of the hub. It holds no password.")
+                    .font(.footnote)
+                    .foregroundStyle(theme.color("muted"))
             }
-            .foregroundStyle(.primary)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("add-device-status")
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .scrollBounceBehavior(.basedOnSize)
     }
 
-    private var trustOffer: Binding<AddDeviceModel.TrustOffer?> {
-        Binding {
-            if case .trust(let offer) = model.phase { offer } else { nil }
-        } set: { offer in
-            if offer == nil, case .trust = model.phase { model.backToForm() }
-        }
-    }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 10, style: .continuous) }
+}
 
-    private var changedKey: Binding<Bool> {
-        Binding {
-            if case .changed = model.phase { true } else { false }
-        } set: { shown in
-            if !shown, case .changed = model.phase { model.backToForm() }
+/// Takes a pairing link from the clipboard.
+struct PasteLinkRow: View {
+    @Environment(\.theme) private var theme
+    let title: String
+    let apply: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Label(title, systemImage: "link")
+                .foregroundStyle(theme.color("foreground"))
+            Spacer(minLength: 8)
+            // The system's paste button reads the clipboard without the "allow paste" prompt.
+            PasteButton(payloadType: String.self) { strings in
+                if let code = strings.first { apply(code) }
+            }
+            .labelStyle(.titleOnly)
+            .tint(theme.color("dim"))
+            .accessibilityIdentifier("add-device-paste")
         }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 50)
+        .background(theme.color("raised"), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }

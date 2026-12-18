@@ -47,7 +47,7 @@ final class SessionsUITests: XCTestCase {
         row.tap()
         let title = app.waitForBranchTitle(session)
         XCTAssertGreaterThanOrEqual(title.frame.height, 48, "the header is a target of at least 48 pt")
-        let terminal = app.descendants(matching: .any)["terminal"]
+        let terminal = app.terminalView
         XCTAssertTrue(terminal.waitForExistence(timeout: 60), "the session's terminal opens")
         try save(app, shots, "session-terminal.png")
 

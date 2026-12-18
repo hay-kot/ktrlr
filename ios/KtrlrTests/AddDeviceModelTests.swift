@@ -8,11 +8,14 @@ final class FakeProbe: DeviceProbe, @unchecked Sendable {
     private(set) var pinned: [String] = []
     private(set) var connects = 0
     private(set) var disconnects = 0
+    /// Runs while a connect is on its way, as a pairing link or a tap would arrive.
+    var whileConnecting: (@MainActor () -> Void)?
 
     init(_ outcomes: [ConnectOutcome]) { self.outcomes = outcomes }
 
     func connect() async -> ConnectOutcome {
         connects += 1
+        if let whileConnecting { await MainActor.run { whileConnecting() } }
         return outcomes.removeFirst()
     }
 
@@ -198,6 +201,94 @@ final class AddDeviceModelTests: XCTestCase {
         await model.connect()
         XCTAssertEqual(model.phase, .changed(pinned: codeKey, offered: demoHostKey))
         XCTAssertTrue(committed.isEmpty)
+    }
+
+    // MARK: Screens
+
+    func testTheSheetStartsOnTheWaysAndFollowsTheStepThePersonPicks() {
+        let model = AddDeviceModel(keys: keys, makeProbe: { _ in FakeProbe([]) }, commit: { _ in })
+        XCTAssertEqual(model.screen, .ways)
+        model.show(.scan)
+        XCTAssertEqual(model.screen, .scan)
+        model.show(.form)
+        XCTAssertEqual(model.screen, .form)
+        model.show(.ways)
+        XCTAssertEqual(model.screen, .ways)
+    }
+
+    func testACodeShowsItsKeyToTrustAndARefusedKeyShowsTheCommand() async {
+        let hostKey = HostKey(algorithm: "ssh-ed25519", openssh: codeKey, sha256: "SHA256:demo")
+        let model = pairedModel(FakeProbe([.keyRefused(publicKeyLine: "x"), .connected(kex: "k", postQuantum: true, hostKey: hostKey)]))
+        model.show(.scan)
+        model.apply(code: code())
+        let offer = AddDeviceModel.CodeOffer(name: "Studio", host: "studio.local", fingerprint: HostKeyFingerprint.sha256(openssh: codeKey) ?? "", algorithm: "ssh-ed25519")
+        XCTAssertEqual(model.screen, .code(offer), "the code's own key, before anything is dialled")
+        await model.connect()
+        XCTAssertEqual(model.screen, .key, "the hub answered and does not know this iPhone")
+        await model.connect()
+        XCTAssertEqual(model.phase, .added)
+        XCTAssertEqual(model.screen, .key, "the content stays under the sheet while it closes")
+    }
+
+    func testATypedHubAsksForTrustAndCancelGoesBackToTheForm() async {
+        let model = model(FakeProbe([.hostKeyUnknown(hostKey: demoHostKey, kex: "k", postQuantum: false)]))
+        model.show(.form)
+        await model.connect()
+        XCTAssertEqual(model.screen, .trust(.init(hostKey: demoHostKey, kex: "k", postQuantum: false)))
+        model.backToForm()
+        XCTAssertEqual(model.screen, .form)
+    }
+
+    func testAFailedConnectShowsTheFormWithItsMessageAndGoingBackClearsIt() async {
+        let model = pairedModel(FakeProbe([.unreachable(step: .tcp, message: "connection refused")]))
+        model.apply(code: code())
+        await model.connect()
+        XCTAssertEqual(model.screen, .form, "the address may be what is wrong, so the form shows")
+        model.show(.ways)
+        XCTAssertEqual(model.phase, .editing)
+        XCTAssertEqual(model.screen, .ways)
+    }
+
+    func testTurningTheCodesKeyDownForgetsTheCodeSoAHandFormCarriesNoPin() {
+        let model = pairedModel(FakeProbe([]))
+        model.apply(code: code())
+        XCTAssertNotNil(model.codeFingerprint)
+        model.show(.ways)
+        model.show(.form)
+        XCTAssertNil(model.codeFingerprint, "the code's key is gone with the code")
+        XCTAssertEqual([model.name, model.user, model.host, model.portText], ["", "", "", "22"], "and so is what it filled in")
+        XCTAssertNil(model.second)
+    }
+
+    func testBackFromThisIPhonesKeyOpensTheFormAndKeepsWhatWasTyped() async {
+        let model = model(FakeProbe([.hostKeyUnknown(hostKey: demoHostKey, kex: "k", postQuantum: false), .keyRefused(publicKeyLine: "x")]))
+        model.show(.form)
+        await model.connect()
+        await model.trust(.init(hostKey: demoHostKey, kex: "k", postQuantum: false))
+        XCTAssertEqual(model.screen, .key)
+        model.back()
+        XCTAssertEqual(model.screen, .form)
+        XCTAssertEqual(model.phase, .editing)
+        XCTAssertEqual([model.host, model.user], ["studio.example.net", "demo"])
+    }
+
+    func testACodeThatArrivesWhileAConnectRunsIsNotTaken() async {
+        let probe = FakeProbe([.connected(kex: "k", postQuantum: false, hostKey: demoHostKey)])
+        let model = model(probe)
+        model.show(.form)
+        probe.whileConnecting = { model.apply(code: self.code()) }
+        await model.connect()
+        XCTAssertEqual(model.phase, .added)
+        XCTAssertEqual(model.host, "studio.example.net", "the form is still the one that connected")
+        XCTAssertEqual(committed.map(\.routes.first?.host), ["studio.example.net"])
+    }
+
+    func testACodeThatDoesNotReadGoesBackToTheWaysWithItsReason() {
+        let model = AddDeviceModel(keys: keys, makeProbe: { _ in FakeProbe([]) }, commit: { _ in })
+        model.show(.scan)
+        model.apply(code: "ktrlr://pair#nothing")
+        XCTAssertNotNil(model.codeError)
+        XCTAssertEqual(model.screen, .ways)
     }
 
     func testTheFormNeedsAHostAUserAndAPort() {

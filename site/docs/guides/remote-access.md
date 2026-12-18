@@ -66,16 +66,16 @@ if [ -n "$SSH_CONNECTION" ] && [ -z "$HC_SESSION" ]; then export HC_SESSION=ktrl
 The Ktrlr iPhone app is experimental. A pairing code gives it the computer's address and ssh host key, so you do not type them.
 
 1. In ktrlr on the computer, open **Settings > Machines** and click **Pair a phone**.
-2. In the iPhone app, open **Add a device** and tap **Scan a code**. Point the camera at the code.
-3. Copy the key that the iPhone app shows.
-4. On the computer, add that key line to `~/.ssh/authorized_keys`.
-5. In the iPhone app, tap **Connect**.
+2. In the iPhone app, open **Add a device** and tap **Scan the code**. Point the camera at the code.
+3. Check the host key that the iPhone app shows, then tap **Trust and connect**.
+4. If the computer does not know the iPhone yet, the app shows **This iPhone's key**. Tap **Copy key** and add that key line to `~/.ssh/authorized_keys` on the computer.
+5. In the iPhone app, tap **Try again**.
 
-The code holds the ssh user, host name, port and host key. It holds no secret. The iPhone app trusts only the host key from the code.
+The code holds the ssh user, host name, port and host key. It holds no secret. The iPhone app trusts only the host key from the code. To see this iPhone's key again, open **Settings > This iPhone's key**.
 
 When the computer runs Tailscale, the code also holds its Tailscale name. The iPhone app then keeps two addresses.
 
-To send the code without a camera, click **Copy link** and open the link on the iPhone, or use **Paste a link** in **Add a device**.
+To send the code without a camera, click **Copy link** and open the link on the iPhone, or use **Paste the link** in **Add a device**. To type the address yourself, tap **Enter it by hand**.
 
 Update the iPhone app together with ktrlr: an older iPhone app no longer follows a chat live.
 

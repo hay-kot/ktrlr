@@ -18,7 +18,7 @@ struct MachinesScreen: View {
     @ViewBuilder
     private var content: some View {
         if !store.hasHub {
-            NoDevice(reason: "Add a device to see its machines.")
+            NoDevice()
         } else if store.snapshot.machines.isEmpty {
             if store.hasData {
                 ContentUnavailableView("No machines", systemImage: "server.rack")
@@ -26,25 +26,41 @@ struct MachinesScreen: View {
                 ProgressView(store.isLive ? "Reading machines..." : "Connecting...")
             }
         } else {
+            let machines = store.snapshot.machines
+            let hub = machines.filter { $0.name == "local" }
+            let others = machines.filter { $0.name != "local" }
             List {
-                Section {
-                    ForEach(store.snapshot.machines, id: \.name) { machine in
-                        MachineRow(machine: machine, sessions: store.snapshot.sessions.filter { $0.machine == machine.name }.count)
-                            .opacity(store.isLive ? 1 : 0.55)
-                    }
-                } footer: {
-                    Text("Add and remove machines on the desktop. The phone talks to the hub only; the hub reaches the rest.")
+                let note = "Add and remove machines on the computer. The phone talks to the hub only, and the hub reaches the rest."
+                if !hub.isEmpty {
+                    section("Reached by this iPhone", hub, footer: others.isEmpty ? note : nil)
                 }
-                .themedRows()
+                if !others.isEmpty {
+                    section("Reached by the hub", others, footer: note)
+                }
             }
             .listStyle(.insetGrouped)
             .refreshable { await store.refresh() }
         }
     }
+
+    private func section(_ title: String, _ machines: [Machine], footer: String? = nil) -> some View {
+        Section {
+            ForEach(machines, id: \.name) { machine in
+                MachineRow(machine: machine, sessions: store.snapshot.sessions.filter { $0.machine == machine.name }.count)
+                    .opacity(store.isLive ? 1 : 0.55)
+            }
+        } header: {
+            Text(title)
+        } footer: {
+            if let footer { Text(footer) }
+        }
+        .themedRows()
+    }
 }
 
 struct MachineRow: View {
     @Environment(\.theme) private var theme
+    @Environment(DeviceManager.self) private var devices
     let machine: Machine
     let sessions: Int
 
@@ -54,7 +70,7 @@ struct MachineRow: View {
             HStack(spacing: 12) {
                 StatusMark(entry: link, size: 18)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(machine.name == "local" ? "Hub" : machine.name)
+                    Text(devices.label(of: machine.name))
                         .font(.body.weight(.medium))
                     Text(detail)
                         .font(.caption)
@@ -66,31 +82,32 @@ struct MachineRow: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(theme.color(link.token))
             }
-            if link.word == "offline", machine.name != "local" {
-                Text("Couldn't connect to \(machine.name)")
-                    .font(.footnote.weight(.medium))
-                if let error = machine.error, !error.isEmpty {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                }
+            .frame(minHeight: 44)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("machine-\(machine.name)")
+            if link.word == "offline", machine.name != "local", let error = machine.error, !error.isEmpty {
+                Text("\(machine.name): \(error)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .accessibilityIdentifier("machine-error-\(machine.name)")
             }
         }
         .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("machine-\(machine.name)")
     }
 
     private var detail: String {
         var parts: [String] = []
+        if machine.name == "local" {
+            parts.append("Hub")
+        }
         if let version = machine.version {
             parts.append("ktrl \(version)")
         }
         parts.append(sessions == 1 ? "1 session" : "\(sessions) sessions")
         if machine.link != "connected", let seen = machine.lastSeenMs {
-            parts.append("last seen \(Date(timeIntervalSince1970: Double(seen) / 1000).formatted(date: .omitted, time: .shortened))")
+            parts.append("seen \(Date(timeIntervalSince1970: Double(seen) / 1000).formatted(date: .omitted, time: .shortened))")
         }
-        return parts.joined(separator: " \u{00b7} ")
+        return parts.joined(separator: ", ")
     }
 }

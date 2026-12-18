@@ -85,7 +85,7 @@ struct TrunkScreen: View {
     @ViewBuilder
     private var content: some View {
         if !store.hasHub {
-            NoDevice(reason: "Add a device to see its sessions.")
+            NoDevice()
         } else if !store.hasData {
             HubNoData()
         } else {

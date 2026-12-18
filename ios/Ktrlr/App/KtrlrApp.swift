@@ -94,6 +94,8 @@ struct RootView: View {
                         case .settings: SettingsScreen()
                         case .machines: MachinesScreen()
                         case .routes(let device): RoutesScreen(deviceID: device)
+                        case .theme(let dark): ThemePickerScreen(isDark: dark)
+                        case .lockAfter: LockAfterScreen()
                         }
                     }
             }

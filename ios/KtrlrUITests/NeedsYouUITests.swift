@@ -44,7 +44,7 @@ final class NeedsYouUITests: XCTestCase {
         app.waitUntilGone(pageBack, "the page closes, back on the tree")
         try waitFor(waiting, "label CONTAINS '1'", "the count drops to one: it reads the same source as the list")
         app.buttons["session-\(ask)"].tap()
-        let terminal = terminalElement(app)
+        let terminal = app.terminalView
         XCTAssertTrue(terminal.waitForExistence(timeout: 30), "the terminal opens")
         try waitForText("chose 2", in: terminal)
         app.goBack()
@@ -54,7 +54,7 @@ final class NeedsYouUITests: XCTestCase {
         let open = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-open-terminal-'")).firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 30), "a dialog with no menu opens its terminal")
         open.tap()
-        try waitForText("Press any key", in: terminalElement(app))
+        try waitForText("Press any key", in: app.terminalView)
         XCTAssertTrue(app.branchTitle(trust).exists && app.buttons["session-actions"].exists, "it is the session's terminal, with the session's name and actions")
         terminal.tap()
         let one = app.buttons["key-1"]
@@ -65,7 +65,7 @@ final class NeedsYouUITests: XCTestCase {
         cancel.tap()
         XCTAssertTrue(one.waitForExistence(timeout: 30), "the key row is back")
         one.tap()
-        try waitForText("continued", in: terminalElement(app))
+        try waitForText("continued", in: app.terminalView)
         app.goBack()
 
         XCTAssertTrue(app.staticTexts["Nothing needs you"].waitForExistence(timeout: 60), "nothing needs you once both are answered, and the page stays to say so")
@@ -76,10 +76,6 @@ final class NeedsYouUITests: XCTestCase {
         app.waitUntilGone(waiting, "no mark while nothing waits")
     }
 
-    /// The terminal on screen. A query by identifier alone would be ambiguous while a page is still leaving.
-    private func terminalElement(_ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: "terminal").element(boundBy: 0)
-    }
 
     private func waitFor(_ element: XCUIElement, _ format: String, _ message: String) throws {
         let satisfied = expectation(for: NSPredicate(format: format), evaluatedWith: element)

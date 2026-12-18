@@ -46,7 +46,7 @@ final class NewTerminalUITests: XCTestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 30))
         start.tap()
 
-        let terminal = app.descendants(matching: .any)["terminal"]
+        let terminal = app.terminalView
         XCTAssertTrue(terminal.waitForExistence(timeout: 60), "the sheet closes and the terminal opens")
         try save(app, shots, "new-terminal-opened.png")
         app.goBack()

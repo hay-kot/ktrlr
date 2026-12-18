@@ -38,10 +38,12 @@ struct AddDeviceSheet: View {
             }
         }
         .onChange(of: devices.pairingCode) { _, _ in takePairingCode() }
+        .onChange(of: model?.phase) { _, _ in takePairingCode() }
     }
 
     private func takePairingCode() {
-        guard let model, let code = devices.pairingCode else { return }
+        // A link that arrives while a connect runs waits for the outcome. One that arrives as the device is added stays for the next sheet.
+        guard let model, model.phase != .connecting, model.phase != .added, let code = devices.pairingCode else { return }
         devices.pairingCode = nil
         model.apply(code: code)
     }

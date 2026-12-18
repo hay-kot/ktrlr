@@ -38,22 +38,6 @@ final class AddressFormSnapshotTests: XCTestCase {
         draw(RouteEditor(draft: RouteDraft(DeviceRoute(name: "Home Wi-Fi", host: "studio.lan", rule: .onWifi(["Home"]))), isNew: false) { _ in }, name: "settings-editor-wifi")
     }
 
-    func testAddADeviceWithASecondAddressDrawsOneSectionPerAddress() throws {
-        let service = "app.ktrlr.ios.tests.\(UUID().uuidString)"
-        defer { KeyStore.delete(service: service) }
-        let keys = try KeyStore(service: service, comment: "ktrlr-test", useSecureEnclave: false)
-        let model = AddDeviceModel(keys: keys, makeProbe: { _ in fatalError("not connected") }, commit: { _ in })
-        model.host = "studio.lan"
-        model.addSecondAddress()
-        model.primaryRouteName = "Home Wi-Fi"
-        model.primaryRule.namesText = "Home, Home 5G"
-        model.second?.name = "Tailscale"
-        model.second?.host = "studio.tail1234.ts.net"
-        draw(AddDeviceFlow(model: model) { _ in }, name: "add-device-two-addresses")
-        let single = AddDeviceModel(keys: keys, makeProbe: { _ in fatalError("not connected") }, commit: { _ in })
-        draw(AddDeviceFlow(model: single) { _ in }, name: "add-device-one-address")
-    }
-
     func testEachRuleSaysInWordsWhenTheAddressIsUsed() {
         XCTAssertEqual(
             RuleDraft(kind: .wifi, namesText: "Home, Home 5G").explanation,

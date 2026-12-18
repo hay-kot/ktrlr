@@ -19,6 +19,8 @@ enum Place: Hashable {
     case settings
     case machines
     case routes(UUID)
+    case theme(dark: Bool)
+    case lockAfter
 }
 
 /// Where the person is: what is pushed over the tree, whether the sidebar is open, whether the Needs you page shows, and which session or
