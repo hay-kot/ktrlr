@@ -259,6 +259,16 @@ Experimental (feature conversation). Attach files of this computer to the messag
 | `pane` | no |
 | `paths` | yes |
 
+## `conversation.quote`
+
+Experimental (feature conversation). Quote text in the message being written in a conversation pane (default: the focused one, else the only one), as the Quote button on a selection in a reply does: text shows as a card above the composer, with comment in its comment field when given. Send puts each quote first as a Markdown block quote with its comment under it, then the typed text. Answers { quotes }, how many cards wait.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `text` | yes |
+| `comment` | no |
+
 ## `conversation.shells`
 
 Experimental (feature conversation). Show or hide the background shells popover of a conversation pane (default: the focused one, else the only one), as a click on its shells chip does: shown true or false, else it toggles. It lists the shells and monitors the agent left running past the call that started them, with their last output lines, the addresses they printed, Stop and Dismiss. Answers { shown, shells: [{ call, title, status }] }.
@@ -1590,6 +1600,15 @@ Clear a terminal's selection (default: the focused one).
 | Argument | Required |
 |---|---|
 | `terminal` | no |
+
+## `terminal.quote`
+
+Experimental (feature conversation). Quote a terminal's selection (default: the focused terminal) in a conversation's message as a card with a comment field, as conversation.quote does: in the conversation pane named by pane, else the first one in the terminal's space. Fails when nothing is selected or no conversation is open there. The pane menu offers it as Quote in conversation while the terminal has a selection. Answers { quotes }.
+
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+| `pane` | no |
 
 ## `terminal.copy`
 
