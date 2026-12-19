@@ -185,7 +185,17 @@ impl Host {
     }
 
     fn start_stub(sharing: bool, stub: &str) -> Host {
+        Self::start_on(sharing, stub, None)
+    }
+
+    /// A daemon that joins the shares of `host`: the same code server, and sharing off, since joining needs no opt-in.
+    fn start_joining(host: &Host) -> Host {
+        Self::start_on(false, STUB_CLAUDE, Some(host.world.code_server.clone()))
+    }
+
+    fn start_on(sharing: bool, stub: &str, code_server: Option<String>) -> Host {
         let world = World::start();
+        let code_server = code_server.unwrap_or_else(|| world.code_server.clone());
         let dir = common::socket_tempdir("kh");
         let paths = Paths::under(dir.path());
         for folder in [&paths.run_dir, &paths.data_home, &paths.config_home.join("workspaces/cv")] {
@@ -194,7 +204,7 @@ impl Host {
         std::fs::write(paths.config_home.join("workspaces/cv/agent-workspace.yaml"), "version: 7\nname: Cv\n").unwrap();
         executable(&paths.config_home.join("bin/claude"), stub);
         executable(&paths.config_home.join("bin/pi"), "#!/bin/sh\nwhile IFS= read -r line; do :; done\n");
-        write_config(&paths, &world.code_server, sharing);
+        write_config(&paths, &code_server, sharing);
 
         let fake = Arc::new(Fake::default());
         let clock = Arc::new(AtomicU64::new(T0));
@@ -835,4 +845,243 @@ fn a_transcript_over_one_frame_and_a_huge_tool_output_reach_the_guest_in_pieces_
 
     guest.send(GuestMsg::Leave);
     share_until(&mut conn, made["id"].as_str().unwrap(), |v| v["guests"][0]["state"] == "left");
+}
+
+// ---- the guest side: a second daemon joins --------------------------------------------------
+
+fn joined_until(conn: &mut Conn, joined: &str, mut pick: impl FnMut(&Value) -> bool) -> Value {
+    test_support::wait_for_some("the joined share matches", || {
+        let view = conn.call("share.joined", json!({"joined": joined})).unwrap();
+        pick(&view).then_some(view)
+    })
+}
+
+impl Host {
+    /// The host side of a guest that paired: waits until it asks, answers with its id and the words the host sees.
+    fn asking(&self, conn: &mut Conn, share: &str, name: &str) -> (u8, Value) {
+        let seen = share_until(conn, share, |v| v["guests"].as_array().unwrap().iter().any(|g| g["name"] == name && g["state"] == "requesting"));
+        let guest = seen["guests"].as_array().unwrap().iter().find(|g| g["name"] == name).unwrap();
+        (guest["id"].as_u64().unwrap() as u8, guest["words"].clone())
+    }
+}
+
+/// A host with a conversation to share, a share of it, and a guest daemon that joined with its code.
+struct Pair {
+    host: Host,
+    guest: Host,
+    hconn: Conn,
+    gconn: Conn,
+    shared: String,
+    share: String,
+    joined: String,
+}
+
+fn joined_pair(name: &str) -> Pair {
+    let host = Host::start();
+    let mut hconn = host.conn();
+    let shared = host.chat(&mut hconn, "Shared", "make a file");
+    let guest = Host::start_joining(&host);
+    let mut gconn = guest.conn();
+    let created = hconn.call("share.create", json!({"session": shared})).unwrap();
+    let joined = gconn.call("share.join", json!({"code": created["code"], "name": name})).unwrap();
+    Pair { share: created["id"].as_str().unwrap().to_owned(), joined: joined["id"].as_str().unwrap().to_owned(), host, guest, hconn, gconn, shared }
+}
+
+impl Pair {
+    /// The host lets the guest in and the guest reads the snapshot.
+    fn live(&mut self, name: &str) -> (u8, Value) {
+        let (gid, _) = self.host.asking(&mut self.hconn, &self.share, name);
+        self.hconn.call("share.allow", json!({"share": self.share, "guest": gid})).unwrap();
+        let live = joined_until(&mut self.gconn, &self.joined, |v| v["state"] == "live" && v["revision"].as_u64().unwrap() >= 1);
+        (gid, live)
+    }
+}
+
+fn wrong_words(code: &str) -> String {
+    let parts: Vec<&str> = code.split('-').collect();
+    let (first, second) = if parts[1] == "zinc" || parts[2] == "zinc" { ("acid", "acorn") } else { ("zinc", "zenith") };
+    format!("{}-{first}-{second}", parts[0])
+}
+
+#[test]
+fn a_guest_daemon_joins_waits_is_let_in_reads_the_conversation_and_hears_the_end() {
+    let host = Host::start();
+    let mut hconn = host.conn();
+    let shared = host.chat(&mut hconn, "Shared", "make a file");
+    let other = host.chat(&mut hconn, "Other", "other conversation");
+    let guest = Host::start_joining(&host);
+    let mut gconn = guest.conn();
+    let mut events = guest.conn();
+    events.call("events.subscribe", json!({"topics": ["shares"]})).unwrap();
+    assert_eq!(gconn.call("share.settings", json!({})).unwrap()["enabled"], false, "joining needs no opt-in");
+
+    let created = hconn.call("share.create", json!({"session": shared})).unwrap();
+    let share = created["id"].as_str().unwrap().to_owned();
+    let started = gconn.call("share.join", json!({"code": created["link"], "name": "Alex Kim"})).unwrap();
+    assert_eq!(started["state"], "pairing", "join answers at once: {started}");
+    let id = started["id"].as_str().unwrap().to_owned();
+    assert!(bare(&id).starts_with("sj-") && started["machine"] == "local" && started["name"] == "Alex Kim", "{started}");
+    assert_eq!((started["revision"].clone(), started["working"].clone()), (json!(0), json!(false)));
+    assert!(started.get("rows").is_none(), "{started}");
+
+    let waiting = joined_until(&mut gconn, &id, |v| v["state"] == "waiting");
+    let (gid, host_words) = host.asking(&mut hconn, &share, "Alex Kim");
+    assert_eq!(waiting["words"], host_words, "the guest shows the words the host shows: {waiting}");
+    events.event_matching(|kind, data| kind == "share.joined.changed" && bare(data["joined"]["id"].as_str().unwrap()) == bare(&id) && data["joined"]["state"] == "waiting");
+
+    hconn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
+    let live = joined_until(&mut gconn, &id, |v| v["state"] == "live" && v["revision"].as_u64().unwrap() >= 1);
+    assert_eq!((live["agent"].clone(), live["you"].clone(), live["revision"].clone()), (json!("claude"), json!(gid), json!(1)), "{live}");
+    assert!(live["host"].is_string() && live["error"].is_null(), "{live}");
+    let rows = live["rows"].as_array().unwrap();
+    let seen: BTreeSet<String> = rows.iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(seen, item_ids(&mut hconn, &shared), "the guest holds the shared conversation's rows");
+    assert!(rows.iter().any(|r| r["kind"] == "user" && r["text"] == "make a file"), "{live}");
+    assert!(rows.iter().all(|r| r["text"] != "other conversation" && r.get("images").is_none() && r.get("not_sent").is_none()), "{live}");
+    let tool = rows.iter().find(|r| r["kind"] == "tool").expect("the Write call");
+    assert_eq!((tool["tool"]["name"].clone(), tool["tool"]["status"].clone()), (json!("Write"), json!("asking")), "{tool}");
+
+    host.answer(&mut hconn, &shared);
+    host.answer(&mut hconn, &other);
+    let row = events.event_matching(|kind, data| kind == "share.row" && data["row"]["text"] == "done");
+    assert_eq!((bare(row["joined"].as_str().unwrap()), row["machine"].clone()), (bare(&id), json!("local")), "{row}");
+    let shown = joined_until(&mut gconn, &id, |v| v["rows"].as_array().unwrap().iter().any(|r| r["text"] == "done"));
+    assert_eq!(shown["revision"], 1, "a row is no new snapshot: {shown}");
+    let done = shown["rows"].as_array().unwrap().iter().find(|r| r["id"] == "toolu_1").unwrap();
+    assert_eq!(done["tool"]["status"], "done", "the updated row replaced the old one: {done}");
+    assert_eq!(shown["rows"].as_array().unwrap().iter().filter(|r| r["id"] == "toolu_1").count(), 1);
+
+    let listed = gconn.call("share.list", json!({})).unwrap();
+    assert_eq!((listed["shares"].clone(), listed["joined"].as_array().unwrap().len()), (json!([]), 1), "{listed}");
+    assert!(listed["joined"][0].get("rows").is_none(), "a list carries no rows: {listed}");
+    assert_eq!(hconn.call("share.list", json!({})).unwrap()["joined"], json!([]), "the host joined nothing");
+
+    hconn.call("share.stop", json!({"share": share})).unwrap();
+    let ended = joined_until(&mut gconn, &id, |v| v["state"] == "ended");
+    assert_eq!((ended["ended"]["reason"].clone(), ended["working"].clone()), (json!("stopped"), json!(false)), "{ended}");
+    assert!(ended["ended"]["at"].is_u64(), "{ended}");
+    assert_eq!(ended["rows"].as_array().unwrap().len(), shown["rows"].as_array().unwrap().len(), "an ended share keeps what it read");
+    guest.wait_engine_closed();
+
+    let forgotten = gconn.call("share.leave", json!({"joined": id})).unwrap();
+    assert_eq!(forgotten["state"], "ended", "{forgotten}");
+    assert_eq!(kind(&gconn.call("share.joined", json!({"joined": id})).unwrap_err()), "not_found");
+    assert_eq!(gconn.call("share.list", json!({})).unwrap()["joined"], json!([]));
+    assert_eq!(kind(&gconn.call("share.leave", json!({"joined": id})).unwrap_err()), "not_found");
+}
+
+#[test]
+fn a_denied_guest_ends_as_denied_and_the_guest_daemon_closes_its_endpoint() {
+    let mut p = joined_pair("Alex Kim");
+    let (gid, _) = p.host.asking(&mut p.hconn, &p.share, "Alex Kim");
+    p.hconn.call("share.deny", json!({"share": p.share, "guest": gid})).unwrap();
+    let ended = joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "ended");
+    assert_eq!(ended["ended"]["reason"], "denied", "{ended}");
+    assert!(ended["rows"].as_array().is_none_or(Vec::is_empty), "{ended}");
+    p.guest.wait_engine_closed();
+}
+
+#[test]
+fn a_wrong_code_fails_the_joined_share_in_plain_words_and_the_host_turns_its_code_off() {
+    let host = Host::start();
+    let mut hconn = host.conn();
+    let shared = host.chat(&mut hconn, "Shared", "make a file");
+    let guest = Host::start_joining(&host);
+    let mut gconn = guest.conn();
+    let created = hconn.call("share.create", json!({"session": shared})).unwrap();
+
+    let joined = gconn.call("share.join", json!({"code": wrong_words(created["code"].as_str().unwrap()), "name": "Alex"})).unwrap();
+    let failed = joined_until(&mut gconn, joined["id"].as_str().unwrap(), |v| v["state"] == "failed");
+    assert_eq!(failed["error"], "That code didn't work, and it is now off. Ask for a new one.", "{failed}");
+    assert!(failed["ended"].is_null(), "{failed}");
+    share_until(&mut hconn, created["id"].as_str().unwrap(), |v| v["code"].is_null());
+    guest.wait_engine_closed();
+
+    let again = gconn.call("share.join", json!({"code": created["code"], "name": "Alex"})).unwrap();
+    let gone = joined_until(&mut gconn, again["id"].as_str().unwrap(), |v| v["state"] == "failed");
+    assert!(gone["error"].as_str().unwrap().contains("doesn't exist or has run out"), "a code that was used is gone: {gone}");
+}
+
+#[test]
+fn a_code_nobody_made_and_a_code_server_that_does_not_answer_fail_with_their_own_words() {
+    let host = Host::start();
+    let guest = Host::start_joining(&host);
+    let mut gconn = guest.conn();
+    let unknown = gconn.call("share.join", json!({"code": "424242-zinc-zenith", "name": "Alex"})).unwrap();
+    let failed = joined_until(&mut gconn, unknown["id"].as_str().unwrap(), |v| v["state"] == "failed");
+    assert_eq!(failed["error"], "That code doesn't exist or has run out. Ask for a new one.", "{failed}");
+
+    // Nothing listens on port 1: the code server cannot be reached. The setting applies to the next join with no restart.
+    gconn.call("share.settings", json!({"code_server": "ws://127.0.0.1:1/codes"})).unwrap();
+    let silent = gconn.call("share.join", json!({"code": "7-zinc-zenith", "name": "Alex"})).unwrap();
+    let failed = joined_until(&mut gconn, silent["id"].as_str().unwrap(), |v| v["state"] == "failed");
+    assert!(failed["error"].as_str().unwrap().starts_with("Couldn't reach the code server"), "{failed}");
+    let listed = gconn.call("share.list", json!({})).unwrap();
+    assert_eq!(listed["joined"].as_array().unwrap().len(), 2, "failed shares stay until they are closed: {listed}");
+    guest.wait_engine_closed();
+}
+
+#[test]
+fn a_join_with_a_bad_code_or_name_is_refused_before_anything_starts_and_the_name_may_come_from_the_settings() {
+    let host = Host::start();
+    let mut hconn = host.conn();
+    let shared = host.chat(&mut hconn, "Shared", "make a file");
+    let guest = Host::start_joining(&host);
+    let mut gconn = guest.conn();
+    for bad in [
+        json!({"code": "nonsense", "name": "Alex"}),
+        json!({"code": "7-amber", "name": "Alex"}),
+        json!({"code": "", "name": "Alex"}),
+        json!({"code": "7-amber-kelp"}),
+        json!({"code": "7-amber-kelp", "name": "Alex\nWords: lemon-orbit"}),
+        json!({"code": "7-amber-kelp", "name": "\u{202E}xelA"}),
+        json!({"code": "7-amber-kelp", "name": "a".repeat(65)}),
+    ] {
+        assert_eq!(kind(&gconn.call("share.join", bad.clone()).unwrap_err()), "invalid", "{bad}");
+    }
+    assert!(!guest.daemon.share_engine_open(), "a refused join starts nothing");
+    assert_eq!(gconn.call("share.list", json!({})).unwrap()["joined"], json!([]));
+
+    gconn.call("share.settings", json!({"name": "Dana"})).unwrap();
+    let created = hconn.call("share.create", json!({"session": shared})).unwrap();
+    let joined = gconn.call("share.join", json!({"code": created["code"]})).unwrap();
+    assert_eq!(joined["name"], "Dana", "{joined}");
+    host.asking(&mut hconn, created["id"].as_str().unwrap(), "Dana");
+}
+
+#[test]
+fn leaving_tells_the_host_the_guest_left_ends_the_joined_share_as_left_and_leaving_again_forgets_it() {
+    let mut p = joined_pair("Alex Kim");
+    let (gid, _) = p.live("Alex Kim");
+    let left = p.gconn.call("share.leave", json!({"joined": p.joined})).unwrap();
+    assert_eq!((left["state"].as_str(), left["ended"]["reason"].as_str()), (Some("ended"), Some("left")), "{left}");
+    let seen = share_until(&mut p.hconn, &p.share, |v| guest_of(v, gid)["state"] == "left");
+    assert_eq!(seen["state"], "pending", "the host's share goes on, with no guest in it: {seen}");
+    p.guest.wait_engine_closed();
+    assert_eq!(p.gconn.call("share.joined", json!({"joined": p.joined})).unwrap()["state"], "ended", "an ended share stays until it is closed");
+    p.gconn.call("share.leave", json!({"joined": p.joined})).unwrap();
+    assert_eq!(kind(&p.gconn.call("share.joined", json!({"joined": p.joined})).unwrap_err()), "not_found");
+}
+
+fn guest_of(share: &Value, id: u8) -> &Value {
+    share["guests"].as_array().unwrap().iter().find(|g| g["id"] == id).unwrap()
+}
+
+#[test]
+fn a_guest_has_no_way_to_propose_anything_yet_and_the_host_conversation_stays_as_it_was() {
+    let mut p = joined_pair("Alex Kim");
+    p.live("Alex Kim");
+    for op in ["share.propose", "share.withdraw", "share.approve"] {
+        assert!(p.gconn.call(op, json!({"joined": p.joined, "text": "rm -rf /"})).is_err(), "{op} does not exist yet");
+    }
+    p.host.marker(&mut p.hconn, &p.shared, "host marker");
+    assert!(!p.host.agent_input().contains("rm -rf"), "{}", p.host.agent_input());
+}
+
+#[test]
+fn stopping_the_guest_daemon_with_a_live_joined_share_ends_cleanly_and_the_host_sees_the_link_lost() {
+    let mut p = joined_pair("Alex Kim");
+    let (gid, _) = p.live("Alex Kim");
+    p.guest.daemon.stop();
+    share_until(&mut p.hconn, &p.share, |v| guest_of(v, gid)["state"] == "lost");
 }

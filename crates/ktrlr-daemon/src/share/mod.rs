@@ -1,9 +1,11 @@
-//! Session sharing, host side: a guest joins one agent conversation of this machine with a one-time code and reads it live. The
-//! shares are in memory only, so a restart ends them. The network work (pairing through the code server, the QUIC link to each
-//! guest) runs on the `ShareRuntime`, which exists only while a share is pending or live; its tasks report through a channel
-//! that the `share-apply` thread reads and applies under the state lock. No op and no state lock waits on the network.
+//! Session sharing: a guest joins one agent conversation of a machine with a one-time code and reads it live. This file and
+//! `gateway` are the host side, `guest` the side that joins. The shares are in memory only, so a restart ends them. The network
+//! work (pairing through the code server, the QUIC link to each guest or to the host) runs on the `ShareRuntime`, which exists only
+//! while a hosted share is pending or live or a joined share is not over; its tasks report through a channel that the `share-apply`
+//! thread reads and applies under the state lock. No op and no state lock waits on the network.
 
 mod gateway;
+mod guest;
 mod ops;
 
 use std::collections::{BTreeMap, HashSet};
@@ -49,11 +51,12 @@ pub(crate) fn system_clock() -> ShareClock {
     Arc::new(|| u64::try_from(crate::now_ms()).unwrap_or(0))
 }
 
-/// The tokio runtime and the endpoint, alive while a hosted share is pending or live.
+/// The tokio runtime and the endpoint, alive while a hosted share is pending or live or a joined share is not over.
 pub(crate) struct Engine {
     runtime: ShareRuntime,
     reports: Reports,
     timing: Timing,
+    guest_timing: guest::GuestTiming,
     /// Endpoints closed so far: a test reads it to see that closing ran to its end.
     closed: Arc<AtomicUsize>,
     endpoint: Mutex<Option<Arc<ShareEndpoint>>>,
@@ -73,6 +76,7 @@ impl Engine {
             runtime: ShareRuntime::start()?,
             reports,
             timing: Timing::default(),
+            guest_timing: guest::GuestTiming::default(),
             closed,
             endpoint: Mutex::new(None),
             allowlist: Mutex::new(None),
@@ -273,6 +277,8 @@ pub(crate) struct Shares {
     reports: Option<Reports>,
     engine: Option<Arc<Engine>>,
     hosted: BTreeMap<String, Hosted>,
+    /// The shares this machine joined as a guest, by id.
+    joined: BTreeMap<String, guest::Joined>,
     /// Counts the times sharing was found off. A create that began before one and ends after it must not leave a share.
     pub(crate) turned_off: u64,
     closed: Arc<AtomicUsize>,
@@ -286,7 +292,7 @@ impl Default for Shares {
 
 impl Shares {
     pub(crate) fn new(clock: Option<ShareClock>) -> Shares {
-        Shares { now: clock.unwrap_or_else(system_clock), reports: None, engine: None, hosted: BTreeMap::new(), turned_off: 0, closed: Arc::new(AtomicUsize::new(0)) }
+        Shares { now: clock.unwrap_or_else(system_clock), reports: None, engine: None, hosted: BTreeMap::new(), joined: BTreeMap::new(), turned_off: 0, closed: Arc::new(AtomicUsize::new(0)) }
     }
 
     /// How many share endpoints were closed to the end since the daemon started.
@@ -304,6 +310,10 @@ impl Shares {
         (self.now)()
     }
 
+    fn clock(&self) -> ShareClock {
+        self.now.clone()
+    }
+
     pub(crate) fn engine_open(&self) -> bool {
         self.engine.is_some()
     }
@@ -313,7 +323,7 @@ impl Shares {
     }
 
     fn idle(&self) -> bool {
-        self.engine.as_ref().is_some_and(|engine| engine.creating.load(Ordering::SeqCst) == 0) && self.active().next().is_none()
+        self.engine.as_ref().is_some_and(|engine| engine.creating.load(Ordering::SeqCst) == 0) && self.active().next().is_none() && self.active_joined() == 0
     }
 
     /// The engine, started if no share has one. The caller is counted as creating until the guard drops.
@@ -490,7 +500,7 @@ impl Shares {
                 }
                 Vec::new()
             }
-            Report::Resync { .. } | Report::Check => Vec::new(),
+            Report::Resync { .. } | Report::Check | Report::Guest { .. } => Vec::new(),
         }
     }
 
@@ -600,6 +610,7 @@ pub(crate) fn shutdown(inner: &Arc<Inner>) {
         let mut state = inner.state();
         let ids = state.shares.end_all(ShareEndReason::HostShutdown);
         publish_all(&mut state, ids);
+        state.shares.abort_joined();
         state.shares.engine.take()
     };
     if let Some(engine) = engine {
@@ -635,6 +646,10 @@ pub(crate) fn start(inner: &Arc<Inner>) {
 
 fn apply(inner: &Arc<Inner>, report: Report) {
     let mut state = inner.state();
+    if let Report::Guest { joined, event } = report {
+        guest::apply(&mut state, &joined, event);
+        return;
+    }
     if let Report::Resync { share, guest } = report {
         let key = state.shares.hosted.get(&share).map(|h| ConvKey::new(&h.session, &h.agent));
         if let Some((items, status)) = key.and_then(|key| crate::conversation::items_and_status(&state, &key)) {

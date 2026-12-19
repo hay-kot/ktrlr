@@ -1,31 +1,33 @@
 //! The `share.*` ops. `share.settings` stores the `share` section of this machine's daemon.json. The hosting ops (`share.create` and
 //! the ones after it) run on the machine that owns the conversation. Only `share.create` waits on the network, and it does so
-//! with no lock held; the others queue frames and return.
+//! with no lock held; the others queue frames and return. `share.join`, `share.joined` and `share.leave` are the guest's: they run on the
+//! machine that joins, and only `share.leave` waits (for the host to close), with no lock held.
 
 use ::share::mailbox::Mood;
 use ::share::wire::{GuestId, HostMsg, PROTOCOL_VERSION, Status};
 use ::share::{Code, EndpointConfig, Mailbox, MailboxChannel, RelayUrl, WsMailbox};
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::share::{
-    ShareAllow, ShareCreate, ShareCreateIn, ShareDeny, ShareGuestIn, ShareGuestState, ShareList, ShareListOut, ShareRef, ShareSettings, ShareSettingsOut, ShareShow, ShareStop, ShareView,
+    ShareAllow, ShareCreate, ShareCreateIn, ShareDeny, ShareGuestIn, ShareGuestState, ShareJoin, ShareJoined, ShareLeave, ShareList, ShareListOut, ShareRef, ShareSettings, ShareSettingsOut,
+    ShareShow, ShareStop, ShareView,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Map, json};
 use std::sync::Arc;
 
-use super::{CODE_TTL_MS, Hosted, MAX_PENDING, ShareEndReason, changed, gateway, publish_all, working};
+use super::{CODE_TTL_MS, Hosted, MAX_PENDING, ShareEndReason, changed, gateway, guest, publish_all, working};
 use crate::config::{self, ShareConfig};
 use crate::conversation::ConvKey;
 use crate::{Inner, Router, State, lock};
 
 fn out(share: &ShareConfig) -> ShareSettingsOut {
-    ShareSettingsOut { machine: LOCAL.to_owned(), enabled: share.enabled, relay: share.relay.clone(), code_server: share.code_server.clone() }
+    ShareSettingsOut { machine: LOCAL.to_owned(), enabled: share.enabled, relay: share.relay.clone(), code_server: share.code_server.clone(), name: share.name.clone() }
 }
 
 /// The section to write: what is set now, with the given fields replaced. A field that is still the default and not given
 /// stays out of the file, so a later change of the default reaches it.
-fn section(now: &ShareConfig, next: &ShareConfig, given: [bool; 3]) -> serde_json::Value {
+fn section(now: &ShareConfig, next: &ShareConfig, given: [bool; 4]) -> serde_json::Value {
     let default = ShareConfig::default();
     let mut section = Map::new();
     if given[0] || now.enabled != default.enabled {
@@ -37,13 +39,16 @@ fn section(now: &ShareConfig, next: &ShareConfig, given: [bool; 3]) -> serde_jso
     if given[2] || now.code_server != default.code_server {
         section.insert("code_server".into(), json!(next.code_server));
     }
+    if given[3] || now.name != default.name {
+        section.insert("name".into(), json!(next.name));
+    }
     section.into()
 }
 
 pub fn share_handlers(router: &mut Router) {
     router.bind_free::<ShareSettings>(|inner, _, input| {
         let now = lock(&inner.config).share.clone();
-        let given = [input.enabled.is_some(), input.relay.is_some(), input.code_server.is_some()];
+        let given = [input.enabled.is_some(), input.relay.is_some(), input.code_server.is_some(), input.name.is_some()];
         if !given.contains(&true) {
             return Ok(out(&now));
         }
@@ -51,6 +56,7 @@ pub fn share_handlers(router: &mut Router) {
             enabled: input.enabled.unwrap_or(now.enabled),
             relay: input.relay.map_or(now.relay.clone(), |r| r.trim().to_owned()),
             code_server: input.code_server.map_or(now.code_server.clone(), |c| c.trim().to_owned()),
+            name: input.name.map_or(now.name.clone(), |n| n.trim().to_owned()),
         };
         let config = config::write_key(&inner.options.paths.config_home, "share", &section(&now, &next, given), |c| {
             *lock(&inner.config) = c.clone();
@@ -61,7 +67,16 @@ pub fn share_handlers(router: &mut Router) {
     });
 
     router.bind_free::<ShareCreate>(|inner, _, input| create(inner, input));
-    router.bind::<ShareList>(|ctx, _| Ok(ShareListOut { shares: ctx.state.shares.views(), machines: Vec::new() }));
+    router.bind::<ShareList>(|ctx, _| Ok(ShareListOut { shares: ctx.state.shares.views(), joined: ctx.state.shares.joined_views(), machines: Vec::new() }));
+    router.bind_free::<ShareJoin>(|inner, _, input| guest::join(inner, input));
+    router.bind::<ShareJoined>(|ctx, input| {
+        let id = own_id(&input.joined);
+        ctx.state
+            .shares
+            .joined_view(id, true)
+            .ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("no joined share {id}")).hint("ktrl share list shows them; a daemon restart forgets every joined share"))
+    });
+    router.bind_free::<ShareLeave>(|inner, _, input| guest::leave(inner, input));
     router.bind::<ShareShow>(|ctx, input| show(ctx.state, &input));
     router.bind::<ShareAllow>(|ctx, input| allow(ctx.state, &input));
     router.bind::<ShareDeny>(|ctx, input| deny(ctx.state, &input));
@@ -69,7 +84,7 @@ pub fn share_handlers(router: &mut Router) {
 }
 
 /// A share's id as this daemon keeps it: a hub forwards `local/<id>`.
-fn own_id(id: &str) -> &str {
+pub(super) fn own_id(id: &str) -> &str {
     id.strip_prefix(&format!("{LOCAL}/")).unwrap_or(id)
 }
 
@@ -82,7 +97,7 @@ fn unavailable(message: String) -> RpcError {
 }
 
 /// Where the endpoint binds and which relay it uses. A test that must not leave this machine asks for loopback and no relay.
-fn endpoint_config(inner: &Inner, share: &ShareConfig) -> Result<EndpointConfig, RpcError> {
+pub(super) fn endpoint_config(inner: &Inner, share: &ShareConfig) -> Result<EndpointConfig, RpcError> {
     if inner.options.share_loopback {
         return Ok(EndpointConfig::new(None).loopback());
     }

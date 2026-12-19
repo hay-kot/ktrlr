@@ -5278,6 +5278,60 @@ fn two_machines_share_stop() {
     assert_eq!(on_box["shares"][0]["state"], "ended", "the stop ran on box: {on_box}");
 }
 
+/// The remote can join shares: its code server answers, so a code nobody made fails at once with a plain error.
+#[cfg(unix)]
+fn remote_joining() -> (Conversations, CodeServer, Value) {
+    let c = Conversations::new();
+    let server = CodeServer::start();
+    c.f.machines.local.json(&["share", "settings", "--machine", REMOTE, "--relay", "http://127.0.0.1:1", "--code-server", &server.url]);
+    let started = c.f.machines.local.json(&["share", "join", "4242-zinc-zenith", "--name", "Alex", "--machine", REMOTE]);
+    (c, server, started)
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_join() {
+    let (c, _server, started) = remote_joining();
+    let id = started["id"].as_str().unwrap();
+    assert!(id.starts_with("box/sj-"), "the joined share names the machine that holds it: {started}");
+    assert_eq!((started["machine"].as_str(), started["state"].as_str(), started["name"].as_str()), (Some(REMOTE), Some("pairing"), Some("Alex")), "{started}");
+    let on_box = c.f.machines.remote.json(&["share", "list"]);
+    assert_eq!(on_box["joined"].as_array().unwrap().len(), 1, "the share lives on box: {on_box}");
+    assert_eq!(on_box["joined"][0]["machine"], "local", "box names itself local: {on_box}");
+    let here = c.f.machines.local.json(&["share", "list", "--machine", "local"]);
+    assert_eq!(here["joined"], json!([]), "the hub joined nothing: {here}");
+    let listed = c.f.machines.local.json(&["share", "list"]);
+    assert_eq!(listed["joined"].as_array().unwrap().iter().map(|j| (j["id"].as_str().unwrap(), j["machine"].as_str().unwrap())).collect::<Vec<_>>(), [(id, REMOTE)], "{listed}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_joined() {
+    let (c, _server, started) = remote_joining();
+    let id = started["id"].as_str().unwrap();
+    let failed = test_support::wait_for_some("the joined share fails", || {
+        let shown = c.f.machines.local.json(&["share", "joined", id]);
+        (shown["state"] == "failed").then_some(shown)
+    });
+    assert_eq!((failed["id"].as_str(), failed["machine"].as_str()), (Some(id), Some(REMOTE)), "{failed}");
+    assert!(failed["error"].as_str().unwrap().contains("doesn't exist or has run out"), "{failed}");
+    let bare = id.strip_prefix("box/").unwrap();
+    assert_eq!(c.f.machines.remote.json(&["share", "joined", bare])["state"], "failed", "the read ran on box");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_leave() {
+    let (c, _server, started) = remote_joining();
+    let id = started["id"].as_str().unwrap();
+    test_support::wait_for_some("the joined share fails", || (c.f.machines.local.json(&["share", "joined", id])["state"] == "failed").then_some(()));
+    let closed = c.f.machines.local.json(&["share", "leave", id]);
+    assert_eq!((closed["id"].as_str(), closed["state"].as_str()), (Some(id), Some("failed")), "{closed}");
+    assert_eq!(c.f.machines.remote.json(&["share", "list"])["joined"], json!([]), "the close ran on box and forgot it");
+    let gone = c.f.machines.local.run(&["share", "joined", id]);
+    assert!(!gone.status.success(), "{}", stderr(&gone));
+}
+
 /// Two people who share a login name: the hub works for one, box for the other.
 fn two_users() -> (Machines, String, String) {
     let (machines, local_id, remote_id) = memory_machines();

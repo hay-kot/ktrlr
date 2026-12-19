@@ -75,6 +75,8 @@ pub(crate) enum Report {
     LinkEnded { share: String, guest: u8, broke: bool },
     /// The guest's writer dropped its backlog: it needs a fresh snapshot.
     Resync { share: String, guest: u8 },
+    /// A joined share's task reports: the guest side, applied by `guest::apply`.
+    Guest { joined: String, event: super::guest::Event },
     /// Something ended: look whether the engine is still needed.
     Check,
 }

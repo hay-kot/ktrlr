@@ -6,6 +6,7 @@ use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::conversation::Item;
 use crate::core::machines::{LOCAL, MachineStatus};
 use crate::invalid;
 use crate::{Effect, Layer, Op, Spec, Validate};
@@ -34,6 +35,15 @@ pub fn scheme_and_host(url: &str) -> Result<(&str, &str), String> {
         return Err(format!("{url:?} has no host"));
     }
     Ok((scheme, name))
+}
+
+/// Whether `name` can be the name a guest joins under: one to 64 characters with no control or text-direction characters. The same
+/// rule as `share::wire::clean_name`, which the pairing applies; the ops crate cannot link the share crate, and a test in the daemon
+/// holds the two together.
+pub fn is_clean_name(name: &str) -> bool {
+    let name = name.trim();
+    let shown = |c: char| !c.is_control() && !matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    !name.is_empty() && name.chars().count() <= 64 && name.chars().all(shown)
 }
 
 /// Whether `host` (as `scheme_and_host` answers it) is this computer.
@@ -81,6 +91,10 @@ pub struct ShareSettingsIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub code_server: Option<String>,
+    /// The name this machine joins shares under by default. Empty clears it. Unset: keep what is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub name: Option<String>,
 }
 
 impl Validate for ShareSettingsIn {
@@ -94,6 +108,12 @@ impl Validate for ShareSettingsIn {
         if let Some(code_server) = &self.code_server {
             check_code_server_url(code_server).map_err(|e| invalid(format!("code_server: {e}")))?;
         }
+        if let Some(name) = &self.name
+            && !name.trim().is_empty()
+            && !is_clean_name(name)
+        {
+            return Err(invalid("name: one to 64 characters, with no control or text-direction characters"));
+        }
         Ok(())
     }
 }
@@ -105,6 +125,9 @@ pub struct ShareSettingsOut {
     pub enabled: bool,
     pub relay: String,
     pub code_server: String,
+    /// The name this machine joins shares under when `share.join` is given none. Empty: none set.
+    #[serde(default)]
+    pub name: String,
 }
 
 pub struct ShareSettings;
@@ -118,7 +141,8 @@ impl Op for ShareSettings {
         summary: "Show or change a machine's session sharing settings",
         guidance: "With no setting given, only read share from that machine's daemon.json. With one or more given, write just those and keep the rest. \
                    Sharing is off by default: enabled gates hosting this machine's conversations, and joining someone else's share needs no opt-in. \
-                   Turning it off ends every hosted share. relay and code_server change the next pairing; live links keep theirs.",
+                   Turning it off ends every hosted share. relay and code_server change the next pairing; live links keep theirs. \
+                   name is what this machine joins shares under when share.join is given no name; empty clears it.",
     };
     type In = ShareSettingsIn;
     type Out = ShareSettingsOut;
@@ -316,6 +340,9 @@ impl Validate for ShareListIn {}
 pub struct ShareListOut {
     /// Newest first on each machine, then the next machine's. Every id names its machine: `local/sh-1a2b3c4d`, `box/sh-1a2b3c4d`.
     pub shares: Vec<ShareView>,
+    /// The shares each machine has joined as a guest, newest first, with no rows: `share.joined` has those.
+    #[serde(default)]
+    pub joined: Vec<JoinedView>,
     /// Every machine the list asked, so a machine that is missing never looks like no shares.
     #[serde(default)]
     pub machines: Vec<MachineStatus>,
@@ -329,8 +356,8 @@ impl Op for ShareList {
         effect: Effect::Read,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "List the shares a machine hosts, newest first",
-        guidance: "The shares of every machine, each with its machine. A daemon keeps its shares in memory: a restart drops them. \
+        summary: "List the shares a machine hosts and the ones it joined, newest first",
+        guidance: "The shares of every machine, each with its machine, and in joined the shares each machine joined as a guest. A daemon keeps both in memory: a restart drops them. \
                    The twenty newest ended shares stay listed. A machine that is offline adds none; machines says so.",
     };
     type In = ShareListIn;
@@ -432,6 +459,202 @@ impl Op for ShareStop {
     };
     type In = ShareRef;
     type Out = ShareView;
+}
+
+/// Where a joined share stands. `pairing`: the code is being used. `waiting`: paired, and the host has not let this guest in yet (the two check
+/// words are in `words`). `live`: the host let the guest in and the rows come. `offline`: the link to the host dropped and is being tried again.
+/// `ended`: over, and `ended` says why. `failed`: it never got in, and `error` says why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinedState {
+    Pairing,
+    Waiting,
+    Live,
+    Offline,
+    Ended,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinedEndReason {
+    /// The host ran `share.stop`.
+    Stopped,
+    Expired,
+    ConversationClosed,
+    SharingOff,
+    HostShutdown,
+    /// The host removed this guest.
+    Removed,
+    /// The host answered the request with no.
+    Denied,
+    /// This guest left (`share.leave`).
+    Left,
+    /// The link to the host was lost and did not come back within two minutes.
+    HostUnreachable,
+    /// A reason a newer host sent that this version does not know.
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JoinedEnded {
+    pub reason: JoinedEndReason,
+    /// Milliseconds since the Unix epoch, by the clock of the machine that joined.
+    pub at: u64,
+}
+
+/// The path the link to the host takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JoinedPath {
+    /// False when the bytes go through the relay.
+    pub direct: bool,
+    pub rtt_ms: u64,
+}
+
+/// One share this machine joined as a guest, as `share.join`, `share.joined` and `share.list` have it and `share.joined.changed` carries it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct JoinedView {
+    /// `sj-1a2b3c4d`, with its machine at the socket: `box/sj-1a2b3c4d`.
+    pub id: String,
+    /// The machine that joined, and holds the link to the host.
+    pub machine: String,
+    pub state: JoinedState,
+    /// The name this guest joined under: the host shows it.
+    pub name: String,
+    /// The two check words, once paired. The host sees the same two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<[String; 2]>,
+    /// The host's user name, from the welcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// The shared agent's program (`claude`), from the welcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// This guest's place in the share, from the welcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub you: Option<u8>,
+    /// When the host's share ends by itself, from the welcome. Milliseconds since the Unix epoch, by the host's clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<u64>,
+    /// The host's agent is working on a turn.
+    pub working: bool,
+    /// The link's path, once one is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<JoinedPath>,
+    /// Counts the snapshots the host sent: when it rises, `rows` was replaced as a whole and a view reads it again.
+    pub revision: u64,
+    /// Why it `failed`, or why it is `offline`, in words for people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<JoinedEnded>,
+    /// Milliseconds since the Unix epoch.
+    pub created_at: u64,
+    /// The conversation as the host shares it, oldest first. Only `share.joined` fills it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<Item>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ShareJoinIn {
+    /// The code the host gave, `7-amber-kelp`, or its join link, `ktrlr://join#7-amber-kelp`.
+    #[arg(index = 1)]
+    pub code: String,
+    /// The name the host sees: one to 64 characters. Absent: `share.name` of this machine's settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub name: Option<String>,
+    /// The machine that joins and holds the link. Default: local.
+    #[serde(default = "crate::core::machines::local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for ShareJoinIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        let code = self.code.trim();
+        if code.is_empty() || code.chars().count() > 200 || code.chars().any(char::is_control) {
+            return Err(invalid("give the code the host gave, such as 7-amber-kelp"));
+        }
+        if let Some(name) = &self.name
+            && !is_clean_name(name)
+        {
+            return Err(invalid("name: one to 64 characters, with no control or text-direction characters"));
+        }
+        if self.machine.trim().is_empty() {
+            return Err(invalid("give the machine's name"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ShareJoin;
+
+impl Op for ShareJoin {
+    const SPEC: Spec = Spec {
+        name: "share.join",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Join a shared conversation with the host's one-time code",
+        guidance: "Answers at once with the joined share in state pairing; pairing and the link run in the background. Joining needs no share.enabled. \
+                   The code is the one the host's share.create made, or its ktrlr://join#... link; it works once and for ten minutes. name is what the host sees (default: the name in share.settings). \
+                   A joined share goes pairing, then waiting (paired, with the two check words the host sees too), then live once the host runs share.allow. \
+                   A wrong, used or expired code, or a code server that does not answer, ends in state failed with an error in words for people. \
+                   Read it with share.joined; events on the shares topic: share.joined.changed carries the share each time it changes and share.row each row that arrives. \
+                   A guest only reads: nothing a guest sends reaches the host's agent. The share lives on the machine named, in memory, until share.leave.",
+    };
+    type In = ShareJoinIn;
+    type Out = JoinedView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct JoinedRef {
+    /// The joined share's id, `sj-1a2b3c4d`, or with its machine, `box/sj-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub joined: String,
+}
+
+impl Validate for JoinedRef {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.joined.trim().is_empty() {
+            return Err(invalid("give the joined share's id"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ShareJoined;
+
+impl Op for ShareJoined {
+    const SPEC: Spec = Spec {
+        name: "share.joined",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Show one joined share with the conversation's rows",
+        guidance: "The joined share and its rows, oldest first, as conversation items: text, kind, tool call, event, streaming, parent. \
+                   Nothing else of the host's conversation: no images, files or paths. A daemon holds at most 5000 rows and 32 MiB of them per joined share and drops the oldest first. \
+                   revision rises each time the host sends the whole conversation again; read the rows again then, and apply share.row events (replace by id) between.",
+    };
+    type In = JoinedRef;
+    type Out = JoinedView;
+}
+
+pub struct ShareLeave;
+
+impl Op for ShareLeave {
+    const SPEC: Spec = Spec {
+        name: "share.leave",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Leave a joined share, or forget one that ended",
+        guidance: "A share that is pairing, waiting, live or offline: tells the host this guest leaves, waits a few seconds for the host to close the link, and answers the share ended as left. \
+                   A share that already ended or failed is forgotten: it is removed from this machine's memory and the last view is answered. Leaving twice therefore closes it.",
+    };
+    type In = JoinedRef;
+    type Out = JoinedView;
 }
 
 #[cfg(test)]

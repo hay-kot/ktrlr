@@ -9538,7 +9538,7 @@ fn share_settings_start_off_write_only_what_is_given_and_refuse_a_bad_address() 
     let file = h.paths.config_home.join("daemon.json");
     let untouched = std::fs::read_to_string(&file).ok();
     let shown = conn.call("share.settings", json!({})).unwrap();
-    assert_eq!(shown, json!({"machine": "local", "enabled": false, "relay": "https://relay.ktrlr.app", "code_server": "wss://cloud.ktrlr.app/codes"}));
+    assert_eq!(shown, json!({"machine": "local", "enabled": false, "relay": "https://relay.ktrlr.app", "code_server": "wss://cloud.ktrlr.app/codes", "name": ""}));
     assert_eq!(std::fs::read_to_string(&file).ok(), untouched, "a read writes nothing");
 
     let set = conn.call("share.settings", json!({"enabled": true})).unwrap();
@@ -9586,6 +9586,39 @@ fn share_in_daemon_json_reloads_live_and_a_bad_edit_keeps_the_last_good_value() 
     sub.event_matching(|kind, _| kind == "config.changed");
     assert!(!h.paths.config_home.join("daemon.error").exists());
     assert_eq!(conn.call("share.settings", json!({})).unwrap()["code_server"], "wss://cloud.ktrlr.app/codes");
+}
+
+#[test]
+fn share_name_is_stored_checked_and_reloads_live_and_a_bad_edit_keeps_the_last_good_name() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let file = h.paths.config_home.join("daemon.json");
+    assert_eq!(conn.call("share.settings", json!({})).unwrap()["name"], "");
+
+    let set = conn.call("share.settings", json!({"name": " Dana "})).unwrap();
+    assert_eq!(set["name"], "Dana");
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(written["share"], json!({"name": "Dana"}), "only the given field is written");
+    let before = std::fs::read_to_string(&file).unwrap();
+    for bad in [json!({"name": "Dana\nWords: lemon-orbit"}), json!({"name": "\u{202E}anaD"}), json!({"name": "a".repeat(65)})] {
+        assert_eq!(kind(&conn.call("share.settings", bad).unwrap_err()), "invalid");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "a refused write leaves the file as it was");
+    assert_eq!(conn.call("share.settings", json!({"name": ""})).unwrap()["name"], "", "an empty name clears it");
+
+    std::fs::write(&file, json!({"share": {"name": " Alex "}}).to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed" && conn.call("share.settings", json!({})).unwrap()["name"] == "Alex");
+    std::fs::write(&file, json!({"share": {"name": "Alex\nKim"}}).to_string()).unwrap();
+    let invalid = sub.event_matching(|kind, _| kind == "config.invalid");
+    assert!(invalid["error"].as_str().unwrap().contains("share.name"), "{invalid}");
+    assert!(std::fs::read_to_string(h.paths.config_home.join("daemon.error")).unwrap().contains("share.name"));
+    assert_eq!(conn.call("share.settings", json!({})).unwrap()["name"], "Alex", "the last good value stays");
+
+    std::fs::write(&file, "{}").unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed");
+    assert_eq!(conn.call("share.settings", json!({})).unwrap()["name"], "");
 }
 
 // ---- actions ---------------------------------------------------------------------

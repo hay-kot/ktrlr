@@ -81,6 +81,8 @@ const BY_SESSION: &[&str] = &[
 ];
 /// Ops whose target is a share id under `share`: the share lives on the machine its id names.
 const BY_SHARE: &[&str] = &["share.show", "share.allow", "share.deny", "share.stop"];
+/// Ops whose target is a joined share id under `joined`: the joined share lives on the machine its id names.
+const BY_JOINED: &[&str] = &["share.joined", "share.leave"];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
 const READS: &[&str] = &[
@@ -142,6 +144,7 @@ const READS: &[&str] = &[
     "schedule.preview",
     "share.list",
     "share.show",
+    "share.joined",
     "drive.projects",
     "drive.list",
     "drive.read",
@@ -228,6 +231,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         | "user.show"
         | "user.set"
         | "share.settings"
+        | "share.join"
         | "repo.info"
         | "repo.status"
         | "repo.diff"
@@ -251,6 +255,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "action.run" => action_run(inner, params),
         _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
         _ if BY_SHARE.contains(&method) => by_reference(inner, method, "share", params),
+        _ if BY_JOINED.contains(&method) => by_reference(inner, method, "joined", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
         "task_group.list" => tasks::list_groups(inner, caller, params),
         _ if method.starts_with("task.") => tasks::route(inner, caller, method, params),
@@ -849,14 +854,20 @@ fn list_reviews(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> R
     }))
 }
 
-/// `share.list`: the shares of every machine, each naming its machine. Shares are in memory on the machine that hosts them, so the hub
-/// keeps no copy and an offline machine adds none.
+/// `share.list`: the shares of every machine, each naming its machine, and the shares each machine joined. Both are in memory on the machine
+/// that holds them, so the hub keeps no copy and an offline machine adds none. A merge joins one list per call, so the joined ones are a second call.
 fn list_shares(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
     let Ok(input) = serde_json::from_value::<ktrlr_ops::agent::share::ShareListIn>(params.clone()) else { return Routed::Here(params) };
     let own = json!({ "machine": LOCAL });
     let keep = |_: &Value| true;
-    let how = Merge { method: "share.list", key: "shares", qualify_row: qualify::share_row, cached: |_, _| None, keep: &keep };
-    Routed::Done(merged(inner, caller, input.machine.as_deref(), &own, &own, &how).map(|(shares, machines)| json!({ "shares": shares, "machines": machines })))
+    let hosted = Merge { method: "share.list", key: "shares", qualify_row: qualify::share_row, cached: |_, _| None, keep: &keep };
+    let joined = Merge { method: "share.list", key: "joined", qualify_row: qualify::share_row, cached: |_, _| None, keep: &keep };
+    let wanted = input.machine.as_deref();
+    let result = merged(inner, caller, wanted, &own, &own, &hosted).and_then(|(shares, machines)| {
+        let (joined, _) = merged(inner, caller, wanted, &own, &own, &joined)?;
+        Ok(json!({ "shares": shares, "joined": joined, "machines": machines }))
+    });
+    Routed::Done(result)
 }
 
 /// `repo.list`: the repositories of every machine. Each machine's list is kept for when it is offline.

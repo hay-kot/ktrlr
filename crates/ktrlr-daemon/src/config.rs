@@ -227,11 +227,13 @@ pub struct ShareConfig {
     /// The code server's address, a Ktrlr Cloud server's `/codes`: wss, or ws for a loopback host. No Cloud account is
     /// needed and none is sent.
     pub code_server: String,
+    /// The name this machine joins shares under when `share.join` is given none. Empty: none set.
+    pub name: String,
 }
 
 impl Default for ShareConfig {
     fn default() -> Self {
-        Self { enabled: false, relay: ktrlr_ops::agent::share::DEFAULT_RELAY.to_owned(), code_server: ktrlr_ops::agent::share::DEFAULT_CODE_SERVER.to_owned() }
+        Self { enabled: false, relay: ktrlr_ops::agent::share::DEFAULT_RELAY.to_owned(), code_server: ktrlr_ops::agent::share::DEFAULT_CODE_SERVER.to_owned(), name: String::new() }
     }
 }
 
@@ -639,6 +641,7 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
     // The checks below trim, and the clients that dial these addresses do not.
     config.share.relay = config.share.relay.trim().to_owned();
     config.share.code_server = config.share.code_server.trim().to_owned();
+    config.share.name = config.share.name.trim().to_owned();
     EnvFilter::try_new(&config.log).map_err(|e| format!("{}: invalid log filter {:?}: {e}", path.display(), config.log))?;
     if let Some(i) = config.repos.iter().position(|r| r.remote.trim().is_empty()) {
         return Err(format!("{}: repos[{i}] has an empty remote", path.display()));
@@ -688,6 +691,9 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
     }
     ktrlr_ops::agent::share::check_relay_url(&config.share.relay).map_err(|reason| format!("{}: share.relay: {reason}", path.display()))?;
     ktrlr_ops::agent::share::check_code_server_url(&config.share.code_server).map_err(|reason| format!("{}: share.code_server: {reason}", path.display()))?;
+    if !config.share.name.is_empty() && ::share::wire::clean_name(&config.share.name).is_none() {
+        return Err(format!("{}: share.name: one to 64 characters, with no control or text-direction characters", path.display()));
+    }
     if let Some(file) = &config.cloud.token_file
         && !crate::paths::expand_home(file).is_absolute()
     {

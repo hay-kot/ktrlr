@@ -2785,7 +2785,10 @@ when the feature is on again; only closing a tab removes it.
   request (the toast's Allow and Deny) and end a share; `share` carries its machine (`box/sh-1a2b3c4d`). Settings > Machines > Sharing
   (`app.settings {section: "sharing"}`) holds the switch and the relay and code server addresses, per machine, through `share.settings`.
   A pane's `shared` field says whether its conversation is being shared, and mods read `sharing().changed` to reload sharing settings.
-  Sharing is off by default and not usable yet.
+  The daemon side of joining is there too: `share.join {code, name?, machine?}` (a code or `ktrlr://join#...` link; no opt-in needed) answers a joined share in state
+  `pairing` at once, `share.joined {joined}` reads it with its rows as conversation items, and `share.leave {joined}` leaves it (or forgets one that ended). `share.list`
+  lists them in `joined`, `share.name` in daemon.json and `share.settings {name}` set the default name, and the `shares` topic carries `share.joined.changed`
+  and `share.row`. A guest only reads. Sharing is off by default and not usable yet.
 - Each page's sidebar is its own: drag its edge to resize it, Cmd+B
   (Ctrl+Shift+B) hides it, and right-click the sidebar button (or
   `layout.flip {"id": "sidebar"}`) to move it to the other side. Each page

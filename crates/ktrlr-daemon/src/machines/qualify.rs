@@ -114,7 +114,7 @@ pub(crate) fn task_group_entry(machine: &str, entry: &mut Value) {
     }
 }
 
-/// A hosted share names its machine, and its id and session are that machine's.
+/// A hosted or joined share names its machine, and its id and session are that machine's.
 pub(crate) fn share_row(machine: &str, row: &mut Value) {
     if let Some(slot) = row.get_mut("machine") {
         set_machine(slot, machine);
@@ -414,6 +414,20 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
                 share_row(machine, share);
             }
         }
+        "share.joined.changed" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+            if let Some(joined) = data.get_mut("joined") {
+                share_row(machine, joined);
+            }
+        }
+        "share.row" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+            qualify_field(machine, data, "joined");
+        }
         "diff.changed" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
@@ -617,6 +631,9 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "share.allow",
     "share.deny",
     "share.stop",
+    "share.join",
+    "share.joined",
+    "share.leave",
     "conversation.show",
     "conversation.switch",
     "conversation.send",
@@ -860,8 +877,10 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         }
         qualify_field(machine, reply, "session");
     } else if method == "share.list" {
-        for row in reply.get_mut("shares").and_then(Value::as_array_mut).into_iter().flatten() {
-            share_row(machine, row);
+        for key in ["shares", "joined"] {
+            for row in reply.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+                share_row(machine, row);
+            }
         }
     } else if method.starts_with("share.") {
         share_row(machine, reply);
