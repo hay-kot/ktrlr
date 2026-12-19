@@ -2,8 +2,9 @@
 //! server, dials the host's endpoint and reads the conversation the host sends. It lives in memory only, so a restart forgets it.
 //!
 //! The network work runs on the share runtime and reports through the same channel as the host side; the daemon thread that reads
-//! it (`apply`) changes the joined share under the state lock and publishes events. A guest only reads: it sends the hello and a
-//! leave, and nothing it could send reaches the host's agent.
+//! it (`apply`) changes the joined share under the state lock and publishes events. A guest reads, and proposes messages that only the host
+//! can approve: it sends the hello, a leave, and proposals and withdrawals of its own, and none of them reaches the host's agent unless the
+//! host runs `share.approve`.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,10 +12,13 @@ use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ::share::wire::{EndReason, GuestMsg, HostMsg, PROTOCOL_VERSION, Row, RowKind, RowToolStatus};
+use ::share::wire::{EndReason, GuestMsg, HostMsg, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus};
 use ::share::{Code, EndpointConfig, Link, LinkError, MailboxError, PairError, PeerAddr, ShareEndpoint, Task, WsMailbox, pairing};
 use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, Item, ItemKind, ToolCall, ToolKind, ToolStatus};
-use ktrlr_ops::agent::share::{JoinedEndReason, JoinedEnded, JoinedPath, JoinedRef, JoinedState, JoinedView, ShareJoinIn};
+use ktrlr_ops::agent::share::{
+    JoinedEndReason, JoinedEnded, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedView, MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareJoinIn,
+    ShareProposeIn,
+};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -107,10 +111,15 @@ impl Default for GuestTiming {
     }
 }
 
+/// The proposals a joined share keeps: the newest, and decided ones go first.
+pub(super) const MAX_PROPOSALS: usize = 64;
+
 /// What the daemon says to the task of a joined share.
 pub(super) enum Command {
     /// Say goodbye to the host and end. Signals once the link is closed.
     Leave(SyncSender<()>),
+    /// Send a proposal or a withdrawal on the link. It is never queued past a lost link: the guest is told it did not go.
+    Send(GuestMsg),
 }
 
 /// What a task reports about its joined share.
@@ -140,6 +149,10 @@ pub(crate) enum Event {
     Back,
     Ended(JoinedEndReason),
     Failed(String),
+    /// A proposal or a withdrawal the host told of: the share's own, or another guest's.
+    Proposal(Box<JoinedProposal>),
+    /// A proposal this guest made did not go out, since the link was down or the send failed: it was never sent.
+    Undelivered(String),
 }
 
 fn ended_reason(reason: EndReason) -> JoinedEndReason {
@@ -191,6 +204,29 @@ pub(super) fn item_of(row: Row) -> Item {
     });
     let event = row.event.map(|event| HarnessEvent { kind: word::<EventKind>(&event.kind).unwrap_or(EventKind::Message), summary: event.summary, failed: event.failed });
     Item { id: row.id, kind, text: row.text, tool, event, images: Vec::new(), streaming: row.streaming, started_at: None, ended_at: None, parent: row.parent, not_sent: None }
+}
+
+/// A proposal the host told of, as this guest keeps it, or none for one that is not well formed. A host cannot make a guest hold more than
+/// the limits allow: the text is cut at the limit and the name is cleaned. `mine` is set where the guest's own place is known.
+fn proposal_of(proposal: Proposal) -> Option<JoinedProposal> {
+    let state = match proposal.state {
+        WireState::Waiting => ProposalState::Waiting,
+        WireState::Approved => ProposalState::Approved,
+        WireState::Rejected => ProposalState::Rejected,
+        WireState::Withdrawn => ProposalState::Withdrawn,
+        WireState::Dropped => ProposalState::Dropped,
+        WireState::Other => return None,
+    };
+    let valid_id = !proposal.id.trim().is_empty() && proposal.id.chars().count() <= ::share::wire::MAX_PROPOSAL_ID_CHARS;
+    if !valid_id || !(1..=4).contains(&proposal.author.0) {
+        return None;
+    }
+    let mut end = proposal.text.len().min(MAX_PROPOSAL_BYTES);
+    while !proposal.text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let author_name = ::share::wire::clean_name(&proposal.author_name).unwrap_or_else(|| "a guest".to_owned());
+    Some(JoinedProposal { id: proposal.id, author: proposal.author.0, author_name, text: proposal.text[..end].to_owned(), at: proposal.at, state, mine: false })
 }
 
 fn weight(item: &Item) -> usize {
@@ -287,6 +323,8 @@ pub(super) struct Joined {
     created_at: u64,
     welcomed: bool,
     transcript: Transcript,
+    /// Oldest first, at most `MAX_PROPOSALS`.
+    proposals: Vec<JoinedProposal>,
     task: Option<Task>,
     commands: mpsc::UnboundedSender<Command>,
     /// How the task ended, if it did: a leave that races the end of the task keeps the real reason.
@@ -327,6 +365,7 @@ impl Joined {
             created_at,
             welcomed: false,
             transcript: Transcript::default(),
+            proposals: Vec::new(),
             task,
             commands,
             finale,
@@ -354,6 +393,7 @@ impl Joined {
             error: self.error.clone(),
             ended: self.ended.clone(),
             created_at: self.created_at,
+            proposals: self.proposals.clone(),
             rows: Vec::new(),
         }
     }
@@ -430,11 +470,54 @@ impl Joined {
                 self.error = Some(error);
                 self.finish();
             }
+            Event::Proposal(proposal) => {
+                if !self.welcomed {
+                    return Applied::Ignored;
+                }
+                return if self.keep_proposal(*proposal) { Applied::Changed } else { Applied::Ignored };
+            }
+            Event::Undelivered(id) => {
+                let Some(mine) = self.proposals.iter_mut().find(|p| p.mine && p.id == id && p.state == ProposalState::Waiting) else { return Applied::Ignored };
+                mine.state = ProposalState::Dropped;
+            }
         }
         Applied::Changed
     }
 
+    /// Puts a proposal the host told of where it belongs: it replaces the one of the same author and id, else goes last. Answers whether
+    /// the list changed.
+    fn keep_proposal(&mut self, mut proposal: JoinedProposal) -> bool {
+        proposal.mine = self.you == Some(proposal.author);
+        match self.proposals.iter().position(|p| p.author == proposal.author && p.id == proposal.id) {
+            Some(at) if self.proposals[at] == proposal => return false,
+            Some(at) => self.proposals[at] = proposal,
+            None => self.proposals.push(proposal),
+        }
+        self.bound_proposals();
+        true
+    }
+
+    /// The oldest decided proposals go first, then the oldest of all, until at most `MAX_PROPOSALS` are left.
+    fn bound_proposals(&mut self) {
+        while self.proposals.len() > MAX_PROPOSALS {
+            let at = self.proposals.iter().position(|p| p.state != ProposalState::Waiting).unwrap_or(0);
+            self.proposals.remove(at);
+        }
+    }
+
+    fn waiting_of_mine(&self) -> usize {
+        self.proposals.iter().filter(|p| p.mine && p.state == ProposalState::Waiting).count()
+    }
+
+    /// A share that is over sends nothing more: what still waited was never sent.
+    fn drop_waiting_proposals(&mut self) {
+        for proposal in self.proposals.iter_mut().filter(|p| p.state == ProposalState::Waiting) {
+            proposal.state = ProposalState::Dropped;
+        }
+    }
+
     fn finish(&mut self) {
+        self.drop_waiting_proposals();
         self.path = None;
         self.working = false;
         self.task = None;
@@ -577,6 +660,53 @@ pub(super) fn leave(inner: &Arc<Inner>, input: JoinedRef) -> Result<JoinedView, 
     let mut state = inner.state();
     end_here(&mut state, &id);
     state.shares.joined_view(&id).ok_or_else(|| not_found(&id))
+}
+
+fn conflict(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Conflict, message)
+}
+
+/// `share.propose`: sends one message to the host, who alone can approve it. The proposal shows in the share as waiting at once, which
+/// is also how the limit of three counts it. It is sent under the state lock, so the host's answer cannot be applied before it is there.
+pub(super) fn propose(inner: &Arc<Inner>, input: ShareProposeIn) -> Result<JoinedView, RpcError> {
+    let id = own_id(&input.joined).to_owned();
+    if input.text.trim().is_empty() || input.text.len() > MAX_PROPOSAL_BYTES {
+        return Err(invalid(format!("the message is empty or over {MAX_PROPOSAL_BYTES} bytes")));
+    }
+    let mut state = inner.state();
+    let now = state.shares.now();
+    let joined = state.shares.joined.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    if joined.state != JoinedState::Live {
+        return Err(conflict("the share is not live, so a message cannot be proposed now").hint("wait until the host lets you in, or until the link is back"));
+    }
+    let Some(you) = joined.you else { return Err(conflict("the host has not welcomed this guest yet")) };
+    if joined.waiting_of_mine() >= MAX_WAITING_PER_GUEST {
+        return Err(conflict(format!("{MAX_WAITING_PER_GUEST} of your messages already wait for the host")).hint("withdraw one with 'ktrl share withdraw', or wait for the host's answer"));
+    }
+    let proposal = ktrlr_kernel::random_id("pr-");
+    joined.commands.send(Command::Send(GuestMsg::Propose { id: proposal.clone(), text: input.text.clone() })).map_err(|_| conflict("the link to the host is closed"))?;
+    let author_name = joined.name.clone();
+    joined.keep_proposal(JoinedProposal { id: proposal, author: you, author_name, text: input.text, at: now, state: ProposalState::Waiting, mine: true });
+    publish_changed(&mut state, &id);
+    state.shares.joined_view(&id).ok_or_else(|| not_found(&id))
+}
+
+/// `share.withdraw`: tells the host that one of this guest's own waiting proposals is taken back. It shows withdrawn when the host says so.
+pub(super) fn withdraw(inner: &Arc<Inner>, input: JoinedProposalRef) -> Result<JoinedView, RpcError> {
+    let id = own_id(&input.joined).to_owned();
+    let state = inner.state();
+    let joined = state.shares.joined.get(&id).ok_or_else(|| not_found(&id))?;
+    let Some(mine) = joined.proposals.iter().find(|p| p.mine && p.id == input.proposal) else {
+        return Err(RpcError::new(ErrorKind::NotFound, format!("no proposal {} of yours in {id}", input.proposal)).hint("share.joined lists the proposals; only your own can be withdrawn"));
+    };
+    if mine.state != ProposalState::Waiting {
+        return Err(conflict(format!("proposal {} is not waiting any more", input.proposal)));
+    }
+    if joined.state != JoinedState::Live {
+        return Err(conflict("the share is not live, so a message cannot be withdrawn now"));
+    }
+    joined.commands.send(Command::Send(GuestMsg::Withdraw { id: input.proposal })).map_err(|_| conflict("the link to the host is closed"))?;
+    Ok(joined.view())
 }
 
 /// Ends a joined share from the daemon's side, if it is not over already: as left, unless the task had already ended it another way.
@@ -798,6 +928,14 @@ fn leaving(command: Option<Command>) -> Event {
     Event::Ended(JoinedEndReason::Left)
 }
 
+/// A proposal that has no link to go on is told apart from one that was sent: the share shows it dropped, never waiting for an answer
+/// that cannot come. A withdrawal with no link changes nothing, since the proposal still waits at the host.
+async fn undelivered(session: &Session, message: GuestMsg) {
+    if let GuestMsg::Propose { id, .. } = message {
+        session.emit(Event::Undelivered(id)).await;
+    }
+}
+
 async fn dial(endpoint: &ShareEndpoint, host: &PeerAddr, wait: Duration) -> Option<Link> {
     timeout(wait, endpoint.dial(host)).await.ok()?.ok()
 }
@@ -810,7 +948,13 @@ async fn serve(session: &mut Session, endpoint: &ShareEndpoint, host: &PeerAddr)
     loop {
         let dialed = tokio::select! {
             biased;
-            command = session.commands.recv() => return leaving(command),
+            command = session.commands.recv() => match command {
+                Some(Command::Send(message)) => {
+                    undelivered(session, message).await;
+                    continue;
+                }
+                command => return leaving(command),
+            },
             link = dial(endpoint, host, timing.dial_wait) => link,
         };
         if let Some(link) = dialed {
@@ -834,7 +978,10 @@ async fn serve(session: &mut Session, endpoint: &ShareEndpoint, host: &PeerAddr)
         }
         tokio::select! {
             biased;
-            command = session.commands.recv() => return leaving(command),
+            command = session.commands.recv() => match command {
+                Some(Command::Send(message)) => undelivered(session, message).await,
+                command => return leaving(command),
+            },
             () = tokio::time::sleep(progress.backoff) => {}
         }
         progress.backoff = (progress.backoff * 2).min(timing.redial_cap);
@@ -910,6 +1057,13 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
                 }
             }
             command = session.commands.recv() => {
+                if let Some(Command::Send(message)) = command {
+                    if !matches!(timeout(timing.send_wait, writer.send(&message)).await, Ok(Ok(()))) {
+                        undelivered(session, message).await;
+                        break Over::Lost;
+                    }
+                    continue;
+                }
                 // The host closes the link once it read the leave, so the frame is never cut off.
                 let _ = timeout(timing.send_wait, writer.send(&GuestMsg::Leave)).await;
                 let _ = timeout(timing.leave_linger, handle.closed()).await;
@@ -964,6 +1118,11 @@ async fn on_message(session: &Session, progress: &mut Progress, message: HostMsg
         HostMsg::Snapshot { rows, status } if progress.welcomed => session.emit(Event::Snapshot { rows: rows.into_iter().map(Held::of).collect(), working: status.working }).await,
         HostMsg::Row { row } if progress.welcomed => session.emit(Event::Row(Box::new(Held::of(row)))).await,
         HostMsg::Status { status } if progress.welcomed => session.emit(Event::Working(status.working)).await,
+        HostMsg::Proposal { proposal } if progress.welcomed => {
+            if let Some(proposal) = proposal_of(proposal) {
+                session.emit(Event::Proposal(Box::new(proposal))).await;
+            }
+        }
         HostMsg::Snapshot { .. } | HostMsg::Row { .. } | HostMsg::Status { .. } | HostMsg::Guests { .. } | HostMsg::Proposal { .. } => {}
     }
     None
@@ -1522,5 +1681,79 @@ mod tests {
         gate.notify_one();
         let next = rig.event();
         assert!(matches!(next, Event::Offline { .. }), "a host that was back for longer than the grace is not unreachable: {next:?}");
+    }
+
+    fn wire_proposal(id: &str, author: u8, text: &str, state: WireState) -> Proposal {
+        Proposal { id: id.into(), author: ::share::wire::GuestId(author), author_name: "Dana".into(), text: text.into(), at: 7, state }
+    }
+
+    fn told(joined: &mut Joined, proposal: Proposal) -> Applied {
+        let proposal = proposal_of(proposal).expect("a well formed proposal");
+        joined.apply(Event::Proposal(Box::new(proposal)), 5)
+    }
+
+    #[test]
+    fn a_proposal_from_the_host_is_kept_by_author_and_id_with_mine_set_for_this_guest() {
+        let mut joined = welcomed();
+        assert_eq!(told(&mut joined, wire_proposal("p1", 1, "mine", WireState::Waiting)), Applied::Changed);
+        assert_eq!(told(&mut joined, wire_proposal("p1", 2, "theirs", WireState::Waiting)), Applied::Changed, "the same id from another guest is another proposal");
+        assert_eq!(told(&mut joined, wire_proposal("p1", 2, "theirs", WireState::Waiting)), Applied::Ignored, "nothing changed");
+        assert_eq!(told(&mut joined, wire_proposal("p1", 2, "theirs", WireState::Approved)), Applied::Changed);
+        let view = joined.view();
+        let shown: Vec<_> = view.proposals.iter().map(|p| (p.author, p.mine, p.state)).collect();
+        assert_eq!(shown, [(1, true, ProposalState::Waiting), (2, false, ProposalState::Approved)]);
+    }
+
+    #[test]
+    fn a_proposal_before_the_welcome_or_one_that_is_not_well_formed_is_ignored() {
+        let mut joined = joined();
+        let early = proposal_of(wire_proposal("p1", 1, "x", WireState::Waiting)).unwrap();
+        assert_eq!(joined.apply(Event::Proposal(Box::new(early)), 1), Applied::Ignored);
+        assert!(proposal_of(wire_proposal("", 1, "x", WireState::Waiting)).is_none());
+        assert!(proposal_of(wire_proposal(&"i".repeat(65), 1, "x", WireState::Waiting)).is_none());
+        assert!(proposal_of(wire_proposal("p", 0, "x", WireState::Waiting)).is_none());
+        assert!(proposal_of(wire_proposal("p", 5, "x", WireState::Waiting)).is_none());
+        assert!(proposal_of(wire_proposal("p", 1, "x", WireState::Other)).is_none(), "a state this build does not know");
+    }
+
+    #[test]
+    fn what_a_host_sends_of_a_proposal_is_cut_and_cleaned_to_the_limits() {
+        let long = format!("{}é", "a".repeat(MAX_PROPOSAL_BYTES - 1));
+        let kept = proposal_of(Proposal { author_name: "Dana\nWords: x".into(), text: long, ..wire_proposal("p", 1, "", WireState::Waiting) }).unwrap();
+        assert!(kept.text.len() <= MAX_PROPOSAL_BYTES && kept.text.is_char_boundary(kept.text.len()), "the text ends on a character");
+        assert_eq!(kept.author_name, "a guest", "a name that could restyle the screen is replaced");
+    }
+
+    #[test]
+    fn the_newest_sixty_four_proposals_stay_and_decided_ones_go_first() {
+        let mut joined = welcomed();
+        for n in 0..MAX_PROPOSALS {
+            let state = if n % 2 == 0 { WireState::Waiting } else { WireState::Rejected };
+            told(&mut joined, wire_proposal(&format!("p{n}"), 2, "x", state));
+        }
+        told(&mut joined, wire_proposal("new", 2, "x", WireState::Waiting));
+        let ids: Vec<String> = joined.view().proposals.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(ids.len(), MAX_PROPOSALS);
+        assert!(!ids.contains(&"p1".to_owned()) && ids.contains(&"p0".to_owned()), "the oldest decided one went, the older waiting one stayed");
+        assert_eq!(ids.last().map(String::as_str), Some("new"));
+        for n in 0..MAX_PROPOSALS {
+            told(&mut joined, wire_proposal(&format!("w{n}"), 2, "x", WireState::Waiting));
+        }
+        assert_eq!(joined.view().proposals.len(), MAX_PROPOSALS, "even when every one waits, the oldest go");
+    }
+
+    #[test]
+    fn a_proposal_that_never_left_is_dropped_and_what_waits_when_the_share_ends_is_dropped() {
+        let mut joined = welcomed();
+        assert!(joined.keep_proposal(JoinedProposal { id: "mine".into(), author: 1, author_name: "Alex".into(), text: "hi".into(), at: 1, state: ProposalState::Waiting, mine: true }));
+        assert_eq!(joined.waiting_of_mine(), 1);
+        assert_eq!(joined.apply(Event::Undelivered("mine".into()), 5), Applied::Changed);
+        assert_eq!(joined.waiting_of_mine(), 0);
+        assert_eq!(joined.apply(Event::Undelivered("mine".into()), 5), Applied::Ignored, "only a waiting one drops");
+        told(&mut joined, wire_proposal("p2", 2, "x", WireState::Waiting));
+        told(&mut joined, wire_proposal("p3", 2, "x", WireState::Approved));
+        joined.apply(Event::Ended(JoinedEndReason::Stopped), 9);
+        let states: Vec<_> = joined.view().proposals.iter().map(|p| (p.id.clone(), p.state)).collect();
+        assert_eq!(states, [("mine".to_owned(), ProposalState::Dropped), ("p2".to_owned(), ProposalState::Dropped), ("p3".to_owned(), ProposalState::Approved)]);
     }
 }

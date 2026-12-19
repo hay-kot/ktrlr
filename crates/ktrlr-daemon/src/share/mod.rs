@@ -7,6 +7,7 @@
 mod gateway;
 mod guest;
 mod ops;
+mod proposals;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,12 +18,13 @@ use std::time::{Duration, Instant};
 use ::share::wire::{EndReason, HostMsg, Row, Status};
 use ::share::{Code, EndpointConfig, EndpointId, LinkError, ShareEndpoint, ShareRuntime, Task};
 use ktrlr_ops::agent::conversation::{ConversationStatus, Item};
-use ktrlr_ops::agent::share::{ShareEndReason, ShareEnded, ShareGuest, ShareGuestState, ShareState, ShareView};
+use ktrlr_ops::agent::share::{ProposalState, ShareEndReason, ShareEnded, ShareGuest, ShareGuestState, ShareState, ShareView};
 use ktrlr_proto::Topic;
 use serde_json::json;
 
 use self::gateway::{Allowlist, Guard, GuestLink, Outbox, Report, Reports, Timing};
 pub(crate) use self::ops::share_handlers;
+use self::proposals::Proposed;
 use crate::conversation::ConvKey;
 use crate::{Inner, State, lock};
 
@@ -190,6 +192,9 @@ struct Guest {
     /// one entries are stamped with). Only entries that started later show. An entry with no start time came from the agent's own
     /// record, so it is older than the guest and stays hidden, whatever its id says after a reload.
     shown_after: Option<u64>,
+    /// The first proposal (by `Hosted::next_proposal` at the time) this guest hears of: all of them, or for a share that hides history
+    /// only those made after the guest was let in.
+    proposals_from: u64,
 }
 
 impl Guest {
@@ -216,6 +221,9 @@ struct Hosted {
     next_guest: u8,
     working: bool,
     ended: Option<(ShareEndReason, u64)>,
+    /// The messages guests proposed, oldest first.
+    proposals: Vec<Proposed>,
+    next_proposal: u64,
 }
 
 impl Hosted {
@@ -249,6 +257,7 @@ impl Hosted {
             history: self.history,
             created_at: self.created_at,
             guests: self.guests.iter().map(|g| ShareGuest { id: g.id, name: g.name.clone(), state: g.state, words: g.words.clone() }).collect(),
+            proposals: self.proposal_views(),
             ended: self.ended.map(|(reason, at)| ShareEnded { reason, at }),
         }
     }
@@ -412,6 +421,8 @@ impl Shares {
         let at = self.now();
         let Some(share) = self.hosted.get_mut(id).filter(|h| h.ended.is_none()) else { return Vec::new() };
         share.ended = Some((reason, at));
+        // Nothing that waited was sent, and nothing more can be: the guests hear the end, not each proposal.
+        share.settle_waiting(at, |_| true, ProposalState::Dropped, false);
         share.code = None;
         share.unpaired_until = None;
         if let Some(pairing) = share.pairing.take() {
@@ -501,6 +512,16 @@ impl Shares {
             }
             Report::Hello { endpoint, link } => self.hello(endpoint, link),
             Report::Left { share, guest } => self.leave(&share, guest),
+            Report::Propose { share, guest, id, text } => {
+                let now = self.now();
+                let kept = self.hosted.get_mut(&share).filter(|h| h.ended.is_none()).is_some_and(|hosted| hosted.propose(now, guest, id, text));
+                if kept { vec![share] } else { Vec::new() }
+            }
+            Report::Withdraw { share, guest, id } => {
+                let now = self.now();
+                let moved = self.hosted.get_mut(&share).filter(|h| h.ended.is_none()).is_some_and(|hosted| hosted.withdraw(now, guest, &id));
+                if moved { vec![share] } else { Vec::new() }
+            }
             Report::LinkEnded { share, guest, broke } => {
                 if self.hosted.get(&share).is_none_or(|h| h.ended.is_some()) {
                     return Vec::new();
@@ -527,6 +548,7 @@ impl Shares {
         if let Some(out) = &guest.out {
             out.push_snapshot(hosted.rows_for(guest, items), Status { working: working(status) });
         }
+        hosted.tell_all_to(guest.id);
     }
 
     fn guest_mut(&mut self, share: &str, guest: u8) -> Option<&mut Guest> {
@@ -547,14 +569,16 @@ impl Shares {
         hosted.next_guest += 1;
         let id = hosted.next_guest;
         let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing);
-        hosted.guests.push(Guest { id, name: peer.name, endpoint, held: true, words: peer.words, state: ShareGuestState::Requesting, out: Some(out), shown_after: None });
+        hosted.guests.push(Guest { id, name: peer.name, endpoint, held: true, words: peer.words, state: ShareGuestState::Requesting, out: Some(out), shown_after: None, proposals_from: 0 });
         vec![hosted.id.clone()]
     }
 
     /// A guest said it leaves: its link closes and its place on the allow list is given back.
     fn leave(&mut self, share: &str, guest: u8) -> Vec<String> {
         let engine = self.engine.clone();
-        let Some(found) = self.guest_mut(share, guest) else { return Vec::new() };
+        let now = self.now();
+        let Some(hosted) = self.hosted.get_mut(share) else { return Vec::new() };
+        let Some(found) = hosted.guests.iter_mut().find(|g| g.id == guest) else { return Vec::new() };
         if !matches!(found.state, ShareGuestState::Requesting | ShareGuestState::Allowed) {
             return Vec::new();
         }
@@ -568,6 +592,7 @@ impl Shares {
         {
             engine.forget(found.endpoint);
         }
+        hosted.settle_waiting(now, |p| p.guest == guest, ProposalState::Withdrawn, true);
         vec![share.to_owned()]
     }
 }
@@ -725,8 +750,17 @@ mod tests {
     /// A share of s-1's claude with one allowed guest who was let in at 100, and the queue its frames go to.
     fn shares_with_a_late_guest() -> (Shares, ConvKey, gateway::Queue) {
         let (out, queue) = Outbox::new(8);
-        let guest =
-            Guest { id: 1, name: "Alex".into(), endpoint: endpoint_id(), held: false, words: ["a".into(), "b".into()], state: ShareGuestState::Allowed, out: Some(out), shown_after: Some(100) };
+        let guest = Guest {
+            id: 1,
+            name: "Alex".into(),
+            endpoint: endpoint_id(),
+            held: false,
+            words: ["a".into(), "b".into()],
+            state: ShareGuestState::Allowed,
+            out: Some(out),
+            shown_after: Some(100),
+            proposals_from: 0,
+        };
         let hosted = Hosted {
             id: "sh-1".into(),
             session: "s-1".into(),
@@ -743,6 +777,8 @@ mod tests {
             next_guest: 1,
             working: false,
             ended: None,
+            proposals: Vec::new(),
+            next_proposal: 0,
         };
         let mut shares = Shares::new(None);
         shares.hosted.insert("sh-1".into(), hosted);
@@ -762,5 +798,173 @@ mod tests {
         assert!(queue.frames.try_recv().is_err(), "an update to an old entry stays hidden");
         shares.item(&key, &item("said-after", Some(150)));
         assert!(matches!(queue.frames.try_recv(), Ok(Out::Msg(HostMsg::Row { row })) if row.id == "said-after"));
+    }
+
+    fn by(name: &str) -> ktrlr_ops::agent::share::ShareDecider {
+        ktrlr_ops::agent::share::ShareDecider { kind: ktrlr_ops::agent::share::ShareDeciderKind::Person, name: name.into() }
+    }
+
+    fn proposed(shares: &mut Shares, id: &str, text: &str) -> bool {
+        let now = shares.now();
+        shares.hosted.get_mut("sh-1").unwrap().propose(now, 1, id.into(), text.into())
+    }
+
+    fn states(shares: &Shares) -> Vec<(String, ProposalState)> {
+        shares.hosted["sh-1"].proposals.iter().map(|p| (p.view.id.clone(), p.view.state)).collect()
+    }
+
+    #[test]
+    fn a_guest_has_three_proposals_waiting_at_most_and_a_duplicate_id_or_an_oversize_text_changes_nothing() {
+        let (mut shares, _key, mut queue) = shares_with_a_late_guest();
+        assert!(proposed(&mut shares, "p1", "first"));
+        assert!(!proposed(&mut shares, "p1", "second text, same id"), "a duplicate id is ignored, not replaced");
+        assert_eq!(shares.hosted["sh-1"].proposals[0].view.text, "first");
+        assert!(proposed(&mut shares, "p2", "x") && proposed(&mut shares, "p3", "x"));
+        assert!(!proposed(&mut shares, "p4", "x"), "a fourth waiting one is ignored");
+        assert!(!proposed(&mut shares, "big", &"x".repeat(::share::wire::MAX_PROPOSAL_BYTES + 1)));
+        assert!(!proposed(&mut shares, "blank", "  "));
+        assert!(!proposed(&mut shares, &"i".repeat(65), "x"));
+        assert_eq!(states(&shares).len(), 3);
+        let mut told = 0;
+        while let Ok(frame) = queue.frames.try_recv() {
+            told += usize::from(matches!(frame, Out::Msg(HostMsg::Proposal { .. })));
+        }
+        assert_eq!(told, 3, "the guests heard of what was kept and nothing else");
+
+        let now = shares.now();
+        shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "p2", now, ProposalState::Rejected, by("hayden")).unwrap();
+        assert!(proposed(&mut shares, "p4", "x"), "a decided one no longer counts");
+        assert!(!proposed(&mut shares, "p2", "again"), "and its id stays taken");
+    }
+
+    #[test]
+    fn a_proposal_of_a_guest_that_is_not_allowed_in_is_dropped() {
+        for state in [ShareGuestState::Requesting, ShareGuestState::Denied, ShareGuestState::Left, ShareGuestState::Lost, ShareGuestState::Removed] {
+            let (mut shares, ..) = shares_with_a_late_guest();
+            shares.hosted.get_mut("sh-1").unwrap().guests[0].state = state;
+            assert!(!proposed(&mut shares, "p1", "x"), "{state:?}");
+            assert!(states(&shares).is_empty());
+        }
+        let (mut shares, ..) = shares_with_a_late_guest();
+        let now = shares.now();
+        assert!(!shares.hosted.get_mut("sh-1").unwrap().propose(now, 2, "p1".into(), "x".into()), "no such guest");
+    }
+
+    #[test]
+    fn a_decided_proposal_cannot_be_decided_again_and_only_the_first_decision_sets_who_and_when() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        proposed(&mut shares, "p1", "hello");
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        assert_eq!(hosted.decide("sh-1", "p1", 10, ProposalState::Approved, by("hayden")).unwrap(), "hello");
+        for again in [ProposalState::Approved, ProposalState::Rejected] {
+            let refused = hosted.decide("sh-1", "p1", 20, again, by("someone")).unwrap_err();
+            assert_eq!(refused.data.kind, ktrlr_proto::ErrorKind::Conflict, "{refused}");
+        }
+        let kept = &hosted.proposals[0].view;
+        assert_eq!((kept.decided_by.clone(), kept.decided_at), (Some(by("hayden")), Some(10)));
+        assert_eq!(hosted.decide("sh-1", "nope", 1, ProposalState::Approved, by("x")).unwrap_err().data.kind, ktrlr_proto::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_guest_that_leaves_has_its_waiting_proposals_withdrawn_and_cannot_be_approved() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        proposed(&mut shares, "p1", "one");
+        proposed(&mut shares, "p2", "two");
+        let now = shares.now();
+        shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "p2", now, ProposalState::Rejected, by("hayden")).unwrap();
+        assert_eq!(shares.apply(Report::Left { share: "sh-1".into(), guest: 1 }), vec!["sh-1".to_owned()]);
+        assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Withdrawn), ("p2".to_owned(), ProposalState::Rejected)], "a decided one stays as it was");
+        let refused = shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "p1", now, ProposalState::Approved, by("hayden")).unwrap_err();
+        assert_eq!(refused.data.kind, ktrlr_proto::ErrorKind::Conflict, "{refused}");
+    }
+
+    #[test]
+    fn a_proposal_of_a_guest_whose_link_was_lost_waits_and_one_of_a_guest_that_is_gone_cannot_be_approved() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        proposed(&mut shares, "p1", "one");
+        shares.apply(Report::LinkEnded { share: "sh-1".into(), guest: 1, broke: false });
+        assert_eq!(shares.hosted["sh-1"].guests[0].state, ShareGuestState::Lost);
+        assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Waiting)], "a lost link keeps what waits");
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        hosted.guests[0].state = ShareGuestState::Removed;
+        let refused = hosted.decide("sh-1", "p1", 1, ProposalState::Approved, by("hayden")).unwrap_err();
+        assert_eq!(refused.data.kind, ktrlr_proto::ErrorKind::Conflict, "{refused}");
+    }
+
+    #[test]
+    fn the_end_of_a_share_drops_what_waits_and_an_approval_that_was_undone_waits_again() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        proposed(&mut shares, "p1", "one");
+        proposed(&mut shares, "p2", "two");
+        let now = shares.now();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        hosted.decide("sh-1", "p1", now, ProposalState::Approved, by("hayden")).unwrap();
+        hosted.undo_approval(now, "p1");
+        assert_eq!(hosted.proposals[0].view.state, ProposalState::Waiting);
+        assert_eq!(hosted.proposals[0].view.decided_by, None);
+        hosted.decide("sh-1", "p1", now, ProposalState::Approved, by("hayden")).unwrap();
+        shares.end("sh-1", ShareEndReason::Stopped);
+        assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Approved), ("p2".to_owned(), ProposalState::Dropped)], "an approved one is sent already: it stays");
+        let refused = shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "p2", now, ProposalState::Approved, by("hayden")).unwrap_err();
+        assert_eq!(refused.data.kind, ktrlr_proto::ErrorKind::Conflict, "{refused}");
+    }
+
+    #[test]
+    fn only_the_newest_decided_proposals_are_kept_and_what_waits_is_never_dropped_for_room() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        for n in 0..(proposals::KEPT_DECIDED + 10) {
+            let id = format!("p{n}");
+            proposed(&mut shares, &id, "x");
+            let hosted = shares.hosted.get_mut("sh-1").unwrap();
+            hosted.decide("sh-1", &id, 1, ProposalState::Rejected, by("hayden")).unwrap();
+        }
+        proposed(&mut shares, "waiting", "x");
+        let kept = states(&shares);
+        assert_eq!(kept.len(), proposals::KEPT_DECIDED + 1);
+        assert_eq!(kept.first().map(|(id, _)| id.as_str()), Some("p10"), "the oldest decided ones went");
+        assert_eq!(kept.last(), Some(&("waiting".to_owned(), ProposalState::Waiting)));
+    }
+
+    /// The identifiers a file's non-test code takes from `crate::conversation`.
+    fn conversation_uses(source: &str) -> Vec<String> {
+        let code = source.split("#[cfg(test)]\nmod tests").next().unwrap_or(source);
+        code.match_indices("crate::conversation::").map(|(at, found)| code[at + found.len()..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect()).collect()
+    }
+
+    #[test]
+    fn only_the_approve_handler_can_reach_the_agent_with_a_guests_words() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut callers = Vec::new();
+        let mut folders = vec![src.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap().map(Result::unwrap) {
+                let path = entry.path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") && std::fs::read_to_string(&path).unwrap().split("#[cfg(test)]\nmod tests").next().unwrap().contains("send_approved(") {
+                    callers.push(path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        callers.sort();
+        assert_eq!(callers, ["conversation/mod.rs", "share/ops.rs"], "send_approved is defined in the conversation module and called by share.approve alone");
+
+        let files = [
+            ("gateway.rs", include_str!("gateway.rs")),
+            ("guest.rs", include_str!("guest.rs")),
+            ("proposals.rs", include_str!("proposals.rs")),
+            ("mod.rs", include_str!("mod.rs")),
+            ("ops.rs", include_str!("ops.rs")),
+        ];
+        for (name, source) in files {
+            let allowed: &[&str] = match name {
+                "gateway.rs" | "guest.rs" | "proposals.rs" => &[],
+                "mod.rs" => &["ConvKey", "items_and_status"],
+                _ => &["ConvKey", "items_and_status", "show", "send_approved"],
+            };
+            let uses = conversation_uses(source);
+            let strangers: Vec<&String> = uses.iter().filter(|used| !allowed.contains(&used.as_str())).collect();
+            assert!(strangers.is_empty(), "{name} reaches the conversation module through {strangers:?}: nothing a guest sends may get near a send");
+        }
     }
 }

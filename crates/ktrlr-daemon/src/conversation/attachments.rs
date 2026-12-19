@@ -32,6 +32,9 @@ pub(crate) struct Attachments {
     pub(crate) files: Vec<String>,
     /// The base64 bytes of `images`, by path, for an agent that takes them. One that is too large or cannot be read is left out.
     pub(crate) image_bytes: BTreeMap<String, String>,
+    /// The text is only a message: an agent that would turn words in it into a skill call must not. A message a guest proposed and
+    /// the host approved is sent so (`send_approved`).
+    pub(crate) verbatim: bool,
 }
 
 /// The largest image file sent as bytes; a larger one goes as a path in the text.

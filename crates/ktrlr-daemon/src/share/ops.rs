@@ -8,8 +8,8 @@ use ::share::wire::{GuestId, HostMsg, PROTOCOL_VERSION, Status};
 use ::share::{Code, EndpointConfig, Mailbox, MailboxChannel, RelayUrl, WsMailbox};
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::share::{
-    ShareAllow, ShareCreate, ShareCreateIn, ShareDeny, ShareGuestIn, ShareGuestState, ShareJoin, ShareJoined, ShareLeave, ShareList, ShareListOut, ShareRef, ShareSettings, ShareSettingsOut,
-    ShareShow, ShareStop, ShareView,
+    ProposalState, ShareAllow, ShareApprove, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDeny, ShareGuestIn, ShareGuestState, ShareJoin, ShareJoined, ShareLeave, ShareList,
+    ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareSettings, ShareSettingsOut, ShareShow, ShareStop, ShareView, ShareWithdraw,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -19,7 +19,7 @@ use std::sync::Arc;
 use super::{CODE_TTL_MS, Hosted, MAX_PENDING, ShareEndReason, changed, gateway, guest, publish_all, working};
 use crate::config::{self, ShareConfig};
 use crate::conversation::ConvKey;
-use crate::{Inner, Router, State, lock};
+use crate::{Caller, Inner, Router, State, lock};
 
 fn out(share: &ShareConfig) -> ShareSettingsOut {
     ShareSettingsOut { machine: LOCAL.to_owned(), enabled: share.enabled, relay: share.relay.clone(), code_server: share.code_server.clone(), name: share.name.clone() }
@@ -75,6 +75,10 @@ pub fn share_handlers(router: &mut Router) {
     router.bind::<ShareAllow>(|ctx, input| allow(ctx.state, &input));
     router.bind::<ShareDeny>(|ctx, input| deny(ctx.state, &input));
     router.bind::<ShareStop>(|ctx, input| stop(ctx.state, &input));
+    router.bind_free::<ShareApprove>(|inner, caller, input| approve(inner, caller, &input));
+    router.bind_free::<ShareReject>(|inner, caller, input| reject(inner, caller, &input));
+    router.bind_free::<SharePropose>(|inner, _, input| guest::propose(inner, input));
+    router.bind_free::<ShareWithdraw>(|inner, _, input| guest::withdraw(inner, input));
 }
 
 /// A share's id as this daemon keeps it: a hub forwards `local/<id>`.
@@ -165,6 +169,8 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             next_guest: 0,
             working: working(conversation.status),
             ended: None,
+            proposals: Vec::new(),
+            next_proposal: 0,
         },
     );
     publish_all(&mut state, [id.clone()]);
@@ -221,7 +227,9 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
     out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host, agent: program, ends_at, you: GuestId(guest.id) });
     out.push_snapshot(rows, Status { working: working(status) });
     guest.state = ShareGuestState::Allowed;
+    guest.proposals_from = if history { 0 } else { hosted.next_proposal };
     hosted.working = working(status);
+    hosted.tell_all_to(input.guest);
     changed(state, vec![id.clone()]);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }
@@ -230,6 +238,7 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
 fn deny(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError> {
     let id = own_id(&input.share).to_owned();
     let engine = state.shares.engine.clone();
+    let now = state.shares.now();
     let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
     if hosted.ended.is_some() {
         return Err(conflict(format!("share {id} has ended")));
@@ -250,7 +259,68 @@ fn deny(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError> 
     {
         engine.forget(guest.endpoint);
     }
+    hosted.settle_waiting(now, |p| p.guest == input.guest, ProposalState::Withdrawn, true);
     changed(state, vec![id.clone()]);
+    state.shares.view(&id).ok_or_else(|| not_found(&id))
+}
+
+/// Who a call from `caller` is, as `memory.approve` records an approver: the person at a terminal or the app by name, an agent session by its
+/// label, and a session another machine relayed as an agent too.
+fn decider(state: &State, caller: Option<&Caller>) -> ShareDecider {
+    let author = crate::memories::caller_author(state, caller);
+    let relayed = caller.is_some_and(|caller| caller.foreign_machine.is_some());
+    if author.kind == ::memories::AuthorKind::Human && !relayed {
+        ShareDecider { kind: ShareDeciderKind::Person, name: if author.user.is_empty() { crate::memories::label(&author) } else { author.user } }
+    } else {
+        ShareDecider { kind: ShareDeciderKind::Agent, name: crate::memories::label(&author) }
+    }
+}
+
+/// Whether a failed send may have put the message into the conversation: its item then shows as not sent, or the failure came after the
+/// write. Only when it surely did not may the proposal wait again, so an approved message never goes twice.
+fn may_have_been_written(error: &RpcError) -> bool {
+    error.data.kind == ErrorKind::Internal || error.data.detail.as_ref().is_some_and(|detail| detail.get("not_sent").is_some())
+}
+
+/// `share.approve`: the one path from a guest's words to the host's agent. The proposal turns approved under the state lock, so nothing
+/// that runs after it (a second approve, a withdraw, a leave, the end of the share) finds it waiting; only then is the text sent, off the lock,
+/// as a plain message (`conversation::send_approved`).
+fn approve(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareProposalRef) -> Result<ShareView, RpcError> {
+    let id = own_id(&input.share).to_owned();
+    let (session, agent, text) = {
+        let mut state = inner.state();
+        let by = decider(&state, caller);
+        let now = state.shares.now();
+        let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
+        let text = hosted.decide(&id, &input.proposal, now, ProposalState::Approved, by)?;
+        let (session, agent) = (hosted.session.clone(), hosted.agent.clone());
+        changed(&mut state, vec![id.clone()]);
+        (session, agent, text)
+    };
+    let sent = crate::conversation::send_approved(inner, &session, &agent, &text);
+    let mut state = inner.state();
+    if let Err(error) = sent {
+        if !may_have_been_written(&error) {
+            let now = state.shares.now();
+            if let Some(hosted) = state.shares.hosted.get_mut(&id) {
+                hosted.undo_approval(now, &input.proposal);
+            }
+            changed(&mut state, vec![id]);
+        }
+        return Err(error);
+    }
+    state.shares.view(&id).ok_or_else(|| not_found(&id))
+}
+
+/// `share.reject`: the proposal turns rejected and the guests hear it. Nothing is sent.
+fn reject(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareProposalRef) -> Result<ShareView, RpcError> {
+    let id = own_id(&input.share).to_owned();
+    let mut state = inner.state();
+    let by = decider(&state, caller);
+    let now = state.shares.now();
+    let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    hosted.decide(&id, &input.proposal, now, ProposalState::Rejected, by)?;
+    changed(&mut state, vec![id.clone()]);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }
 

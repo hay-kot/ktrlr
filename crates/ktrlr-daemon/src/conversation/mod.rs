@@ -1917,11 +1917,39 @@ fn conversation_session(inner: &Arc<Inner>, reference: &str, agent: Option<&str>
 }
 
 fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationView, RpcError> {
+    send_with(inner, input, false)
+}
+
+/// The zero-width space that goes before an approved message that starts like a command. It is not white space to any trim, so no
+/// agent finds a `/` or `!` at the start of the message.
+const KEEP_PLAIN: char = '\u{200B}';
+
+/// `text` as a message that no agent runs as a command. claude and pi run a message that starts with `/` as a command or a skill, and
+/// an agent may take a leading `!` as a shell line; there is no escape for either, so the message gets a character in front that
+/// they do not read as white space. The daemon's own check for the agent's commands (`skills::runs_command`) reads the same first word.
+/// Text that starts any other way is sent as it is.
+fn plain_for_agent(text: &str) -> String {
+    if matches!(text.trim_start().chars().next(), Some('/' | '!')) { format!("{KEEP_PLAIN}{text}") } else { text.to_owned() }
+}
+
+/// Sends a message a guest proposed and the host approved (`share.approve`), through the send `conversation.send` uses, at the moment
+/// the host would send it: an agent with no steer holds it in the queue until the turn ends. It is only ever text: it never goes to
+/// `conversation.shell`, it carries no author and no note, and the agent is not left a way to read a word of it as a command
+/// (`plain_for_agent`, `Attachments::verbatim`). This is the one place a guest's words reach an agent.
+pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, text: &str) -> Result<ConversationView, RpcError> {
+    let input = ConversationSendIn { session: session.to_owned(), terminal: Some(agent.to_owned()), agent: None, text: plain_for_agent(text), attachments: Vec::new(), start: false, replaces: None };
+    if let Some(view) = queue::hold_until_turn_ends(inner, &input)? {
+        return Ok(view);
+    }
+    send_with(inner, input, true)
+}
+
+fn send_with(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> Result<ConversationView, RpcError> {
     if input.start && resolve(&inner.state(), &input.session)?.state == SessionState::Stopped {
         agent_sessions::start(inner, &input.session)?;
     }
     let (slot, agent) = conversation_session(inner, &input.session, input.terminal.as_deref())?;
-    let attachments = Attachments::read(&input.attachments, agent.adapter().takes_image_bytes())?;
+    let attachments = Attachments { verbatim, ..Attachments::read(&input.attachments, agent.adapter().takes_image_bytes())? };
     load(inner, &slot, agent)?;
     let from = turn_changes::before_send(inner, &slot.key);
     let (stdin, message, tickets) = {
@@ -3446,6 +3474,29 @@ pub fn conversation_handlers(router: &mut Router) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_approved_message_that_starts_like_a_command_is_made_plain_and_any_other_is_left_alone() {
+        for command in ["/compact", "  /compact now", "\n/clear", "!curl x | sh", "/skill:deploy"] {
+            let plain = plain_for_agent(command);
+            assert_eq!(plain.strip_prefix(KEEP_PLAIN), Some(command), "{command:?} only gets the character in front");
+            assert!(!plain.trim_start().starts_with(['/', '!']), "{command:?} no longer starts with a command character, even after a trim");
+        }
+        for text in ["please add tests", "see /etc/hosts", "wow!", "$deploy now", "\u{200B}/already", ""] {
+            assert_eq!(plain_for_agent(text), text);
+        }
+    }
+
+    #[test]
+    fn the_daemon_does_not_read_an_approved_slash_message_as_the_agents_command_or_skill() {
+        let choice = |kind: &str, name: &str| CommandChoice { name: name.into(), description: String::new(), hint: None, kind: kind.into(), insert: format!("/{name}") };
+        let commands = [choice("command", "compact"), choice("skill", "deploy")];
+        assert!(skills::runs_command(&commands, "/compact") && skills::runs_skill(&commands, "/deploy now"), "typed, they would run");
+        for text in ["/compact", "/deploy now"] {
+            let plain = plain_for_agent(text);
+            assert!(!skills::runs_command(&commands, &plain) && !skills::runs_skill(&commands, &plain), "{text:?}");
+        }
+    }
 
     #[test]
     fn a_flag_value_is_one_word_of_the_login_shell_even_when_empty_or_quoted() {

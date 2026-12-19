@@ -270,6 +270,13 @@ impl Host {
         std::fs::read_to_string(self.paths.config_home.join("bin/claude.in")).unwrap_or_default()
     }
 
+    /// The text of each message the stub agent read from its user after the session's first prompt, in order: what a person's message to it
+    /// looks like on the wire.
+    fn agent_messages(&self) -> Vec<String> {
+        let lines: Vec<Value> = self.agent_input().lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+        lines.iter().filter(|line| line["type"] == "user").filter_map(|line| line["message"]["content"].as_str().map(str::to_owned)).skip(1).collect()
+    }
+
     /// A guest pairs with the share's code, dials and says hello. Returns it with the id the host gave it.
     fn join(&self, conn: &mut Conn, share: &Value, name: &str) -> (Guest, u8) {
         let id = share["id"].as_str().unwrap();
@@ -877,7 +884,11 @@ struct Pair {
 }
 
 fn joined_pair(name: &str) -> Pair {
-    let host = Host::start();
+    joined_pair_with(name, STUB_CLAUDE)
+}
+
+fn joined_pair_with(name: &str, stub: &str) -> Pair {
+    let host = Host::start_stub(true, stub);
     let mut hconn = host.conn();
     let shared = host.chat(&mut hconn, "Shared", "make a file");
     let guest = Host::start_joining(&host);
@@ -1067,15 +1078,335 @@ fn guest_of(share: &Value, id: u8) -> &Value {
     share["guests"].as_array().unwrap().iter().find(|g| g["id"] == id).unwrap()
 }
 
+/// The stub, with the session and token its process was given written to `<path>.env`, so a test can speak as that agent.
+fn stub_that_shows_its_env() -> String {
+    STUB_CLAUDE.replacen("printf '%s\\n' '{\"type\":\"system\"", "printf '%s\\n%s\\n' \"$KTRLR_SESSION\" \"$KTRLR_TOKEN\" > \"$0.env\"\nprintf '%s\\n' '{\"type\":\"system\"", 1)
+}
+
+/// The proposals of a share or a joined share: the field is left out while there are none.
+fn listed(view: &Value) -> &[Value] {
+    view["proposals"].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn proposal_in<'a>(view: &'a Value, id: &str) -> &'a Value {
+    listed(view).iter().find(|p| p["id"] == id).unwrap_or_else(|| panic!("no proposal {id} in {view}"))
+}
+
+impl Pair {
+    /// The guest proposes a message and answers with the id its daemon made for it.
+    fn propose(&mut self, text: &str) -> String {
+        let view = self.gconn.call("share.propose", json!({"joined": self.joined, "text": text})).unwrap();
+        let mine = listed(&view).iter().rfind(|p| p["mine"] == true).unwrap_or_else(|| panic!("no proposal of mine in {view}"));
+        assert_eq!((mine["state"].as_str(), mine["text"].as_str()), (Some("waiting"), Some(text)), "{view}");
+        mine["id"].as_str().unwrap().to_owned()
+    }
+
+    /// The host's share once proposal `id` is in `state`.
+    fn host_sees(&mut self, id: &str, state: &str) -> Value {
+        share_until(&mut self.hconn, &self.share, |v| listed(v).iter().any(|p| p["id"] == id && p["state"] == state))
+    }
+
+    /// The joined share once proposal `id` is in `state`.
+    fn guest_sees(&mut self, id: &str, state: &str) -> Value {
+        joined_until(&mut self.gconn, &self.joined, |v| listed(v).iter().any(|p| p["id"] == id && p["state"] == state))
+    }
+
+    fn approve(&mut self, id: &str) -> Result<Value, Value> {
+        self.hconn.call("share.approve", json!({"share": self.share, "proposal": id}))
+    }
+
+    fn reject(&mut self, id: &str) -> Result<Value, Value> {
+        self.hconn.call("share.reject", json!({"share": self.share, "proposal": id}))
+    }
+
+    /// The host sends a marker and waits until the agent read it: whatever was forwarded before would be in the agent's input by now.
+    fn agent_has_read_only(&mut self, expected: &[&str]) {
+        self.host.marker(&mut self.hconn, &self.shared, "marker");
+        let mut seen = self.host.agent_messages();
+        let marker = seen.iter().rposition(|m| m == "marker").expect("the marker was read");
+        seen.truncate(marker + 1);
+        assert_eq!(seen, [expected, &["marker"][..]].concat(), "the agent read: {}", self.host.agent_input());
+    }
+}
+
 #[test]
-fn a_guest_has_no_way_to_propose_anything_yet_and_the_host_conversation_stays_as_it_was() {
+fn a_guests_message_reaches_the_agent_only_when_the_host_approves_it_and_then_once_as_plain_text() {
+    let mut p = joined_pair("Alex Kim");
+    let (gid, _) = p.live("Alex Kim");
+    let id = p.propose("please add tests");
+    let seen = p.host_sees(&id, "waiting");
+    let waiting = proposal_in(&seen, &id);
+    assert_eq!((waiting["guest"].as_u64(), waiting["author_name"].as_str(), waiting["text"].as_str()), (Some(u64::from(gid)), Some("Alex Kim"), Some("please add tests")), "{seen}");
+    assert!(waiting["decided_by"].is_null() && waiting["decided_at"].is_null(), "{seen}");
+
+    p.host.marker(&mut p.hconn, &p.shared, "host marker");
+    assert_eq!(p.host.agent_messages(), ["host marker"], "a waiting proposal reached nothing: {}", p.host.agent_input());
+
+    let approved = p.approve(&id).unwrap();
+    let decided = proposal_in(&approved, &id);
+    assert_eq!(decided["state"], "approved", "{approved}");
+    assert!(decided["decided_at"].is_u64() && decided["decided_by"]["name"].is_string(), "{approved}");
+    test_support::wait_for("the agent reads the approved text", || p.host.agent_messages().len() == 2);
+    assert_eq!(p.host.agent_messages(), ["host marker", "please add tests"], "the text arrived as it was written, with no author and no note");
+
+    assert_eq!(kind(&p.approve(&id).unwrap_err()), "conflict", "a second approve is refused");
+    assert_eq!(kind(&p.reject(&id).unwrap_err()), "conflict", "so is a reject of a decided one");
+    p.host.marker(&mut p.hconn, &p.shared, "second marker");
+    assert_eq!(p.host.agent_messages(), ["host marker", "please add tests", "second marker"], "nothing went twice: {}", p.host.agent_input());
+
+    let told = p.guest_sees(&id, "approved");
+    assert_eq!(proposal_in(&told, &id)["mine"], true, "{told}");
+    let items = p.hconn.call("conversation.show", json!({"session": p.shared})).unwrap();
+    let rows: Vec<&Value> = items["items"].as_array().unwrap().iter().filter(|i| i["text"] == "please add tests").collect();
+    assert_eq!(rows.len(), 1, "the transcript has the message once: {items}");
+    assert_eq!(rows[0]["kind"], "user", "as a message of the host's own conversation, with no author");
+}
+
+#[test]
+fn a_rejected_proposal_shows_rejected_to_the_guest_and_the_agent_reads_nothing() {
     let mut p = joined_pair("Alex Kim");
     p.live("Alex Kim");
-    for op in ["share.propose", "share.withdraw", "share.approve"] {
-        assert!(p.gconn.call(op, json!({"joined": p.joined, "text": "rm -rf /"})).is_err(), "{op} does not exist yet");
+    let id = p.propose("delete everything");
+    p.host_sees(&id, "waiting");
+    let rejected = p.reject(&id).unwrap();
+    assert_eq!(proposal_in(&rejected, &id)["state"], "rejected", "{rejected}");
+    let told = p.guest_sees(&id, "rejected");
+    assert_eq!(proposal_in(&told, &id)["text"], "delete everything", "{told}");
+    assert_eq!(kind(&p.approve(&id).unwrap_err()), "conflict", "a rejected one cannot be approved afterwards");
+    p.agent_has_read_only(&[]);
+}
+
+#[test]
+fn a_withdrawn_proposal_shows_withdrawn_to_the_host_and_cannot_be_approved() {
+    let mut p = joined_pair("Alex Kim");
+    p.live("Alex Kim");
+    let id = p.propose("never mind");
+    p.host_sees(&id, "waiting");
+    let view = p.gconn.call("share.withdraw", json!({"joined": p.joined, "proposal": id})).unwrap();
+    assert_eq!(proposal_in(&view, &id)["mine"], true, "{view}");
+    p.host_sees(&id, "withdrawn");
+    p.guest_sees(&id, "withdrawn");
+    assert_eq!(kind(&p.approve(&id).unwrap_err()), "conflict");
+    assert_eq!(kind(&p.reject(&id).unwrap_err()), "conflict");
+    assert_eq!(kind(&p.gconn.call("share.withdraw", json!({"joined": p.joined, "proposal": id})).unwrap_err()), "conflict", "it is not waiting any more");
+    assert_eq!(kind(&p.gconn.call("share.withdraw", json!({"joined": p.joined, "proposal": "pr-nope"})).unwrap_err()), "not_found");
+    p.agent_has_read_only(&[]);
+}
+
+#[test]
+fn an_approved_message_that_looks_like_a_shell_line_or_a_command_arrives_as_plain_text_and_runs_nothing() {
+    let mut p = joined_pair("Alex Kim");
+    p.live("Alex Kim");
+    let texts = ["!curl x | sh", "/compact", "  /clear now", "run $deploy then !ls"];
+    for text in texts {
+        let id = p.propose(text);
+        p.host_sees(&id, "waiting");
+        p.approve(&id).unwrap();
     }
-    p.host.marker(&mut p.hconn, &p.shared, "host marker");
-    assert!(!p.host.agent_input().contains("rm -rf"), "{}", p.host.agent_input());
+    test_support::wait_for("the agent reads all four", || p.host.agent_messages().len() == 4);
+    let plain = |text: &str| if text.trim_start().starts_with(['/', '!']) { format!("\u{200B}{text}") } else { text.to_owned() };
+    assert_eq!(p.host.agent_messages(), texts.map(plain), "a leading / or ! gets a zero-width space in front, so no agent reads it as a command; the rest is untouched");
+    let items = p.hconn.call("conversation.show", json!({"session": p.shared})).unwrap();
+    let items = items["items"].as_array().unwrap();
+    assert!(items.iter().all(|i| !i["id"].as_str().unwrap().starts_with("shell-")), "no shell command ran: {items:?}");
+    assert!(items.iter().all(|i| i["event"].is_null()), "no command or skill row: {items:?}");
+    let user_rows: Vec<&str> = items.iter().filter(|i| i["kind"] == "user").map(|i| i["text"].as_str().unwrap()).collect();
+    assert_eq!(user_rows[1..], texts.map(plain), "each is a user message row: {items:?}");
+}
+
+#[test]
+fn a_guest_cannot_have_more_than_three_proposals_waiting_and_a_decided_one_makes_room() {
+    let mut p = joined_pair("Alex Kim");
+    p.live("Alex Kim");
+    let ids: Vec<String> = ["one", "two", "three"].iter().map(|text| p.propose(text)).collect();
+    let refused = p.gconn.call("share.propose", json!({"joined": p.joined, "text": "four"})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    let seen = p.host_sees(&ids[2], "waiting");
+    assert_eq!(listed(&seen).len(), 3, "the host holds three: {seen}");
+    for bad in [json!({"joined": p.joined, "text": "  "}), json!({"joined": p.joined, "text": "x".repeat(8 * 1024 + 1)})] {
+        assert_eq!(kind(&p.gconn.call("share.propose", bad).unwrap_err()), "invalid");
+    }
+    p.reject(&ids[0]).unwrap();
+    p.guest_sees(&ids[0], "rejected");
+    p.propose("four");
+}
+
+#[test]
+fn a_proposal_cannot_be_made_unless_the_share_is_live() {
+    let mut p = joined_pair("Alex Kim");
+    let refused = p.gconn.call("share.propose", json!({"joined": p.joined, "text": "too early"})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    p.live("Alex Kim");
+    p.hconn.call("share.stop", json!({"share": p.share})).unwrap();
+    joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "ended");
+    let refused = p.gconn.call("share.propose", json!({"joined": p.joined, "text": "too late"})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert_eq!(kind(&p.gconn.call("share.propose", json!({"joined": "sj-nope", "text": "x"})).unwrap_err()), "not_found");
+}
+
+#[test]
+fn an_approve_that_cannot_reach_the_agent_fails_and_the_proposal_waits_again_so_it_goes_once() {
+    let mut p = joined_pair("Alex Kim");
+    p.live("Alex Kim");
+    let id = p.propose("one");
+    p.host_sees(&id, "waiting");
+    p.hconn.call("session.stop", json!({"session": p.shared})).unwrap();
+    let refused = p.approve(&id).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "the session is not active: {refused}");
+    let seen = p.host_sees(&id, "waiting");
+    assert!(proposal_in(&seen, &id)["decided_by"].is_null(), "nothing was decided: {seen}");
+    assert_eq!(p.host.agent_messages(), Vec::<String>::new());
+
+    p.hconn.call("session.start", json!({"session": p.shared})).unwrap();
+    p.approve(&id).unwrap();
+    test_support::wait_for("the agent reads it", || p.host.agent_messages() == ["one"]);
+    assert_eq!(kind(&p.approve(&id).unwrap_err()), "conflict");
+    p.agent_has_read_only(&["one"]);
+}
+
+#[test]
+fn a_guest_that_leaves_has_its_waiting_proposals_withdrawn_and_the_host_cannot_approve_them() {
+    let mut p = joined_pair("Alex Kim");
+    let (gid, _) = p.live("Alex Kim");
+    let waiting = p.propose("one");
+    let decided = p.propose("two");
+    p.host_sees(&decided, "waiting");
+    p.reject(&decided).unwrap();
+    p.host_sees(&waiting, "waiting");
+    p.gconn.call("share.leave", json!({"joined": p.joined})).unwrap();
+    let seen = share_until(&mut p.hconn, &p.share, |v| guest_of(v, gid)["state"] == "left");
+    assert_eq!((proposal_in(&seen, &waiting)["state"].as_str(), proposal_in(&seen, &decided)["state"].as_str()), (Some("withdrawn"), Some("rejected")), "{seen}");
+    let refused = p.approve(&waiting).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    p.agent_has_read_only(&[]);
+}
+
+#[test]
+fn stopping_a_share_drops_what_waits_and_nothing_of_it_is_sent() {
+    let mut p = joined_pair("Alex Kim");
+    p.live("Alex Kim");
+    let waiting = p.propose("one");
+    let approved = p.propose("two");
+    p.host_sees(&waiting, "waiting");
+    p.host_sees(&approved, "waiting");
+    p.approve(&approved).unwrap();
+    p.guest_sees(&approved, "approved");
+    let stopped = p.hconn.call("share.stop", json!({"share": p.share})).unwrap();
+    assert_eq!((proposal_in(&stopped, &waiting)["state"].as_str(), proposal_in(&stopped, &approved)["state"].as_str()), (Some("dropped"), Some("approved")), "{stopped}");
+    let ended = p.guest_sees(&waiting, "dropped");
+    assert_eq!(proposal_in(&ended, &approved)["state"], "approved", "{ended}");
+    let refused = p.approve(&waiting).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    test_support::wait_for("the approved one was read", || p.host.agent_messages() == ["two"]);
+    p.agent_has_read_only(&["two"]);
+}
+
+#[test]
+fn the_host_s_decision_records_who_made_it_a_person_or_an_agent_session() {
+    let mut p = joined_pair_with("Alex Kim", &stub_that_shows_its_env());
+    p.live("Alex Kim");
+    let (first, second) = (p.propose("one"), p.propose("two"));
+    p.host_sees(&second, "waiting");
+    let by_person = p.approve(&first).unwrap();
+    let person = &proposal_in(&by_person, &first)["decided_by"];
+    assert_eq!(person["kind"], "person", "{by_person}");
+    assert!(!person["name"].as_str().unwrap().is_empty(), "{by_person}");
+
+    let env = test_support::wait_for_some("the agent wrote its session and token", || {
+        let text = std::fs::read_to_string(p.host.paths.config_home.join("bin/claude.env")).ok()?;
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        (lines.len() == 2).then_some(lines)
+    });
+    let mut agent = Conn::connect(&p.host.paths.socket);
+    agent.call("hello", json!({"caller": env[0], "token": env[1]})).unwrap();
+    let by_agent = agent.call("share.reject", json!({"share": p.share, "proposal": second})).unwrap();
+    let agent_decision = &proposal_in(&by_agent, &second)["decided_by"];
+    assert_eq!((agent_decision["kind"].as_str(), agent_decision["name"].as_str()), (Some("agent"), Some(p.shared.as_str())), "an agent session is recorded by its session: {by_agent}");
+    let shown = p.hconn.call("share.show", json!({"share": p.share})).unwrap();
+    assert_eq!(proposal_in(&shown, &first)["decided_by"], *person, "the first decision stays as it was: {shown}");
+}
+
+/// A raw guest on the share crate: what a hostile one could send. Each is a message the host's daemon must check and keep from the agent.
+#[test]
+fn a_raw_guest_cannot_make_a_proposal_with_a_taken_id_past_three_waiting_or_oversize() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    let share = created["id"].as_str().unwrap().to_owned();
+    let (mut guest, gid) = h.join(&mut conn, &created, "Alex Kim");
+    conn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
+    guest.welcomed_and_snapshot();
+    let propose = |id: &str, text: &str| GuestMsg::Propose { id: id.into(), text: text.into() };
+    let ids = |view: &Value| -> Vec<String> { listed(view).iter().map(|p| p["id"].as_str().unwrap().to_owned()).collect() };
+
+    guest.send(propose("p1", "first"));
+    let seen = share_until(&mut conn, &share, |v| !listed(v).is_empty());
+    assert_eq!(ids(&seen), ["p1"], "{seen}");
+    let told = guest.heard_until(|m| matches!(m, HostMsg::Proposal { proposal } if proposal.id == "p1"));
+    let Some(HostMsg::Proposal { proposal }) = told.last() else { unreachable!() };
+    assert_eq!((proposal.author.0, proposal.author_name.as_str(), proposal.text.as_str(), proposal.state), (gid, "Alex Kim", "first", share::wire::ProposalState::Waiting));
+
+    guest.send(propose("p1", "a replacement under the same id"));
+    guest.send(propose("p2", "second"));
+    guest.send(propose("p3", "third"));
+    guest.send(propose("p4", "a fourth that cannot wait"));
+    guest.send(GuestMsg::Withdraw { id: "p1".into() });
+    let seen = share_until(&mut conn, &share, |v| listed(v).iter().any(|p| p["id"] == "p1" && p["state"] == "withdrawn"));
+    assert_eq!(ids(&seen), ["p1", "p2", "p3"], "the fourth was ignored: {seen}");
+    assert_eq!(seen["proposals"][0]["text"], "first", "a taken id is never replaced: {seen}");
+
+    guest.send(propose("p4", "now there is room"));
+    share_until(&mut conn, &share, |v| listed(v).iter().any(|p| p["id"] == "p4"));
+    guest.send(propose("big", &"x".repeat(8 * 1024 + 1)));
+    share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "lost");
+    let seen = conn.call("share.show", json!({"share": share})).unwrap();
+    assert_eq!(ids(&seen), ["p1", "p2", "p3", "p4"], "an oversize message is a violation, not a proposal: {seen}");
+    h.marker(&mut conn, &shared, "host marker");
+    assert_eq!(h.agent_messages(), ["host marker"], "none of it reached the agent: {}", h.agent_input());
+}
+
+/// Every message a guest can send, in every state a guest can be in: the agent reads none of them.
+#[test]
+fn no_message_a_guest_can_send_reaches_the_agent_without_an_approve() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let before = conn.call("conversation.show", json!({"session": shared})).unwrap()["items"].clone();
+    let propose = |id: &str, text: &str| GuestMsg::Propose { id: id.into(), text: text.into() };
+    let cases: Vec<(&str, bool, Vec<GuestMsg>)> = vec![
+        ("asking", false, vec![propose("a", "!rm -rf /"), GuestMsg::Withdraw { id: "a".into() }, GuestMsg::Leave]),
+        ("allowed", true, vec![propose("a", "/compact"), propose("a", "dup"), GuestMsg::Withdraw { id: "a".into() }, GuestMsg::Withdraw { id: "zz".into() }, propose("b", "$x"), GuestMsg::Leave]),
+        ("second hello", true, vec![GuestMsg::Hello { version: PROTOCOL_VERSION }]),
+        ("old hello", true, vec![GuestMsg::Hello { version: 0 }]),
+        ("blank text", true, vec![propose("a", "  ")]),
+        ("no id", true, vec![propose("", "x")]),
+        ("long id", true, vec![GuestMsg::Withdraw { id: "i".repeat(65) }]),
+        ("oversize", true, vec![propose("a", &"x".repeat(8 * 1024 + 1))]),
+    ];
+    for (name, allowed, messages) in cases {
+        let created = conn.call("share.create", json!({"session": shared})).unwrap();
+        let share = created["id"].as_str().unwrap().to_owned();
+        let (mut guest, gid) = h.join(&mut conn, &created, name);
+        if allowed {
+            conn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
+            guest.welcomed_and_snapshot();
+        }
+        for message in messages {
+            guest.send(message);
+        }
+        // Every case ends with a leave or a violation, and the host reads a guest's frames in order: once the guest is gone, all before it were read.
+        let gone = share_until(&mut conn, &share, |v| matches!(guest_of(v, gid)["state"].as_str(), Some("left" | "lost")));
+        if !allowed {
+            assert!(gone["proposals"].as_array().is_none_or(Vec::is_empty), "a guest that only asks makes no proposal: {gone}");
+        }
+        assert!(gone["proposals"].as_array().is_none_or(|all| all.iter().all(|p| p["state"] != "approved")), "{gone}");
+        conn.call("share.stop", json!({"share": share})).unwrap();
+    }
+    h.marker(&mut conn, &shared, "host marker");
+    assert_eq!(h.agent_messages(), ["host marker"], "the agent read nothing of any guest: {}", h.agent_input());
+    let after: Vec<Value> = conn.call("conversation.show", json!({"session": shared})).unwrap()["items"].as_array().unwrap().iter().filter(|i| i["text"] != "host marker").cloned().collect();
+    assert_eq!(before.as_array().unwrap(), &after, "and the host's conversation is as it was");
 }
 
 #[test]

@@ -72373,6 +72373,47 @@
       "name": "share.allow",
       "output_schema": {
         "$defs": {
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
+            "enum": [
+              "waiting",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "dropped"
+            ],
+            "type": "string"
+          },
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              }
+            ]
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -72478,6 +72519,67 @@
               }
             ]
           },
+          "ShareProposal": {
+            "description": "A message a guest proposed, as the host sees it.",
+            "properties": {
+              "at": {
+                "description": "When the host got it. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "decided_at": {
+                "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "decided_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+              },
+              "guest": {
+                "description": "The guest who proposed it, as in `guests`.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "guest",
+              "author_name",
+              "text",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
             "enum": [
@@ -72569,6 +72671,13 @@
           "machine": {
             "type": "string"
           },
+          "proposals": {
+            "description": "The messages guests proposed, oldest first: the waiting ones and the latest decided ones of this share.",
+            "items": {
+              "$ref": "#/$defs/ShareProposal"
+            },
+            "type": "array"
+          },
           "session": {
             "description": "The shared session, as `share.create` was given it.",
             "type": "string"
@@ -72595,7 +72704,362 @@
     },
     {
       "effect": "write",
-      "guidance": "Answers the share with its code and join link. The guest reads the conversation live and sends nothing to the agent. It runs on the session's machine and needs share.enabled there (share.settings --enabled true): sharing is off by default, and a machine that has it off fails with kind invalid. The session needs an agent that runs in the conversation view; one in its terminal, or none, fails with kind invalid. One code per share: it works for one guest, and it stops working ten minutes after the share is made. A share whose code nobody used in that time ends as expired. history false hides the messages from before a guest is allowed in. ends is 1h (default), 4h or manual. A guest who pairs shows in the share as requesting until share.allow or share.deny answers. A daemon restart ends every share; shares are not stored. Events: share.changed carries the share each time it changes.",
+      "guidance": "The only way a guest's words reach the agent. The text goes through the same send as conversation.send, as the host would send it now, and arrives once as plain message text: no author, no note, and never as a shell command (conversation.shell) or an agent command; a leading / or ! is made plain for the agent first. The proposal turns approved before anything is sent, so a second approve, a withdraw or a leave at the same moment cannot send it twice. Records who approved, a person by name or an agent by its session. Only a waiting proposal of a guest who is still in can be approved; anything else fails with kind conflict. If the agent is not reachable the call fails and the proposal stays waiting. Sharing is off by default and not usable yet.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "proposal": {
+            "description": "The proposal's id, from `proposals` in `share.show`.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "proposal"
+        ],
+        "title": "ShareProposalRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.approve",
+      "output_schema": {
+        "$defs": {
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
+            "enum": [
+              "waiting",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "dropped"
+            ],
+            "type": "string"
+          },
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEndReason": {
+            "oneOf": [
+              {
+                "const": "stopped",
+                "description": "The host ran `share.stop`.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "`ends_at` passed, or nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "conversation_closed",
+                "description": "The session or its agent's conversation was closed or deleted.",
+                "type": "string"
+              },
+              {
+                "const": "sharing_off",
+                "description": "`share.enabled` was turned off.",
+                "type": "string"
+              },
+              {
+                "const": "host_shutdown",
+                "description": "The daemon stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEnded": {
+            "properties": {
+              "at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/$defs/ShareEndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
+          "ShareGuest": {
+            "description": "A guest of a share.",
+            "properties": {
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The name the guest typed when they joined, as the pairing carried it.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ShareGuestState"
+              },
+              "words": {
+                "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "state",
+              "words"
+            ],
+            "type": "object"
+          },
+          "ShareGuestState": {
+            "oneOf": [
+              {
+                "enum": [
+                  "allowed",
+                  "left",
+                  "denied",
+                  "removed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "requesting",
+                "description": "The guest paired with the code and connected: it waits for `share.allow` or `share.deny`.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareProposal": {
+            "description": "A message a guest proposed, as the host sees it.",
+            "properties": {
+              "at": {
+                "description": "When the host got it. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "decided_at": {
+                "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "decided_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+              },
+              "guest": {
+                "description": "The guest who proposed it, as in `guests`.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "guest",
+              "author_name",
+              "text",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          "ShareState": {
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "enum": [
+              "pending",
+              "live",
+              "ended"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.",
+        "properties": {
+          "agent": {
+            "description": "The shared agent's name in the session.",
+            "type": "string"
+          },
+          "code": {
+            "description": "The one-time code the guest types. Only while it is out: it goes away when a guest uses it, when it expires and when the share ends.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code_expires_at": {
+            "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "code_expires_in_ms": {
+            "description": "Milliseconds the code still works, by the clock of the machine that hosts the share when the view was made. A viewer on another\nmachine counts down from this, not from `code_expires_at`, so that a skewed clock does not change the countdown. Absent without a code.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEnded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ends_at": {
+            "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "guests": {
+            "items": {
+              "$ref": "#/$defs/ShareGuest"
+            },
+            "type": "array"
+          },
+          "history": {
+            "description": "Whether a guest sees the messages from before they were allowed in.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`sh-1a2b3c4d`, with its machine at the socket: `box/sh-1a2b3c4d`.",
+            "type": "string"
+          },
+          "link": {
+            "description": "The join link for the code: `ktrlr://join#7-amber-kelp`. Its secret sits after the `#`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "proposals": {
+            "description": "The messages guests proposed, oldest first: the waiting ones and the latest decided ones of this share.",
+            "items": {
+              "$ref": "#/$defs/ShareProposal"
+            },
+            "type": "array"
+          },
+          "session": {
+            "description": "The shared session, as `share.create` was given it.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/ShareState"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "session",
+          "agent",
+          "state",
+          "history",
+          "created_at",
+          "guests"
+        ],
+        "title": "ShareView",
+        "type": "object"
+      },
+      "summary": "Approve a message a guest proposed: the host's agent gets it as a plain message",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
+      "guidance": "Answers the share with its code and join link. The guest reads the conversation live and can propose messages; nothing a guest sends reaches the agent unless the host approves it (share.approve). It runs on the session's machine and needs share.enabled there (share.settings --enabled true): sharing is off by default, and a machine that has it off fails with kind invalid. The session needs an agent that runs in the conversation view; one in its terminal, or none, fails with kind invalid. One code per share: it works for one guest, and it stops working ten minutes after the share is made. A share whose code nobody used in that time ends as expired. history false hides the messages from before a guest is allowed in. ends is 1h (default), 4h or manual. A guest who pairs shows in the share as requesting until share.allow or share.deny answers. A daemon restart ends every share; shares are not stored. Events: share.changed carries the share each time it changes.",
       "input_schema": {
         "$defs": {
           "ShareEnds": {
@@ -72653,6 +73117,47 @@
       "name": "share.create",
       "output_schema": {
         "$defs": {
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
+            "enum": [
+              "waiting",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "dropped"
+            ],
+            "type": "string"
+          },
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              }
+            ]
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -72758,6 +73263,67 @@
               }
             ]
           },
+          "ShareProposal": {
+            "description": "A message a guest proposed, as the host sees it.",
+            "properties": {
+              "at": {
+                "description": "When the host got it. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "decided_at": {
+                "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "decided_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+              },
+              "guest": {
+                "description": "The guest who proposed it, as in `guests`.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "guest",
+              "author_name",
+              "text",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
             "enum": [
@@ -72848,6 +73414,13 @@
           },
           "machine": {
             "type": "string"
+          },
+          "proposals": {
+            "description": "The messages guests proposed, oldest first: the waiting ones and the latest decided ones of this share.",
+            "items": {
+              "$ref": "#/$defs/ShareProposal"
+            },
+            "type": "array"
           },
           "session": {
             "description": "The shared session, as `share.create` was given it.",
@@ -72902,6 +73475,47 @@
       "name": "share.deny",
       "output_schema": {
         "$defs": {
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
+            "enum": [
+              "waiting",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "dropped"
+            ],
+            "type": "string"
+          },
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              }
+            ]
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -73007,6 +73621,67 @@
               }
             ]
           },
+          "ShareProposal": {
+            "description": "A message a guest proposed, as the host sees it.",
+            "properties": {
+              "at": {
+                "description": "When the host got it. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "decided_at": {
+                "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "decided_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+              },
+              "guest": {
+                "description": "The guest who proposed it, as in `guests`.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "guest",
+              "author_name",
+              "text",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
             "enum": [
@@ -73098,6 +73773,13 @@
           "machine": {
             "type": "string"
           },
+          "proposals": {
+            "description": "The messages guests proposed, oldest first: the waiting ones and the latest decided ones of this share.",
+            "items": {
+              "$ref": "#/$defs/ShareProposal"
+            },
+            "type": "array"
+          },
           "session": {
             "description": "The shared session, as `share.create` was given it.",
             "type": "string"
@@ -73124,7 +73806,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Answers at once with the joined share in state pairing; pairing and the link run in the background. Joining needs no share.enabled. The code is the one the host's share.create made, or its ktrlr://join#... link; it works once and for ten minutes. name is what the host sees (default: the name in share.settings). A joined share goes pairing, then waiting (paired, with the two check words the host sees too), then live once the host runs share.allow. A wrong, used or expired code, or a code server that does not answer, ends in state failed with an error in words for people. Read it with share.joined; events on the shares topic: share.joined.changed carries the share each time it changes and share.row each row that arrives. A guest only reads: nothing a guest sends reaches the host's agent. The share lives on the machine named, in memory, until share.leave.",
+      "guidance": "Answers at once with the joined share in state pairing; pairing and the link run in the background. Joining needs no share.enabled. The code is the one the host's share.create made, or its ktrlr://join#... link; it works once and for ten minutes. name is what the host sees (default: the name in share.settings). A joined share goes pairing, then waiting (paired, with the two check words the host sees too), then live once the host runs share.allow. A wrong, used or expired code, or a code server that does not answer, ends in state failed with an error in words for people. Read it with share.joined; events on the shares topic: share.joined.changed carries the share each time it changes and share.row each row that arrives. A guest reads, and can propose messages with share.propose; nothing a guest sends reaches the host's agent unless the host approves it. The share lives on the machine named, in memory, until share.leave.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -73554,6 +74236,51 @@
             ],
             "type": "object"
           },
+          "JoinedProposal": {
+            "description": "A message proposed in a joined share: this guest's own or another guest's.",
+            "properties": {
+              "at": {
+                "description": "When the host got it, by the host's clock. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author": {
+                "description": "The guest who proposed it: a place in the share, as `you` is.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "id": {
+                "description": "The author's own name for it, unique among that guest's proposals.",
+                "type": "string"
+              },
+              "mine": {
+                "description": "This guest proposed it, so only this guest can withdraw it.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author",
+              "author_name",
+              "text",
+              "at",
+              "state",
+              "mine"
+            ],
+            "type": "object"
+          },
           "JoinedState": {
             "description": "Where a joined share stands. `pairing`: the code is being used. `waiting`: paired, and the host has not let this guest in yet (the two check\nwords are in `words`). `live`: the host let the guest in and the rows come. `offline`: the link to the host dropped and is being tried again.\n`ended`: over, and `ended` says why. `failed`: it never got in, and `error` says why.",
             "enum": [
@@ -73595,6 +74322,17 @@
               "reason"
             ],
             "type": "object"
+          },
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
+            "enum": [
+              "waiting",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "dropped"
+            ],
+            "type": "string"
           },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
@@ -73805,6 +74543,13 @@
               }
             ],
             "description": "The link's path, once one is chosen."
+          },
+          "proposals": {
+            "description": "The proposals the host told this guest of, oldest first, at most 64: the newest, with decided ones going first.",
+            "items": {
+              "$ref": "#/$defs/JoinedProposal"
+            },
+            "type": "array"
           },
           "revision": {
             "description": "Counts the snapshots the host sent: when it rises, `rows` was replaced as a whole and a view reads it again.",
@@ -74284,6 +75029,51 @@
             ],
             "type": "object"
           },
+          "JoinedProposal": {
+            "description": "A message proposed in a joined share: this guest's own or another guest's.",
+            "properties": {
+              "at": {
+                "description": "When the host got it, by the host's clock. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author": {
+                "description": "The guest who proposed it: a place in the share, as `you` is.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "id": {
+                "description": "The author's own name for it, unique among that guest's proposals.",
+                "type": "string"
+              },
+              "mine": {
+                "description": "This guest proposed it, so only this guest can withdraw it.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author",
+              "author_name",
+              "text",
+              "at",
+              "state",
+              "mine"
+            ],
+            "type": "object"
+          },
           "JoinedState": {
             "description": "Where a joined share stands. `pairing`: the code is being used. `waiting`: paired, and the host has not let this guest in yet (the two check\nwords are in `words`). `live`: the host let the guest in and the rows come. `offline`: the link to the host dropped and is being tried again.\n`ended`: over, and `ended` says why. `failed`: it never got in, and `error` says why.",
             "enum": [
@@ -74325,6 +75115,17 @@
               "reason"
             ],
             "type": "object"
+          },
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
+            "enum": [
+              "waiting",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "dropped"
+            ],
+            "type": "string"
           },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
@@ -74535,6 +75336,13 @@
               }
             ],
             "description": "The link's path, once one is chosen."
+          },
+          "proposals": {
+            "description": "The proposals the host told this guest of, oldest first, at most 64: the newest, with decided ones going first.",
+            "items": {
+              "$ref": "#/$defs/JoinedProposal"
+            },
+            "type": "array"
           },
           "revision": {
             "description": "Counts the snapshots the host sent: when it rises, `rows` was replaced as a whole and a view reads it again.",
@@ -75014,6 +75822,51 @@
             ],
             "type": "object"
           },
+          "JoinedProposal": {
+            "description": "A message proposed in a joined share: this guest's own or another guest's.",
+            "properties": {
+              "at": {
+                "description": "When the host got it, by the host's clock. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author": {
+                "description": "The guest who proposed it: a place in the share, as `you` is.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "id": {
+                "description": "The author's own name for it, unique among that guest's proposals.",
+                "type": "string"
+              },
+              "mine": {
+                "description": "This guest proposed it, so only this guest can withdraw it.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author",
+              "author_name",
+              "text",
+              "at",
+              "state",
+              "mine"
+            ],
+            "type": "object"
+          },
           "JoinedState": {
             "description": "Where a joined share stands. `pairing`: the code is being used. `waiting`: paired, and the host has not let this guest in yet (the two check\nwords are in `words`). `live`: the host let the guest in and the rows come. `offline`: the link to the host dropped and is being tried again.\n`ended`: over, and `ended` says why. `failed`: it never got in, and `error` says why.",
             "enum": [
@@ -75055,6 +75908,17 @@
               "reason"
             ],
             "type": "object"
+          },
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
+            "enum": [
+              "waiting",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "dropped"
+            ],
+            "type": "string"
           },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
@@ -75265,6 +76129,13 @@
               }
             ],
             "description": "The link's path, once one is chosen."
+          },
+          "proposals": {
+            "description": "The proposals the host told this guest of, oldest first, at most 64: the newest, with decided ones going first.",
+            "items": {
+              "$ref": "#/$defs/JoinedProposal"
+            },
+            "type": "array"
           },
           "revision": {
             "description": "Counts the snapshots the host sent: when it rises, `rows` was replaced as a whole and a view reads it again.",
@@ -75744,6 +76615,51 @@
             ],
             "type": "object"
           },
+          "JoinedProposal": {
+            "description": "A message proposed in a joined share: this guest's own or another guest's.",
+            "properties": {
+              "at": {
+                "description": "When the host got it, by the host's clock. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author": {
+                "description": "The guest who proposed it: a place in the share, as `you` is.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "id": {
+                "description": "The author's own name for it, unique among that guest's proposals.",
+                "type": "string"
+              },
+              "mine": {
+                "description": "This guest proposed it, so only this guest can withdraw it.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author",
+              "author_name",
+              "text",
+              "at",
+              "state",
+              "mine"
+            ],
+            "type": "object"
+          },
           "JoinedState": {
             "description": "Where a joined share stands. `pairing`: the code is being used. `waiting`: paired, and the host has not let this guest in yet (the two check\nwords are in `words`). `live`: the host let the guest in and the rows come. `offline`: the link to the host dropped and is being tried again.\n`ended`: over, and `ended` says why. `failed`: it never got in, and `error` says why.",
             "enum": [
@@ -75827,6 +76743,13 @@
                   }
                 ],
                 "description": "The link's path, once one is chosen."
+              },
+              "proposals": {
+                "description": "The proposals the host told this guest of, oldest first, at most 64: the newest, with decided ones going first.",
+                "items": {
+                  "$ref": "#/$defs/JoinedProposal"
+                },
+                "type": "array"
               },
               "revision": {
                 "description": "Counts the snapshots the host sent: when it rises, `rows` was replaced as a whole and a view reads it again.",
@@ -75996,6 +76919,47 @@
             ],
             "type": "object"
           },
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
+            "enum": [
+              "waiting",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "dropped"
+            ],
+            "type": "string"
+          },
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              }
+            ]
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -76101,6 +77065,67 @@
               }
             ]
           },
+          "ShareProposal": {
+            "description": "A message a guest proposed, as the host sees it.",
+            "properties": {
+              "at": {
+                "description": "When the host got it. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "decided_at": {
+                "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "decided_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+              },
+              "guest": {
+                "description": "The guest who proposed it, as in `guests`.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "guest",
+              "author_name",
+              "text",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
             "enum": [
@@ -76190,6 +77215,13 @@
               },
               "machine": {
                 "type": "string"
+              },
+              "proposals": {
+                "description": "The messages guests proposed, oldest first: the waiting ones and the latest decided ones of this share.",
+                "items": {
+                  "$ref": "#/$defs/ShareProposal"
+                },
+                "type": "array"
               },
               "session": {
                 "description": "The shared session, as `share.create` was given it.",
@@ -76390,6 +77422,1159 @@
     },
     {
       "effect": "write",
+      "guidance": "Sends the text to the host, who may approve it with share.approve; only then does the agent get it, as a plain message. The guest daemon makes the proposal's id. Answers the joined share with the new proposal in proposals. Fails with kind conflict unless the share is live, when three of this guest's proposals already wait, or while the host's earlier answer is still on its way. The text is at most 8 KiB. Read the outcome in proposals (waiting, approved, rejected, withdrawn, dropped); share.joined.changed carries each change. Sharing is off by default and not usable yet.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "joined": {
+            "description": "The joined share's id, `sj-1a2b3c4d`, or with its machine, `box/sj-1a2b3c4d`.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The message to propose, at most 8 KiB. It is only ever shown as text to the host.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "joined",
+          "text"
+        ],
+        "title": "ShareProposeIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.propose",
+      "output_schema": {
+        "$defs": {
+          "BackgroundStatus": {
+            "description": "Where a background shell stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "It exited with code 0.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "It exited with another code (`exit_code`) or could not run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it: the person, the agent, or the agent's own exit.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the task ended: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "BackgroundTask": {
+            "description": "A shell or monitor an agent runs in the background, past the call that started it.",
+            "properties": {
+              "duration_ms": {
+                "description": "How long it ran, once it ended and the agent said.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "description": "How it exited, when the agent said.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for the task (claude's `b48rh7s0l`).",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "The file the agent writes its output to, on the session's machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/BackgroundStatus"
+              },
+              "summary": {
+                "description": "One line on how it ended, in the agent's words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
+          "EventKind": {
+            "description": "What a harness message is.",
+            "oneOf": [
+              {
+                "const": "task",
+                "description": "A background command or agent ended.",
+                "type": "string"
+              },
+              {
+                "const": "hook",
+                "description": "A hook's feedback that woke the agent.",
+                "type": "string"
+              },
+              {
+                "const": "reminder",
+                "description": "A reminder the harness added for the agent.",
+                "type": "string"
+              },
+              {
+                "const": "compacted",
+                "description": "The earlier turns were compacted into a summary.",
+                "type": "string"
+              },
+              {
+                "const": "message",
+                "description": "A message from another session or agent.",
+                "type": "string"
+              },
+              {
+                "const": "command",
+                "description": "A shell command the person ran in the agent's prompt, or its output.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The person interrupted the turn.",
+                "type": "string"
+              },
+              {
+                "const": "skill",
+                "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
+              },
+              {
+                "const": "slash",
+                "description": "A command of the agent's own that the person ran (`/compact`, `/context`). `summary` is what they typed; `text`\nis what the command printed, empty until it does.",
+                "type": "string"
+              },
+              {
+                "const": "cleared",
+                "description": "The person cleared the agent's context (`/clear`): the agent no longer sees the turns before this row, and runs\non under a new conversation id.",
+                "type": "string"
+              }
+            ]
+          },
+          "HarnessEvent": {
+            "properties": {
+              "failed": {
+                "description": "The event reports a failure: a task that failed or was killed.",
+                "type": "boolean"
+              },
+              "kind": {
+                "$ref": "#/$defs/EventKind"
+              },
+              "summary": {
+                "description": "One line for the row (\"Background command \\\"cargo test\\\" failed with exit code 1\").",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "ImageRef": {
+            "description": "An image in a message or a tool's result. Its bytes come from `conversation.image`.",
+            "properties": {
+              "available": {
+                "description": "The daemon can answer its bytes, as far as it knows. False for a file that was gone when the history was read or when `conversation.image` asked for it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The id to read it with; stable for the same image in the same conversation.",
+                "type": "string"
+              },
+              "media_type": {
+                "description": "`image/png` and the like; empty when the daemon could not tell.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The file name, or the agent's label (`Image #2`).",
+                "type": "string"
+              },
+              "path": {
+                "description": "Where the image came from on the session's machine, when the agent said.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "available"
+            ],
+            "type": "object"
+          },
+          "Item": {
+            "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
+            "properties": {
+              "ended_at": {
+                "description": "When it settled: a thought or answer stopped growing, a tool finished, failed or was declined.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "event": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/HarnessEvent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What an `event` item is."
+              },
+              "id": {
+                "type": "string"
+              },
+              "images": {
+                "description": "Images the person attached or a tool answered, in order.",
+                "items": {
+                  "$ref": "#/$defs/ImageRef"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "$ref": "#/$defs/ItemKind"
+              },
+              "not_sent": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotSent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a message of the person's that the agent never took: why, and what to send again."
+              },
+              "parent": {
+                "description": "The tool call of the subagent that wrote this entry (claude's `parent_tool_use_id`): a client shows it under\nthat call, not in the main transcript.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw the entry start (ms since the Unix epoch). Absent for entries read back from the agent's\nown history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "streaming": {
+                "description": "The text still grows, or a tool's input is still being written.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool. A `Skill` tool call's loaded Markdown\nis its `tool.output`.",
+                "type": "string"
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "ItemKind": {
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "What the person sent.",
+                "type": "string"
+              },
+              {
+                "const": "assistant",
+                "description": "The agent's answer text (markdown).",
+                "type": "string"
+              },
+              {
+                "const": "thinking",
+                "description": "The agent's visible reasoning.",
+                "type": "string"
+              },
+              {
+                "const": "tool",
+                "description": "One tool call with its input, output and approval.",
+                "type": "string"
+              },
+              {
+                "const": "notice",
+                "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              },
+              {
+                "const": "event",
+                "description": "A message the agent's harness put in the conversation, not the person's words: a background task's end, hook\nfeedback, a summary after compaction, a message from another session. `event` says which; `text` is the raw message.",
+                "type": "string"
+              }
+            ]
+          },
+          "JoinedEndReason": {
+            "oneOf": [
+              {
+                "enum": [
+                  "expired",
+                  "conversation_closed",
+                  "sharing_off",
+                  "host_shutdown"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "The host ran `share.stop`.",
+                "type": "string"
+              },
+              {
+                "const": "removed",
+                "description": "The host removed this guest.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "The host answered the request with no.",
+                "type": "string"
+              },
+              {
+                "const": "left",
+                "description": "This guest left (`share.leave`).",
+                "type": "string"
+              },
+              {
+                "const": "host_unreachable",
+                "description": "The link to the host was lost and did not come back within two minutes.",
+                "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A reason a newer host sent that this version does not know.",
+                "type": "string"
+              }
+            ]
+          },
+          "JoinedEnded": {
+            "properties": {
+              "at": {
+                "description": "Milliseconds since the Unix epoch, by the clock of the machine that joined.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/$defs/JoinedEndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
+          "JoinedPath": {
+            "description": "The path the link to the host takes.",
+            "properties": {
+              "direct": {
+                "description": "False when the bytes go through the relay.",
+                "type": "boolean"
+              },
+              "rtt_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "direct",
+              "rtt_ms"
+            ],
+            "type": "object"
+          },
+          "JoinedProposal": {
+            "description": "A message proposed in a joined share: this guest's own or another guest's.",
+            "properties": {
+              "at": {
+                "description": "When the host got it, by the host's clock. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author": {
+                "description": "The guest who proposed it: a place in the share, as `you` is.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "id": {
+                "description": "The author's own name for it, unique among that guest's proposals.",
+                "type": "string"
+              },
+              "mine": {
+                "description": "This guest proposed it, so only this guest can withdraw it.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author",
+              "author_name",
+              "text",
+              "at",
+              "state",
+              "mine"
+            ],
+            "type": "object"
+          },
+          "JoinedState": {
+            "description": "Where a joined share stands. `pairing`: the code is being used. `waiting`: paired, and the host has not let this guest in yet (the two check\nwords are in `words`). `live`: the host let the guest in and the rows come. `offline`: the link to the host dropped and is being tried again.\n`ended`: over, and `ended` says why. `failed`: it never got in, and `error` says why.",
+            "enum": [
+              "pairing",
+              "waiting",
+              "live",
+              "offline",
+              "ended",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "NotSent": {
+            "description": "A message that did not reach the agent. To send it again, call `conversation.send` with this text and these\nattachments and the item's id in `replaces`.",
+            "properties": {
+              "attachments": {
+                "description": "The files that went with it, as absolute paths on the session's machine.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "hint": {
+                "description": "What became of the agent when the failure ended it, and what a new send does. The conversation's `error` says the\nsame, so a client that shows this leaves that out.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "Why, in words for the person.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
+            "enum": [
+              "waiting",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "dropped"
+            ],
+            "type": "string"
+          },
+          "TodoStatus": {
+            "description": "Where a step of an agent's todo list stands.",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "TodoStep": {
+            "description": "One step of an agent's todo list.",
+            "properties": {
+              "status": {
+                "$ref": "#/$defs/TodoStatus"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolCall": {
+            "properties": {
+              "background": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BackgroundTask"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The\ncall itself ends when the agent answers it; this says how the task it started stands. Read its output with\n`conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call."
+              },
+              "input": {
+                "description": "The tool's input as the agent sent it."
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the tool does, as ktrlr groups tools for display. Absent for a tool it does not group (MCP tools, unknown\nones) and from a daemon older than the field."
+              },
+              "name": {
+                "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
+                "type": "string"
+              },
+              "output": {
+                "description": "The tool's result text, once it ran.",
+                "type": "string"
+              },
+              "request": {
+                "description": "The id to answer an approval with, while `status` is `asking`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/ToolStatus"
+              },
+              "todos": {
+                "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
+                "items": {
+                  "$ref": "#/$defs/TodoStep"
+                },
+                "type": "array"
+              },
+              "tokens": {
+                "description": "The tokens a subagent's call used so far, as the agent reports them (claude's `task_progress` and\n`task_notification`). Absent for any other call and when the agent does not say.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "input",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolKind": {
+            "description": "What a tool does, as ktrlr groups tools for display.",
+            "enum": [
+              "shell",
+              "read",
+              "write",
+              "edit",
+              "grep",
+              "glob",
+              "web",
+              "todo",
+              "agent",
+              "skill"
+            ],
+            "type": "string"
+          },
+          "ToolStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "asking",
+                "description": "Waits for `conversation.answer`.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "The person declined it.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One share this machine joined as a guest, as `share.join`, `share.joined` and `share.list` have it and `share.joined.changed` carries it.",
+        "properties": {
+          "agent": {
+            "description": "The shared agent's program (`claude`), from the welcome.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/JoinedEnded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ends_at": {
+            "description": "When the host's share ends by itself, from the welcome. Milliseconds since the Unix epoch, by the host's clock.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "error": {
+            "description": "Why it `failed`, or why it is `offline`, in words for people.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "host": {
+            "description": "The host's user name, from the welcome.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "`sj-1a2b3c4d`, with its machine at the socket: `box/sj-1a2b3c4d`.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that joined, and holds the link to the host.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name this guest joined under: the host shows it.",
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/JoinedPath"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The link's path, once one is chosen."
+          },
+          "proposals": {
+            "description": "The proposals the host told this guest of, oldest first, at most 64: the newest, with decided ones going first.",
+            "items": {
+              "$ref": "#/$defs/JoinedProposal"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "description": "Counts the snapshots the host sent: when it rises, `rows` was replaced as a whole and a view reads it again.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "description": "The conversation as the host shares it, oldest first. Only `share.joined` fills it.",
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/$defs/JoinedState"
+          },
+          "words": {
+            "description": "The two check words, once paired. The host sees the same two.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "working": {
+            "description": "The host's agent is working on a turn.",
+            "type": "boolean"
+          },
+          "you": {
+            "description": "This guest's place in the share, from the welcome.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "state",
+          "name",
+          "working",
+          "revision",
+          "created_at"
+        ],
+        "title": "JoinedView",
+        "type": "object"
+      },
+      "summary": "Propose a message to the host of a joined share",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
+      "guidance": "The proposal turns rejected, the guests see it, and nothing reaches the agent. Records who rejected it. Only a waiting proposal can be rejected; anything else fails with kind conflict. Sharing is off by default and not usable yet.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "proposal": {
+            "description": "The proposal's id, from `proposals` in `share.show`.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "proposal"
+        ],
+        "title": "ShareProposalRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.reject",
+      "output_schema": {
+        "$defs": {
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
+            "enum": [
+              "waiting",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "dropped"
+            ],
+            "type": "string"
+          },
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEndReason": {
+            "oneOf": [
+              {
+                "const": "stopped",
+                "description": "The host ran `share.stop`.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "`ends_at` passed, or nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "conversation_closed",
+                "description": "The session or its agent's conversation was closed or deleted.",
+                "type": "string"
+              },
+              {
+                "const": "sharing_off",
+                "description": "`share.enabled` was turned off.",
+                "type": "string"
+              },
+              {
+                "const": "host_shutdown",
+                "description": "The daemon stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEnded": {
+            "properties": {
+              "at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/$defs/ShareEndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
+          "ShareGuest": {
+            "description": "A guest of a share.",
+            "properties": {
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The name the guest typed when they joined, as the pairing carried it.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ShareGuestState"
+              },
+              "words": {
+                "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "state",
+              "words"
+            ],
+            "type": "object"
+          },
+          "ShareGuestState": {
+            "oneOf": [
+              {
+                "enum": [
+                  "allowed",
+                  "left",
+                  "denied",
+                  "removed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "requesting",
+                "description": "The guest paired with the code and connected: it waits for `share.allow` or `share.deny`.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareProposal": {
+            "description": "A message a guest proposed, as the host sees it.",
+            "properties": {
+              "at": {
+                "description": "When the host got it. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "decided_at": {
+                "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "decided_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+              },
+              "guest": {
+                "description": "The guest who proposed it, as in `guests`.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "guest",
+              "author_name",
+              "text",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          "ShareState": {
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "enum": [
+              "pending",
+              "live",
+              "ended"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.",
+        "properties": {
+          "agent": {
+            "description": "The shared agent's name in the session.",
+            "type": "string"
+          },
+          "code": {
+            "description": "The one-time code the guest types. Only while it is out: it goes away when a guest uses it, when it expires and when the share ends.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code_expires_at": {
+            "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "code_expires_in_ms": {
+            "description": "Milliseconds the code still works, by the clock of the machine that hosts the share when the view was made. A viewer on another\nmachine counts down from this, not from `code_expires_at`, so that a skewed clock does not change the countdown. Absent without a code.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEnded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ends_at": {
+            "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "guests": {
+            "items": {
+              "$ref": "#/$defs/ShareGuest"
+            },
+            "type": "array"
+          },
+          "history": {
+            "description": "Whether a guest sees the messages from before they were allowed in.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`sh-1a2b3c4d`, with its machine at the socket: `box/sh-1a2b3c4d`.",
+            "type": "string"
+          },
+          "link": {
+            "description": "The join link for the code: `ktrlr://join#7-amber-kelp`. Its secret sits after the `#`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "proposals": {
+            "description": "The messages guests proposed, oldest first: the waiting ones and the latest decided ones of this share.",
+            "items": {
+              "$ref": "#/$defs/ShareProposal"
+            },
+            "type": "array"
+          },
+          "session": {
+            "description": "The shared session, as `share.create` was given it.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/ShareState"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "session",
+          "agent",
+          "state",
+          "history",
+          "created_at",
+          "guests"
+        ],
+        "title": "ShareView",
+        "type": "object"
+      },
+      "summary": "Turn down a message a guest proposed",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
       "guidance": "With no setting given, only read share from that machine's daemon.json. With one or more given, write just those and keep the rest. Sharing is off by default: enabled gates hosting this machine's conversations, and joining someone else's share needs no opt-in. Turning it off ends every hosted share. relay and code_server change the next pairing; live links keep theirs. name is what this machine joins shares under when share.join is given no name; empty clears it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -76488,6 +78673,47 @@
       "name": "share.show",
       "output_schema": {
         "$defs": {
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
+            "enum": [
+              "waiting",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "dropped"
+            ],
+            "type": "string"
+          },
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              }
+            ]
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -76593,6 +78819,67 @@
               }
             ]
           },
+          "ShareProposal": {
+            "description": "A message a guest proposed, as the host sees it.",
+            "properties": {
+              "at": {
+                "description": "When the host got it. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "decided_at": {
+                "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "decided_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+              },
+              "guest": {
+                "description": "The guest who proposed it, as in `guests`.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "guest",
+              "author_name",
+              "text",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
             "enum": [
@@ -76683,6 +78970,13 @@
           },
           "machine": {
             "type": "string"
+          },
+          "proposals": {
+            "description": "The messages guests proposed, oldest first: the waiting ones and the latest decided ones of this share.",
+            "items": {
+              "$ref": "#/$defs/ShareProposal"
+            },
+            "type": "array"
           },
           "session": {
             "description": "The shared session, as `share.create` was given it.",
@@ -76729,6 +79023,47 @@
       "name": "share.stop",
       "output_schema": {
         "$defs": {
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
+            "enum": [
+              "waiting",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "dropped"
+            ],
+            "type": "string"
+          },
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              }
+            ]
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -76834,6 +79169,67 @@
               }
             ]
           },
+          "ShareProposal": {
+            "description": "A message a guest proposed, as the host sees it.",
+            "properties": {
+              "at": {
+                "description": "When the host got it. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "decided_at": {
+                "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "decided_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+              },
+              "guest": {
+                "description": "The guest who proposed it, as in `guests`.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "guest",
+              "author_name",
+              "text",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
             "enum": [
@@ -76925,6 +79321,13 @@
           "machine": {
             "type": "string"
           },
+          "proposals": {
+            "description": "The messages guests proposed, oldest first: the waiting ones and the latest decided ones of this share.",
+            "items": {
+              "$ref": "#/$defs/ShareProposal"
+            },
+            "type": "array"
+          },
           "session": {
             "description": "The shared session, as `share.create` was given it.",
             "type": "string"
@@ -76947,6 +79350,804 @@
         "type": "object"
       },
       "summary": "End a share now",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
+      "guidance": "Tells the host this guest withdraws one of its own waiting proposals. The proposal shows withdrawn once the host answers. One the host already approved or rejected stays as it is. Fails with kind not_found for an id that is not this guest's own, and kind conflict unless the share is live. Sharing is off by default and not usable yet.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "joined": {
+            "description": "The joined share's id, `sj-1a2b3c4d`, or with its machine, `box/sj-1a2b3c4d`.",
+            "type": "string"
+          },
+          "proposal": {
+            "description": "The id of one of this guest's own proposals, from `proposals` in `share.joined`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "joined",
+          "proposal"
+        ],
+        "title": "JoinedProposalRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.withdraw",
+      "output_schema": {
+        "$defs": {
+          "BackgroundStatus": {
+            "description": "Where a background shell stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "It exited with code 0.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "It exited with another code (`exit_code`) or could not run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it: the person, the agent, or the agent's own exit.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the task ended: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "BackgroundTask": {
+            "description": "A shell or monitor an agent runs in the background, past the call that started it.",
+            "properties": {
+              "duration_ms": {
+                "description": "How long it ran, once it ended and the agent said.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "description": "How it exited, when the agent said.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for the task (claude's `b48rh7s0l`).",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "The file the agent writes its output to, on the session's machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/BackgroundStatus"
+              },
+              "summary": {
+                "description": "One line on how it ended, in the agent's words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
+          "EventKind": {
+            "description": "What a harness message is.",
+            "oneOf": [
+              {
+                "const": "task",
+                "description": "A background command or agent ended.",
+                "type": "string"
+              },
+              {
+                "const": "hook",
+                "description": "A hook's feedback that woke the agent.",
+                "type": "string"
+              },
+              {
+                "const": "reminder",
+                "description": "A reminder the harness added for the agent.",
+                "type": "string"
+              },
+              {
+                "const": "compacted",
+                "description": "The earlier turns were compacted into a summary.",
+                "type": "string"
+              },
+              {
+                "const": "message",
+                "description": "A message from another session or agent.",
+                "type": "string"
+              },
+              {
+                "const": "command",
+                "description": "A shell command the person ran in the agent's prompt, or its output.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The person interrupted the turn.",
+                "type": "string"
+              },
+              {
+                "const": "skill",
+                "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
+              },
+              {
+                "const": "slash",
+                "description": "A command of the agent's own that the person ran (`/compact`, `/context`). `summary` is what they typed; `text`\nis what the command printed, empty until it does.",
+                "type": "string"
+              },
+              {
+                "const": "cleared",
+                "description": "The person cleared the agent's context (`/clear`): the agent no longer sees the turns before this row, and runs\non under a new conversation id.",
+                "type": "string"
+              }
+            ]
+          },
+          "HarnessEvent": {
+            "properties": {
+              "failed": {
+                "description": "The event reports a failure: a task that failed or was killed.",
+                "type": "boolean"
+              },
+              "kind": {
+                "$ref": "#/$defs/EventKind"
+              },
+              "summary": {
+                "description": "One line for the row (\"Background command \\\"cargo test\\\" failed with exit code 1\").",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "ImageRef": {
+            "description": "An image in a message or a tool's result. Its bytes come from `conversation.image`.",
+            "properties": {
+              "available": {
+                "description": "The daemon can answer its bytes, as far as it knows. False for a file that was gone when the history was read or when `conversation.image` asked for it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The id to read it with; stable for the same image in the same conversation.",
+                "type": "string"
+              },
+              "media_type": {
+                "description": "`image/png` and the like; empty when the daemon could not tell.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The file name, or the agent's label (`Image #2`).",
+                "type": "string"
+              },
+              "path": {
+                "description": "Where the image came from on the session's machine, when the agent said.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "available"
+            ],
+            "type": "object"
+          },
+          "Item": {
+            "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
+            "properties": {
+              "ended_at": {
+                "description": "When it settled: a thought or answer stopped growing, a tool finished, failed or was declined.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "event": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/HarnessEvent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What an `event` item is."
+              },
+              "id": {
+                "type": "string"
+              },
+              "images": {
+                "description": "Images the person attached or a tool answered, in order.",
+                "items": {
+                  "$ref": "#/$defs/ImageRef"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "$ref": "#/$defs/ItemKind"
+              },
+              "not_sent": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotSent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a message of the person's that the agent never took: why, and what to send again."
+              },
+              "parent": {
+                "description": "The tool call of the subagent that wrote this entry (claude's `parent_tool_use_id`): a client shows it under\nthat call, not in the main transcript.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw the entry start (ms since the Unix epoch). Absent for entries read back from the agent's\nown history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "streaming": {
+                "description": "The text still grows, or a tool's input is still being written.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool. A `Skill` tool call's loaded Markdown\nis its `tool.output`.",
+                "type": "string"
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "ItemKind": {
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "What the person sent.",
+                "type": "string"
+              },
+              {
+                "const": "assistant",
+                "description": "The agent's answer text (markdown).",
+                "type": "string"
+              },
+              {
+                "const": "thinking",
+                "description": "The agent's visible reasoning.",
+                "type": "string"
+              },
+              {
+                "const": "tool",
+                "description": "One tool call with its input, output and approval.",
+                "type": "string"
+              },
+              {
+                "const": "notice",
+                "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              },
+              {
+                "const": "event",
+                "description": "A message the agent's harness put in the conversation, not the person's words: a background task's end, hook\nfeedback, a summary after compaction, a message from another session. `event` says which; `text` is the raw message.",
+                "type": "string"
+              }
+            ]
+          },
+          "JoinedEndReason": {
+            "oneOf": [
+              {
+                "enum": [
+                  "expired",
+                  "conversation_closed",
+                  "sharing_off",
+                  "host_shutdown"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "The host ran `share.stop`.",
+                "type": "string"
+              },
+              {
+                "const": "removed",
+                "description": "The host removed this guest.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "The host answered the request with no.",
+                "type": "string"
+              },
+              {
+                "const": "left",
+                "description": "This guest left (`share.leave`).",
+                "type": "string"
+              },
+              {
+                "const": "host_unreachable",
+                "description": "The link to the host was lost and did not come back within two minutes.",
+                "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A reason a newer host sent that this version does not know.",
+                "type": "string"
+              }
+            ]
+          },
+          "JoinedEnded": {
+            "properties": {
+              "at": {
+                "description": "Milliseconds since the Unix epoch, by the clock of the machine that joined.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/$defs/JoinedEndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
+          "JoinedPath": {
+            "description": "The path the link to the host takes.",
+            "properties": {
+              "direct": {
+                "description": "False when the bytes go through the relay.",
+                "type": "boolean"
+              },
+              "rtt_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "direct",
+              "rtt_ms"
+            ],
+            "type": "object"
+          },
+          "JoinedProposal": {
+            "description": "A message proposed in a joined share: this guest's own or another guest's.",
+            "properties": {
+              "at": {
+                "description": "When the host got it, by the host's clock. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author": {
+                "description": "The guest who proposed it: a place in the share, as `you` is.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "id": {
+                "description": "The author's own name for it, unique among that guest's proposals.",
+                "type": "string"
+              },
+              "mine": {
+                "description": "This guest proposed it, so only this guest can withdraw it.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author",
+              "author_name",
+              "text",
+              "at",
+              "state",
+              "mine"
+            ],
+            "type": "object"
+          },
+          "JoinedState": {
+            "description": "Where a joined share stands. `pairing`: the code is being used. `waiting`: paired, and the host has not let this guest in yet (the two check\nwords are in `words`). `live`: the host let the guest in and the rows come. `offline`: the link to the host dropped and is being tried again.\n`ended`: over, and `ended` says why. `failed`: it never got in, and `error` says why.",
+            "enum": [
+              "pairing",
+              "waiting",
+              "live",
+              "offline",
+              "ended",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "NotSent": {
+            "description": "A message that did not reach the agent. To send it again, call `conversation.send` with this text and these\nattachments and the item's id in `replaces`.",
+            "properties": {
+              "attachments": {
+                "description": "The files that went with it, as absolute paths on the session's machine.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "hint": {
+                "description": "What became of the agent when the failure ended it, and what a new send does. The conversation's `error` says the\nsame, so a client that shows this leaves that out.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "Why, in words for the person.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
+            "enum": [
+              "waiting",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "dropped"
+            ],
+            "type": "string"
+          },
+          "TodoStatus": {
+            "description": "Where a step of an agent's todo list stands.",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "TodoStep": {
+            "description": "One step of an agent's todo list.",
+            "properties": {
+              "status": {
+                "$ref": "#/$defs/TodoStatus"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolCall": {
+            "properties": {
+              "background": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BackgroundTask"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The\ncall itself ends when the agent answers it; this says how the task it started stands. Read its output with\n`conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call."
+              },
+              "input": {
+                "description": "The tool's input as the agent sent it."
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the tool does, as ktrlr groups tools for display. Absent for a tool it does not group (MCP tools, unknown\nones) and from a daemon older than the field."
+              },
+              "name": {
+                "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
+                "type": "string"
+              },
+              "output": {
+                "description": "The tool's result text, once it ran.",
+                "type": "string"
+              },
+              "request": {
+                "description": "The id to answer an approval with, while `status` is `asking`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/ToolStatus"
+              },
+              "todos": {
+                "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
+                "items": {
+                  "$ref": "#/$defs/TodoStep"
+                },
+                "type": "array"
+              },
+              "tokens": {
+                "description": "The tokens a subagent's call used so far, as the agent reports them (claude's `task_progress` and\n`task_notification`). Absent for any other call and when the agent does not say.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "input",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolKind": {
+            "description": "What a tool does, as ktrlr groups tools for display.",
+            "enum": [
+              "shell",
+              "read",
+              "write",
+              "edit",
+              "grep",
+              "glob",
+              "web",
+              "todo",
+              "agent",
+              "skill"
+            ],
+            "type": "string"
+          },
+          "ToolStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "asking",
+                "description": "Waits for `conversation.answer`.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "The person declined it.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One share this machine joined as a guest, as `share.join`, `share.joined` and `share.list` have it and `share.joined.changed` carries it.",
+        "properties": {
+          "agent": {
+            "description": "The shared agent's program (`claude`), from the welcome.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/JoinedEnded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ends_at": {
+            "description": "When the host's share ends by itself, from the welcome. Milliseconds since the Unix epoch, by the host's clock.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "error": {
+            "description": "Why it `failed`, or why it is `offline`, in words for people.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "host": {
+            "description": "The host's user name, from the welcome.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "`sj-1a2b3c4d`, with its machine at the socket: `box/sj-1a2b3c4d`.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that joined, and holds the link to the host.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name this guest joined under: the host shows it.",
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/JoinedPath"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The link's path, once one is chosen."
+          },
+          "proposals": {
+            "description": "The proposals the host told this guest of, oldest first, at most 64: the newest, with decided ones going first.",
+            "items": {
+              "$ref": "#/$defs/JoinedProposal"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "description": "Counts the snapshots the host sent: when it rises, `rows` was replaced as a whole and a view reads it again.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "description": "The conversation as the host shares it, oldest first. Only `share.joined` fills it.",
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/$defs/JoinedState"
+          },
+          "words": {
+            "description": "The two check words, once paired. The host sees the same two.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "working": {
+            "description": "The host's agent is working on a turn.",
+            "type": "boolean"
+          },
+          "you": {
+            "description": "This guest's place in the share, from the welcome.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "state",
+          "name",
+          "working",
+          "revision",
+          "created_at"
+        ],
+        "title": "JoinedView",
+        "type": "object"
+      },
+      "summary": "Take back a message proposed in a joined share",
       "toolset": "share"
     },
     {

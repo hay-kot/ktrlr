@@ -5332,6 +5332,48 @@ fn two_machines_share_leave() {
     assert!(!gone.status.success(), "{}", stderr(&gone));
 }
 
+/// A proposal that does not exist is answered by the machine that hosts the share: the hub has no such share, so the words are box's.
+#[cfg(unix)]
+#[test]
+fn two_machines_share_approve() {
+    let (c, _server, made) = shared_on_the_remote();
+    let refused = c.f.machines.local.run(&["share", "approve", made["id"].as_str().unwrap(), "pr-none"]);
+    assert!(!refused.status.success(), "no proposal to approve");
+    assert!(stderr(&refused).contains("has no proposal pr-none"), "box answered: {}", stderr(&refused));
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_reject() {
+    let (c, _server, made) = shared_on_the_remote();
+    let refused = c.f.machines.local.run(&["share", "reject", made["id"].as_str().unwrap(), "pr-none"]);
+    assert!(!refused.status.success(), "no proposal to reject");
+    assert!(stderr(&refused).contains("has no proposal pr-none"), "box answered: {}", stderr(&refused));
+}
+
+/// A joined share that failed is not live: box refuses the proposal in its own words.
+#[cfg(unix)]
+#[test]
+fn two_machines_share_propose() {
+    let (c, _server, started) = remote_joining();
+    let id = started["id"].as_str().unwrap();
+    test_support::wait_for_some("the joined share fails", || (c.f.machines.local.json(&["share", "joined", id])["state"] == "failed").then_some(()));
+    let refused = c.f.machines.local.run(&["share", "propose", id, "hello"]);
+    assert!(!refused.status.success(), "a share that failed takes no proposal");
+    assert!(stderr(&refused).contains("the share is not live"), "box answered: {}", stderr(&refused));
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_withdraw() {
+    let (c, _server, started) = remote_joining();
+    let id = started["id"].as_str().unwrap();
+    test_support::wait_for_some("the joined share fails", || (c.f.machines.local.json(&["share", "joined", id])["state"] == "failed").then_some(()));
+    let refused = c.f.machines.local.run(&["share", "withdraw", id, "pr-none"]);
+    assert!(!refused.status.success(), "nothing of this guest's to withdraw");
+    assert!(stderr(&refused).contains("no proposal pr-none of yours"), "box answered: {}", stderr(&refused));
+}
+
 /// Two people who share a login name: the hub works for one, box for the other.
 fn two_users() -> (Machines, String, String) {
     let (machines, local_id, remote_id) = memory_machines();

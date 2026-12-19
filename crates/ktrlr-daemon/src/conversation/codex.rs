@@ -370,7 +370,9 @@ impl Fold {
 
     fn user_input(&self, text: &str, attachments: &Attachments) -> Vec<Value> {
         let mut input = input_items(text, attachments);
-        input.extend(skill_items(text, &self.skills));
+        if !attachments.verbatim {
+            input.extend(skill_items(text, &self.skills));
+        }
         input
     }
 
@@ -1117,6 +1119,16 @@ mod tests {
         assert_eq!(drop("codex -- resume"), "codex -- resume");
         assert_eq!(line("codex resume --last -c k=v"), "codex -c k=v app-server");
         assert_eq!(Adapter.terminal_line("codex resume --last", "t1"), "codex resume t1");
+    }
+
+    #[test]
+    fn a_dollar_word_is_a_skill_call_unless_the_message_is_verbatim() {
+        let mut fold = Fold::new(None, "/w", "codex");
+        fold.skills.insert("deploy".into(), "/skills/deploy/SKILL.md".into());
+        let typed = fold.user_input("run $deploy now", &Attachments::default());
+        assert_eq!(typed.len(), 2, "the person's own message calls the skill: {typed:?}");
+        let approved = fold.user_input("run $deploy now", &Attachments { verbatim: true, ..Attachments::default() });
+        assert_eq!(approved, vec![json!({"type": "text", "text": "run $deploy now"})], "a message a guest proposed is only text");
     }
 
     #[test]

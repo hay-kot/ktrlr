@@ -2788,7 +2788,10 @@ when the feature is on again; only closing a tab removes it.
   The daemon side of joining is there too: `share.join {code, name?, machine?}` (a code or `ktrlr://join#...` link; no opt-in needed) answers a joined share in state
   `pairing` at once, `share.joined {joined}` reads it with its rows as conversation items, and `share.leave {joined}` leaves it (or forgets one that ended). `share.list`
   lists them in `joined`, `share.name` in daemon.json and `share.settings {name}` set the default name, and the `shares` topic carries `share.joined.changed`
-  and `share.row`. A guest only reads. Sharing is off by default and not usable yet.
+  and `share.row`. A guest can propose messages: `share.propose {joined, text}` sends one to the host (at most 8 KiB, three waiting at a time) and `share.withdraw {joined, proposal}`
+  takes one back; `proposals` in the joined share and in the host's `ShareView` show each as waiting, approved, rejected, withdrawn or dropped. Nothing a guest sends reaches the host's
+  agent unless the host runs `share.approve {share, proposal}`, which sends it once as plain message text (never as a shell line or an agent command) and records who approved;
+  `share.reject {share, proposal}` turns it down. These four ops have no screen yet. Sharing is off by default and not usable yet.
 - `share.join.open {code?, machine?}` opens the Join dialog (the palette's "Join a shared conversation..."; a `ktrlr://join#<code>` link opens it with the code filled in, and
   the code never reaches a log). It asks for the code, the name the host sees (kept in `share.settings`) and, with more than one machine linked, the machine that holds
   the link. It follows the join in place and, once the host lets the guest in, closes into the guest tab: a `shared-conversation` tab next to the sessions, with no sidebar row.

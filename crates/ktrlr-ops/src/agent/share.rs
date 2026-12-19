@@ -269,6 +269,62 @@ pub struct ShareEnded {
     pub at: u64,
 }
 
+/// Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.
+/// `withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalState {
+    Waiting,
+    Approved,
+    Rejected,
+    Withdrawn,
+    Dropped,
+}
+
+/// The most proposals one guest may have waiting at once.
+pub const MAX_WAITING_PER_GUEST: usize = 3;
+
+/// The longest proposed message, in bytes of UTF-8. The same limit as `share::wire::MAX_PROPOSAL_BYTES`, which a test in the daemon
+/// holds equal.
+pub const MAX_PROPOSAL_BYTES: usize = 8 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareDeciderKind {
+    /// The person at the host's machine.
+    Person,
+    /// An agent session, by its label.
+    Agent,
+}
+
+/// Who approved or rejected a proposal, as `memory.approve` records an approver.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShareDecider {
+    pub kind: ShareDeciderKind,
+    pub name: String,
+}
+
+/// A message a guest proposed, as the host sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShareProposal {
+    /// The guest's own name for it. Unique among that guest's proposals, not across guests.
+    pub id: String,
+    /// The guest who proposed it, as in `guests`.
+    pub guest: u8,
+    pub author_name: String,
+    /// The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.
+    pub text: String,
+    /// When the host got it. Milliseconds since the Unix epoch.
+    pub at: u64,
+    pub state: ProposalState,
+    /// Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<ShareDecider>,
+    /// When it left `waiting`. Milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<u64>,
+}
+
 /// One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ShareView {
@@ -301,6 +357,9 @@ pub struct ShareView {
     /// Milliseconds since the Unix epoch.
     pub created_at: u64,
     pub guests: Vec<ShareGuest>,
+    /// The messages guests proposed, oldest first: the waiting ones and the latest decided ones of this share.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proposals: Vec<ShareProposal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<ShareEnded>,
 }
@@ -314,7 +373,7 @@ impl Op for ShareCreate {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Share a session's agent conversation with a guest who joins with a one-time code",
-        guidance: "Answers the share with its code and join link. The guest reads the conversation live and sends nothing to the agent. \
+        guidance: "Answers the share with its code and join link. The guest reads the conversation live and can propose messages; nothing a guest sends reaches the agent unless the host approves it (share.approve). \
                    It runs on the session's machine and needs share.enabled there (share.settings --enabled true): sharing is off by default, and a machine that has it off fails with kind invalid. \
                    The session needs an agent that runs in the conversation view; one in its terminal, or none, fails with kind invalid. \
                    One code per share: it works for one guest, and it stops working ten minutes after the share is made. A share whose code nobody used in that time ends as expired. \
@@ -461,6 +520,63 @@ impl Op for ShareStop {
     type Out = ShareView;
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ShareProposalRef {
+    /// The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub share: String,
+    /// The proposal's id, from `proposals` in `share.show`.
+    #[arg(index = 2)]
+    pub proposal: String,
+}
+
+impl Validate for ShareProposalRef {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.share.trim().is_empty() {
+            return Err(invalid("give the share's id"));
+        }
+        if self.proposal.trim().is_empty() {
+            return Err(invalid("give the proposal's id"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ShareApprove;
+
+impl Op for ShareApprove {
+    const SPEC: Spec = Spec {
+        name: "share.approve",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Approve a message a guest proposed: the host's agent gets it as a plain message",
+        guidance: "The only way a guest's words reach the agent. The text goes through the same send as conversation.send, as the host would send it now, and arrives once as plain message text: \
+                   no author, no note, and never as a shell command (conversation.shell) or an agent command; a leading / or ! is made plain for the agent first. \
+                   The proposal turns approved before anything is sent, so a second approve, a withdraw or a leave at the same moment cannot send it twice. \
+                   Records who approved, a person by name or an agent by its session. Only a waiting proposal of a guest who is still in can be approved; anything else fails with kind conflict. \
+                   If the agent is not reachable the call fails and the proposal stays waiting. Sharing is off by default and not usable yet.",
+    };
+    type In = ShareProposalRef;
+    type Out = ShareView;
+}
+
+pub struct ShareReject;
+
+impl Op for ShareReject {
+    const SPEC: Spec = Spec {
+        name: "share.reject",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Turn down a message a guest proposed",
+        guidance: "The proposal turns rejected, the guests see it, and nothing reaches the agent. Records who rejected it. \
+                   Only a waiting proposal can be rejected; anything else fails with kind conflict. Sharing is off by default and not usable yet.",
+    };
+    type In = ShareProposalRef;
+    type Out = ShareView;
+}
+
 /// Where a joined share stands. `pairing`: the code is being used. `waiting`: paired, and the host has not let this guest in yet (the two check
 /// words are in `words`). `live`: the host let the guest in and the rows come. `offline`: the link to the host dropped and is being tried again.
 /// `ended`: over, and `ended` says why. `failed`: it never got in, and `error` says why.
@@ -501,6 +617,22 @@ pub struct JoinedEnded {
     pub reason: JoinedEndReason,
     /// Milliseconds since the Unix epoch, by the clock of the machine that joined.
     pub at: u64,
+}
+
+/// A message proposed in a joined share: this guest's own or another guest's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JoinedProposal {
+    /// The author's own name for it, unique among that guest's proposals.
+    pub id: String,
+    /// The guest who proposed it: a place in the share, as `you` is.
+    pub author: u8,
+    pub author_name: String,
+    pub text: String,
+    /// When the host got it, by the host's clock. Milliseconds since the Unix epoch.
+    pub at: u64,
+    pub state: ProposalState,
+    /// This guest proposed it, so only this guest can withdraw it.
+    pub mine: bool,
 }
 
 /// The path the link to the host takes.
@@ -550,6 +682,9 @@ pub struct JoinedView {
     pub ended: Option<JoinedEnded>,
     /// Milliseconds since the Unix epoch.
     pub created_at: u64,
+    /// The proposals the host told this guest of, oldest first, at most 64: the newest, with decided ones going first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proposals: Vec<JoinedProposal>,
     /// The conversation as the host shares it, oldest first. Only `share.joined` fills it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<Item>,
@@ -609,7 +744,7 @@ impl Op for ShareJoin {
                    A joined share goes pairing, then waiting (paired, with the two check words the host sees too), then live once the host runs share.allow. \
                    A wrong, used or expired code, or a code server that does not answer, ends in state failed with an error in words for people. \
                    Read it with share.joined; events on the shares topic: share.joined.changed carries the share each time it changes and share.row each row that arrives. \
-                   A guest only reads: nothing a guest sends reaches the host's agent. The share lives on the machine named, in memory, until share.leave.",
+                   A guest reads, and can propose messages with share.propose; nothing a guest sends reaches the host's agent unless the host approves it. The share lives on the machine named, in memory, until share.leave.",
     };
     type In = ShareJoinIn;
     type Out = JoinedView;
@@ -661,6 +796,86 @@ impl Op for ShareLeave {
                    A share that already ended or failed is forgotten: it is removed from this machine's memory and the last view is answered. Leaving twice therefore closes it.",
     };
     type In = JoinedRef;
+    type Out = JoinedView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ShareProposeIn {
+    /// The joined share's id, `sj-1a2b3c4d`, or with its machine, `box/sj-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub joined: String,
+    /// The message to propose, at most 8 KiB. It is only ever shown as text to the host.
+    #[arg(index = 2)]
+    pub text: String,
+}
+
+impl Validate for ShareProposeIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.joined.trim().is_empty() {
+            return Err(invalid("give the joined share's id"));
+        }
+        if self.text.trim().is_empty() {
+            return Err(invalid("text is empty"));
+        }
+        if self.text.len() > MAX_PROPOSAL_BYTES {
+            return Err(invalid(format!("the message is over {MAX_PROPOSAL_BYTES} bytes")));
+        }
+        Ok(())
+    }
+}
+
+pub struct SharePropose;
+
+impl Op for SharePropose {
+    const SPEC: Spec = Spec {
+        name: "share.propose",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Propose a message to the host of a joined share",
+        guidance: "Sends the text to the host, who may approve it with share.approve; only then does the agent get it, as a plain message. The guest daemon makes the proposal's id. \
+                   Answers the joined share with the new proposal in proposals. Fails with kind conflict unless the share is live, when three of this guest's proposals already wait, or while the host's earlier answer is still on its way. \
+                   The text is at most 8 KiB. Read the outcome in proposals (waiting, approved, rejected, withdrawn, dropped); share.joined.changed carries each change. Sharing is off by default and not usable yet.",
+    };
+    type In = ShareProposeIn;
+    type Out = JoinedView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct JoinedProposalRef {
+    /// The joined share's id, `sj-1a2b3c4d`, or with its machine, `box/sj-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub joined: String,
+    /// The id of one of this guest's own proposals, from `proposals` in `share.joined`.
+    #[arg(index = 2)]
+    pub proposal: String,
+}
+
+impl Validate for JoinedProposalRef {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.joined.trim().is_empty() {
+            return Err(invalid("give the joined share's id"));
+        }
+        if self.proposal.trim().is_empty() {
+            return Err(invalid("give the proposal's id"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ShareWithdraw;
+
+impl Op for ShareWithdraw {
+    const SPEC: Spec = Spec {
+        name: "share.withdraw",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Take back a message proposed in a joined share",
+        guidance: "Tells the host this guest withdraws one of its own waiting proposals. The proposal shows withdrawn once the host answers. \
+                   One the host already approved or rejected stays as it is. Fails with kind not_found for an id that is not this guest's own, and kind conflict unless the share is live. Sharing is off by default and not usable yet.",
+    };
+    type In = JoinedProposalRef;
     type Out = JoinedView;
 }
 

@@ -1,7 +1,8 @@
 //! The host side of a share, as the network sees it: rows out, a guest's few messages in. Everything here runs on the share
 //! runtime and knows nothing of the daemon's state: a task reports what happened through a bounded channel, and the daemon
 //! thread that reads it (`Shares::apply`) decides what it means under the state lock. Nothing a guest sends becomes more than a
-//! `Report`: a proposal is read, checked and dropped here, so no frame reaches a conversation or an op.
+//! `Report`: a proposal is read, checked and reported, and no frame reaches a conversation or an op. A guest's words can reach the host's
+//! agent only through `share.approve`, which the host (or an agent acting for the host) runs.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -71,6 +72,10 @@ pub(crate) enum Report {
     Hello { endpoint: EndpointId, link: GuestLink },
     /// The guest said it leaves.
     Left { share: String, guest: u8 },
+    /// The guest proposes a message. The daemon thread keeps it only if the guest is allowed in and under its limits.
+    Propose { share: String, guest: u8, id: String, text: String },
+    /// The guest takes a proposal of its own back.
+    Withdraw { share: String, guest: u8, id: String },
     /// A guest's link ended. `broke`: it sent what the protocol does not allow, or too much of it.
     LinkEnded { share: String, guest: u8, broke: bool },
     /// The guest's writer dropped its backlog: it needs a fresh snapshot.
@@ -333,7 +338,7 @@ impl Budget {
     }
 }
 
-/// Reads what a guest sends. A proposal is validated and dropped here, since this slice has nowhere to send it; a guest that leaves is
+/// Reads what a guest sends. A proposal or a withdrawal is validated and reported, and nothing more is done with it here; a guest that leaves is
 /// reported once; one that sends what the protocol does not allow, or more than its budget, loses its link. Nothing else reaches the
 /// daemon thread, so a guest cannot make it work by flooding.
 async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports, share: String, guest: u8, timing: Timing, _guard: Guard) {
@@ -346,7 +351,14 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
                 } else {
                     match msg {
                         GuestMsg::Hello { .. } => true,
-                        GuestMsg::Propose { .. } | GuestMsg::Withdraw { .. } => continue,
+                        GuestMsg::Propose { id, text } => {
+                            report(&reports, Report::Propose { share: share.clone(), guest, id, text });
+                            continue;
+                        }
+                        GuestMsg::Withdraw { id } => {
+                            report(&reports, Report::Withdraw { share: share.clone(), guest, id });
+                            continue;
+                        }
                         GuestMsg::Leave => {
                             report(&reports, Report::Left { share, guest });
                             return;
@@ -620,10 +632,11 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_that_floods_messages_loses_its_link_and_costs_the_daemon_one_report() {
+    fn a_guest_that_floods_messages_loses_its_link_and_costs_the_daemon_at_most_its_burst_and_one_report() {
         let rt = ShareRuntime::start().unwrap();
         let mut wired = wired(&rt);
-        let (_outbox, reports, _drained) = start(&rt, &mut wired, Timing::default());
+        let timing = Timing::default();
+        let (_outbox, reports, _drained) = start(&rt, &mut wired, timing);
         rt.block_on(async {
             for n in 0..400 {
                 if wired.guest.send(&GuestMsg::Propose { id: format!("p{n}"), text: "x".into() }).await.is_err() {
@@ -631,26 +644,75 @@ mod tests {
                 }
             }
         });
-        let first = test_support::wait_for_some("the host reports the flood", || reports.try_recv().ok());
-        assert!(matches!(first, Report::LinkEnded { broke: true, guest: 1, .. }));
-        assert!(reports.try_recv().is_err(), "the messages before it never reached the daemon thread");
+        let mut proposed = 0;
+        loop {
+            match test_support::wait_for_some("the host reports the flood", || reports.try_recv().ok()) {
+                Report::Propose { .. } => proposed += 1,
+                Report::LinkEnded { broke: true, guest: 1, .. } => break,
+                _ => panic!("an unexpected report"),
+            }
+        }
+        assert!(proposed <= timing.burst, "no more than the burst reached the daemon thread: {proposed}");
+        assert!(reports.try_recv().is_err(), "the link's end is the last report");
     }
 
     #[test]
-    fn proposals_are_dropped_in_the_gateway_and_a_leave_is_reported_once() {
+    fn proposals_and_withdrawals_are_reported_in_order_as_text_and_a_leave_once() {
         let rt = ShareRuntime::start().unwrap();
         let mut wired = wired(&rt);
         let (_outbox, reports, _drained) = start(&rt, &mut wired, Timing::default());
         rt.block_on(async {
-            for n in 0..5 {
-                wired.guest.send(&GuestMsg::Propose { id: format!("p{n}"), text: "rm -rf /".into() }).await.unwrap();
+            for n in 0..3 {
+                wired.guest.send(&GuestMsg::Propose { id: format!("p{n}"), text: "!rm -rf /".into() }).await.unwrap();
                 wired.guest.send(&GuestMsg::Withdraw { id: format!("p{n}") }).await.unwrap();
             }
             wired.guest.send(&GuestMsg::Leave).await.unwrap();
         });
-        let first = test_support::wait_for_some("the host reports the leave", || reports.try_recv().ok());
-        assert!(matches!(first, Report::Left { guest: 1, .. }), "the first report is the leave, so the proposals reported nothing");
+        for n in 0..3 {
+            let propose = test_support::wait_for_some("the host reports the proposal", || reports.try_recv().ok());
+            assert!(matches!(&propose, Report::Propose { guest: 1, id, text, .. } if *id == format!("p{n}") && text == "!rm -rf /"));
+            let withdraw = test_support::wait_for_some("the host reports the withdrawal", || reports.try_recv().ok());
+            assert!(matches!(&withdraw, Report::Withdraw { guest: 1, id, .. } if *id == format!("p{n}")));
+        }
+        let last = test_support::wait_for_some("the host reports the leave", || reports.try_recv().ok());
+        assert!(matches!(last, Report::Left { guest: 1, .. }));
         assert!(reports.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_proposal_past_the_budget_reports_nothing_and_ends_the_link() {
+        let rt = ShareRuntime::start().unwrap();
+        let mut wired = wired(&rt);
+        let timing = Timing { burst: 2, refill: Duration::from_secs(3600), ..Timing::default() };
+        let (_outbox, reports, _drained) = start(&rt, &mut wired, timing);
+        rt.block_on(async {
+            for n in 0..4 {
+                if wired.guest.send(&GuestMsg::Propose { id: format!("p{n}"), text: "x".into() }).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut proposed = 0;
+        loop {
+            match test_support::wait_for_some("the host reports", || reports.try_recv().ok()) {
+                Report::Propose { .. } => proposed += 1,
+                Report::LinkEnded { broke: true, .. } => break,
+                _ => panic!("an unexpected report"),
+            }
+        }
+        assert_eq!(proposed, 2, "only the budget's worth was reported");
+    }
+
+    #[test]
+    fn an_oversize_or_empty_proposal_is_a_violation_and_reports_nothing() {
+        for bad in [GuestMsg::Propose { id: "p".into(), text: "x".repeat(::share::wire::MAX_PROPOSAL_BYTES + 1) }, GuestMsg::Withdraw { id: String::new() }] {
+            let rt = ShareRuntime::start().unwrap();
+            let mut wired = wired(&rt);
+            let (_outbox, reports, _drained) = start(&rt, &mut wired, Timing::default());
+            rt.block_on(wired.guest.send(&bad)).unwrap();
+            let first = test_support::wait_for_some("the host reports the violation", || reports.try_recv().ok());
+            assert!(matches!(first, Report::LinkEnded { broke: true, .. }), "{bad:?}");
+        }
     }
 
     #[test]
