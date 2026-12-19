@@ -1,17 +1,18 @@
 //! The Share dialog: opened from a conversation's menu or the palette, it asks the opt-in first when the machine that hosts the
 //! conversation has sharing off, then the form (when the share ends, whether guests read what came before), then shows the one-time
 //! code. Every step goes through the `share.*` ops of the conversation's machine; the dialog holds no sharing logic of its own.
-//! Esc cancels and Enter takes the primary action. After the code is made, Esc and Enter are Done: the share keeps waiting.
+//! Esc cancels and Enter takes the primary action. After the code is made, Esc and Enter are Done: the share keeps waiting. Stop sharing
+//! asks first, on its own card in the same dialog, so its keys never meet another dialog's.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use gpui::*;
 use serde_json::{Value, json};
 
 use crate::new_session::Failure;
 use crate::settings::{color as c, z};
-use crate::sharing::state::{GuestState, Share, ShareState};
+use crate::sharing::state::{Guest, GuestState, Share, ShareState};
 use crate::ui::form::error_band;
 use crate::ui::{self, Button, ButtonKind, Dialog, Icon, tokens};
 
@@ -32,6 +33,8 @@ pub trait Backend: Send + Sync + 'static {
     fn create(&self, input: Value) -> Result<Share, Failure>;
     /// `share.stop` by qualified id.
     fn stop(&self, share: &str) -> Result<(), Failure>;
+    /// `share.allow` or `share.deny` for one guest of a share, by qualified id.
+    fn answer(&self, share: &str, guest: u8, allow: bool) -> Result<(), Failure>;
     /// The share as the app knows it now: guests who ask, a code used up or an end change it after `create` answered.
     fn current(&self, share: &str) -> Option<Share>;
 }
@@ -42,7 +45,11 @@ impl DaemonBackend {
     fn share_of(reply: &Value) -> Result<Share, Failure> {
         let mut view = reply.clone();
         crate::daemon::own_ids(&mut view);
-        serde_json::from_value(view).map_err(|e| Failure { message: format!("The daemon's answer was not a share: {e}"), hint: String::new(), op_id: None })
+        serde_json::from_value::<Share>(view).map(|share| share.anchored(Instant::now())).map_err(|e| Failure {
+            message: format!("The daemon's answer was not a share: {e}"),
+            hint: String::new(),
+            op_id: None,
+        })
     }
 }
 
@@ -64,6 +71,11 @@ impl Backend for DaemonBackend {
 
     fn stop(&self, share: &str) -> Result<(), Failure> {
         crate::daemon::call("share.stop", json!({ "share": share }))?;
+        Ok(())
+    }
+
+    fn answer(&self, share: &str, guest: u8, allow: bool) -> Result<(), Failure> {
+        crate::daemon::call(if allow { "share.allow" } else { "share.deny" }, json!({ "share": share, "guest": guest }))?;
         Ok(())
     }
 
@@ -110,7 +122,7 @@ pub enum Step {
     },
     Form,
     /// The share is made and shows its code.
-    Code(Share),
+    Code(Box<Share>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -140,8 +152,12 @@ pub struct ShareDialog {
     /// A call is on its way: the primary says so and takes no click.
     working: Option<&'static str>,
     failure: Option<Failure>,
-    now_ms: u64,
+    now: Instant,
+    /// Stop sharing was picked and waits for its answer.
+    confirming_stop: bool,
     copied: Option<Copied>,
+    /// Each copy counts, so only the last one's timer takes "Copied" away.
+    copies: u64,
     focus: FocusHandle,
     _clock: Option<Task<()>>,
     _keys: Subscription,
@@ -176,8 +192,10 @@ impl ShareDialog {
             history: true,
             working: None,
             failure: None,
-            now_ms: now_ms(),
+            now: Instant::now(),
+            confirming_stop: false,
             copied: None,
+            copies: 0,
             focus: cx.focus_handle(),
             _clock: None,
             _keys: keys,
@@ -219,7 +237,7 @@ impl ShareDialog {
         }
         match ui::dialog::key_answer(key, modifiers, false) {
             Some(ui::dialog::Answer::Cancel) => {
-                cx.emit(ShareDialogEvent::Close);
+                self.dismiss(cx);
                 true
             }
             Some(ui::dialog::Answer::Confirm) => {
@@ -228,6 +246,20 @@ impl ShareDialog {
             }
             None => false,
         }
+    }
+
+    /// Esc, the scrim, the X and Cancel. They do nothing while a call is on its way: the dialog would close on a share it is still making
+    /// or ending, and the person would not see how that ended. On the stop question they go back to the code.
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.working.is_some() {
+            return;
+        }
+        if self.confirming_stop {
+            self.confirming_stop = false;
+            cx.notify();
+            return;
+        }
+        cx.emit(ShareDialogEvent::Close);
     }
 
     fn step_ends(&mut self, forward: bool) {
@@ -245,6 +277,7 @@ impl ShareDialog {
             Step::Checking => {}
             Step::OptIn { .. } => self.turn_on(cx),
             Step::Form => self.create(cx),
+            Step::Code(_) if self.confirming_stop => self.stop(cx),
             Step::Code(_) => cx.emit(ShareDialogEvent::Close),
         }
     }
@@ -282,11 +315,41 @@ impl ShareDialog {
                 this.working = None;
                 match answer {
                     Ok(share) => {
-                        this.now_ms = now_ms();
-                        this.step = Step::Code(share);
+                        this.now = Instant::now();
+                        this.step = Step::Code(Box::new(share));
                         this.start_clock(cx);
                     }
                     Err(failure) => this.failure = Some(failure),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn ask_to_stop(&mut self, cx: &mut Context<Self>) {
+        if self.working.is_none() && matches!(self.step, Step::Code(_)) {
+            self.confirming_stop = true;
+            cx.notify();
+        }
+    }
+
+    /// `share.allow` or `share.deny` for a guest who asks. The guest's new state comes back as `share.changed`.
+    fn answer(&mut self, guest: u8, allow: bool, cx: &mut Context<Self>) {
+        let Step::Code(share) = &self.step else { return };
+        if self.working.is_some() {
+            return;
+        }
+        self.working = Some("Answering...");
+        self.failure = None;
+        let (backend, id) = (self.backend.clone(), share.qualified_id());
+        cx.spawn(async move |this, cx| {
+            let answer = cx.background_executor().spawn(async move { backend.answer(&id, guest, allow) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.working = None;
+                if let Err(failure) = answer {
+                    this.failure = Some(failure);
                 }
                 cx.notify();
             });
@@ -300,6 +363,7 @@ impl ShareDialog {
         if self.working.is_some() {
             return;
         }
+        self.confirming_stop = false;
         self.working = Some("Stopping...");
         self.failure = None;
         let (backend, id) = (self.backend.clone(), share.qualified_id());
@@ -327,21 +391,33 @@ impl ShareDialog {
         self._clock = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                if this.update(cx, |this, cx| this.tick(now_ms(), cx)).is_err() {
+                if this.update(cx, |this, cx| this.tick(Instant::now(), cx)).is_err() {
                     break;
                 }
             }
         }));
     }
 
-    pub(crate) fn tick(&mut self, now_ms: u64, cx: &mut Context<Self>) {
-        self.now_ms = now_ms;
+    pub(crate) fn tick(&mut self, now: Instant, cx: &mut Context<Self>) {
+        self.now = now;
         cx.notify();
     }
 
     fn copy(&mut self, what: Copied, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.copied = Some(what);
+        self.copies += 1;
+        let copy = self.copies;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::ui::copy_button::SHOWN).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copies == copy {
+                    this.copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -363,6 +439,21 @@ impl ShareDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn copied(&self) -> bool {
+        self.copied.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn confirming_stop(&self) -> bool {
+        self.confirming_stop
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_working(&mut self, words: Option<&'static str>) {
+        self.working = words;
+    }
+
+    #[cfg(test)]
     pub(crate) fn failure(&self) -> Option<&Failure> {
         self.failure.as_ref()
     }
@@ -371,22 +462,15 @@ impl ShareDialog {
     pub(crate) fn ends(&self) -> Ends {
         self.ends
     }
-
-    #[cfg(test)]
-    pub(crate) fn set_history(&mut self, on: bool) {
-        self.history = on;
-    }
 }
 
 /// `m:ss` for the time a code has left, or none once it has run out.
-pub fn countdown(expires_at: u64, now_ms: u64) -> Option<String> {
-    let left = expires_at.checked_sub(now_ms).filter(|ms| *ms > 0)?;
-    let seconds = left.div_ceil(1000);
+pub fn countdown(left: Duration) -> Option<String> {
+    if left.is_zero() {
+        return None;
+    }
+    let seconds = left.as_millis().div_ceil(1000) as u64;
     Some(format!("{}:{:02}", seconds / 60, seconds % 60))
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// The host name of a relay address, as the opt-in text names it.
@@ -401,20 +485,20 @@ fn place_words(machine: &str) -> String {
 }
 
 fn opt_in_words(machine: &str, relay: &str) -> String {
+    let relay = Some(relay_name(relay)).filter(|name| !name.is_empty()).unwrap_or("a relay");
     format!(
         "Sharing is off on {place}. Turning it on lets ktrlr accept a connection from each guest you allow, only while a share is waiting or live. Nothing listens the rest of the time. Traffic is encrypted end to end. When a direct connection fails it goes through {relay}, which can't read it. You can turn sharing off again in Settings, Sharing.",
         place = place_words(machine),
-        relay = relay_name(relay),
     )
 }
 
 /// What the line under the code says now.
-fn code_line(share: &Share, now_ms: u64) -> String {
+fn code_line(share: &Share, now: Instant) -> String {
     if share.is_over() {
         return "This share ended.".to_owned();
     }
-    match (&share.code, share.code_expires_at) {
-        (Some(_), Some(at)) => match countdown(at, now_ms) {
+    match (&share.code, share.code_left(now)) {
+        (Some(_), Some(left)) => match countdown(left) {
             Some(left) => format!("Works once. Expires in {left} if nobody joins."),
             None => "The code expired.".to_owned(),
         },
@@ -422,6 +506,8 @@ fn code_line(share: &Share, now_ms: u64) -> String {
         (None, _) => "A guest used the code.".to_owned(),
     }
 }
+
+const FORM_INTRO: &str = "Guests read this conversation. You allow each guest before they get in.";
 
 /// What the dialog says about the guests.
 fn waiting_line(share: &Share) -> String {
@@ -438,7 +524,7 @@ fn waiting_line(share: &Share) -> String {
     if share.state == ShareState::Pending && share.code.is_none() {
         return "Waiting for the guest to finish joining.".to_owned();
     }
-    "Waiting for a guest. You will be asked before anyone gets in. You approve each message a guest writes.".to_owned()
+    "Waiting for a guest. You allow each guest before they get in.".to_owned()
 }
 
 impl Render for ShareDialog {
@@ -447,7 +533,29 @@ impl Render for ShareDialog {
             self.focus.focus(window, cx);
         }
         let weak = cx.entity().downgrade();
-        let in_code = matches!(self.step, Step::Code(_));
+        let dismiss = move |_: &mut Window, cx: &mut App| {
+            weak.update(cx, |this, cx| this.dismiss(cx)).ok();
+        };
+        let band = self.failure.as_ref().map(|f| error_band(f.message.clone(), Some(f.hint.clone().into())));
+        let busy = self.working.is_some();
+        if self.confirming_stop && matches!(self.step, Step::Code(_)) {
+            return div().id("share-dialog").absolute().inset_0().track_focus(&self.focus).child(
+                Dialog::new("share-stop-panel", "Stop sharing?", Icon::Ban)
+                    .subtitle(self.subtitle.clone())
+                    .child(note("This ends the share now. Guests who are in lose access, and the code stops working."))
+                    .error(band)
+                    .actions(
+                        Button::new("share-stop-cancel", "Cancel", ButtonKind::Secondary).disabled(busy).on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
+                        Button::new("share-stop-confirm", self.working.unwrap_or("Stop sharing"), ButtonKind::Primary)
+                            .kbd("\u{21b5}")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                    )
+                    .narrow()
+                    .danger(true)
+                    .on_dismiss(dismiss),
+            );
+        }
         let shown = match &self.step {
             Step::Code(made) => Some(self.shown_share(made)),
             _ => None,
@@ -459,26 +567,17 @@ impl Render for ShareDialog {
             (Step::Code(_), Some(share)) => self.code_body(share, cx),
             _ => Vec::new(),
         };
-        let band = self.failure.as_ref().map(|f| error_band(f.message.clone(), Some(f.hint.clone().into())));
-        let busy = self.working.is_some();
-        let (cancel, primary): (Button, Button) = if in_code {
-            (
-                Button::new("share-stop", "Stop sharing", ButtonKind::Secondary).disabled(busy).on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-                Button::new("share-primary", self.primary_label(), ButtonKind::Primary).kbd("\u{21b5}").disabled(busy).on_click(cx.listener(|this, _, _, cx| this.primary(cx))),
-            )
+        let primary = Button::new("share-primary", self.primary_label(), ButtonKind::Primary)
+            .kbd("\u{21b5}")
+            .disabled(busy || matches!(self.step, Step::Checking))
+            .on_click(cx.listener(|this, _, _, cx| this.primary(cx)));
+        let dialog = body.into_iter().fold(Dialog::new("share-dialog-panel", "Share conversation", Icon::Share).subtitle(self.subtitle.clone()), Dialog::child).error(band);
+        let dialog = if matches!(self.step, Step::Code(_)) {
+            dialog.only_action(primary)
         } else {
-            (
-                Button::new("share-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(ShareDialogEvent::Close))),
-                Button::new("share-primary", self.primary_label(), ButtonKind::Primary)
-                    .kbd("\u{21b5}")
-                    .disabled(busy || matches!(self.step, Step::Checking))
-                    .on_click(cx.listener(|this, _, _, cx| this.primary(cx))),
-            )
+            dialog.actions(Button::new("share-cancel", "Cancel", ButtonKind::Secondary).disabled(busy).on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))), primary)
         };
-        let dialog = body.into_iter().fold(Dialog::new("share-dialog-panel", "Share conversation", Icon::Share).subtitle(self.subtitle.clone()), Dialog::child);
-        div().id("share-dialog").absolute().inset_0().track_focus(&self.focus).child(dialog.error(band).actions(cancel, primary).on_dismiss(move |_, cx| {
-            weak.update(cx, |_, cx| cx.emit(ShareDialogEvent::Close)).ok();
-        }))
+        div().id("share-dialog").absolute().inset_0().track_focus(&self.focus).child(dialog.on_dismiss(dismiss))
     }
 }
 
@@ -488,8 +587,7 @@ fn note(words: impl Into<SharedString>) -> AnyElement {
 
 impl ShareDialog {
     fn form(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let agent = crate::programs::name(&self.agent);
-        let intro = note(format!("Guests read this conversation and can suggest messages. Nothing a guest writes reaches {agent} until you approve it."));
+        let intro = note(FORM_INTRO);
         let mut ends = ui::segmented();
         for choice in Ends::ALL {
             ends = ends.child(ui::segment(("share-ends", choice as usize), choice.label(), None, self.ends == choice).on_click(cx.listener(move |this, _, _, cx| {
@@ -502,13 +600,13 @@ impl ShareDialog {
         let earlier = ui::setting::card([ui::setting::row(
             "Show earlier messages",
             Some(div().child(if history { "On: guests see the whole conversation, tool output included." } else { "Off: guests see only what is said after they join." }).into_any_element()),
-            ui::Switch::new("share-history", history).label("Show earlier messages").on_change(move |next, _, cx| {
+            div().flex().flex_none().debug_selector(|| "share-history".into()).child(ui::Switch::new("share-history", history).label("Show earlier messages").on_change(move |next, _, cx| {
                 this.update(cx, |this, cx| {
                     this.history = next;
                     cx.notify();
                 })
                 .ok();
-            }),
+            })),
         )
         .into_any_element()]);
         vec![intro, ui::form::form_field("Ends", false, ends).into_any_element(), earlier.into_any_element()]
@@ -524,7 +622,7 @@ impl ShareDialog {
             .flex()
             .items_center()
             .justify_center()
-            .py(z(18.0))
+            .min_h(z(tokens::size::LIST_ROW_TALL))
             .rounded(z(tokens::radius::LG))
             .border_1()
             .border_color(c("border"))
@@ -550,35 +648,86 @@ impl ShareDialog {
                     .disabled(!live_code || link.is_empty())
                     .on_click(cx.listener(move |this, _, _, cx| this.copy(Copied::Link, copy_link.clone(), cx))),
             );
-        vec![
+        let mut body = vec![
             big.into_any_element(),
-            div().id("share-code-line").debug_selector(|| "share-code-line".into()).text_size(z(tokens::text::BODY)).text_color(c("muted")).child(code_line(share, self.now_ms)).into_any_element(),
+            div().id("share-code-line").debug_selector(|| "share-code-line".into()).text_size(z(tokens::text::BODY)).text_color(c("muted")).child(code_line(share, self.now)).into_any_element(),
             buttons.into_any_element(),
             div().id("share-link").text_size(z(tokens::text::DETAIL)).font_family(ui::mono()).text_color(c("dim")).truncate().child(link).into_any_element(),
             div().id("share-waiting").debug_selector(|| "share-waiting".into()).text_size(z(tokens::text::BODY)).text_color(c("muted")).child(waiting_line(share)).into_any_element(),
-        ]
+        ];
+        body.extend(share.guests.iter().filter(|g| g.state == GuestState::Requesting).map(|guest| self.asking_row(guest, cx)));
+        if !share.is_over() {
+            let busy = self.working.is_some();
+            body.push(
+                div()
+                    .flex()
+                    .child(Button::new("share-stop", "Stop sharing", ButtonKind::Secondary).compact().danger_ink().disabled(busy).on_click(cx.listener(|this, _, _, cx| this.ask_to_stop(cx))))
+                    .into_any_element(),
+            );
+        }
+        body
+    }
+
+    /// A guest who asks, with the two answers: the toast's Allow and Deny, for a host who closed the toast.
+    fn asking_row(&self, guest: &Guest, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.working.is_some();
+        let id = guest.id;
+        div()
+            .id(("share-asking", usize::from(id)))
+            .flex()
+            .items_center()
+            .gap(z(8.0))
+            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(if guest.name.is_empty() {
+                "A guest".to_owned()
+            } else {
+                guest.name.clone()
+            }))
+            .child(
+                Button::new(SharedString::from(format!("share-deny-{id}")), "Deny", ButtonKind::Secondary)
+                    .compact()
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| this.answer(id, false, cx))),
+            )
+            .child(
+                Button::new(SharedString::from(format!("share-allow-{id}")), "Allow", ButtonKind::Primary)
+                    .compact()
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| this.answer(id, true, cx))),
+            )
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Backend, Ends, Settings, Share, ShareDialog, ShareDialogEvent, Step, code_line, countdown, opt_in_words, relay_name, waiting_line};
+    use super::{Backend, Ends, FORM_INTRO, Settings, Share, ShareDialog, ShareDialogEvent, Step, code_line, countdown, opt_in_words, relay_name, waiting_line};
     use crate::new_session::Failure;
-    use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div};
+    use gpui::{AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div};
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     fn share(state: &str, guests: Value) -> Share {
-        serde_json::from_value(json!({
+        serde_json::from_value::<Share>(json!({
             "id": "sh-1", "machine": "local", "session": "s-1", "agent": "claude", "state": state, "code": "4821-7730", "link": "https://cloud.ktrlr.app/j/4821-7730",
-            "code_expires_at": 1_090_000u64, "history": true, "created_at": 1, "guests": guests,
+            "code_expires_in_ms": 90_000u64, "history": true, "created_at": 1, "guests": guests,
         }))
         .unwrap()
+        .anchored(Instant::now())
+    }
+
+    /// When the share's code had its full ninety seconds left.
+    fn issued(share: &Share) -> Instant {
+        share.code_deadline.expect("the code expires") - Duration::from_secs(90)
     }
 
     fn failure(message: &str) -> Failure {
         Failure { message: message.into(), hint: String::new(), op_id: None }
+    }
+
+    fn mia_asks() -> Value {
+        json!([{ "id": 1, "name": "Mia", "state": "requesting", "words": ["amber", "tiger"] }])
     }
 
     struct Fake {
@@ -587,18 +736,28 @@ mod tests {
         created: Arc<Mutex<Vec<Value>>>,
         enabled: Arc<Mutex<bool>>,
         fail_create: Arc<Mutex<Option<Failure>>>,
+        /// What the app knows of the share after `create` answered.
+        known: Arc<Mutex<Option<Share>>>,
+        relay: &'static str,
     }
 
     impl Fake {
         fn new(enabled: bool) -> Fake {
-            Fake { calls: Default::default(), created: Default::default(), enabled: Arc::new(Mutex::new(enabled)), fail_create: Default::default() }
+            Fake {
+                calls: Default::default(),
+                created: Default::default(),
+                enabled: Arc::new(Mutex::new(enabled)),
+                fail_create: Default::default(),
+                known: Default::default(),
+                relay: "https://relay.ktrlr.app",
+            }
         }
     }
 
     impl Backend for Fake {
         fn settings(&self, machine: &str) -> Result<Settings, Failure> {
             self.calls.lock().unwrap().push(format!("settings {machine}"));
-            Ok(Settings { enabled: *self.enabled.lock().unwrap(), relay: "https://relay.ktrlr.app".into() })
+            Ok(Settings { enabled: *self.enabled.lock().unwrap(), relay: self.relay.into() })
         }
         fn turn_on(&self, machine: &str) -> Result<(), Failure> {
             self.calls.lock().unwrap().push(format!("turn_on {machine}"));
@@ -614,8 +773,12 @@ mod tests {
             self.calls.lock().unwrap().push(format!("stop {share}"));
             Ok(())
         }
+        fn answer(&self, share: &str, guest: u8, allow: bool) -> Result<(), Failure> {
+            self.calls.lock().unwrap().push(format!("{} {share} {guest}", if allow { "allow" } else { "deny" }));
+            Ok(())
+        }
         fn current(&self, _: &str) -> Option<Share> {
-            None
+            self.known.lock().unwrap().clone()
         }
     }
 
@@ -655,6 +818,18 @@ mod tests {
         cx.read(|cx| host.read(cx).dialog.clone())
     }
 
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// A click on the element drawn under `selector`.
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"));
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
     fn sharing_off_asks_first_then_turns_it_on_for_the_conversations_machine_and_shows_the_form(cx: &mut TestAppContext) {
         let fake = Fake::new(false);
@@ -690,24 +865,45 @@ mod tests {
     }
 
     #[gpui::test]
+    fn escape_and_the_scrim_do_nothing_while_a_call_is_on_its_way(cx: &mut TestAppContext) {
+        let fake = Fake::new(true);
+        let created = fake.created.clone();
+        let (host, cx) = open(cx, fake, "s-1");
+        dialog(&host, cx).update(cx, |dialog, cx| dialog.create(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(events(&host, cx).is_empty(), "Esc while Create is in flight does not close the dialog");
+        assert!(matches!(step(&host, cx), Step::Code(_)), "the create finished and its code shows");
+        assert_eq!(created.lock().unwrap().len(), 1);
+
+        dialog(&host, cx).update(cx, |dialog, _| dialog.set_working(Some("Stopping...")));
+        dialog(&host, cx).update(cx, |dialog, cx| dialog.dismiss(cx));
+        assert!(events(&host, cx).is_empty(), "the scrim, the X and Cancel go through dismiss, which waits for the call");
+        dialog(&host, cx).update(cx, |dialog, _| dialog.set_working(None));
+        dialog(&host, cx).update(cx, |dialog, cx| dialog.dismiss(cx));
+        assert_eq!(events(&host, cx), [ShareDialogEvent::Close], "and closes it once nothing is on its way");
+    }
+
+    #[gpui::test]
     fn enter_makes_the_code_with_the_choices_and_the_dialog_shows_it_large_with_its_countdown(cx: &mut TestAppContext) {
         let fake = Fake::new(true);
         let created = fake.created.clone();
         let (host, cx) = open(cx, fake, "s-1");
         assert_eq!(host.read_with(cx, |host, cx| host.dialog.read(cx).ends()), Ends::OneHour, "1 hour is the default");
         cx.simulate_keystrokes("right");
-        dialog(&host, cx).update(cx, |dialog, _| dialog.set_history(false));
+        click(cx, "share-history");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
 
-        assert_eq!(*created.lock().unwrap(), [json!({ "session": "s-1", "agent": "claude", "ends": "4h", "history": false })]);
+        assert_eq!(*created.lock().unwrap(), [json!({ "session": "s-1", "agent": "claude", "ends": "4h", "history": false })], "the switch the person flipped is what is sent");
         let Step::Code(made) = step(&host, cx) else { panic!("the code shows after create") };
         assert_eq!(made.qualified_id(), "local/sh-1");
+        draw(cx);
         assert!(cx.debug_bounds("share-code").is_some(), "the code is drawn");
-        dialog(&host, cx).update(cx, |dialog, cx| dialog.tick(1_000_000, cx));
+        let start = issued(&made);
+        dialog(&host, cx).update(cx, |dialog, cx| dialog.tick(start, cx));
         assert!(cx.debug_bounds("share-code-line").is_some());
-        assert_eq!(code_line(&made, 1_000_000), "Works once. Expires in 1:30 if nobody joins.");
-        assert_eq!(code_line(&made, 1_030_000), "Works once. Expires in 1:00 if nobody joins.");
+        assert_eq!(code_line(&made, start), "Works once. Expires in 1:30 if nobody joins.");
+        assert_eq!(code_line(&made, start + Duration::from_secs(30)), "Works once. Expires in 1:00 if nobody joins.");
         assert!(events(&host, cx).is_empty());
 
         cx.simulate_keystrokes("enter");
@@ -736,25 +932,99 @@ mod tests {
     }
 
     #[gpui::test]
-    fn stop_sharing_ends_the_share_by_its_machine_qualified_id(cx: &mut TestAppContext) {
+    fn done_is_the_primary_and_stop_sharing_asks_before_it_ends_the_share_by_its_machine_qualified_id(cx: &mut TestAppContext) {
         let fake = Fake::new(true);
         let calls = fake.calls.clone();
         let (host, cx) = open(cx, fake, "s-1");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        dialog(&host, cx).update(cx, |dialog, cx| dialog.stop(cx));
+        draw(cx);
+        let (done, stop) = (cx.debug_bounds("share-primary").expect("Done is drawn"), cx.debug_bounds("share-stop").expect("Stop sharing is drawn"));
+        assert!(cx.debug_bounds("share-cancel").is_none(), "no Cancel once the code shows: Done is the dismissing action and the primary");
+        assert!(stop.bottom() <= done.top(), "Stop sharing is in the body, not the footer: {stop:?} {done:?}");
+
+        click(cx, "share-stop");
+        assert!(host.read_with(cx, |host, cx| host.dialog.read(cx).confirming_stop()), "Stop sharing asks first");
+        assert!(calls.lock().unwrap().iter().all(|call| !call.starts_with("stop")), "the click ended nothing");
+        draw(cx);
+        assert!(cx.debug_bounds("share-stop-panel").is_some(), "the question is a narrow confirm card");
+        assert!(cx.debug_bounds("share-stop-confirm").is_some() && cx.debug_bounds("share-stop-cancel").is_some());
+
+        cx.simulate_keystrokes("escape");
+        assert!(!host.read_with(cx, |host, cx| host.dialog.read(cx).confirming_stop()), "Esc answers no and goes back to the code");
+        assert!(events(&host, cx).is_empty(), "and the dialog is still open");
+        assert!(calls.lock().unwrap().iter().all(|call| !call.starts_with("stop")));
+
+        click(cx, "share-stop");
+        click(cx, "share-stop-confirm");
+        assert_eq!(calls.lock().unwrap().last().map(String::as_str), Some("stop local/sh-1"));
+        assert_eq!(events(&host, cx), [ShareDialogEvent::Stopped("local/sh-1".into())]);
+    }
+
+    #[gpui::test]
+    fn enter_on_the_stop_question_ends_the_share(cx: &mut TestAppContext) {
+        let fake = Fake::new(true);
+        let calls = fake.calls.clone();
+        let (host, cx) = open(cx, fake, "s-1");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        click(cx, "share-stop");
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(calls.lock().unwrap().last().map(String::as_str), Some("stop local/sh-1"));
         assert_eq!(events(&host, cx), [ShareDialogEvent::Stopped("local/sh-1".into())]);
     }
 
+    #[gpui::test]
+    fn a_guest_who_asks_has_allow_and_deny_in_the_code_step(cx: &mut TestAppContext) {
+        let fake = Fake::new(true);
+        let (calls, known) = (fake.calls.clone(), fake.known.clone());
+        let (host, cx) = open(cx, fake, "s-1");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("share-allow-1").is_none(), "nobody asks yet");
+
+        *known.lock().unwrap() = Some(share("pending", mia_asks()));
+        dialog(&host, cx).update(cx, |_, cx| cx.notify());
+        click(cx, "share-allow-1");
+        assert_eq!(calls.lock().unwrap().last().map(String::as_str), Some("allow local/sh-1 1"));
+        click(cx, "share-deny-1");
+        assert_eq!(calls.lock().unwrap().last().map(String::as_str), Some("deny local/sh-1 1"));
+        assert!(events(&host, cx).is_empty(), "answering leaves the dialog open");
+    }
+
+    #[gpui::test]
+    fn copied_goes_back_to_copy_after_a_moment(cx: &mut TestAppContext) {
+        let (host, cx) = open(cx, Fake::new(true), "s-1");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        click(cx, "share-copy-code");
+        assert!(host.read_with(cx, |host, cx| host.dialog.read(cx).copied()), "the click says Copied");
+        cx.executor().advance_clock(crate::ui::copy_button::SHOWN);
+        cx.run_until_parked();
+        assert!(!host.read_with(cx, |host, cx| host.dialog.read(cx).copied()), "and it takes the word back");
+    }
+
     #[test]
     fn the_countdown_reads_minutes_and_seconds_and_ends_at_zero() {
-        assert_eq!(countdown(1_090_000, 1_000_000).as_deref(), Some("1:30"));
-        assert_eq!(countdown(1_005_001, 1_000_000).as_deref(), Some("0:06"), "a part of a second counts up");
-        assert_eq!(countdown(1_000_000, 1_000_000), None);
-        assert_eq!(countdown(999_000, 1_000_000), None);
-        assert_eq!(code_line(&share("pending", json!([])), 2_000_000), "The code expired.");
+        assert_eq!(countdown(Duration::from_secs(90)).as_deref(), Some("1:30"));
+        assert_eq!(countdown(Duration::from_millis(5_001)).as_deref(), Some("0:06"), "a part of a second counts up");
+        assert_eq!(countdown(Duration::ZERO), None);
+        let made = share("pending", json!([]));
+        assert_eq!(code_line(&made, issued(&made) + Duration::from_secs(200)), "The code expired.");
+    }
+
+    #[test]
+    fn the_countdown_follows_the_time_left_the_host_sent_and_never_the_wall_clock() {
+        let mut view = json!({ "id": "sh-1", "machine": "local", "session": "s-1", "agent": "claude", "state": "pending", "code": "4821-7730", "code_expires_in_ms": 61_000u64 });
+        let arrived = Instant::now();
+        let made = serde_json::from_value::<Share>(view.clone()).unwrap().anchored(arrived);
+        assert_eq!(code_line(&made, arrived), "Works once. Expires in 1:01 if nobody joins.");
+        assert_eq!(code_line(&made, arrived + Duration::from_secs(1)), "Works once. Expires in 1:00 if nobody joins.");
+        view["code_expires_in_ms"] = Value::Null;
+        let open = serde_json::from_value::<Share>(view).unwrap().anchored(arrived);
+        assert_eq!(code_line(&open, arrived + Duration::from_secs(10_000)), "Works once.", "a code without an expiry shows none");
     }
 
     #[test]
@@ -763,13 +1033,34 @@ mod tests {
         assert!(opt_in_words("local", "https://relay.ktrlr.app").starts_with("Sharing is off on this computer."));
         assert!(opt_in_words("box", "https://relay.ktrlr.app").starts_with("Sharing is off on box."));
         assert!(opt_in_words("box", "https://relay.ktrlr.app").contains("goes through relay.ktrlr.app, which can't read it"));
+        assert!(opt_in_words("box", "").contains("goes through a relay, which can't read it"), "no relay address still reads as a sentence");
+    }
+
+    #[gpui::test]
+    fn the_opt_in_with_no_relay_address_still_reads_as_a_sentence(cx: &mut TestAppContext) {
+        let mut fake = Fake::new(false);
+        fake.relay = "";
+        let (host, cx) = open(cx, fake, "s-1");
+        let Step::OptIn { relay } = step(&host, cx) else { panic!("off: the opt-in") };
+        assert_eq!(relay, "");
+        draw(cx);
+        assert!(opt_in_words("local", &relay).contains("a relay"));
+    }
+
+    #[test]
+    fn the_words_promise_only_what_sharing_does_now() {
+        assert_eq!(FORM_INTRO, "Guests read this conversation. You allow each guest before they get in.");
+        let waiting = waiting_line(&share("pending", json!([])));
+        assert_eq!(waiting, "Waiting for a guest. You allow each guest before they get in.");
+        for words in [FORM_INTRO, waiting.as_str()] {
+            assert!(!words.contains("suggest") && !words.contains("message") && !words.contains("approve"), "guests cannot write yet: {words}");
+        }
     }
 
     #[test]
     fn the_line_under_the_code_follows_the_guests() {
         assert!(waiting_line(&share("pending", json!([]))).starts_with("Waiting for a guest."));
-        let asking = share("pending", json!([{ "id": 1, "name": "Mia", "state": "requesting", "words": ["amber", "tiger"] }]));
-        assert_eq!(waiting_line(&asking), "Mia is waiting for your answer.");
+        assert_eq!(waiting_line(&share("pending", mia_asks())), "Mia is waiting for your answer.");
         let in_now = share("live", json!([{ "id": 1, "name": "Mia", "state": "allowed", "words": ["amber", "tiger"] }]));
         assert_eq!(waiting_line(&in_now), "Shared with Mia.");
         assert_eq!(waiting_line(&share("ended", json!([]))), "");

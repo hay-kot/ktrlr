@@ -1192,6 +1192,9 @@ impl Shared {
         } else if kind == "ask.changed" {
             self.apply_ask(data);
         } else if kind == "share.changed" {
+            if !self.shares.loaded {
+                request_shares();
+            }
             self.shares.apply(&data["share"]);
         } else if kind == "conversation.item" || kind == "conversation.changed" {
             let Some(session) = data["session"].as_str() else { return false };
@@ -1273,6 +1276,9 @@ impl Shared {
             self.pins.apply(seq, &data);
         } else if kind.starts_with("machine.") {
             request_group_kv();
+            if self.shares_need_listing(&kind, &data) {
+                request_shares();
+            }
             request_task_groups();
             let removed = (kind == "machine.removed").then(|| data["name"].as_str().map(str::to_owned)).flatten();
             let left = self.machines.apply(seq, &kind, data).is_some();
@@ -1289,6 +1295,16 @@ impl Shared {
             return left;
         }
         false
+    }
+
+    /// Whether `share.list` must run again for this machine event: it has not answered yet (the first call failed or came before the stream),
+    /// or the machine just linked and its shares were never listed. The topic sends a share only when it changes.
+    fn shares_need_listing(&self, kind: &str, data: &Value) -> bool {
+        if !self.shares.loaded {
+            return true;
+        }
+        let Some(name) = data["name"].as_str() else { return false };
+        kind == "machine.updated" && data["link"] == "connected" && self.machines.items.get(name).is_none_or(|row| row["link"] != "connected")
     }
 
     /// Only a change to a new error is news: a reconnect that sends the same error again shows no second toast.
@@ -3888,6 +3904,23 @@ mod tests {
         s.apply_event(event("box", 2, "task.comment.created", json!({"item_id": "box/t-1"})));
         s.apply_snapshot(9, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![], vec![]) });
         assert_eq!((s.tasks.comment_revs["t-1"], s.tasks.comment_revs["box/t-1"]), (1, 2));
+    }
+
+    #[test]
+    fn shares_are_listed_again_when_a_machine_links_and_until_the_first_list_answers() {
+        let mut s = Shared::new();
+        let box_event = |seq: u64, link: &str| event("local", seq, "machine.updated", json!({"name": "box", "link": link}));
+        assert!(s.shares_need_listing("machine.updated", &json!({"name": "box", "link": "offline"})), "nothing listed yet: any event retries the list");
+        s.shares.replace(&json!({ "shares": [], "machines": [{ "name": "box", "state": "unreachable" }] }));
+        assert!(s.shares.loaded);
+
+        assert!(s.shares_need_listing("machine.updated", &json!({"name": "box", "link": "connected"})), "box links after the app started: its shares were never listed");
+        s.apply_event(box_event(2, "connected"));
+        assert!(!s.shares_need_listing("machine.updated", &json!({"name": "box", "link": "connected"})), "a repeat of the same link is not a new link");
+        s.apply_event(box_event(3, "offline"));
+        assert!(!s.shares_need_listing("machine.updated", &json!({"name": "box", "link": "offline"})), "going away needs no list");
+        assert!(s.shares_need_listing("machine.updated", &json!({"name": "box", "link": "connected"})), "and coming back does");
+        assert!(!s.shares_need_listing("machine.removed", &json!({"name": "box"})));
     }
 
     #[test]

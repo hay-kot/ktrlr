@@ -2477,6 +2477,10 @@ impl AppWindow {
                         let session = this.model.space_of(&at).map(|space| space.id.clone());
                         this.run("diff.open", json!({ "session": session }), window, cx)
                     }
+                    crate::conversation_view::ConversationViewEvent::AnswerGuest { share, guest, allow } => {
+                        this.run(if *allow { "share.allow" } else { "share.deny" }, json!({ "share": share, "guest": guest }), window, cx)
+                    }
+                    crate::conversation_view::ConversationViewEvent::StopShare { share } => this.ask_to_stop_share(share, window, cx),
                     crate::conversation_view::ConversationViewEvent::OpenTurnDiff { target, path } => {
                         let session = this.model.space_of(&at).map(|space| space.id.clone());
                         let mut args = json!({ "session": session, "path": path });
@@ -9008,6 +9012,11 @@ impl AppWindow {
         }
     }
 
+    /// The question before Stop sharing from the share chip. The command itself (`share.stop`) asks nothing: an agent's call or a key bound to it means it.
+    fn ask_to_stop_share(&mut self, share: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask("Stop sharing?", "This ends the share now. Guests who are in lose access, and the code stops working.", "Stop sharing", "share.stop", json!({ "share": share }), window, cx);
+    }
+
     fn close_pair_phone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pair_phone.take().is_some() {
             self.restore_focus(window, cx);
@@ -13708,8 +13717,19 @@ fn asks_name_first(name: &str) -> bool {
 }
 
 /// Confirms whose answer deletes or removes something: their dialog wears `danger` (`window::ask`).
-const DESTRUCTIVE_COMMANDS: &[&str] =
-    &["drive.delete", "drive.memory_delete", "drive.discard_comments", "workspace.delete", "tasks.delete", "machine.remove", "workflow.delete", "space.close", "inbox.delete", "inbox_folder.delete"];
+const DESTRUCTIVE_COMMANDS: &[&str] = &[
+    "drive.delete",
+    "drive.memory_delete",
+    "drive.discard_comments",
+    "workspace.delete",
+    "tasks.delete",
+    "machine.remove",
+    "workflow.delete",
+    "space.close",
+    "inbox.delete",
+    "inbox_folder.delete",
+    "share.stop",
+];
 
 /// The ids among `sections` that the inbox swap shows together, in the order the sidebar lists them.
 fn inbox_side(sections: &[(String, bool)]) -> Vec<String> {
@@ -20127,6 +20147,21 @@ mod tests {
         assert_eq!(toasts(&view, cx), before + 1, "the daemon repeating the request is not a second toast");
 
         let (id, shared, guest) = view.update(cx, |this, _| this.share_toasts[0].clone());
+        let stopped = |fake: &FakeCalls| fake.calls.lock().unwrap().iter().filter(|(op, _)| op == "share.stop").count();
+        let ask = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| this.ask_to_stop_share(&shared, window, cx));
+            view.update(cx, |this, _| this.question.as_ref().expect("Stop sharing from the chip asks first").0.clone())
+        };
+        let question = ask(cx);
+        assert_eq!(question.read_with(cx, |q, _| q.title().to_owned()), "Stop sharing?");
+        assert_eq!(stopped(&fake), 0, "asking ends nothing");
+        question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Cancel));
+        cx.run_until_parked();
+        assert_eq!(stopped(&fake), 0, "No ends nothing");
+        let question = ask(cx);
+        question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap().last().cloned(), Some(("share.stop".to_owned(), json!({ "share": "box/sh-1" }))), "Yes ends the share by its machine-qualified id");
         assert_eq!((shared.as_str(), guest), ("box/sh-1", 1), "the toast names the share with its machine");
         for op in ["share.allow", "share.deny"] {
             view.update_in(cx, |this, window, cx| this.run(op, json!({ "share": shared, "guest": guest }), window, cx));
@@ -20139,7 +20174,8 @@ mod tests {
         cx.run_until_parked();
         view.update(cx, |this, _| {
             assert!(this.share_toasts.is_empty(), "answered somewhere else: the toast goes");
-            assert!(this.overlays.iter().all(|o| o.id != id) || this.overlays.iter().any(|o| o.id == id && o.leaving.is_some()), "and it is leaving");
+            assert!(this.overlays.iter().filter(|o| o.id == id).all(|o| o.leaving.is_some()), "and it is leaving, or already gone");
+            assert_eq!(this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast && o.leaving.is_none()).count(), before, "no toast of the answered guest stays up");
         });
     }
 
@@ -28444,10 +28480,9 @@ export default class Probe extends View { render() { return div().child("probe")
         assert_eq!(claude[0]["label"], "Conversation View");
         assert_eq!(pi[0]["label"], "Terminal View", "pi runs in the conversation view: {pi}");
         assert_eq!(pi[0]["disabled"], "Open the agent in a tab first", "no pane shows pi: {pi}");
-        assert_eq!(ids(&pi)[3], "share", "a conversation view agent can be shared, with no pane needed: {pi}");
-        assert_eq!(pi[3]["disabled"], serde_json::Value::Null, "{pi}");
-        assert_eq!(pi[5]["disabled"], serde_json::Value::Null, "the daemon interrupts pi without a pane: {pi}");
-
+        let action = |actions: &serde_json::Value, id: &str| actions.as_array().unwrap().iter().find(|a| a["id"] == id).cloned().unwrap_or_else(|| panic!("no {id} in {actions}"));
+        assert_eq!(action(&pi, "share")["disabled"], serde_json::Value::Null, "a conversation view agent can be shared, with no pane needed: {pi}");
+        assert_eq!(action(&pi, "interrupt")["disabled"], serde_json::Value::Null, "the daemon interrupts pi without a pane: {pi}");
         let pane = crate::mods::panes_for_test().as_array().unwrap().iter().find(|p| p["pane"] == "pa").cloned().unwrap();
         assert_eq!(pane["agent_actions"], claude, "the pane and tab menus read the pane's agent_actions");
         let space = crate::mods::spaces_for_test().as_array().unwrap().iter().find(|s| s["id"] == "s-1").cloned().unwrap();

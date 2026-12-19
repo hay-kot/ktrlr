@@ -1,6 +1,7 @@
 //! The shares of every machine, as the daemon lists them and `share.changed` keeps them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -79,8 +80,13 @@ pub struct Share {
     pub code: Option<String>,
     #[serde(default)]
     pub link: Option<String>,
+    /// Milliseconds the code had left on the host's clock when the daemon sent this view. `anchored` turns it into `code_deadline`.
     #[serde(default)]
-    pub code_expires_at: Option<u64>,
+    pub code_expires_in_ms: Option<u64>,
+    /// When the code runs out on this app's monotonic clock: the host's wall clock may differ from this computer's, so the countdown
+    /// never compares the two.
+    #[serde(skip)]
+    pub code_deadline: Option<Instant>,
     #[serde(default)]
     pub ends_at: Option<u64>,
     #[serde(default)]
@@ -92,6 +98,17 @@ pub struct Share {
 }
 
 impl Share {
+    /// The share with its code's deadline counted from `arrived`, the moment its view reached this app.
+    pub fn anchored(mut self, arrived: Instant) -> Self {
+        self.code_deadline = self.code_expires_in_ms.map(|ms| arrived + Duration::from_millis(ms));
+        self
+    }
+
+    /// The time the code has left at `now`: none when it has no expiry, zero once it ran out.
+    pub fn code_left(&self, now: Instant) -> Option<Duration> {
+        self.code_deadline.map(|deadline| deadline.saturating_duration_since(now))
+    }
+
     /// The id the `share.*` ops take: always with its machine, so a call never depends on which machine is the default.
     pub fn qualified_id(&self) -> String {
         qualify(&self.machine, &self.id)
@@ -129,7 +146,8 @@ pub struct JoinRequest {
 #[derive(Debug, Default)]
 pub struct Shares {
     items: BTreeMap<String, Share>,
-    /// A guest who already raised a toast does not raise a second one, whatever the daemon repeats.
+    /// The guests who are asking and already raised a toast, so a repeat of the same request is not a second toast. A guest who
+    /// stopped asking leaves it, and so does every guest of a share that ended or left the list: it never outgrows the open requests.
     announced: BTreeSet<(String, u8)>,
     requests: Vec<JoinRequest>,
     /// False until `share.list` answers once.
@@ -142,6 +160,7 @@ impl Shares {
     /// Takes one machine's share as `share.changed` or `share.show` has it.
     pub fn apply(&mut self, view: &Value) {
         let Ok(share) = serde_json::from_value::<Share>(view.clone()) else { return };
+        let share = share.anchored(Instant::now());
         self.note_requests(&share);
         self.items.insert(share.qualified_id(), share);
         self.changes += 1;
@@ -155,17 +174,22 @@ impl Shares {
         answered.insert("local".to_owned());
         answered.extend(shares.iter().map(|s| machine_of(s).to_owned()));
         self.items.retain(|_, share| !answered.contains(machine_of(share)));
+        let arrived = Instant::now();
         for share in shares {
+            let share = share.anchored(arrived);
             self.note_requests(&share);
             self.items.insert(share.qualified_id(), share);
         }
+        self.announced.retain(|(id, _)| self.items.contains_key(id));
         self.loaded = true;
         self.changes += 1;
     }
 
     fn note_requests(&mut self, share: &Share) {
         let id = share.qualified_id();
-        for guest in share.guests.iter().filter(|g| g.state == GuestState::Requesting) {
+        let asking: Vec<&Guest> = if share.is_over() { Vec::new() } else { share.guests.iter().filter(|g| g.state == GuestState::Requesting).collect() };
+        self.announced.retain(|(announced, guest)| *announced != id || asking.iter().any(|g| g.id == *guest));
+        for guest in asking {
             if self.announced.insert((id.clone(), guest.id)) {
                 self.requests.push(JoinRequest { share: id.clone(), guest: guest.id, name: guest.name.clone(), words: guest.words.clone(), agent: share.agent.clone() });
             }
@@ -231,6 +255,51 @@ mod tests {
         assert!(shares.take_requests().is_empty());
         shares.replace(&json!({ "shares": [view("sh-1", "local", "s-1", json!([requesting(1, "Alex")]))], "machines": [] }));
         assert!(shares.take_requests().is_empty(), "a reconnect does not ask again");
+    }
+
+    #[test]
+    fn a_guest_who_lost_the_connection_and_asks_again_is_news_again() {
+        let mut shares = Shares::default();
+        let guest = |state: &str| json!([{ "id": 1, "name": "Alex", "state": state, "words": ["lemon", "orbit"] }]);
+        shares.apply(&view("sh-1", "local", "s-1", guest("requesting")));
+        assert_eq!(shares.take_requests().len(), 1);
+        shares.apply(&view("sh-1", "local", "s-1", guest("lost")));
+        assert!(shares.take_requests().is_empty(), "losing the connection asks nothing");
+        shares.apply(&view("sh-1", "local", "s-1", guest("requesting")));
+        assert_eq!(shares.take_requests().len(), 1, "asking again raises a new toast");
+        shares.apply(&view("sh-1", "local", "s-1", guest("requesting")));
+        assert!(shares.take_requests().is_empty(), "a repeat of the same ask does not");
+    }
+
+    #[test]
+    fn the_announced_guests_never_outgrow_the_open_requests() {
+        let mut shares = Shares::default();
+        for n in 0..50 {
+            let id = format!("sh-{n}");
+            shares.apply(&view(&id, "local", "s-1", json!([requesting(1, "Alex"), requesting(2, "Sam")])));
+            shares.apply(&view(&id, "local", "s-1", json!([requesting(2, "Sam")])));
+            let mut ended = view(&id, "local", "s-1", json!([requesting(2, "Sam")]));
+            ended["state"] = json!("ended");
+            shares.apply(&ended);
+        }
+        assert!(shares.announced.is_empty(), "an ended share and a guest who left hold nothing: {:?}", shares.announced.len());
+        shares.apply(&view("box/sh-9", "box", "box/s-1", json!([requesting(1, "Alex")])));
+        assert_eq!(shares.announced.len(), 1);
+        shares.replace(&json!({ "shares": [], "machines": [{ "name": "box", "state": "connected" }] }));
+        assert!(shares.announced.is_empty(), "a share the list no longer has holds nothing");
+    }
+
+    #[test]
+    fn the_code_runs_out_on_the_apps_clock_from_the_time_the_host_said_it_had_left() {
+        let arrived = Instant::now();
+        let mut raw = view("sh-1", "local", "s-1", json!([]));
+        raw["code_expires_in_ms"] = json!(90_000);
+        let share = serde_json::from_value::<Share>(raw).unwrap().anchored(arrived);
+        assert_eq!(share.code_left(arrived), Some(Duration::from_secs(90)));
+        assert_eq!(share.code_left(arrived + Duration::from_secs(30)), Some(Duration::from_secs(60)));
+        assert_eq!(share.code_left(arrived + Duration::from_secs(200)), Some(Duration::ZERO), "past the deadline there is nothing left");
+        let no_expiry = serde_json::from_value::<Share>(view("sh-2", "local", "s-1", json!([]))).unwrap().anchored(arrived);
+        assert_eq!(no_expiry.code_left(arrived), None);
     }
 
     #[test]

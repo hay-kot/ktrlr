@@ -55,6 +55,16 @@ pub enum ConversationViewEvent {
         path: Option<String>,
     },
     OpenDrive(crate::markdown::doc_links::ContextLink),
+    /// Allow or Deny on a guest of this conversation's share, in the share popover: `share.allow` or `share.deny`.
+    AnswerGuest {
+        share: String,
+        guest: u8,
+        allow: bool,
+    },
+    /// Stop sharing in the share popover: the window asks before it runs `share.stop`.
+    StopShare {
+        share: String,
+    },
 }
 
 impl EventEmitter<ConversationViewEvent> for ConversationView {}
@@ -265,6 +275,8 @@ pub struct ConversationView {
     shells: shells::Shells,
     /// The share popover hung from the bar's share chip is open.
     share_open: bool,
+    /// The share chip is a stop on the Tab path: Enter and Space open its popover.
+    share_focus: FocusHandle,
     /// `daemon::share_changes` at the last draw.
     seen_shares: u64,
     anchors: ui::Anchors,
@@ -975,6 +987,7 @@ impl ConversationView {
             chip_menu: None,
             shells: shells::Shells::default(),
             share_open: false,
+            share_focus: cx.focus_handle().tab_stop(true),
             seen_shares: daemon::share_changes(),
             menu_list: ui::MenuList::default(),
             anchors: ui::Anchors::default(),

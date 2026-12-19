@@ -34,7 +34,7 @@ pub struct Dialog {
     trailing: Vec<AnyElement>,
     body: Vec<AnyElement>,
     error: Option<AnyElement>,
-    actions: Option<(Button, Button)>,
+    actions: Option<(Option<Button>, Button)>,
     on_dismiss: Option<DismissHandler>,
     narrow: bool,
     danger: bool,
@@ -72,7 +72,14 @@ impl Dialog {
     /// does: Cancel on the left, the primary action on the right (hc-ikq30o6j).
     /// Taking both here keeps a dialog from choosing its own order.
     pub fn actions(mut self, cancel: Button, primary: Button) -> Self {
-        self.actions = Some((cancel, primary));
+        self.actions = Some((Some(cancel), primary));
+        self
+    }
+
+    /// A footer with the one action there is: a dialog that only reports something ends with "Done", and what else it can do is
+    /// in its body.
+    pub fn only_action(mut self, primary: Button) -> Self {
+        self.actions = Some((None, primary));
         self
     }
 
@@ -122,7 +129,7 @@ impl RenderOnce for Dialog {
         let actions = self
             .actions
             .map(|(cancel, primary)| (cancel, if danger { primary.destructive() } else { primary }))
-            .map(|(cancel, primary)| if narrow { (cancel.fit(), primary.fit()) } else { (cancel.fit(), primary.grow()) });
+            .map(|(cancel, primary)| if narrow { (cancel.map(Button::fit), primary.fit()) } else { (cancel.map(Button::fit), primary.grow()) });
         let (title_selector, subtitle_selector, has_subtitle) = (format!("{}-title", self.id), format!("{}-subtitle", self.id), self.subtitle.is_some());
         let dismiss = self.on_dismiss;
         let close = dismiss.clone();
@@ -201,7 +208,7 @@ impl RenderOnce for Dialog {
                     .border_color(c("border"))
                     .rounded_b(z(12.0))
                     .when(narrow, |d| d.justify_end())
-                    .when_some(actions, |d, (cancel, primary)| d.child(cancel).child(primary)),
+                    .when_some(actions, |d, (cancel, primary)| d.children(cancel).child(primary)),
             );
         deferred(
             div()
@@ -276,6 +283,25 @@ mod tests {
                 assert!(cancel.left() - panel.left() < gpui::px(24.0), "Cancel starts at the left: {cancel:?}");
             }
         }
+    }
+
+    struct Reports;
+
+    impl Render for Reports {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(Dialog::new("report", "Title", Icon::Ban).only_action(Button::new("report-done", "Done", ButtonKind::Primary)))
+        }
+    }
+
+    #[gpui::test]
+    fn a_dialog_with_one_action_fills_its_footer_with_it(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| Reports);
+        let mut context = VisualTestContext::from_window(window.into(), cx);
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        let panel = context.debug_bounds("report").expect("panel drawn");
+        let done = context.debug_bounds("report-done").expect("the action is drawn");
+        assert!(done.size.width > panel.size.width / 2.0, "the one action fills the footer: {done:?} {panel:?}");
     }
 
     #[gpui::test]

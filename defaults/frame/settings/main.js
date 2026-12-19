@@ -263,16 +263,15 @@ export default class Settings extends View {
     this.sharingState = {}; // machine -> { settings, error, loading, token, pending } for the Sharing section
     this.sharingMachine = "local";
     this.sharingSeen = -1;
+    // The machine each address field was focused on: a field that loses the keyboard saves to that machine, not to the one the page shows by then.
+    this.sharingFocusMachine = {};
     // The two server addresses are typed in place and saved on Enter or when the field loses the keyboard.
     this.relayInput = InputState.new({ placeholder: "https://relay.example.com" });
     this.codeServerInput = InputState.new({ placeholder: "wss://codes.example.com/codes" });
     for (const [field, key] of [[this.relayInput, "relay"], [this.codeServerInput, "code_server"]]) {
       field.on("submit", (_e, cx) => this.saveSharingServer(key, cx));
-      field.on("focus", (_e, cx) => { this.sharingFocused = key; cx.notify(); });
-      field.on("blur", (_e, cx) => {
-        if (this.sharingFocused === key) this.sharingFocused = null;
-        this.saveSharingServer(key, cx);
-      });
+      field.on("focus", (_e, cx) => this.focusSharingField(key, cx));
+      field.on("blur", (_e, cx) => this.blurSharingField(key, cx));
     }
     this.loaded = false;
     this.raw = null;
@@ -3059,7 +3058,8 @@ export default class Settings extends View {
   // Sharing --------------------------------------------------------------
 
   // Each machine's daemon says whether it hosts shared conversations and which servers a share pairs through (share.settings),
-  // and its daemon.json is the only place that is kept, so an edit by hand shows here too: the page reads again when sharing().changed moves.
+  // and its daemon.json is the only place that is kept, so an edit by hand shows here too: the page reads again when sharing().changed
+  // moves (this computer's file and every connect) and whenever the page or a machine tab is opened (a remote machine's file has no signal).
   loadSharing(machine, cx) {
     const token = (this.sharingState[machine]?.token ?? 0) + 1;
     this.sharingSeen = sharing().changed;
@@ -3074,8 +3074,9 @@ export default class Settings extends View {
       } catch (e) {
         next = { settings: this.sharingState[machine]?.settings, error: String(e?.message ?? e) };
       }
-      if (this.sharingState[machine]?.token !== token) return;
-      this.sharingState[machine] = { ...next, loading: false, token };
+      const held = this.sharingState[machine];
+      if (held?.token !== token) return;
+      this.sharingState[machine] = { ...next, loading: false, token, pending: held.pending, queued: held.queued };
       this.syncSharingFields(machine);
       cx.notify();
     });
@@ -3090,29 +3091,63 @@ export default class Settings extends View {
     if (this.sharingFocused !== "code_server" && this.codeServerInput.value() !== settings.code_server) this.codeServerInput.set_value(settings.code_server);
   }
 
-  // One write of share.settings on the picked machine. A refusal puts the page back to what the daemon holds and says why.
-  writeSharing(change, cx) {
-    const machine = this.sharingMachine;
+  // One write of share.settings. A change made while another is on its way waits and goes out after it, so no edit is dropped. A refusal
+  // puts the page back to what the daemon holds and says why.
+  writeSharing(machine, change, cx) {
     const state = this.sharingState[machine];
-    if (!state || state.pending) return;
-    state.pending = change;
+    if (!state) return;
+    const held = { ...state.pending, ...state.queued };
+    if (Object.entries(change).every(([key, value]) => held[key] === value)) return;
+    if (state.pending) {
+      state.queued = { ...state.queued, ...change };
+      cx.notify();
+      return;
+    }
+    this.sendSharing(machine, change, cx);
+  }
+
+  sendSharing(machine, change, cx) {
+    this.sharingState[machine].pending = change;
     cx.notify();
     cx.spawn(async (cx) => {
       const answer = await daemonCall("share.settings", { machine, ...change });
+      const state = this.sharingState[machine];
       state.pending = undefined;
       if (answer.ok) state.settings = answer.result;
       else notify({ title: "Couldn't change sharing", body: `${answer.error?.message ?? "The daemon didn't answer."} Nothing changed.`, level: "needs" });
-      this.syncSharingFields(machine);
+      const queued = state.queued;
+      state.queued = undefined;
+      if (queued) this.sendSharing(machine, queued, cx);
+      else this.syncSharingFields(machine);
       cx.notify();
     });
   }
 
+  focusSharingField(key, cx) {
+    this.sharingFocused = key;
+    this.sharingFocusMachine[key] = this.sharingMachine;
+    cx.notify();
+  }
+
+  blurSharingField(key, cx) {
+    if (this.sharingFocused === key) this.sharingFocused = null;
+    this.saveSharingServer(key, cx);
+    delete this.sharingFocusMachine[key];
+  }
+
+  // An address saves to the machine it was typed for. Emptied, it goes back to what the daemon holds, since a server can't be unset here.
   saveSharingServer(key, cx) {
+    const machine = this.sharingFocusMachine[key];
+    const settings = machine && this.sharingState[machine]?.settings;
+    if (!settings) return;
     const field = key === "relay" ? this.relayInput : this.codeServerInput;
-    const settings = this.sharingState[this.sharingMachine]?.settings;
     const typed = field.value().trim();
-    if (!settings || !typed || typed === settings[key]) return;
-    this.writeSharing({ [key]: typed }, cx);
+    if (!typed) {
+      if (machine === this.sharingMachine) field.set_value(settings[key]);
+      return;
+    }
+    if (typed === settings[key]) return;
+    this.writeSharing(machine, { [key]: typed }, cx);
   }
 
   // The address as a field: a field while sharing is on, the same box faded in place with the reason while it is off.
@@ -3134,6 +3169,9 @@ export default class Settings extends View {
     const enabled = state?.pending && "enabled" in state.pending ? state.pending.enabled : settings?.enabled === true;
     const intro = h_flex().w_full().gap(10).items_center().flex_wrap()
       .child(this.machineTabs(t, "st-sharing-m", machines, machine, (name, cx) => {
+        // What was typed belongs to the machine being left: it saves there before the fields show the next machine's.
+        for (const key of Object.keys(this.sharingFocusMachine)) this.saveSharingServer(key, cx);
+        this.sharingFocusMachine = {};
         this.sharingMachine = name;
         this.sharingFocused = null;
         this.syncSharingFields(name);
@@ -3144,19 +3182,19 @@ export default class Settings extends View {
       ? [
         this.row(t, `Allow sharing from ${place}`,
           `Off: ${place} accepts no connections. On: while a share is waiting or live, ktrlr opens an encrypted connection point for the guests you let in, and closes it when the last share ends.`,
-          this.toggle(t, "st-sharing-enabled", enabled, (_e, cx) => this.writeSharing({ enabled: !enabled }, cx), Boolean(state?.pending))),
+          this.toggle(t, "st-sharing-enabled", enabled, (_e, cx) => this.writeSharing(machine, { enabled: !enabled }, cx), Boolean(state?.pending))),
         this.row(t, "Relay server", "Carries encrypted traffic when two computers can't connect directly. It can't read it.",
           this.sharingField(t, "st-sharing-relay", "relay", this.relayInput, settings, enabled), { below: true }),
         this.row(t, "Code server", "Where a code finds its host. It sees a number and sealed messages, never the code's words.",
           this.sharingField(t, "st-sharing-code-server", "code_server", this.codeServerInput, settings, enabled), { below: true }),
       ]
-      : [this.setupRow(t, "st-sharing-first", loading ? "Reading..." : "Not read", null, [t.dim, loading ? "Reading" : "None"]).opacity(loading ? 0.5 : 1)];
+      : [this.setupRow(t, "st-sharing-first", loading ? "Reading..." : "Not read", null, [t.dim, loading ? "Reading" : "None"]).opacity(loading ? FADE.inactive : 1)];
     return [
       [null, v_flex().w_full().gap(10)
         .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Share a conversation with a guest who joins with a one-time code. Off by default and not usable yet."))
         .child(intro)],
       state?.error ? [null, div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)] : null,
-      ["sharing", v_flex().w_full().id("st-sharing-rows").opacity(loading && settings ? 0.5 : 1).child(this.card(t, rows))],
+      ["sharing", v_flex().w_full().id("st-sharing-rows").opacity(loading && settings ? FADE.inactive : 1).child(this.card(t, rows))],
     ].filter(Boolean);
   }
 

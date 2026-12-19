@@ -1,21 +1,27 @@
-//! The share chip in a shared conversation's bar and the popover that hangs from it: who is in, and Stop sharing. The shares come from
-//! the daemon (`daemon::with_shares`); the full guest list belongs to a later slice, so this only lists guests and their state.
+//! The share chip in a shared conversation's bar and the popover that hangs from it: who is in, Allow and Deny for a guest who asks, and
+//! Stop sharing. The shares come from the daemon (`daemon::with_shares`); the full guest list belongs to a later slice, so this only lists
+//! guests and their state.
+//!
+//! The chip and its popover are not side panels: nothing here has an edge to drag.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use serde_json::json;
 
-use super::ConversationView;
+use super::{ConversationView, ConversationViewEvent, space};
 use crate::daemon;
 use crate::settings::{color as c, z};
 use crate::sharing::{Guest, GuestState, Share, ShareState};
-use crate::ui::{self, Button, ButtonKind, Icon, tokens};
+use crate::ui::{self, Button, ButtonKind, Icon, sidebar_icons, tokens};
 
 const ANCHOR: &str = "conversation-share";
-const POPOVER_WIDTH: f32 = 280.0;
 /// Tiles drawn in the chip before the rest become "+n".
 const TILES: usize = 3;
-const TILE: f32 = 18.0;
+
+/// The room the chip keeps for its guests: three tiles and the gaps between them. "Waiting" and one guest take the same room, so the
+/// chip never changes width when a guest comes or goes.
+fn tiles_room() -> f32 {
+    TILES as f32 * tokens::size::GUEST_TILE + (TILES - 1) as f32 * space::TIGHT
+}
 
 impl ConversationView {
     /// This conversation's share that has not ended, as the daemon last said.
@@ -47,13 +53,15 @@ impl ConversationView {
         div()
             .id(ANCHOR)
             .debug_selector(|| ANCHOR.into())
+            .track_focus(&self.share_focus)
+            .focus_visible(|s| s.bg(c("hover")))
             .relative()
             .flex()
             .flex_none()
             .items_center()
-            .gap(z(6.0))
-            .h(z(24.0))
-            .px(z(6.0))
+            .gap(z(space::STACK))
+            .h(z(sidebar_icons::HEADER_BUTTON))
+            .px(z(space::STACK))
             .rounded(z(tokens::radius::CONTROL_SM))
             .text_size(z(tokens::text::CAPTION))
             .text_color(c("dim"))
@@ -61,10 +69,10 @@ impl ConversationView {
             .when(self.share_open, |d| d.bg(c("hover")))
             .hover(|s| s.bg(c("hover")))
             .tooltip(ui::tip(tip))
-            .child(ui::icon(Icon::Share, 12.0, c("dim")))
-            .children(shown)
-            .when(more > 0, |d| d.child(format!("+{more}")))
-            .when(guests.is_empty(), |d| d.child("Waiting"))
+            .child(ui::icon(Icon::Share, sidebar_icons::ROW_ICON, c("dim")))
+            .child(
+                div().flex().items_center().gap(z(space::TIGHT)).min_w(z(tiles_room())).children(shown).when(more > 0, |d| d.child(format!("+{more}"))).when(guests.is_empty(), |d| d.child("Waiting")),
+            )
             .child(self.anchors.track(ANCHOR))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.share_open = !this.share_open;
@@ -73,7 +81,7 @@ impl ConversationView {
             .into_any_element()
     }
 
-    /// The popover under the chip: each guest with where they stand, and Stop sharing.
+    /// The popover under the chip: each guest with where they stand (Allow and Deny for one who asks), and Stop sharing.
     pub(super) fn share_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.share_open {
             return None;
@@ -81,54 +89,40 @@ impl ConversationView {
         let share = self.live_share()?;
         let this = cx.entity().downgrade();
         let id = share.qualified_id();
-        let rows: Vec<AnyElement> = share.guests.iter().filter(|g| shown_guest(g.state)).map(guest_row).collect();
+        let rows: Vec<AnyElement> = share.guests.iter().filter(|g| shown_guest(g.state)).map(|g| guest_row(&id, g, cx)).collect();
         let empty = rows.is_empty();
-        let body =
-            div()
-                .id("conversation-share-menu")
-                .debug_selector(|| "conversation-share-menu".into())
-                .occlude()
-                .flex()
-                .flex_col()
-                .w(z(POPOVER_WIDTH))
-                .p(z(4.0))
-                .rounded(z(tokens::radius::LG))
-                .border_1()
-                .border_color(c("border"))
-                .bg(c("popover"))
-                .shadow_lg()
-                .text_size(z(tokens::text::BODY))
-                .on_mouse_down_out(move |_, _, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.share_open = false;
-                        cx.notify();
-                    });
-                })
-                .child(div().px(z(8.0)).pt(z(6.0)).pb(z(2.0)).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(heading(&share)))
-                .children(rows)
-                .when(empty, |d| d.child(div().min_h(z(tokens::size::MENU_ROW)).px(z(8.0)).flex().items_center().text_color(c("muted")).child("No guests yet")))
-                .child(
-                    div().mt(z(4.0)).pt(z(6.0)).px(z(4.0)).pb(z(2.0)).border_t_1().border_color(c("border")).child(
-                        Button::new("conversation-share-stop", "Stop sharing", ButtonKind::Secondary).compact().danger_ink().on_click(cx.listener(move |this, _, _, cx| this.stop_share(&id, cx))),
-                    ),
-                );
-        Some(deferred(ui::popover::place(self.anchors.below(ANCHOR, Point::default())).child(body)).with_priority(2).into_any_element())
-    }
-
-    fn stop_share(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.share_open = false;
-        let params = json!({ "share": id });
-        cx.spawn(async move |this, cx| {
-            let reply = cx.background_executor().spawn(async move { daemon::call("share.stop", params) }).await;
-            if let Err(e) = reply {
+        let stop_id = id.clone();
+        let body = div()
+            .id("conversation-share-menu")
+            .debug_selector(|| "conversation-share-menu".into())
+            .occlude()
+            .flex()
+            .flex_col()
+            .w(z(tokens::size::CHIP_POPOVER))
+            .p(z(space::TIGHT))
+            .rounded(z(tokens::radius::LG))
+            .border_1()
+            .border_color(c("border"))
+            .bg(c("popover"))
+            .shadow_lg()
+            .text_size(z(tokens::text::BODY))
+            .on_mouse_down_out(move |_, _, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.error = Some(format!("Couldn't stop sharing: {}", e.message));
+                    this.share_open = false;
                     cx.notify();
                 });
-            }
-        })
-        .detach();
-        cx.notify();
+            })
+            .child(div().px(z(space::ROW)).pt(z(space::STACK)).pb(z(space::HAIR)).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(heading(&share)))
+            .children(rows)
+            .when(empty, |d| d.child(div().min_h(z(tokens::size::MENU_ROW)).px(z(space::ROW)).flex().items_center().text_color(c("muted")).child("No guests yet")))
+            .child(div().mt(z(space::TIGHT)).pt(z(space::STACK)).px(z(space::TIGHT)).pb(z(space::HAIR)).border_t_1().border_color(c("border")).child(
+                Button::new("conversation-share-stop", "Stop sharing", ButtonKind::Secondary).compact().danger_ink().on_click(cx.listener(move |this, _, _, cx| {
+                    this.share_open = false;
+                    cx.emit(ConversationViewEvent::StopShare { share: stop_id.clone() });
+                    cx.notify();
+                })),
+            ));
+        Some(deferred(ui::popover::place(self.anchors.below(ANCHOR, Point::default())).child(body)).with_priority(2).into_any_element())
     }
 }
 
@@ -152,7 +146,7 @@ fn tile(initials: String, id: (&'static str, usize)) -> Stateful<Div> {
         .flex_none()
         .items_center()
         .justify_center()
-        .size(z(TILE))
+        .size(z(tokens::size::GUEST_TILE))
         .rounded_full()
         .bg(tokens::tint(c("foreground"), tokens::Tint::Fill))
         .text_size(z(tokens::text::CAPTION))
@@ -161,24 +155,31 @@ fn tile(initials: String, id: (&'static str, usize)) -> Stateful<Div> {
         .child(initials)
 }
 
-fn guest_row(guest: &Guest) -> AnyElement {
+fn guest_row(share: &str, guest: &Guest, cx: &mut Context<ConversationView>) -> AnyElement {
+    let asking = guest.state == GuestState::Requesting;
+    let answer = |allow: bool, share: String, id: u8| cx.listener(move |_, _, _, cx| cx.emit(ConversationViewEvent::AnswerGuest { share: share.clone(), guest: id, allow }));
     div()
         .flex()
         .items_center()
-        .gap(z(8.0))
+        .gap(z(space::ROW))
         .min_h(z(tokens::size::MENU_ROW))
-        .px(z(8.0))
+        .px(z(space::ROW))
         .child(tile(guest.initials(), ("conversation-share-guest", usize::from(guest.id))))
         .child(div().flex_1().min_w_0().truncate().text_color(c("foreground")).child(if guest.name.is_empty() { "A guest".to_owned() } else { guest.name.clone() }))
-        .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(guest.state.words()))
+        .when(!asking, |d| d.child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(guest.state.words())))
+        .when(asking, |d| {
+            d.child(Button::new(SharedString::from(format!("conversation-share-deny-{}", guest.id)), "Deny", ButtonKind::Secondary).compact().on_click(answer(false, share.to_owned(), guest.id)))
+                .child(Button::new(SharedString::from(format!("conversation-share-allow-{}", guest.id)), "Allow", ButtonKind::Primary).compact().on_click(answer(true, share.to_owned(), guest.id)))
+        })
         .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::{heading, shown_guest};
+    use crate::conversation_view::{ConversationView, ConversationViewEvent};
     use crate::sharing::{GuestState, Share};
-    use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div};
+    use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div};
     use serde_json::json;
 
     fn share(state: &str, code: Option<&str>) -> Share {
@@ -196,12 +197,55 @@ mod tests {
         assert_eq!(heading(&share("live", None)), "Shared with");
     }
 
-    struct Host(Entity<super::ConversationView>);
+    /// What the conversation asked the window for, as `command share guest`.
+    struct Host {
+        view: Entity<ConversationView>,
+        asked: Vec<String>,
+        _events: Subscription,
+    }
 
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(self.0.clone())
+            div().size_full().child(self.view.clone())
         }
+    }
+
+    fn open_shared<'a>(cx: &'a mut TestAppContext, session: &str, share: serde_json::Value) -> (Entity<Host>, &'a mut VisualTestContext) {
+        cx.update(gpui_base::init);
+        cx.update(ktrlr_shell::init);
+        crate::daemon::set_conversation(session, "claude", json!({ "session": session, "view": "conversation", "agent": "claude", "status": "idle", "items": [] }));
+        let props = json!({ "session": session, "agent": "claude" });
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| ConversationView::from_props(&props, window, cx));
+            let events = cx.subscribe(&view, |this: &mut Host, _, event: &ConversationViewEvent, _| match event {
+                ConversationViewEvent::AnswerGuest { share, guest, allow } => this.asked.push(format!("{} {share} {guest}", if *allow { "allow" } else { "deny" })),
+                ConversationViewEvent::StopShare { share } => this.asked.push(format!("stop {share}")),
+                _ => {}
+            });
+            Host { view, asked: Vec::new(), _events: events }
+        });
+        cx.run_until_parked();
+        crate::daemon::apply_share_for_test(share);
+        host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.follow_daemon(cx)));
+        cx.run_until_parked();
+        draw(cx);
+        (host, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn share_of(session: &str, id: &str, guests: serde_json::Value) -> serde_json::Value {
+        json!({ "id": id, "machine": "local", "session": session, "agent": "claude", "state": "live", "history": true, "created_at": 1, "guests": guests })
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        draw(cx);
     }
 
     #[gpui::test]
@@ -210,18 +254,23 @@ mod tests {
         cx.update(ktrlr_shell::init);
         crate::daemon::set_conversation("chip-s", "claude", json!({ "session": "chip-s", "view": "conversation", "agent": "claude", "status": "idle", "items": [] }));
         let props = json!({ "session": "chip-s", "agent": "claude" });
-        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| super::ConversationView::from_props(&props, window, cx))));
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| ConversationView::from_props(&props, window, cx));
+            let events = cx.subscribe(&view, |_: &mut Host, _, _: &ConversationViewEvent, _| {});
+            Host { view, asked: Vec::new(), _events: events }
+        });
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw(cx);
         assert!(cx.debug_bounds("conversation-share").is_none(), "an unshared conversation has no chip");
 
-        crate::daemon::apply_share_for_test(json!({
-            "id": "sh-chip", "machine": "local", "session": "chip-s", "agent": "claude", "state": "live", "history": true, "created_at": 1,
-            "guests": [{ "id": 1, "name": "Mia Lind", "state": "allowed", "words": ["amber", "tiger"] }, { "id": 2, "name": "Jo", "state": "left", "words": ["tin", "moss"] }],
-        }));
-        host.update(cx, |host, cx| host.0.update(cx, |view, cx| view.follow_daemon(cx)));
+        crate::daemon::apply_share_for_test(share_of(
+            "chip-s",
+            "sh-chip",
+            json!([{ "id": 1, "name": "Mia Lind", "state": "allowed", "words": ["amber", "tiger"] }, { "id": 2, "name": "Jo", "state": "left", "words": ["tin", "moss"] }]),
+        ));
+        host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.follow_daemon(cx)));
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw(cx);
         let chip = cx.debug_bounds("conversation-share").expect("a shared conversation shows its chip");
         assert!(cx.debug_bounds("conversation-share-tile-1").is_some(), "the guest who is in has a tile");
         assert!(cx.debug_bounds("conversation-share-tile-2").is_none(), "the one who left has none");
@@ -229,12 +278,59 @@ mod tests {
 
         cx.simulate_click(chip.center(), gpui::Modifiers::none());
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw(cx);
         assert!(cx.debug_bounds("conversation-share-menu").is_some(), "a click opens the popover");
         assert!(cx.debug_bounds("conversation-share-stop").is_some(), "with Stop sharing in it");
 
         cx.simulate_keystrokes("escape");
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw(cx);
         assert!(cx.debug_bounds("conversation-share-menu").is_none(), "Esc closes it");
+    }
+
+    #[gpui::test]
+    fn the_chip_keeps_its_width_whether_it_waits_or_has_one_or_three_guests_in(cx: &mut TestAppContext) {
+        let guest = |id: u8, name: &str| json!({ "id": id, "name": name, "state": "allowed", "words": ["amber", "tiger"] });
+        let (host, cx) = open_shared(cx, "width-s", share_of("width-s", "sh-width", json!([])));
+        let width = |cx: &mut VisualTestContext| cx.debug_bounds("conversation-share").expect("the chip is drawn").size.width;
+        let waiting = width(cx);
+        for guests in [json!([guest(1, "Mia Lind")]), json!([guest(1, "Mia Lind"), guest(2, "Jo Kim"), guest(3, "Sam Roe")])] {
+            crate::daemon::apply_share_for_test(share_of("width-s", "sh-width", guests));
+            host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.follow_daemon(cx)));
+            cx.run_until_parked();
+            draw(cx);
+            assert_eq!(width(cx), waiting, "guests coming in do not move what is beside the chip");
+        }
+    }
+
+    #[gpui::test]
+    fn the_chip_takes_focus_from_the_keyboard_and_enter_opens_the_popover(cx: &mut TestAppContext) {
+        let (host, cx) = open_shared(cx, "focus-s", share_of("focus-s", "sh-focus", json!([])));
+        cx.update(|window, cx| host.read(cx).view.read(cx).share_focus.clone().focus(window, cx));
+        crate::ui::switch::tests::press(cx, "enter");
+        draw(cx);
+        assert!(cx.debug_bounds("conversation-share-menu").is_some(), "Enter on the focused chip opens the popover");
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| host.read(cx).view.read(cx).share_focus.clone().focus(window, cx));
+        crate::ui::switch::tests::press(cx, "space");
+        draw(cx);
+        assert!(cx.debug_bounds("conversation-share-menu").is_some(), "and so does Space");
+    }
+
+    #[gpui::test]
+    fn a_guest_who_asks_has_allow_and_deny_in_the_popover_and_stop_sharing_asks_the_window(cx: &mut TestAppContext) {
+        let asking = json!([{ "id": 1, "name": "Mia Lind", "state": "requesting", "words": ["amber", "tiger"] }, { "id": 2, "name": "Jo", "state": "allowed", "words": ["tin", "moss"] }]);
+        let (host, cx) = open_shared(cx, "ask-s", share_of("ask-s", "sh-ask", asking));
+        click(cx, "conversation-share");
+        assert!(cx.debug_bounds("conversation-share-allow-1").is_some() && cx.debug_bounds("conversation-share-deny-1").is_some(), "the guest who asks has both answers");
+        assert!(cx.debug_bounds("conversation-share-allow-2").is_none(), "a guest who is in has none");
+
+        click(cx, "conversation-share-allow-1");
+        click(cx, "conversation-share-deny-1");
+        assert_eq!(host.read_with(cx, |host, _| host.asked.clone()), ["allow local/sh-ask 1", "deny local/sh-ask 1"], "each names the share with its machine");
+        assert!(cx.debug_bounds("conversation-share-menu").is_some(), "answering leaves the popover open");
+
+        click(cx, "conversation-share-stop");
+        assert_eq!(host.read_with(cx, |host, _| host.asked.last().cloned()).as_deref(), Some("stop local/sh-ask"), "Stop sharing goes to the window, which asks first");
+        assert!(cx.debug_bounds("conversation-share-menu").is_none(), "and the popover closes");
     }
 }

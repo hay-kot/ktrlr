@@ -371,7 +371,7 @@ test("Agents picks the view new agents open in per agent on the picked machine, 
 
 function sharingView(machine = "local") {
   const view = new Settings();
-  Object.assign(view, { section: "sharing", sharingState: {}, sharingMachine: machine, sharingSeen: -1, relayInput: fakeField(), codeServerInput: fakeField() });
+  Object.assign(view, { section: "sharing", sharingState: {}, sharingMachine: machine, sharingSeen: -1, sharingFocusMachine: {}, relayInput: fakeField(), codeServerInput: fakeField() });
   return view;
 }
 
@@ -409,6 +409,7 @@ test("Sharing reads share.settings, writes the switch back, and fades the server
     expect(control(tree, "st-sharing-relay"), "on: the row is the field itself").toBeUndefined();
     expect(control(tree, "st-sharing-code-server")).toBeUndefined();
 
+    view.focusSharingField("relay", sharingCx);
     view.relayInput.set_value("https://relay.example.org");
     await settled((sx: any) => view.saveSharingServer("relay", { ...sharingCx, spawn: sx.spawn }));
     expect(daemonCalls.at(-1)).toEqual(["share.settings", { machine: "local", relay: "https://relay.example.org" }]);
@@ -419,6 +420,70 @@ test("Sharing reads share.settings, writes the switch back, and fades the server
     expect(disk.toasts).toEqual([]);
   } finally {
     record = false;
+    delete daemonAnswers["share.settings"];
+  }
+});
+
+test("Sharing queues an edit made while another is on its way, restores an emptied address, and saves an address to the machine it was typed for", async () => {
+  record = true;
+  daemonList = [{ name: "box", link: "connected" }];
+  daemonCalls.length = 0;
+  disk.toasts = [];
+  const held: Record<string, any> = {
+    local: { machine: "local", enabled: true, relay: "relay-local", code_server: "codes-local" },
+    box: { machine: "box", enabled: true, relay: "relay-box", code_server: "codes-box" },
+  };
+  let release: () => void = () => {};
+  let gate: Promise<void> | undefined = new Promise<void>((open) => { release = open; });
+  daemonAnswers["share.settings"] = async (input: any) => {
+    const { machine, ...change } = input;
+    if (Object.keys(change).length && gate) {
+      const wait = gate;
+      gate = undefined;
+      await wait;
+    }
+    held[machine] = { ...held[machine], ...change };
+    return { ok: true, result: held[machine] };
+  };
+  const writes = () => daemonCalls.filter(([m, input]) => m === "share.settings" && Object.keys(input).length > 1).map(([, input]) => input);
+  const until = async (done: () => boolean) => { for (let turn = 0; turn < 200 && !done(); turn++) await new Promise((r) => setTimeout(r, 0)); };
+  try {
+    const view = sharingView();
+    await settled((sx: any) => view.loadSharing("local", { ...sharingCx, spawn: sx.spawn }));
+    await settled((sx: any) => view.loadSharing("box", { ...sharingCx, spawn: sx.spawn }));
+
+    view.focusSharingField("relay", sharingCx);
+    view.relayInput.set_value("relay-new");
+    view.saveSharingServer("relay", asyncCx);
+    view.focusSharingField("code_server", sharingCx);
+    view.codeServerInput.set_value("codes-new");
+    view.saveSharingServer("code_server", asyncCx);
+    expect(writes(), "the second edit waits for the first").toEqual([{ machine: "local", relay: "relay-new" }]);
+    expect(view.sharingState.local.queued).toEqual({ code_server: "codes-new" });
+    view.saveSharingServer("code_server", asyncCx);
+    release();
+    await until(() => writes().length === 2);
+    expect(writes(), "and goes out after it").toEqual([{ machine: "local", relay: "relay-new" }, { machine: "local", code_server: "codes-new" }]);
+    await until(() => !view.sharingState.local.pending);
+    expect(held.local).toMatchObject({ relay: "relay-new", code_server: "codes-new" });
+
+    view.relayInput.set_value("  ");
+    view.blurSharingField("relay", asyncCx);
+    expect(view.relayInput.value(), "an emptied address comes back on blur").toBe("relay-new");
+    expect(writes()).toHaveLength(2);
+
+    view.sharingMachine = "local";
+    view.focusSharingField("relay", sharingCx);
+    view.relayInput.set_value("typed-for-local");
+    view.sharingMachine = "box";
+    view.blurSharingField("relay", asyncCx);
+    await until(() => writes().length === 3);
+    expect(writes().at(-1), "the machine the field was focused on gets it, not the one shown by the time it blurs").toEqual({ machine: "local", relay: "typed-for-local" });
+    expect(held.box.relay).toBe("relay-box");
+    expect(disk.toasts).toEqual([]);
+  } finally {
+    record = false;
+    daemonList = [];
     delete daemonAnswers["share.settings"];
   }
 });
