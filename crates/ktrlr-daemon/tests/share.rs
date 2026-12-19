@@ -339,11 +339,8 @@ fn kind(error: &Value) -> &str {
     error["data"]["kind"].as_str().unwrap()
 }
 
-fn conversation_until(conn: &mut Conn, session: &str, mut pick: impl FnMut(&Value) -> bool) -> Value {
-    test_support::wait_for_some("the conversation matches", || {
-        let view = conn.call("conversation.show", json!({"session": session})).unwrap();
-        pick(&view).then_some(view)
-    })
+fn conversation_until(conn: &mut Conn, session: &str, pick: impl FnMut(&Value) -> bool) -> Value {
+    until_showing("the conversation matches", || conn.call("conversation.show", json!({"session": session})).unwrap(), pick)
 }
 
 fn item_ids(conn: &mut Conn, session: &str) -> BTreeSet<String> {
@@ -351,11 +348,8 @@ fn item_ids(conn: &mut Conn, session: &str) -> BTreeSet<String> {
     view["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect()
 }
 
-fn share_until(conn: &mut Conn, share: &str, mut pick: impl FnMut(&Value) -> bool) -> Value {
-    test_support::wait_for_some("the share matches", || {
-        let view = conn.call("share.show", json!({"share": share})).unwrap();
-        pick(&view).then_some(view)
-    })
+fn share_until(conn: &mut Conn, share: &str, pick: impl FnMut(&Value) -> bool) -> Value {
+    until_showing("the share matches", || conn.call("share.show", json!({"share": share})).unwrap(), pick)
 }
 
 fn guest_state(conn: &mut Conn, share: &str, guest: u8) -> Value {
@@ -897,11 +891,22 @@ fn a_transcript_over_one_frame_and_a_huge_tool_output_reach_the_guest_in_pieces_
 
 // ---- the guest side: a second daemon joins --------------------------------------------------
 
-fn joined_until(conn: &mut Conn, joined: &str, mut pick: impl FnMut(&Value) -> bool) -> Value {
-    test_support::wait_for_some("the joined share matches", || {
-        let view = conn.call("share.joined", json!({"joined": joined})).unwrap();
-        pick(&view).then_some(view)
-    })
+fn joined_until(conn: &mut Conn, joined: &str, pick: impl FnMut(&Value) -> bool) -> Value {
+    until_showing("the joined share matches", || conn.call("share.joined", json!({"joined": joined})).unwrap(), pick)
+}
+
+/// `wait_for_some` that names the last view it read when it gives up, so a timeout under load says where things stood.
+fn until_showing(what: &str, mut read: impl FnMut() -> Value, mut pick: impl FnMut(&Value) -> bool) -> Value {
+    let mut last = Value::Null;
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        test_support::wait_for_some(what, || {
+            let view = read();
+            let picked = pick(&view);
+            last = view.clone();
+            picked.then_some(view)
+        })
+    }));
+    found.unwrap_or_else(|_| panic!("timed out waiting for {what}; last seen: {last}"))
 }
 
 impl Host {
@@ -2217,15 +2222,18 @@ fn stub_that_streams_a_burst() -> String {
 printf '%s\n' '{{"type":"system","subtype":"init","session_id":"stub"}}'
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$0.in"
+  # serde_json keeps insertion order when a crate in the build turns on preserve_order and sorts keys otherwise, so match the
+  # two parts of a burst message apart.
+  case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
   case "$line" in
-    *'"content":"burst"'*'"type":"user"'*)
+    *'"burst"'*)
       i=0
       while [ $i -lt {BURST_ROWS} ]; do
         printf '{{"type":"assistant","message":{{"id":"b%s","content":[{{"type":"text","text":"row %s"}}]}}}}\n' "$i" "$i"
         i=$((i+1))
       done
       printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"burst done"}}' ;;
-    *'"type":"user"'*)
+    *)
       printf '%s\n' '{{"type":"assistant","message":{{"id":"m1","content":[{{"type":"text","text":"ready"}}]}}}}'
       printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ready"}}' ;;
   esac
@@ -2252,7 +2260,8 @@ fn a_guest_reads_a_fast_stream_proposes_and_the_host_approves_through_cloud_code
     let id = joined["id"].as_str().unwrap().to_owned();
     let (gid, _) = host.asking(&mut hconn, &share, "Alex Kim");
     hconn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
-    joined_until(&mut gconn, &id, |v| v["state"] == "live" && v["rows"].as_array().unwrap().iter().any(|r| r["text"] == "ready"));
+    let welcomed = joined_until(&mut gconn, &id, |v| v["state"] == "failed" || (v["state"] == "live" && v["rows"].as_array().unwrap().iter().any(|r| r["text"] == "ready")));
+    assert_eq!(welcomed["state"], "live", "the guest got in through the relay: {}", welcomed["error"]);
 
     let started = std::time::Instant::now();
     hconn.call("conversation.send", json!({"session": shared, "text": "burst"})).unwrap();
