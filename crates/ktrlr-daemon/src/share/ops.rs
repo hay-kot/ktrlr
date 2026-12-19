@@ -171,6 +171,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             ended: None,
             proposals: Vec::new(),
             next_proposal: 0,
+            used_ids: std::collections::HashSet::new(),
         },
     );
     publish_all(&mut state, [id.clone()]);
@@ -259,56 +260,62 @@ fn deny(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError> 
     {
         engine.forget(guest.endpoint);
     }
-    hosted.settle_waiting(now, |p| p.guest == input.guest, ProposalState::Withdrawn, true);
+    hosted.settle_waiting(now, |p| p.guest == input.guest, ProposalState::Dropped, true);
     changed(state, vec![id.clone()]);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }
 
 /// Who a call from `caller` is, as `memory.approve` records an approver: the person at a terminal or the app by name, an agent session by its
 /// label, and a session another machine relayed as an agent too.
-fn decider(state: &State, caller: Option<&Caller>) -> ShareDecider {
+///
+/// `on_behalf_of` is for the app, which forwards an agent's call: a caller that is no verified session may name the agent it acts for and is
+/// then recorded as that agent. It only ever turns a person into an agent: a verified session is recorded as itself, whatever it names.
+fn decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDecider>) -> ShareDecider {
     let author = crate::memories::caller_author(state, caller);
     let relayed = caller.is_some_and(|caller| caller.foreign_machine.is_some());
     if author.kind == ::memories::AuthorKind::Human && !relayed {
+        if let Some(agent) = on_behalf_of.filter(|by| by.kind == ShareDeciderKind::Agent && !by.name.trim().is_empty()) {
+            return ShareDecider { kind: ShareDeciderKind::Agent, name: agent.name.trim().to_owned() };
+        }
         ShareDecider { kind: ShareDeciderKind::Person, name: if author.user.is_empty() { crate::memories::label(&author) } else { author.user } }
     } else {
         ShareDecider { kind: ShareDeciderKind::Agent, name: crate::memories::label(&author) }
     }
 }
 
-/// Whether a failed send may have put the message into the conversation: its item then shows as not sent, or the failure came after the
-/// write. Only when it surely did not may the proposal wait again, so an approved message never goes twice.
-fn may_have_been_written(error: &RpcError) -> bool {
-    error.data.kind == ErrorKind::Internal || error.data.detail.as_ref().is_some_and(|detail| detail.get("not_sent").is_some())
-}
-
-/// `share.approve`: the one path from a guest's words to the host's agent. The proposal turns approved under the state lock, so nothing
-/// that runs after it (a second approve, a withdraw, a leave, the end of the share) finds it waiting; only then is the text sent, off the lock,
-/// as a plain message (`conversation::send_approved`).
+/// `share.approve`: the one path from a guest's words to the host's agent.
+///
+/// First the checks that can fail before anything is queued or written: the proposal still waits, its guest is still in, and the
+/// conversation can take a message. A failure there leaves the proposal waiting. Then, under the state lock, the checks run again and the
+/// proposal turns approved, so nothing that runs after it (a second approve, a withdraw, a leave, the end of the share) finds it waiting.
+/// Only then is the text sent, off the lock, as a plain message (`conversation::send_approved`). From that moment the proposal stays
+/// approved whatever happens: an error may come after the agent got the message, and sending it again would put it there twice.
 fn approve(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareProposalRef) -> Result<ShareView, RpcError> {
     let id = own_id(&input.share).to_owned();
-    let (session, agent, text) = {
+    let (session, agent) = {
+        let state = inner.state();
+        let hosted = state.shares.hosted.get(&id).ok_or_else(|| not_found(&id))?;
+        hosted.approvable(&id, &input.proposal, input.digest.as_deref())?;
+        (hosted.session.clone(), hosted.agent.clone())
+    };
+    crate::conversation::can_take_message(inner, &session, &agent)?;
+    let text = {
         let mut state = inner.state();
-        let by = decider(&state, caller);
+        let by = decider(&state, caller, input.on_behalf_of.as_ref());
         let now = state.shares.now();
         let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
-        let text = hosted.decide(&id, &input.proposal, now, ProposalState::Approved, by)?;
-        let (session, agent) = (hosted.session.clone(), hosted.agent.clone());
+        let text = hosted.decide_checked(&id, &input.proposal, input.digest.as_deref(), now, ProposalState::Approved, by)?;
         changed(&mut state, vec![id.clone()]);
-        (session, agent, text)
+        text
     };
     let sent = crate::conversation::send_approved(inner, &session, &agent, &text);
     let mut state = inner.state();
-    if let Err(error) = sent {
-        if !may_have_been_written(&error) {
-            let now = state.shares.now();
-            if let Some(hosted) = state.shares.hosted.get_mut(&id) {
-                hosted.undo_approval(now, &input.proposal);
-            }
-            changed(&mut state, vec![id]);
-        }
-        return Err(error);
-    }
+    let finished = match state.shares.hosted.get_mut(&id) {
+        Some(hosted) => hosted.finish_approval(&input.proposal, sent),
+        None => sent.map(|_| ()),
+    };
+    changed(&mut state, vec![id.clone()]);
+    finished?;
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }
 
@@ -316,10 +323,10 @@ fn approve(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareProposalRef
 fn reject(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareProposalRef) -> Result<ShareView, RpcError> {
     let id = own_id(&input.share).to_owned();
     let mut state = inner.state();
-    let by = decider(&state, caller);
+    let by = decider(&state, caller, input.on_behalf_of.as_ref());
     let now = state.shares.now();
     let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
-    hosted.decide(&id, &input.proposal, now, ProposalState::Rejected, by)?;
+    hosted.decide_checked(&id, &input.proposal, input.digest.as_deref(), now, ProposalState::Rejected, by)?;
     changed(&mut state, vec![id.clone()]);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }

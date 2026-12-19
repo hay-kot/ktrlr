@@ -204,6 +204,9 @@ pub struct Proposal {
     /// When the host got it, ms since the Unix epoch.
     pub at: u64,
     pub state: ProposalState,
+    /// The id of the `Row` an approved proposal became, when the host knows it. A guest that sees the row can match it to the proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,7 +216,8 @@ pub enum ProposalState {
     Approved,
     Rejected,
     Withdrawn,
-    /// The share or the guest's place ended while it waited: it was never sent.
+    /// It never was sent: the guest left, was turned away or broke the protocol while it waited, the share ended, or the host refused it on
+    /// arrival (over the limit or a repeated id).
     Dropped,
     #[serde(other)]
     Other,

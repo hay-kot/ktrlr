@@ -46,9 +46,11 @@ pub struct QueuedPrompt {
     pub attachments: Vec<String>,
     pub created_at: Timestamp,
     pub state: QueueState,
+    /// The text goes to the agent as plain message text, with nothing in it read as a skill call: it came from a guest's approved proposal.
+    pub verbatim: bool,
 }
 
-const COLUMNS: &str = "id, machine, session, agent, seq, text, attachments, created_at, state";
+const COLUMNS: &str = "id, machine, session, agent, seq, text, attachments, created_at, state, verbatim";
 
 fn row(row: &Row<'_>) -> rusqlite::Result<QueuedPrompt> {
     let bad = |column: usize, what: String| rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, what.into());
@@ -69,6 +71,7 @@ fn row(row: &Row<'_>) -> rusqlite::Result<QueuedPrompt> {
             "sent" => QueueState::Sent,
             other => return Err(bad(8, format!("unknown queue state {other:?}"))),
         },
+        verbatim: row.get::<_, i64>(9)? != 0,
     })
 }
 
@@ -88,8 +91,8 @@ impl SessionStore {
         let seq: i64 = tx.query_row("SELECT coalesce(max(seq), 0) + 1 FROM conversation_inbox WHERE session = ? AND agent = ?", params![new.session, new.agent], |r| r.get(0))?;
         let attachments = serde_json::to_string(&new.attachments).expect("paths serialize");
         tx.execute(
-            &format!("INSERT INTO conversation_inbox ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![new.id, new.machine, new.session, new.agent, seq, new.text, attachments, new.created_at.0, QueueState::Waiting.as_str()],
+            &format!("INSERT INTO conversation_inbox ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![new.id, new.machine, new.session, new.agent, seq, new.text, attachments, new.created_at.0, QueueState::Waiting.as_str(), i64::from(new.verbatim)],
         )?;
         tx.commit()?;
         Ok(QueuedPrompt { seq, state: QueueState::Waiting, ..new.clone() })
@@ -215,7 +218,18 @@ mod tests {
             attachments: vec!["/tmp/a.png".into()],
             created_at: Timestamp(7),
             state: QueueState::Waiting,
+            verbatim: false,
         }
+    }
+
+    #[test]
+    fn a_prompt_keeps_its_verbatim_mark_until_it_is_taken() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        store.queue_add(&QueuedPrompt { verbatim: true, ..prompt("q1", "s-a", "claude", "approved") }).unwrap();
+        store.queue_add(&prompt("q2", "s-a", "claude", "typed")).unwrap();
+        let held = store.queue("s-a", "claude").unwrap();
+        assert_eq!(held.iter().map(|p| (p.id.as_str(), p.verbatim)).collect::<Vec<_>>(), [("q1", true), ("q2", false)]);
+        assert!(store.queue_take_head("s-a", "claude").unwrap().unwrap().verbatim, "the prompt that is taken has the mark");
     }
 
     fn ids(store: &SessionStore, session: &str, agent: &str) -> Vec<String> {

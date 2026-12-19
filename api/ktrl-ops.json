@@ -72374,18 +72374,26 @@
       "output_schema": {
         "$defs": {
           "ProposalState": {
-            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
-            "enum": [
-              "waiting",
-              "approved",
-              "rejected",
-              "withdrawn",
-              "dropped"
-            ],
-            "type": "string"
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
           },
           "ShareDecider": {
-            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself\nwith the call, not that a person clicked.",
             "properties": {
               "kind": {
                 "$ref": "#/$defs/ShareDeciderKind"
@@ -72514,7 +72522,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
                 "type": "string"
               }
             ]
@@ -72549,7 +72557,11 @@
                     "type": "null"
                   }
                 ],
-                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "digest": {
+                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "type": "string"
               },
               "guest": {
                 "description": "The guest who proposed it, as in `guests`.",
@@ -72559,8 +72571,15 @@
                 "type": "integer"
               },
               "id": {
-                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "description": "The guest's own name for it. Unique in the share: no two proposals of a share have the same id.",
                 "type": "string"
+              },
+              "item": {
+                "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/ProposalState"
@@ -72575,6 +72594,7 @@
               "guest",
               "author_name",
               "text",
+              "digest",
               "at",
               "state"
             ],
@@ -72704,10 +72724,60 @@
     },
     {
       "effect": "write",
-      "guidance": "The only way a guest's words reach the agent. The text goes through the same send as conversation.send, as the host would send it now, and arrives once as plain message text: no author, no note, and never as a shell command (conversation.shell) or an agent command; a leading / or ! is made plain for the agent first. The proposal turns approved before anything is sent, so a second approve, a withdraw or a leave at the same moment cannot send it twice. Records who approved, a person by name or an agent by its session. Only a waiting proposal of a guest who is still in can be approved; anything else fails with kind conflict. If the agent is not reachable the call fails and the proposal stays waiting. Sharing is off by default and not usable yet.",
+      "guidance": "The only way a guest's words reach the agent. The text goes through the same send as conversation.send, as the host would send it now, and arrives once as plain message text: no author, no note, and never as a shell command (conversation.shell) or an agent command; every approved text gets a zero-width space in front, so a leading / or ! never reads as a command. The proposal turns approved before anything is sent, so a second approve, a withdraw or a leave at the same moment cannot send it twice. Records who approved, a person by name or an agent by its session; `person` means that no verified agent session presented itself with the call, not that a person clicked. An optional `digest` (from the proposal in `share.show`) makes the call a conflict, with nothing sent, when the text is not the text that digest names. Every approved message goes out with a zero-width space in front, so no agent reads its first character as a command. Only a waiting proposal of a guest who is still in can be approved; anything else fails with kind conflict. The call checks that the guest is still in and that the conversation can take a message before it approves; if either fails the proposal stays waiting. From the moment the send starts the proposal stays approved whatever happens, so it never goes twice: if the send then fails, the error says the proposal is approved and may not have reached the agent, and the guest has to propose it again. `item` of the proposal is the id of the row the message became. Sharing is off by default and not usable yet.",
       "input_schema": {
+        "$defs": {
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself\nwith the call, not that a person clicked.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              }
+            ]
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "digest": {
+            "description": "The `digest` of the proposal the caller saw. When it does not match the proposal's text now, the call fails with kind conflict and nothing is\nsent or decided. Leave it out to decide on whatever text the proposal has.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "on_behalf_of": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareDecider"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For an app that forwards an agent's call: the agent the call is for, `{\"kind\": \"agent\", \"name\": \"...\"}`. The daemon takes it into\naccount only for a caller that is no verified session (the app), and records `decided_by` as that agent. It never records a\nperson for an agent, and a verified agent session is recorded as itself."
+          },
           "proposal": {
             "description": "The proposal's id, from `proposals` in `share.show`.",
             "type": "string"
@@ -72729,18 +72799,26 @@
       "output_schema": {
         "$defs": {
           "ProposalState": {
-            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
-            "enum": [
-              "waiting",
-              "approved",
-              "rejected",
-              "withdrawn",
-              "dropped"
-            ],
-            "type": "string"
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
           },
           "ShareDecider": {
-            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself\nwith the call, not that a person clicked.",
             "properties": {
               "kind": {
                 "$ref": "#/$defs/ShareDeciderKind"
@@ -72869,7 +72947,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
                 "type": "string"
               }
             ]
@@ -72904,7 +72982,11 @@
                     "type": "null"
                   }
                 ],
-                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "digest": {
+                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "type": "string"
               },
               "guest": {
                 "description": "The guest who proposed it, as in `guests`.",
@@ -72914,8 +72996,15 @@
                 "type": "integer"
               },
               "id": {
-                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "description": "The guest's own name for it. Unique in the share: no two proposals of a share have the same id.",
                 "type": "string"
+              },
+              "item": {
+                "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/ProposalState"
@@ -72930,6 +73019,7 @@
               "guest",
               "author_name",
               "text",
+              "digest",
               "at",
               "state"
             ],
@@ -73118,18 +73208,26 @@
       "output_schema": {
         "$defs": {
           "ProposalState": {
-            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
-            "enum": [
-              "waiting",
-              "approved",
-              "rejected",
-              "withdrawn",
-              "dropped"
-            ],
-            "type": "string"
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
           },
           "ShareDecider": {
-            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself\nwith the call, not that a person clicked.",
             "properties": {
               "kind": {
                 "$ref": "#/$defs/ShareDeciderKind"
@@ -73258,7 +73356,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
                 "type": "string"
               }
             ]
@@ -73293,7 +73391,11 @@
                     "type": "null"
                   }
                 ],
-                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "digest": {
+                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "type": "string"
               },
               "guest": {
                 "description": "The guest who proposed it, as in `guests`.",
@@ -73303,8 +73405,15 @@
                 "type": "integer"
               },
               "id": {
-                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "description": "The guest's own name for it. Unique in the share: no two proposals of a share have the same id.",
                 "type": "string"
+              },
+              "item": {
+                "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/ProposalState"
@@ -73319,6 +73428,7 @@
               "guest",
               "author_name",
               "text",
+              "digest",
               "at",
               "state"
             ],
@@ -73476,18 +73586,26 @@
       "output_schema": {
         "$defs": {
           "ProposalState": {
-            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
-            "enum": [
-              "waiting",
-              "approved",
-              "rejected",
-              "withdrawn",
-              "dropped"
-            ],
-            "type": "string"
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
           },
           "ShareDecider": {
-            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself\nwith the call, not that a person clicked.",
             "properties": {
               "kind": {
                 "$ref": "#/$defs/ShareDeciderKind"
@@ -73616,7 +73734,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
                 "type": "string"
               }
             ]
@@ -73651,7 +73769,11 @@
                     "type": "null"
                   }
                 ],
-                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "digest": {
+                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "type": "string"
               },
               "guest": {
                 "description": "The guest who proposed it, as in `guests`.",
@@ -73661,8 +73783,15 @@
                 "type": "integer"
               },
               "id": {
-                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "description": "The guest's own name for it. Unique in the share: no two proposals of a share have the same id.",
                 "type": "string"
+              },
+              "item": {
+                "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/ProposalState"
@@ -73677,6 +73806,7 @@
               "guest",
               "author_name",
               "text",
+              "digest",
               "at",
               "state"
             ],
@@ -74259,6 +74389,13 @@
                 "description": "The author's own name for it, unique among that guest's proposals.",
                 "type": "string"
               },
+              "item": {
+                "description": "The id of the user row an approved proposal became in this conversation's rows. Absent until the host's row is known, and for a\nmessage that waited behind a running turn.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "mine": {
                 "description": "This guest proposed it, so only this guest can withdraw it.",
                 "type": "boolean"
@@ -74324,15 +74461,23 @@
             "type": "object"
           },
           "ProposalState": {
-            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
-            "enum": [
-              "waiting",
-              "approved",
-              "rejected",
-              "withdrawn",
-              "dropped"
-            ],
-            "type": "string"
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
           },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
@@ -75052,6 +75197,13 @@
                 "description": "The author's own name for it, unique among that guest's proposals.",
                 "type": "string"
               },
+              "item": {
+                "description": "The id of the user row an approved proposal became in this conversation's rows. Absent until the host's row is known, and for a\nmessage that waited behind a running turn.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "mine": {
                 "description": "This guest proposed it, so only this guest can withdraw it.",
                 "type": "boolean"
@@ -75117,15 +75269,23 @@
             "type": "object"
           },
           "ProposalState": {
-            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
-            "enum": [
-              "waiting",
-              "approved",
-              "rejected",
-              "withdrawn",
-              "dropped"
-            ],
-            "type": "string"
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
           },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
@@ -75845,6 +76005,13 @@
                 "description": "The author's own name for it, unique among that guest's proposals.",
                 "type": "string"
               },
+              "item": {
+                "description": "The id of the user row an approved proposal became in this conversation's rows. Absent until the host's row is known, and for a\nmessage that waited behind a running turn.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "mine": {
                 "description": "This guest proposed it, so only this guest can withdraw it.",
                 "type": "boolean"
@@ -75910,15 +76077,23 @@
             "type": "object"
           },
           "ProposalState": {
-            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
-            "enum": [
-              "waiting",
-              "approved",
-              "rejected",
-              "withdrawn",
-              "dropped"
-            ],
-            "type": "string"
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
           },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
@@ -76638,6 +76813,13 @@
                 "description": "The author's own name for it, unique among that guest's proposals.",
                 "type": "string"
               },
+              "item": {
+                "description": "The id of the user row an approved proposal became in this conversation's rows. Absent until the host's row is known, and for a\nmessage that waited behind a running turn.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "mine": {
                 "description": "This guest proposed it, so only this guest can withdraw it.",
                 "type": "boolean"
@@ -76920,18 +77102,26 @@
             "type": "object"
           },
           "ProposalState": {
-            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
-            "enum": [
-              "waiting",
-              "approved",
-              "rejected",
-              "withdrawn",
-              "dropped"
-            ],
-            "type": "string"
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
           },
           "ShareDecider": {
-            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself\nwith the call, not that a person clicked.",
             "properties": {
               "kind": {
                 "$ref": "#/$defs/ShareDeciderKind"
@@ -77060,7 +77250,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
                 "type": "string"
               }
             ]
@@ -77095,7 +77285,11 @@
                     "type": "null"
                   }
                 ],
-                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "digest": {
+                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "type": "string"
               },
               "guest": {
                 "description": "The guest who proposed it, as in `guests`.",
@@ -77105,8 +77299,15 @@
                 "type": "integer"
               },
               "id": {
-                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "description": "The guest's own name for it. Unique in the share: no two proposals of a share have the same id.",
                 "type": "string"
+              },
+              "item": {
+                "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/ProposalState"
@@ -77121,6 +77322,7 @@
               "guest",
               "author_name",
               "text",
+              "digest",
               "at",
               "state"
             ],
@@ -77868,6 +78070,13 @@
                 "description": "The author's own name for it, unique among that guest's proposals.",
                 "type": "string"
               },
+              "item": {
+                "description": "The id of the user row an approved proposal became in this conversation's rows. Absent until the host's row is known, and for a\nmessage that waited behind a running turn.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "mine": {
                 "description": "This guest proposed it, so only this guest can withdraw it.",
                 "type": "boolean"
@@ -77933,15 +78142,23 @@
             "type": "object"
           },
           "ProposalState": {
-            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
-            "enum": [
-              "waiting",
-              "approved",
-              "rejected",
-              "withdrawn",
-              "dropped"
-            ],
-            "type": "string"
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
           },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
@@ -78222,8 +78439,58 @@
       "effect": "write",
       "guidance": "The proposal turns rejected, the guests see it, and nothing reaches the agent. Records who rejected it. Only a waiting proposal can be rejected; anything else fails with kind conflict. Sharing is off by default and not usable yet.",
       "input_schema": {
+        "$defs": {
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself\nwith the call, not that a person clicked.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              }
+            ]
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "digest": {
+            "description": "The `digest` of the proposal the caller saw. When it does not match the proposal's text now, the call fails with kind conflict and nothing is\nsent or decided. Leave it out to decide on whatever text the proposal has.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "on_behalf_of": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareDecider"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For an app that forwards an agent's call: the agent the call is for, `{\"kind\": \"agent\", \"name\": \"...\"}`. The daemon takes it into\naccount only for a caller that is no verified session (the app), and records `decided_by` as that agent. It never records a\nperson for an agent, and a verified agent session is recorded as itself."
+          },
           "proposal": {
             "description": "The proposal's id, from `proposals` in `share.show`.",
             "type": "string"
@@ -78245,18 +78512,26 @@
       "output_schema": {
         "$defs": {
           "ProposalState": {
-            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
-            "enum": [
-              "waiting",
-              "approved",
-              "rejected",
-              "withdrawn",
-              "dropped"
-            ],
-            "type": "string"
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
           },
           "ShareDecider": {
-            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself\nwith the call, not that a person clicked.",
             "properties": {
               "kind": {
                 "$ref": "#/$defs/ShareDeciderKind"
@@ -78385,7 +78660,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
                 "type": "string"
               }
             ]
@@ -78420,7 +78695,11 @@
                     "type": "null"
                   }
                 ],
-                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "digest": {
+                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "type": "string"
               },
               "guest": {
                 "description": "The guest who proposed it, as in `guests`.",
@@ -78430,8 +78709,15 @@
                 "type": "integer"
               },
               "id": {
-                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "description": "The guest's own name for it. Unique in the share: no two proposals of a share have the same id.",
                 "type": "string"
+              },
+              "item": {
+                "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/ProposalState"
@@ -78446,6 +78732,7 @@
               "guest",
               "author_name",
               "text",
+              "digest",
               "at",
               "state"
             ],
@@ -78674,18 +78961,26 @@
       "output_schema": {
         "$defs": {
           "ProposalState": {
-            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
-            "enum": [
-              "waiting",
-              "approved",
-              "rejected",
-              "withdrawn",
-              "dropped"
-            ],
-            "type": "string"
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
           },
           "ShareDecider": {
-            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself\nwith the call, not that a person clicked.",
             "properties": {
               "kind": {
                 "$ref": "#/$defs/ShareDeciderKind"
@@ -78814,7 +79109,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
                 "type": "string"
               }
             ]
@@ -78849,7 +79144,11 @@
                     "type": "null"
                   }
                 ],
-                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "digest": {
+                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "type": "string"
               },
               "guest": {
                 "description": "The guest who proposed it, as in `guests`.",
@@ -78859,8 +79158,15 @@
                 "type": "integer"
               },
               "id": {
-                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "description": "The guest's own name for it. Unique in the share: no two proposals of a share have the same id.",
                 "type": "string"
+              },
+              "item": {
+                "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/ProposalState"
@@ -78875,6 +79181,7 @@
               "guest",
               "author_name",
               "text",
+              "digest",
               "at",
               "state"
             ],
@@ -79024,18 +79331,26 @@
       "output_schema": {
         "$defs": {
           "ProposalState": {
-            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
-            "enum": [
-              "waiting",
-              "approved",
-              "rejected",
-              "withdrawn",
-              "dropped"
-            ],
-            "type": "string"
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
           },
           "ShareDecider": {
-            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver.",
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself\nwith the call, not that a person clicked.",
             "properties": {
               "kind": {
                 "$ref": "#/$defs/ShareDeciderKind"
@@ -79164,7 +79479,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
                 "type": "string"
               }
             ]
@@ -79199,7 +79514,11 @@
                     "type": "null"
                   }
                 ],
-                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped."
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "digest": {
+                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "type": "string"
               },
               "guest": {
                 "description": "The guest who proposed it, as in `guests`.",
@@ -79209,8 +79528,15 @@
                 "type": "integer"
               },
               "id": {
-                "description": "The guest's own name for it. Unique among that guest's proposals, not across guests.",
+                "description": "The guest's own name for it. Unique in the share: no two proposals of a share have the same id.",
                 "type": "string"
+              },
+              "item": {
+                "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/ProposalState"
@@ -79225,6 +79551,7 @@
               "guest",
               "author_name",
               "text",
+              "digest",
               "at",
               "state"
             ],
@@ -79800,6 +80127,13 @@
                 "description": "The author's own name for it, unique among that guest's proposals.",
                 "type": "string"
               },
+              "item": {
+                "description": "The id of the user row an approved proposal became in this conversation's rows. Absent until the host's row is known, and for a\nmessage that waited behind a running turn.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "mine": {
                 "description": "This guest proposed it, so only this guest can withdraw it.",
                 "type": "boolean"
@@ -79865,15 +80199,23 @@
             "type": "object"
           },
           "ProposalState": {
-            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.",
-            "enum": [
-              "waiting",
-              "approved",
-              "rejected",
-              "withdrawn",
-              "dropped"
-            ],
-            "type": "string"
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
           },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",

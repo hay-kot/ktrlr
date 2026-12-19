@@ -105,6 +105,26 @@ pub(crate) fn report(reports: &Reports, report: Report) {
     }
 }
 
+/// `report` for a task whose reports must reach the daemon thread in the order it made them (a guest's proposal, its withdrawal and its
+/// leave): while the channel is full the task waits for the blocking send, so nothing it reports next can pass it.
+pub(crate) async fn report_in_order(reports: &Reports, report: Report) {
+    match reports.try_send(report) {
+        Ok(()) => {}
+        Err(TrySendError::Full(report)) => {
+            let reports = reports.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = reports.send(report);
+            })
+            .await;
+        }
+        Err(TrySendError::Disconnected(report)) => {
+            if let Report::Hello { link, .. } = report {
+                link.close("the host is gone");
+            }
+        }
+    }
+}
+
 /// The endpoint ids this host lets in, counted: one guest can be paired with two shares, and the end of one must not lock it out of
 /// the other.
 pub(crate) struct Allowlist {
@@ -352,15 +372,15 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
                     match msg {
                         GuestMsg::Hello { .. } => true,
                         GuestMsg::Propose { id, text } => {
-                            report(&reports, Report::Propose { share: share.clone(), guest, id, text });
+                            report_in_order(&reports, Report::Propose { share: share.clone(), guest, id, text }).await;
                             continue;
                         }
                         GuestMsg::Withdraw { id } => {
-                            report(&reports, Report::Withdraw { share: share.clone(), guest, id });
+                            report_in_order(&reports, Report::Withdraw { share: share.clone(), guest, id }).await;
                             continue;
                         }
                         GuestMsg::Leave => {
-                            report(&reports, Report::Left { share, guest });
+                            report_in_order(&reports, Report::Left { share, guest }).await;
                             return;
                         }
                     }
@@ -371,7 +391,7 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
         if broke {
             handle.close("a message the protocol does not allow");
         }
-        report(&reports, Report::LinkEnded { share, guest, broke });
+        report_in_order(&reports, Report::LinkEnded { share, guest, broke }).await;
         return;
     }
 }
@@ -654,6 +674,33 @@ mod tests {
         }
         assert!(proposed <= timing.burst, "no more than the burst reached the daemon thread: {proposed}");
         assert!(reports.try_recv().is_err(), "the link's end is the last report");
+    }
+
+    #[test]
+    fn reports_a_task_waits_to_send_keep_the_order_it_made_them_in_when_the_channel_is_full() {
+        let rt = ShareRuntime::start().unwrap();
+        let (reports, received) = std::sync::mpsc::sync_channel(1);
+        reports.send(Report::Check).unwrap();
+        let sender = reports.clone();
+        let task = std::thread::spawn(move || {
+            rt.block_on(async {
+                report_in_order(&sender, Report::Propose { share: "sh-1".into(), guest: 1, id: "p1".into(), text: "x".into() }).await;
+                report_in_order(&sender, Report::Withdraw { share: "sh-1".into(), guest: 1, id: "p1".into() }).await;
+                report_in_order(&sender, Report::Left { share: "sh-1".into(), guest: 1 }).await;
+            });
+        });
+        let mut seen = Vec::new();
+        while seen.len() < 4 {
+            seen.push(match received.recv().expect("the reports come") {
+                Report::Check => "check",
+                Report::Propose { .. } => "propose",
+                Report::Withdraw { .. } => "withdraw",
+                Report::Left { .. } => "left",
+                _ => "other",
+            });
+        }
+        task.join().unwrap();
+        assert_eq!(seen, ["check", "propose", "withdraw", "left"], "a withdraw never passes the proposal it takes back");
     }
 
     #[test]

@@ -195,6 +195,9 @@ struct Guest {
     /// The first proposal (by `Hosted::next_proposal` at the time) this guest hears of: all of them, or for a share that hides history
     /// only those made after the guest was let in.
     proposals_from: u64,
+    /// The guest's link ended on a frame the protocol does not allow. Such a guest is gone, as a removed one is: nothing it proposed
+    /// can be approved.
+    broke: bool,
 }
 
 impl Guest {
@@ -224,6 +227,9 @@ struct Hosted {
     /// The messages guests proposed, oldest first.
     proposals: Vec<Proposed>,
     next_proposal: u64,
+    /// Every proposal id this share ever kept, decided and trimmed ones too. An id is never used twice in a share, so a guest cannot
+    /// put new text under an id the host decided on, and an approve of an id always means the text the host saw. Dropped when the share ends.
+    used_ids: HashSet<String>,
 }
 
 impl Hosted {
@@ -423,6 +429,7 @@ impl Shares {
         share.ended = Some((reason, at));
         // Nothing that waited was sent, and nothing more can be: the guests hear the end, not each proposal.
         share.settle_waiting(at, |_| true, ProposalState::Dropped, false);
+        share.used_ids.clear();
         share.code = None;
         share.unpaired_until = None;
         if let Some(pairing) = share.pairing.take() {
@@ -526,6 +533,8 @@ impl Shares {
                 if self.hosted.get(&share).is_none_or(|h| h.ended.is_some()) {
                     return Vec::new();
                 }
+                let now = self.now();
+                let id = guest;
                 let Some(guest) = self.guest_mut(&share, guest) else { return Vec::new() };
                 if broke {
                     tracing::info!(share = %share, guest = guest.id, "a guest's link ended on a frame the protocol does not allow");
@@ -533,6 +542,10 @@ impl Shares {
                 guest.out = None;
                 if matches!(guest.state, ShareGuestState::Requesting | ShareGuestState::Allowed) {
                     guest.state = ShareGuestState::Lost;
+                    guest.broke = broke;
+                    if broke && let Some(hosted) = self.hosted.get_mut(&share) {
+                        hosted.settle_waiting(now, |p| p.guest == id, ProposalState::Dropped, true);
+                    }
                     return vec![share];
                 }
                 Vec::new()
@@ -569,7 +582,18 @@ impl Shares {
         hosted.next_guest += 1;
         let id = hosted.next_guest;
         let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing);
-        hosted.guests.push(Guest { id, name: peer.name, endpoint, held: true, words: peer.words, state: ShareGuestState::Requesting, out: Some(out), shown_after: None, proposals_from: 0 });
+        hosted.guests.push(Guest {
+            id,
+            name: peer.name,
+            endpoint,
+            held: true,
+            words: peer.words,
+            state: ShareGuestState::Requesting,
+            out: Some(out),
+            shown_after: None,
+            proposals_from: 0,
+            broke: false,
+        });
         vec![hosted.id.clone()]
     }
 
@@ -592,7 +616,7 @@ impl Shares {
         {
             engine.forget(found.endpoint);
         }
-        hosted.settle_waiting(now, |p| p.guest == guest, ProposalState::Withdrawn, true);
+        hosted.settle_waiting(now, |p| p.guest == guest, ProposalState::Dropped, true);
         vec![share.to_owned()]
     }
 }
@@ -760,6 +784,7 @@ mod tests {
             out: Some(out),
             shown_after: Some(100),
             proposals_from: 0,
+            broke: false,
         };
         let hosted = Hosted {
             id: "sh-1".into(),
@@ -779,6 +804,7 @@ mod tests {
             ended: None,
             proposals: Vec::new(),
             next_proposal: 0,
+            used_ids: HashSet::new(),
         };
         let mut shares = Shares::new(None);
         shares.hosted.insert("sh-1".into(), hosted);
@@ -825,11 +851,16 @@ mod tests {
         assert!(!proposed(&mut shares, "blank", "  "));
         assert!(!proposed(&mut shares, &"i".repeat(65), "x"));
         assert_eq!(states(&shares).len(), 3);
-        let mut told = 0;
+        let (mut told, mut echoed) = (0, 0);
         while let Ok(frame) = queue.frames.try_recv() {
-            told += usize::from(matches!(frame, Out::Msg(HostMsg::Proposal { .. })));
+            match frame {
+                Out::Msg(HostMsg::Proposal { proposal }) if proposal.state == ::share::wire::ProposalState::Dropped => echoed += 1,
+                Out::Msg(HostMsg::Proposal { .. }) => told += 1,
+                _ => {}
+            }
         }
-        assert_eq!(told, 3, "the guests heard of what was kept and nothing else");
+        assert_eq!(told, 4, "the guests heard of the three kept, and the author of the repeated id heard that proposal's state again");
+        assert_eq!(echoed, 4, "each other refused one came back dropped, to its author");
 
         let now = shares.now();
         shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "p2", now, ProposalState::Rejected, by("hayden")).unwrap();
@@ -866,14 +897,14 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_that_leaves_has_its_waiting_proposals_withdrawn_and_cannot_be_approved() {
+    fn a_guest_that_leaves_has_its_waiting_proposals_dropped_and_cannot_be_approved() {
         let (mut shares, ..) = shares_with_a_late_guest();
         proposed(&mut shares, "p1", "one");
         proposed(&mut shares, "p2", "two");
         let now = shares.now();
         shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "p2", now, ProposalState::Rejected, by("hayden")).unwrap();
         assert_eq!(shares.apply(Report::Left { share: "sh-1".into(), guest: 1 }), vec!["sh-1".to_owned()]);
-        assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Withdrawn), ("p2".to_owned(), ProposalState::Rejected)], "a decided one stays as it was");
+        assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Dropped), ("p2".to_owned(), ProposalState::Rejected)], "a decided one stays as it was");
         let refused = shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "p1", now, ProposalState::Approved, by("hayden")).unwrap_err();
         assert_eq!(refused.data.kind, ktrlr_proto::ErrorKind::Conflict, "{refused}");
     }
@@ -892,21 +923,156 @@ mod tests {
     }
 
     #[test]
-    fn the_end_of_a_share_drops_what_waits_and_an_approval_that_was_undone_waits_again() {
+    fn a_guest_whose_link_broke_the_protocol_is_gone_and_its_waiting_proposals_are_dropped() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        proposed(&mut shares, "p1", "one");
+        proposed(&mut shares, "p2", "two");
+        let now = shares.now();
+        shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "p2", now, ProposalState::Rejected, by("hayden")).unwrap();
+        assert_eq!(shares.apply(Report::LinkEnded { share: "sh-1".into(), guest: 1, broke: true }), vec!["sh-1".to_owned()]);
+        assert_eq!(shares.hosted["sh-1"].guests[0].state, ShareGuestState::Lost);
+        assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Dropped), ("p2".to_owned(), ProposalState::Rejected)]);
+        let refused = shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "p1", now, ProposalState::Approved, by("hayden")).unwrap_err();
+        assert_eq!(refused.data.kind, ktrlr_proto::ErrorKind::Conflict, "a dropped proposal is a conflict: {refused}");
+    }
+
+    #[test]
+    fn a_guest_that_was_turned_away_or_left_has_its_waiting_proposals_dropped_and_only_a_withdraw_makes_withdrawn() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        proposed(&mut shares, "p1", "one");
+        proposed(&mut shares, "p2", "two");
+        let now = shares.now();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        assert!(hosted.withdraw(now, 1, "p1"));
+        hosted.settle_waiting(now, |p| p.guest == 1, ProposalState::Dropped, true);
+        assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Withdrawn), ("p2".to_owned(), ProposalState::Dropped)]);
+    }
+
+    #[test]
+    fn the_end_of_a_share_drops_what_waits_and_an_approved_proposal_stays_approved() {
         let (mut shares, ..) = shares_with_a_late_guest();
         proposed(&mut shares, "p1", "one");
         proposed(&mut shares, "p2", "two");
         let now = shares.now();
         let hosted = shares.hosted.get_mut("sh-1").unwrap();
         hosted.decide("sh-1", "p1", now, ProposalState::Approved, by("hayden")).unwrap();
-        hosted.undo_approval(now, "p1");
-        assert_eq!(hosted.proposals[0].view.state, ProposalState::Waiting);
-        assert_eq!(hosted.proposals[0].view.decided_by, None);
-        hosted.decide("sh-1", "p1", now, ProposalState::Approved, by("hayden")).unwrap();
+        hosted.finish_approval("p1", Ok(Some("local-1".into()))).unwrap();
         shares.end("sh-1", ShareEndReason::Stopped);
         assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Approved), ("p2".to_owned(), ProposalState::Dropped)], "an approved one is sent already: it stays");
+        assert_eq!(shares.hosted["sh-1"].proposals[0].view.item.as_deref(), Some("local-1"));
         let refused = shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "p2", now, ProposalState::Approved, by("hayden")).unwrap_err();
         assert_eq!(refused.data.kind, ktrlr_proto::ErrorKind::Conflict, "{refused}");
+    }
+
+    fn heard_proposals(queue: &mut gateway::Queue) -> Vec<String> {
+        let mut heard = Vec::new();
+        while let Ok(frame) = queue.frames.try_recv() {
+            if let Out::Msg(HostMsg::Proposal { proposal }) = frame {
+                heard.push(proposal.id);
+            }
+        }
+        heard
+    }
+
+    fn let_in_a_second_guest(shares: &mut Shares, hides_history: bool) -> gateway::Queue {
+        let (out, queue) = Outbox::new(8);
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        hosted.next_guest = 2;
+        let proposals_from = if hides_history { hosted.next_proposal } else { 0 };
+        hosted.guests.push(Guest {
+            id: 2,
+            name: "Dana".into(),
+            endpoint: endpoint_id(),
+            held: false,
+            words: ["c".into(), "d".into()],
+            state: ShareGuestState::Allowed,
+            out: Some(out),
+            shown_after: Some(200),
+            proposals_from,
+            broke: false,
+        });
+        hosted.tell_all_to(2);
+        queue
+    }
+
+    #[test]
+    fn a_guest_let_in_under_hidden_history_never_hears_proposals_made_before_its_allow() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        proposed(&mut shares, "p1", "one");
+        proposed(&mut shares, "p2", "two");
+        let mut hidden = let_in_a_second_guest(&mut shares, true);
+        assert!(heard_proposals(&mut hidden).is_empty(), "what was proposed before its Allow stays unheard");
+        assert!(proposed(&mut shares, "p3", "three"));
+        assert_eq!(heard_proposals(&mut hidden), ["p3"], "a later one reaches it");
+        shares.hosted["sh-1"].tell_all_to(2);
+        assert_eq!(heard_proposals(&mut hidden), ["p3"], "and a resync gives it only what it may see");
+
+        let (mut shares, ..) = shares_with_a_late_guest();
+        proposed(&mut shares, "p1", "one");
+        let mut open = let_in_a_second_guest(&mut shares, false);
+        assert_eq!(heard_proposals(&mut open), ["p1"], "a share that keeps its history tells a late guest everything");
+    }
+
+    #[test]
+    fn an_approved_proposal_stays_approved_whatever_the_send_answers_and_the_guests_hear_the_row() {
+        let (mut shares, _, mut queue) = shares_with_a_late_guest();
+        for id in ["p1", "p2", "p3"] {
+            proposed(&mut shares, id, id);
+        }
+        let now = shares.now();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        hosted.finish_approval("p1", Ok(Some("local-9".into()))).unwrap();
+        assert_eq!(hosted.proposals[0].view.item, None, "a waiting proposal has no row");
+        for id in ["p1", "p2", "p3"] {
+            hosted.decide("sh-1", id, now, ProposalState::Approved, by("hayden")).unwrap();
+        }
+        while queue.frames.try_recv().is_ok() {}
+        hosted.finish_approval("p1", Ok(Some("local-1".into()))).unwrap();
+        assert!(matches!(queue.frames.try_recv(), Ok(Out::Msg(HostMsg::Proposal { proposal })) if proposal.id == "p1" && proposal.row.as_deref() == Some("local-1")));
+        hosted.finish_approval("p2", Ok(None)).unwrap();
+        assert_eq!(hosted.proposals[1].view.item, None, "a message queued behind a turn has no row yet");
+        for kind in [ktrlr_proto::ErrorKind::Internal, ktrlr_proto::ErrorKind::Unavailable, ktrlr_proto::ErrorKind::Conflict] {
+            let error = hosted.finish_approval("p3", Err(ktrlr_proto::RpcError::new(kind, "the agent ends as soon as it starts"))).unwrap_err();
+            assert_eq!(error.data.kind, kind);
+            assert!(error.message.contains("p3 is approved") && error.message.contains("may not have reached the agent"), "{error}");
+            assert_eq!(hosted.proposals[2].view.state, ProposalState::Approved, "{kind:?}: an error after the send began never turns it back");
+            assert!(hosted.proposals[2].view.decided_by.is_some());
+        }
+        assert_eq!(hosted.decide("sh-1", "p3", now, ProposalState::Approved, by("hayden")).unwrap_err().data.kind, ktrlr_proto::ErrorKind::Conflict, "so it cannot go twice");
+    }
+
+    #[test]
+    fn a_refused_proposal_is_echoed_dropped_to_its_author_alone() {
+        let (mut shares, _, mut queue) = shares_with_a_late_guest();
+        assert!(proposed(&mut shares, "p1", "one"));
+        while queue.frames.try_recv().is_ok() {}
+        let big = "x".repeat(::share::wire::MAX_PROPOSAL_BYTES + 1);
+        for (id, text) in [("p1", "again"), ("", "x"), ("blank", "  "), ("big", big.as_str())] {
+            assert!(!proposed(&mut shares, id, text));
+        }
+        let mut echoed = Vec::new();
+        while let Ok(frame) = queue.frames.try_recv() {
+            if let Out::Msg(HostMsg::Proposal { proposal }) = frame {
+                echoed.push((proposal.id, proposal.state));
+            }
+        }
+        assert_eq!(
+            echoed,
+            [
+                ("p1".to_owned(), ::share::wire::ProposalState::Waiting),
+                (String::new(), ::share::wire::ProposalState::Dropped),
+                ("blank".to_owned(), ::share::wire::ProposalState::Dropped),
+                ("big".to_owned(), ::share::wire::ProposalState::Dropped),
+            ],
+            "a repeated id of its own tells it that proposal's state and never replaces it"
+        );
+        assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Waiting)]);
+        for n in 2..=4 {
+            proposed(&mut shares, &format!("p{n}"), "x");
+        }
+        while queue.frames.try_recv().is_ok() {}
+        assert!(!proposed(&mut shares, "p5", "x"), "a fourth waiting one");
+        assert!(matches!(queue.frames.try_recv(), Ok(Out::Msg(HostMsg::Proposal { proposal })) if proposal.id == "p5" && proposal.state == ::share::wire::ProposalState::Dropped));
     }
 
     #[test]
@@ -920,34 +1086,209 @@ mod tests {
         }
         proposed(&mut shares, "waiting", "x");
         let kept = states(&shares);
+        assert_eq!(proposals::KEPT_DECIDED, 20);
         assert_eq!(kept.len(), proposals::KEPT_DECIDED + 1);
         assert_eq!(kept.first().map(|(id, _)| id.as_str()), Some("p10"), "the oldest decided ones went");
         assert_eq!(kept.last(), Some(&("waiting".to_owned(), ProposalState::Waiting)));
     }
 
-    /// The identifiers a file's non-test code takes from `crate::conversation`.
-    fn conversation_uses(source: &str) -> Vec<String> {
-        let code = source.split("#[cfg(test)]\nmod tests").next().unwrap_or(source);
-        code.match_indices("crate::conversation::").map(|(at, found)| code[at + found.len()..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect()).collect()
+    #[test]
+    fn a_proposal_id_is_never_used_twice_in_a_share_even_after_its_proposal_was_trimmed() {
+        let (mut shares, _, mut queue) = shares_with_a_late_guest();
+        for n in 0..(proposals::KEPT_DECIDED + 3) {
+            let id = format!("p{n}");
+            assert!(proposed(&mut shares, &id, "the text the host saw"));
+            let now = shares.now();
+            shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", &id, now, ProposalState::Rejected, by("hayden")).unwrap();
+        }
+        assert!(!states(&shares).iter().any(|(id, _)| id == "p0"), "p0 is trimmed from the list");
+        while queue.frames.try_recv().is_ok() {}
+        assert!(!proposed(&mut shares, "p0", "other words"), "an id that was used is refused, trimmed or not");
+        assert!(!states(&shares).iter().any(|(id, _)| id == "p0"));
+        assert!(
+            matches!(queue.frames.try_recv(), Ok(Out::Msg(HostMsg::Proposal { proposal })) if proposal.id == "p0" && proposal.text == "other words" && proposal.state == ::share::wire::ProposalState::Dropped)
+        );
+        shares.end("sh-1", ShareEndReason::Stopped);
+        assert!(shares.hosted["sh-1"].used_ids.is_empty(), "the ids go with the share");
     }
 
     #[test]
-    fn only_the_approve_handler_can_reach_the_agent_with_a_guests_words() {
+    fn a_proposal_has_the_sha256_of_its_text_and_a_stale_digest_decides_nothing() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        proposed(&mut shares, "p1", "hello");
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        let digest = hosted.proposals[0].view.digest.clone();
+        assert_eq!(digest, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+        for stale in [&"0".repeat(64)[..], "", "2cf24dba"] {
+            let refused = hosted.decide_checked("sh-1", "p1", Some(stale), 5, ProposalState::Approved, by("hayden")).unwrap_err();
+            assert_eq!(refused.data.kind, ktrlr_proto::ErrorKind::Conflict, "{stale:?}: {refused}");
+            assert_eq!(hosted.proposals[0].view.state, ProposalState::Waiting, "nothing was decided");
+        }
+        assert!(hosted.approvable("sh-1", "p1", Some(&digest.to_uppercase())).is_ok(), "case does not matter");
+        assert_eq!(hosted.decide_checked("sh-1", "p1", Some(&digest), 5, ProposalState::Approved, by("hayden")).unwrap(), "hello");
+        assert!(hosted.approvable("sh-1", "p1", None).is_err(), "and a decided one is a conflict with or without a digest");
+    }
+
+    /// The non-test mentions of `name` in the crate's source, as (file, whether the line defines it).
+    fn mentions_of(name: &str) -> Vec<(String, bool)> {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut callers = Vec::new();
-        let mut folders = vec![src.clone()];
+        let mut found = Vec::new();
+        for path in rust_files_under(&src) {
+            let code = non_test_code(&std::fs::read_to_string(&path).unwrap());
+            let file = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+            for (at, _) in code.match_indices(name) {
+                let line = code[..at].rsplit('\n').next().unwrap_or_default();
+                found.push((file.clone(), line.trim_end().ends_with("fn")));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_queue_path_is_part_of_the_scan_and_a_queued_approved_message_keeps_its_plain_text_mark() {
+        assert_eq!(
+            mentions_of("hold_until_turn_ends"),
+            [("conversation/mod.rs".to_owned(), false), ("conversation/mod.rs".to_owned(), false), ("conversation/queue.rs".to_owned(), true)],
+            "the queue is entered from `conversation.send` and from send_approved alone"
+        );
+        let queue = non_test_code(include_str!("../conversation/queue.rs"));
+        assert!(queue.contains("send_with(inner, input, prompt.verbatim)"), "a queued prompt is written with the mark it was queued with");
+        assert_eq!(queue.matches("verbatim: false").count(), 1, "only the person's own queued prompt is not verbatim");
+        let conversation = non_test_code(include_str!("../conversation/mod.rs"));
+        assert!(conversation.contains("hold_until_turn_ends(inner, &input, true)"), "an approved message is queued as verbatim");
+    }
+
+    /// If `chars[at..]` starts a comment, a string or a character literal, the index after it.
+    fn literal_end(chars: &[char], at: usize) -> Option<usize> {
+        let next = |n: usize| chars.get(at + n).copied();
+        match chars[at] {
+            '/' if next(1) == Some('/') => Some(chars[at..].iter().position(|c| *c == '\n').map_or(chars.len(), |n| at + n)),
+            '/' if next(1) == Some('*') => Some((at + 2..chars.len().saturating_sub(1)).find(|&n| chars[n] == '*' && chars[n + 1] == '/').map_or(chars.len(), |n| n + 2)),
+            'r' if next(1) == Some('#') && (at == 0 || !(chars[at - 1].is_alphanumeric() || chars[at - 1] == '_')) => {
+                let hashes = chars[at + 1..].iter().take_while(|c| **c == '#').count();
+                let close: Vec<char> = std::iter::once('"').chain(std::iter::repeat_n('#', hashes)).collect();
+                (at + 2 + hashes..chars.len()).find(|&n| chars[n..].starts_with(&close)).map(|n| n + close.len())
+            }
+            '"' => {
+                let mut n = at + 1;
+                while n < chars.len() && chars[n] != '"' {
+                    n += if chars[n] == '\\' { 2 } else { 1 };
+                }
+                Some((n + 1).min(chars.len()))
+            }
+            '\'' if next(1) == Some('\\') => Some((at + 2..chars.len()).find(|&n| chars[n] == '\'').map_or(chars.len(), |n| n + 1)),
+            '\'' if next(2) == Some('\'') => Some(at + 3),
+            _ => None,
+        }
+    }
+
+    /// A source file's code without its comments, the contents of its strings, and every item marked `#[cfg(test)]`.
+    fn non_test_code(source: &str) -> String {
+        let chars: Vec<char> = source.chars().collect();
+        let mut code = String::new();
+        let mut at = 0;
+        while at < chars.len() {
+            if chars[at..].starts_with(&"#[cfg(test)]".chars().collect::<Vec<_>>()) {
+                at += "#[cfg(test)]".len();
+                let mut depth = 0usize;
+                while at < chars.len() {
+                    if let Some(end) = literal_end(&chars, at) {
+                        at = end;
+                        continue;
+                    }
+                    match chars[at] {
+                        ';' if depth == 0 => {
+                            at += 1;
+                            break;
+                        }
+                        '{' => depth += 1,
+                        '}' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                at += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    at += 1;
+                }
+                continue;
+            }
+            match literal_end(&chars, at) {
+                Some(end) if chars[at] == '"' => {
+                    code.push_str("\"\"");
+                    at = end;
+                }
+                Some(end) => at = end,
+                None => {
+                    code.push(chars[at]);
+                    at += 1;
+                }
+            }
+        }
+        code
+    }
+
+    fn rust_files_under(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        let mut folders = vec![folder.to_path_buf()];
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(&folder).unwrap().map(Result::unwrap) {
                 let path = entry.path();
                 if path.is_dir() {
                     folders.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") && std::fs::read_to_string(&path).unwrap().split("#[cfg(test)]\nmod tests").next().unwrap().contains("send_approved(") {
-                    callers.push(path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"));
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    files.push(path);
                 }
             }
         }
-        callers.sort();
-        assert_eq!(callers, ["conversation/mod.rs", "share/ops.rs"], "send_approved is defined in the conversation module and called by share.approve alone");
+        files.sort();
+        files
+    }
+
+    /// The identifiers a file's non-test code takes from this crate's `conversation` module, by any path: `crate::conversation::x`, a
+    /// `use crate::conversation;` and then `conversation::x`, or a brace import (an empty name). The ops crate's `agent::conversation` types are no part of it.
+    fn conversation_uses(source: &str) -> Vec<String> {
+        let code: Vec<char> = non_test_code(source).chars().collect();
+        let word: Vec<char> = "conversation::".chars().collect();
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut uses = Vec::new();
+        for at in 0..code.len() {
+            if !code[at..].starts_with(&word) || (at > 0 && is_word(code[at - 1])) {
+                continue;
+            }
+            let before: String = code[..at].iter().rev().take(7).collect::<Vec<_>>().into_iter().rev().collect();
+            if before.ends_with("agent::") {
+                continue;
+            }
+            uses.push(code[at + word.len()..].iter().take_while(|c| is_word(**c)).collect());
+        }
+        let imports_the_module = non_test_code(source).replace(' ', "").contains("usecrate::conversation;");
+        if imports_the_module && uses.is_empty() {
+            uses.push("(imported and unused)".to_owned());
+        }
+        uses
+    }
+
+    #[test]
+    fn only_the_approve_handler_can_reach_the_agent_with_a_guests_words() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut mentions = Vec::new();
+        for path in rust_files_under(&src) {
+            let code = non_test_code(&std::fs::read_to_string(&path).unwrap());
+            let name = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+            for (at, _) in code.match_indices("send_approved") {
+                let line = code[..at].rsplit('\n').next().unwrap_or_default();
+                let defines = line.trim_end().ends_with("fn");
+                mentions.push((name.clone(), if defines { "definition" } else { "use" }));
+            }
+        }
+        assert_eq!(
+            mentions,
+            [("conversation/mod.rs".to_owned(), "definition"), ("share/ops.rs".to_owned(), "use")],
+            "send_approved is defined in the conversation module and named once outside tests: by share.approve (a call, an import or a path all count)"
+        );
 
         let files = [
             ("gateway.rs", include_str!("gateway.rs")),
@@ -960,11 +1301,19 @@ mod tests {
             let allowed: &[&str] = match name {
                 "gateway.rs" | "guest.rs" | "proposals.rs" => &[],
                 "mod.rs" => &["ConvKey", "items_and_status"],
-                _ => &["ConvKey", "items_and_status", "show", "send_approved"],
+                _ => &["ConvKey", "items_and_status", "show", "send_approved", "can_take_message"],
             };
             let uses = conversation_uses(source);
             let strangers: Vec<&String> = uses.iter().filter(|used| !allowed.contains(&used.as_str())).collect();
             assert!(strangers.is_empty(), "{name} reaches the conversation module through {strangers:?}: nothing a guest sends may get near a send");
         }
+    }
+
+    #[test]
+    fn the_source_scan_sees_through_comments_strings_test_code_and_every_way_to_name_the_module() {
+        let source = "use crate::conversation;\n// conversation::send_approved(\nfn a() { conversation::send_approved(x); let s = \"conversation::fake\"; }\n#[cfg(test)]\nmod tests { fn t() { conversation::hidden(); } }\n#[cfg(test)]\nfn helper() { conversation::hidden_too(); }\nfn b() { crate::conversation::show(); ktrlr_ops::agent::conversation::Item; }\n";
+        assert_eq!(conversation_uses(source), ["send_approved", "show"]);
+        assert_eq!(conversation_uses("use crate::conversation::{send_approved};"), [""]);
+        assert!(non_test_code("#[cfg(test)]\nmod t { fn f() { let c = '}'; } }\nfn after() {}").contains("fn after"));
     }
 }

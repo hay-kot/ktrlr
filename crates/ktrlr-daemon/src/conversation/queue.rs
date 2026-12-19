@@ -10,7 +10,7 @@ use ktrlr_ops::agent::conversation::{
 use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::{QueueState, QueuedPrompt, Timestamp};
 
-use super::{ConvKey, Inner, adapter, agent_word, now_ms, publish_changed, publish_item, publish_restarted, resolve, send, slot, take_unsent, unsent, view_of};
+use super::{ConvKey, Inner, adapter, agent_word, now_ms, publish_changed, publish_item, publish_restarted, resolve, send_with, slot, take_unsent, unsent, view_of};
 use crate::errors::store_error;
 
 /// The id prefix of a message that `hold_until_turn_ends` queued, as opposed to a prompt the person queued.
@@ -35,7 +35,7 @@ fn message(row: QueuedPrompt) -> QueuedMessage {
     QueuedMessage { id: row.id, text: row.text, attachments: row.attachments, seq: row.seq }
 }
 
-fn key_of(inner: &Arc<Inner>, session: &str, agent: Option<&str>) -> Result<(ConvKey, String, String), RpcError> {
+pub(super) fn key_of(inner: &Arc<Inner>, session: &str, agent: Option<&str>) -> Result<(ConvKey, String, String), RpcError> {
     let session = resolve(&inner.state(), session)?;
     let slot = slot(inner, &session, agent)?;
     Ok((slot.key, session.machine, session.id))
@@ -54,6 +54,7 @@ pub(super) fn queue(inner: &Arc<Inner>, input: ConversationQueueIn) -> Result<Co
         attachments: input.attachments,
         created_at: stamp(),
         state: QueueState::Waiting,
+        verbatim: false,
     };
     {
         let mut state = inner.state();
@@ -88,7 +89,7 @@ fn put_first(state: &mut crate::State, key: &ConvKey, id: &str) -> Result<(), Rp
 /// front of the queue, so it is the next prompt written when the turn ends. A message that replaces an unsent one takes
 /// that item out of the conversation, as `send` does. None when `send` writes it as usual: the agent can steer, no turn
 /// runs, or the item it replaces is not there (`send` then fails with not_found).
-pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendIn) -> Result<Option<ConversationView>, RpcError> {
+pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendIn, verbatim: bool) -> Result<Option<ConversationView>, RpcError> {
     let Ok((key, machine, _)) = key_of(inner, &input.session, input.terminal.as_deref()) else { return Ok(None) };
     let new = QueuedPrompt {
         id: format!("{STEER_PREFIX}{}", sessions::new_uuid()),
@@ -100,6 +101,7 @@ pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendI
         attachments: input.attachments.clone(),
         created_at: stamp(),
         state: QueueState::Waiting,
+        verbatim,
     };
     let mut state = inner.state();
     let replaced_is_there = |state: &crate::State| input.replaces.as_ref().is_none_or(|id| state.conversations.by_key.get(&key).is_some_and(|c| c.not_sent.iter().any(|item| item.id == *id)));
@@ -239,7 +241,7 @@ fn write(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) -> Result<(),
         start: false,
         replaces: None,
     };
-    send(inner, input).map(drop)
+    send_with(inner, input, prompt.verbatim).map(drop)
 }
 
 /// A failed write that began has a message in the conversation, which `deliver_message` gave back as not sent.
@@ -265,6 +267,9 @@ fn park_as_not_sent(inner: &Arc<Inner>, state: &mut crate::State, key: &ConvKey,
         not_sent: Some(NotSent { reason: reason.to_owned(), hint: None, text: prompt.text.clone(), attachments: prompt.attachments.clone() }),
         ..adapter::item(prompt.id.clone(), ItemKind::User)
     };
+    if prompt.verbatim {
+        conversation.approved_items.insert(prompt.id.clone());
+    }
     conversation.not_sent.push(item.clone());
     unsent::keep(inner, state, key);
     publish_item(state, key, &item);

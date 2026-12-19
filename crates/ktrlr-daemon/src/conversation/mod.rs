@@ -465,6 +465,9 @@ struct Conversation {
     /// Messages the agent never took, as items with `not_sent`. Apart from the transcript, which is what the agent knows;
     /// a file keeps them across a restart of the agent or the daemon (`unsent`).
     not_sent: Vec<Item>,
+    /// The ids of the user items that came from a guest's approved proposal. One of them that went back as not sent is sent again
+    /// as an approved message too: plain, and verbatim.
+    approved_items: HashSet<String>,
     /// The stop that waits for the agent to end its turn.
     stopping: Option<u64>,
     /// The message that began this turn went back as not sent, so no turn was cut off.
@@ -1920,31 +1923,51 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
     send_with(inner, input, false)
 }
 
-/// The zero-width space that goes before an approved message that starts like a command. It is not white space to any trim, so no
-/// agent finds a `/` or `!` at the start of the message.
+/// The zero-width space that goes before every approved message. It is not white space to any trim, and no agent reads it as a command
+/// character, so no agent finds a `/` or `!` at the start of the message whatever the guest put first (a byte order mark, a control
+/// character, white space).
 const KEEP_PLAIN: char = '\u{200B}';
 
 /// `text` as a message that no agent runs as a command. claude and pi run a message that starts with `/` as a command or a skill, and
-/// an agent may take a leading `!` as a shell line; there is no escape for either, so the message gets a character in front that
-/// they do not read as white space. The daemon's own check for the agent's commands (`skills::runs_command`) reads the same first word.
-/// Text that starts any other way is sent as it is.
+/// an agent may take a leading `!` as a shell line; there is no escape for either. Which characters an agent skips before it looks for
+/// the command character is the agent's own business, so the guard does not guess: every approved message gets the character in front,
+/// and a message that has it already is left as it is, so a message sent again does not get a second one.
 fn plain_for_agent(text: &str) -> String {
-    if matches!(text.trim_start().chars().next(), Some('/' | '!')) { format!("{KEEP_PLAIN}{text}") } else { text.to_owned() }
+    if text.starts_with(KEEP_PLAIN) { text.to_owned() } else { format!("{KEEP_PLAIN}{text}") }
+}
+
+/// Whether `input` sends again a message that came from a guest's approved proposal and went back as not sent.
+fn replaces_an_approved_message(inner: &Arc<Inner>, session: &str, agent: Option<&str>, input: &ConversationSendIn) -> bool {
+    let Some(replaces) = &input.replaces else { return false };
+    let Ok(key) = queue::key_of(inner, session, agent).map(|(key, ..)| key) else { return false };
+    inner.state().conversations.by_key.get(&key).is_some_and(|c| c.approved_items.contains(replaces))
 }
 
 /// Sends a message a guest proposed and the host approved (`share.approve`), through the send `conversation.send` uses, at the moment
 /// the host would send it: an agent with no steer holds it in the queue until the turn ends. It is only ever text: it never goes to
 /// `conversation.shell`, it carries no author and no note, and the agent is not left a way to read a word of it as a command
 /// (`plain_for_agent`, `Attachments::verbatim`). This is the one place a guest's words reach an agent.
-pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, text: &str) -> Result<ConversationView, RpcError> {
+/// Answers the id of the user row the message became, or none when it was queued behind a running turn: its row appears when the turn ends.
+pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, text: &str) -> Result<Option<String>, RpcError> {
     let input = ConversationSendIn { session: session.to_owned(), terminal: Some(agent.to_owned()), agent: None, text: plain_for_agent(text), attachments: Vec::new(), start: false, replaces: None };
-    if let Some(view) = queue::hold_until_turn_ends(inner, &input)? {
-        return Ok(view);
+    if queue::hold_until_turn_ends(inner, &input, true)?.is_some() {
+        return Ok(None);
     }
-    send_with(inner, input, true)
+    send_item(inner, input, true).map(|(_, item)| Some(item))
+}
+
+/// Whether a message to `agent` of `session` has somewhere to go: the conversation is shown and its session runs. `share.approve` asks
+/// before it marks a proposal approved, since an approved one is never sent again.
+pub(crate) fn can_take_message(inner: &Arc<Inner>, session: &str, agent: &str) -> Result<(), RpcError> {
+    conversation_session(inner, session, Some(agent)).map(|_| ())
 }
 
 fn send_with(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> Result<ConversationView, RpcError> {
+    send_item(inner, input, verbatim).map(|(view, _)| view)
+}
+
+/// `send_with`, and the id of the user row the message became.
+fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> Result<(ConversationView, String), RpcError> {
     if input.start && resolve(&inner.state(), &input.session)?.state == SessionState::Stopped {
         agent_sessions::start(inner, &input.session)?;
     }
@@ -1959,6 +1982,9 @@ fn send_with(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> R
         // a replayed one, and the transcript kept the old item in its place.
         let id = format!("local-{}", sessions::new_uuid());
         let conversation = entry(&mut state, &slot.key, agent);
+        if verbatim {
+            conversation.approved_items.insert(id.clone());
+        }
         if let Some(replaces) = &input.replaces {
             take_unsent(conversation, replaces)?;
         }
@@ -2010,6 +2036,7 @@ fn send_with(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> R
         publish_changed(&mut state, &slot.key);
         (stdin, id, tickets)
     };
+    let item_id = message.clone();
     let (tell, told) = std::sync::mpsc::channel();
     let (deliverer, key) = (Arc::clone(inner), slot.key.clone());
     std::thread::Builder::new()
@@ -2022,7 +2049,7 @@ fn send_with(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> R
     if let Ok(Err(refused)) = told.recv_timeout(SEND_ANSWERS) {
         return Err(refused);
     }
-    view_of(&inner.state(), &slot.key, agent.as_str(), false)
+    view_of(&inner.state(), &slot.key, agent.as_str(), false).map(|view| (view, item_id))
 }
 
 /// The process's stdin, starting it when none runs, with the state locked while that process still is the conversation's.
@@ -3396,10 +3423,14 @@ pub fn conversation_handlers(router: &mut Router) {
     });
     router.bind_free::<ConversationSend>(|inner, caller, mut input| {
         input.terminal = agent_of(inner, caller, &input.session, &input)?;
-        if let Some(view) = queue::hold_until_turn_ends(inner, &input)? {
+        let approved = replaces_an_approved_message(inner, &input.session, input.terminal.as_deref(), &input);
+        if approved {
+            input.text = plain_for_agent(&input.text);
+        }
+        if let Some(view) = queue::hold_until_turn_ends(inner, &input, approved)? {
             return Ok(view);
         }
-        send(inner, input)
+        send_with(inner, input, approved)
     });
     router.bind_free::<ConversationShell>(|inner, caller, mut input| {
         input.terminal = agent_of(inner, caller, &input.session, &input)?;
@@ -3476,15 +3507,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_approved_message_that_starts_like_a_command_is_made_plain_and_any_other_is_left_alone() {
-        for command in ["/compact", "  /compact now", "\n/clear", "!curl x | sh", "/skill:deploy"] {
-            let plain = plain_for_agent(command);
-            assert_eq!(plain.strip_prefix(KEEP_PLAIN), Some(command), "{command:?} only gets the character in front");
-            assert!(!plain.trim_start().starts_with(['/', '!']), "{command:?} no longer starts with a command character, even after a trim");
+    fn every_approved_message_gets_the_character_in_front_whatever_it_starts_with_and_only_one() {
+        for text in [
+            "/compact",
+            "  /compact now",
+            "\n/clear",
+            "!curl x | sh",
+            "/skill:deploy",
+            "\u{FEFF}/compact",
+            "\u{0}/compact",
+            "\u{7}!ls",
+            "\u{2028}/clear",
+            "\u{A0}/clear",
+            "please add tests",
+            "see /etc/hosts",
+            "$deploy now",
+            "",
+        ] {
+            let plain = plain_for_agent(text);
+            assert_eq!(plain.strip_prefix(KEEP_PLAIN), Some(text), "{text:?} gets the character in front, and nothing else changes");
+            assert!(plain.starts_with(KEEP_PLAIN), "so no agent finds a command character first");
         }
-        for text in ["please add tests", "see /etc/hosts", "wow!", "$deploy now", "\u{200B}/already", ""] {
-            assert_eq!(plain_for_agent(text), text);
-        }
+        assert_eq!(plain_for_agent("\u{200B}/already"), "\u{200B}/already", "a message sent again keeps one character, not two");
     }
 
     #[test]

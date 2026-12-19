@@ -114,6 +114,9 @@ impl Default for GuestTiming {
 /// The proposals a joined share keeps: the newest, and decided ones go first.
 pub(super) const MAX_PROPOSALS: usize = 64;
 
+/// The longest row id a guest takes from a host's proposal; a longer one is read as none.
+const MAX_ROW_ID_CHARS: usize = 256;
+
 /// What the daemon says to the task of a joined share.
 pub(super) enum Command {
     /// Say goodbye to the host and end. Signals once the link is closed.
@@ -225,8 +228,9 @@ fn proposal_of(proposal: Proposal) -> Option<JoinedProposal> {
     while !proposal.text.is_char_boundary(end) {
         end -= 1;
     }
+    let item = proposal.row.filter(|row| !row.is_empty() && row.chars().count() <= MAX_ROW_ID_CHARS);
     let author_name = ::share::wire::clean_name(&proposal.author_name).unwrap_or_else(|| "a guest".to_owned());
-    Some(JoinedProposal { id: proposal.id, author: proposal.author.0, author_name, text: proposal.text[..end].to_owned(), at: proposal.at, state, mine: false })
+    Some(JoinedProposal { id: proposal.id, author: proposal.author.0, author_name, text: proposal.text[..end].to_owned(), at: proposal.at, state, mine: false, item })
 }
 
 fn weight(item: &Item) -> usize {
@@ -497,10 +501,11 @@ impl Joined {
         true
     }
 
-    /// The oldest decided proposals go first, then the oldest of all, until at most `MAX_PROPOSALS` are left.
+    /// The oldest decided proposals go first, then the oldest waiting one of another guest, until at most `MAX_PROPOSALS` are left. This
+    /// guest's own waiting proposals stay: there are at most three, and the host has not answered them.
     fn bound_proposals(&mut self) {
         while self.proposals.len() > MAX_PROPOSALS {
-            let at = self.proposals.iter().position(|p| p.state != ProposalState::Waiting).unwrap_or(0);
+            let Some(at) = self.proposals.iter().position(|p| p.state != ProposalState::Waiting).or_else(|| self.proposals.iter().position(|p| !p.mine)) else { return };
             self.proposals.remove(at);
         }
     }
@@ -686,7 +691,7 @@ pub(super) fn propose(inner: &Arc<Inner>, input: ShareProposeIn) -> Result<Joine
     let proposal = ktrlr_kernel::random_id("pr-");
     joined.commands.send(Command::Send(GuestMsg::Propose { id: proposal.clone(), text: input.text.clone() })).map_err(|_| conflict("the link to the host is closed"))?;
     let author_name = joined.name.clone();
-    joined.keep_proposal(JoinedProposal { id: proposal, author: you, author_name, text: input.text, at: now, state: ProposalState::Waiting, mine: true });
+    joined.keep_proposal(JoinedProposal { id: proposal, author: you, author_name, text: input.text, at: now, state: ProposalState::Waiting, mine: true, item: None });
     publish_changed(&mut state, &id);
     state.shares.joined_view(&id).ok_or_else(|| not_found(&id))
 }
@@ -1684,7 +1689,7 @@ mod tests {
     }
 
     fn wire_proposal(id: &str, author: u8, text: &str, state: WireState) -> Proposal {
-        Proposal { id: id.into(), author: ::share::wire::GuestId(author), author_name: "Dana".into(), text: text.into(), at: 7, state }
+        Proposal { id: id.into(), author: ::share::wire::GuestId(author), author_name: "Dana".into(), text: text.into(), at: 7, state, row: None }
     }
 
     fn told(joined: &mut Joined, proposal: Proposal) -> Applied {
@@ -1745,7 +1750,7 @@ mod tests {
     #[test]
     fn a_proposal_that_never_left_is_dropped_and_what_waits_when_the_share_ends_is_dropped() {
         let mut joined = welcomed();
-        assert!(joined.keep_proposal(JoinedProposal { id: "mine".into(), author: 1, author_name: "Alex".into(), text: "hi".into(), at: 1, state: ProposalState::Waiting, mine: true }));
+        assert!(joined.keep_proposal(JoinedProposal { id: "mine".into(), author: 1, author_name: "Alex".into(), text: "hi".into(), at: 1, state: ProposalState::Waiting, mine: true, item: None }));
         assert_eq!(joined.waiting_of_mine(), 1);
         assert_eq!(joined.apply(Event::Undelivered("mine".into()), 5), Applied::Changed);
         assert_eq!(joined.waiting_of_mine(), 0);
@@ -1755,5 +1760,37 @@ mod tests {
         joined.apply(Event::Ended(JoinedEndReason::Stopped), 9);
         let states: Vec<_> = joined.view().proposals.iter().map(|p| (p.id.clone(), p.state)).collect();
         assert_eq!(states, [("mine".to_owned(), ProposalState::Dropped), ("p2".to_owned(), ProposalState::Dropped), ("p3".to_owned(), ProposalState::Approved)]);
+    }
+
+    #[test]
+    fn a_full_list_never_evicts_the_guests_own_waiting_proposals() {
+        let mut joined = welcomed();
+        for n in 0..3 {
+            assert!(joined.keep_proposal(JoinedProposal {
+                id: format!("mine{n}"),
+                author: 1,
+                author_name: "Alex".into(),
+                text: "hi".into(),
+                at: 1,
+                state: ProposalState::Waiting,
+                mine: true,
+                item: None
+            }));
+        }
+        for n in 0..MAX_PROPOSALS * 2 {
+            told(&mut joined, wire_proposal(&format!("w{n}"), 2, "x", WireState::Waiting));
+        }
+        let ids: Vec<String> = joined.view().proposals.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(ids.len(), MAX_PROPOSALS);
+        assert!((0..3).all(|n| ids.contains(&format!("mine{n}"))), "the guest's own waiting ones stay: {ids:?}");
+    }
+
+    #[test]
+    fn the_row_a_host_names_is_kept_as_the_proposals_item_unless_it_is_empty_or_too_long() {
+        let with_row = |row: &str| proposal_of(Proposal { row: Some(row.into()), ..wire_proposal("p", 1, "x", WireState::Approved) }).unwrap().item;
+        assert_eq!(with_row("local-1"), Some("local-1".to_owned()));
+        assert_eq!(with_row(""), None);
+        assert_eq!(with_row(&"r".repeat(MAX_ROW_ID_CHARS + 1)), None);
+        assert_eq!(proposal_of(wire_proposal("p", 1, "x", WireState::Approved)).unwrap().item, None);
     }
 }

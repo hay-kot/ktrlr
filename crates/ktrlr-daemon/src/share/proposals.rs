@@ -1,15 +1,17 @@
 //! The host's list of messages guests propose. A proposal is text that waits for the host: it is kept, shown to the host and the
-//! guests, and turns approved, rejected, withdrawn or dropped. Nothing here sends anything to the agent. `share.approve`
+//! guests, and turns approved, rejected, withdrawn (the guest took it back) or dropped (the guest left, was turned away or broke the
+//! protocol, or the share ended, so it was never sent). Nothing here sends anything to the agent. `share.approve`
 //! (`ops::approve`) is the one place that does, after it has turned a waiting proposal approved under the state lock.
 
 use ::share::wire::{HostMsg, Proposal, ProposalState as Wire};
 use ktrlr_ops::agent::share::{MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareDecider, ShareGuestState, ShareProposal};
 use ktrlr_proto::{ErrorKind, RpcError};
+use sha2::{Digest, Sha256};
 
 use super::{Guest, Hosted};
 
 /// Decided proposals a share keeps for the host and the guests to read; the oldest go first. Waiting ones are never dropped for room.
-pub(super) const KEPT_DECIDED: usize = 50;
+pub(super) const KEPT_DECIDED: usize = 20;
 
 /// What a proposal's author is called when it gave no name.
 const UNNAMED: &str = "a guest";
@@ -39,6 +41,7 @@ fn wire_of(proposal: &ShareProposal) -> HostMsg {
             text: proposal.text.clone(),
             at: proposal.at,
             state: wire_state(proposal.state),
+            row: proposal.item.clone(),
         },
     }
 }
@@ -53,14 +56,20 @@ fn state_word(state: ProposalState) -> &'static str {
     }
 }
 
+/// The digest of a proposal's exact text: SHA-256, in lower-case hex. A host that approves with the digest it was shown can never send other text.
+pub(super) fn digest_of(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
 fn conflict(message: String) -> RpcError {
     RpcError::new(ErrorKind::Conflict, message)
 }
 
 impl Guest {
-    /// A guest the host can still act for: its link may be lost for a moment, but it did not leave and was not turned away.
+    /// A guest the host can still act for: its link may be lost for a moment, but it did not leave, was not turned away and did not
+    /// break the protocol (a link that broke it is as gone as a removed guest).
     pub(super) fn is_here(&self) -> bool {
-        matches!(self.state, ShareGuestState::Allowed | ShareGuestState::Lost)
+        self.state == ShareGuestState::Allowed || (self.state == ShareGuestState::Lost && !self.broke)
     }
 }
 
@@ -91,22 +100,47 @@ impl Hosted {
         self.proposals.iter().filter(|p| p.view.guest == guest && p.view.state == ProposalState::Waiting).count()
     }
 
-    /// Keeps a proposal a guest sent, when the guest is allowed in, the text and id are within their limits, no proposal of the share has
-    /// that id, and the guest has fewer than three waiting. Anything else is ignored: a duplicate id never replaces the first, and the
-    /// ids are unique across the share so that `share.approve` names one proposal. Answers whether it was kept.
+    /// Keeps a proposal a guest sent, when the guest is allowed in, the text and id are within their limits, the share never used
+    /// that id (a decided and trimmed proposal keeps its id taken), and the guest has fewer than three waiting. The ids are unique across the share so that `share.approve` names one
+    /// proposal. A proposal that is refused is never kept and no one else hears of it, but its author hears it back as dropped, so it
+    /// does not wait for an answer that never comes (a duplicate id of its own tells it that proposal's state instead). Answers whether it was kept.
     pub(super) fn propose(&mut self, now: u64, guest: u8, id: String, text: String) -> bool {
-        let Some(author) = self.guests.iter().find(|g| g.id == guest && g.state == ShareGuestState::Allowed) else { return false };
+        let Some(author) = self.guests.iter().find(|g| g.id == guest && g.state == ShareGuestState::Allowed) else {
+            self.echo_dropped(now, guest, id, text);
+            return false;
+        };
         let valid = !id.trim().is_empty() && id.chars().count() <= ::share::wire::MAX_PROPOSAL_ID_CHARS && !text.trim().is_empty() && text.len() <= MAX_PROPOSAL_BYTES;
-        if !valid || self.proposals.iter().any(|p| p.view.id == id) || self.waiting_of(guest) >= MAX_WAITING_PER_GUEST {
+        let taken = self.proposals.iter().find(|p| p.view.id == id);
+        if !valid || self.used_ids.contains(&id) || self.waiting_of(guest) >= MAX_WAITING_PER_GUEST {
+            match taken.filter(|p| p.view.guest == guest) {
+                Some(own) => self.tell_author(guest, wire_of(&own.view)),
+                None => self.echo_dropped(now, guest, id, text),
+            }
             return false;
         }
         let author_name = if author.name.is_empty() { UNNAMED.to_owned() } else { author.name.clone() };
-        let view = ShareProposal { id, guest, author_name, text, at: now, state: ProposalState::Waiting, decided_by: None, decided_at: None };
+        self.used_ids.insert(id.clone());
+        let digest = digest_of(&text);
+        let view = ShareProposal { id, guest, author_name, text, digest, at: now, state: ProposalState::Waiting, decided_by: None, decided_at: None, item: None };
         let proposed = Proposed { view, seq: self.next_proposal };
         self.next_proposal += 1;
         self.tell(&proposed);
         self.proposals.push(proposed);
         true
+    }
+
+    fn tell_author(&self, guest: u8, msg: HostMsg) {
+        if let Some(out) = self.guests.iter().find(|g| g.id == guest).and_then(|g| g.out.as_ref()) {
+            out.push(msg);
+        }
+    }
+
+    /// Tells the author of a refused proposal, and no one else, that it was dropped.
+    fn echo_dropped(&self, now: u64, guest: u8, id: String, text: String) {
+        let author_name = self.guests.iter().find(|g| g.id == guest).map_or_else(|| UNNAMED.to_owned(), |g| if g.name.is_empty() { UNNAMED.to_owned() } else { g.name.clone() });
+        let digest = digest_of(&text);
+        let view = ShareProposal { id, guest, author_name, text, digest, at: now, state: ProposalState::Dropped, decided_by: None, decided_at: Some(now), item: None };
+        self.tell_author(guest, wire_of(&view));
     }
 
     /// Moves every waiting proposal that `pick` takes to `state`. `announce` tells the guests. Answers whether any moved.
@@ -146,7 +180,7 @@ impl Hosted {
     }
 
     /// The waiting proposal `id` of a guest who is still here, or why there is none.
-    fn waiting_index(&self, share: &str, id: &str) -> Result<usize, RpcError> {
+    pub(super) fn waiting_index(&self, share: &str, id: &str) -> Result<usize, RpcError> {
         if self.ended.is_some() {
             return Err(conflict(format!("share {share} has ended")));
         }
@@ -165,8 +199,26 @@ impl Hosted {
 
     /// Turns the waiting proposal `id` to `state` and tells the guests; `approve` and `reject` call it under the state lock. Answers the
     /// text, which the caller sends only when it approved.
+    #[cfg(test)]
     pub(super) fn decide(&mut self, share: &str, id: &str, now: u64, state: ProposalState, by: ShareDecider) -> Result<String, RpcError> {
+        self.decide_checked(share, id, None, now, state, by)
+    }
+
+    /// The waiting proposal `id`, when its text is the one `digest` names (any digest, when none is given). A stale digest is a conflict:
+    /// the host decided on text that is not the text the proposal has now.
+    pub(super) fn approvable(&self, share: &str, id: &str, digest: Option<&str>) -> Result<usize, RpcError> {
         let at = self.waiting_index(share, id)?;
+        if let Some(digest) = digest
+            && !digest.trim().eq_ignore_ascii_case(&self.proposals[at].view.digest)
+        {
+            return Err(conflict(format!("the text of proposal {id} is not the text that digest names")).hint("read the proposal again with share.show"));
+        }
+        Ok(at)
+    }
+
+    /// `decide`, for a call that carries the digest of the text it saw.
+    pub(super) fn decide_checked(&mut self, share: &str, id: &str, digest: Option<&str>, now: u64, state: ProposalState, by: ShareDecider) -> Result<String, RpcError> {
+        let at = self.approvable(share, id, digest)?;
         let view = &mut self.proposals[at].view;
         view.state = state;
         view.decided_by = Some(by);
@@ -177,20 +229,22 @@ impl Hosted {
         Ok(text)
     }
 
-    /// An approved proposal whose message did not reach the agent's door goes back to waiting, so the host can try again: nothing was
-    /// written, so it cannot go twice. If its guest is gone by now it is withdrawn instead.
-    pub(super) fn undo_approval(&mut self, now: u64, id: &str) {
-        let Some(at) = self.proposals.iter().position(|p| p.view.id == id && p.view.state == ProposalState::Approved) else { return };
-        let here = self.guests.iter().any(|g| g.id == self.proposals[at].view.guest && g.is_here());
-        let view = &mut self.proposals[at].view;
-        view.decided_by = None;
-        view.decided_at = None;
-        if here {
-            view.state = ProposalState::Waiting;
-        } else {
-            view.state = ProposalState::Withdrawn;
-            view.decided_at = Some(now);
+    /// What `share.approve` does once its send ended. The proposal is approved already and stays so, whatever the send answered: an error
+    /// may come after the agent got the message, and approving it again would send it twice. A sent message records the row it became (none
+    /// for one queued behind a running turn) and the guests hear it; a failed one gives the host an error that says what became of the proposal.
+    pub(super) fn finish_approval(&mut self, id: &str, sent: Result<Option<String>, RpcError>) -> Result<(), RpcError> {
+        match sent {
+            Ok(item) => {
+                if let Some(at) = self.proposals.iter().position(|p| p.view.id == id && p.view.state == ProposalState::Approved)
+                    && let Some(item) = item
+                {
+                    self.proposals[at].view.item = Some(item);
+                    self.tell(&self.proposals[at]);
+                }
+                Ok(())
+            }
+            Err(error) => Err(RpcError::new(error.data.kind, format!("proposal {id} is approved, but sending it failed and it may not have reached the agent: {}", error.message))
+                .hint("it is not sent again; ask the guest to propose it again if the agent did not get it")),
         }
-        self.tell(&self.proposals[at]);
     }
 }

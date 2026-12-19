@@ -228,7 +228,8 @@ pub enum ShareGuestState {
     /// The guest paired with the code and connected: it waits for `share.allow` or `share.deny`.
     Requesting,
     Allowed,
-    /// The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow.
+    /// The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its
+    /// waiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.
     Lost,
     Left,
     Denied,
@@ -270,13 +271,15 @@ pub struct ShareEnded {
 }
 
 /// Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.
-/// `withdrawn`: the guest took it back, or left while it waited. `dropped`: the share ended while it waited, so it was never sent.
+/// `withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it
+/// on arrival (over the limit, a repeated id).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProposalState {
     Waiting,
     Approved,
     Rejected,
+    /// The guest took it back.
     Withdrawn,
     Dropped,
 }
@@ -297,7 +300,8 @@ pub enum ShareDeciderKind {
     Agent,
 }
 
-/// Who approved or rejected a proposal, as `memory.approve` records an approver.
+/// Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself
+/// with the call, not that a person clicked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ShareDecider {
     pub kind: ShareDeciderKind,
@@ -307,22 +311,30 @@ pub struct ShareDecider {
 /// A message a guest proposed, as the host sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ShareProposal {
-    /// The guest's own name for it. Unique among that guest's proposals, not across guests.
+    /// The guest's own name for it. Unique in the share: no two proposals of a share have the same id.
     pub id: String,
     /// The guest who proposed it, as in `guests`.
     pub guest: u8,
     pub author_name: String,
     /// The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.
     pub text: String,
+    /// SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the
+    /// caller saw.
+    pub digest: String,
     /// When the host got it. Milliseconds since the Unix epoch.
     pub at: u64,
     pub state: ProposalState,
-    /// Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped.
+    /// Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session
+    /// presented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_by: Option<ShareDecider>,
     /// When it left `waiting`. Milliseconds since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<u64>,
+    /// The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for
+    /// one that waits behind a running turn (its row has another id once it is written).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
 }
 
 /// One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.
@@ -528,10 +540,24 @@ pub struct ShareProposalRef {
     /// The proposal's id, from `proposals` in `share.show`.
     #[arg(index = 2)]
     pub proposal: String,
+    /// For an app that forwards an agent's call: the agent the call is for, `{"kind": "agent", "name": "..."}`. The daemon takes it into
+    /// account only for a caller that is no verified session (the app), and records `decided_by` as that agent. It never records a
+    /// person for an agent, and a verified agent session is recorded as itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub on_behalf_of: Option<ShareDecider>,
+    /// The `digest` of the proposal the caller saw. When it does not match the proposal's text now, the call fails with kind conflict and nothing is
+    /// sent or decided. Leave it out to decide on whatever text the proposal has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub digest: Option<String>,
 }
 
 impl Validate for ShareProposalRef {
     fn validate(&self) -> Result<(), RpcError> {
+        if self.on_behalf_of.as_ref().is_some_and(|by| by.kind != ShareDeciderKind::Agent || by.name.trim().is_empty()) {
+            return Err(invalid("on_behalf_of names an agent: {\"kind\": \"agent\", \"name\": \"...\"}"));
+        }
         if self.share.trim().is_empty() {
             return Err(invalid("give the share's id"));
         }
@@ -552,10 +578,14 @@ impl Op for ShareApprove {
         toolset: TOOLSET,
         summary: "Approve a message a guest proposed: the host's agent gets it as a plain message",
         guidance: "The only way a guest's words reach the agent. The text goes through the same send as conversation.send, as the host would send it now, and arrives once as plain message text: \
-                   no author, no note, and never as a shell command (conversation.shell) or an agent command; a leading / or ! is made plain for the agent first. \
+                   no author, no note, and never as a shell command (conversation.shell) or an agent command; every approved text gets a zero-width space in front, so a leading / or ! never reads as a command. \
                    The proposal turns approved before anything is sent, so a second approve, a withdraw or a leave at the same moment cannot send it twice. \
-                   Records who approved, a person by name or an agent by its session. Only a waiting proposal of a guest who is still in can be approved; anything else fails with kind conflict. \
-                   If the agent is not reachable the call fails and the proposal stays waiting. Sharing is off by default and not usable yet.",
+                   Records who approved, a person by name or an agent by its session; `person` means that no verified agent session presented itself with the call, not that a person clicked. \
+                   An optional `digest` (from the proposal in `share.show`) makes the call a conflict, with nothing sent, when the text is not the text that digest names. \
+                   Every approved message goes out with a zero-width space in front, so no agent reads its first character as a command. Only a waiting proposal of a guest who is still in can be approved; anything else fails with kind conflict. \
+                   The call checks that the guest is still in and that the conversation can take a message before it approves; if either fails the proposal stays waiting. \
+                   From the moment the send starts the proposal stays approved whatever happens, so it never goes twice: if the send then fails, the error says the proposal is approved and may not have reached the agent, \
+                   and the guest has to propose it again. `item` of the proposal is the id of the row the message became. Sharing is off by default and not usable yet.",
     };
     type In = ShareProposalRef;
     type Out = ShareView;
@@ -633,6 +663,10 @@ pub struct JoinedProposal {
     pub state: ProposalState,
     /// This guest proposed it, so only this guest can withdraw it.
     pub mine: bool,
+    /// The id of the user row an approved proposal became in this conversation's rows. Absent until the host's row is known, and for a
+    /// message that waited behind a running turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
 }
 
 /// The path the link to the host takes.

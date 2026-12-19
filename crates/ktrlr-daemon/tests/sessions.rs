@@ -16845,6 +16845,7 @@ fn the_queue_survives_a_daemon_restart_in_order() {
             attachments: Vec::new(),
             created_at: sessions::Timestamp(1),
             state: sessions::QueueState::Waiting,
+            verbatim: false,
         };
         store.queue_add(&ghost).unwrap();
         store.queue_take(&session, "pi", "q-ghost").unwrap();

@@ -306,6 +306,10 @@ CREATE TABLE conversation_inbox (
   created_at INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('waiting','written','sent')), sent_at INTEGER);
 CREATE INDEX conversation_inbox_by_agent ON conversation_inbox (session, agent, seq);
 ",
+    // A queued prompt that came from a guest's approved proposal keeps its plain-text mark until it is written.
+    "
+ALTER TABLE conversation_inbox ADD COLUMN verbatim INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
