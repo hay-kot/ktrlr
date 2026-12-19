@@ -98,6 +98,7 @@ let daemonList: any[] = [];
 const daemonCalls: [string, any][] = [];
 let daemonAnswers: Record<string, any> = {};
 let pluginsChanged = 0;
+let sharingChanged = 0;
 let releaseReads = 0;
 let releaseFeed: any[] = [];
 const overlays: any[] = [];
@@ -116,6 +117,7 @@ const values: Record<string, any> = {
   SwitchFace: { new: (id: string, props: { on: boolean }) => Object.assign(makeElement().id(id), { on: props.on }) },
   Chip: { new: (id: string, props: { label: string }) => makeElement().id(id).child(props.label) },
   plugins: () => ({ changed: pluginsChanged }),
+  sharing: () => ({ changed: sharingChanged }),
   SectionLabel: { new: (id: string, props: { text: string }) => makeElement().id(id).child(props.text) },
   window: () => ({ platform }),
   updates: () => updatesState,
@@ -209,7 +211,7 @@ test("the nav groups its pages under headings, and a group with no shown page go
     const groups = [...renderedItems(tree)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-g-"));
     const pagesOf = (g: Rendered) => [...renderedItems(g)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-s-")).map((r) => r.id);
     expect(groups.map((g) => g.id)).toEqual(["st-g-app", "st-g-machines", "st-g-core", "st-g-system", "st-g-plugins"]);
-    expect(groups.map(pagesOf)).toEqual([["st-s-setup", "st-s-look", "st-s-alerts"], ["st-s-machines", "st-s-config"], ["st-s-features", "st-s-agents"], ["st-s-updates"], ["st-s-plugins"]]);
+    expect(groups.map(pagesOf)).toEqual([["st-s-setup", "st-s-look", "st-s-alerts"], ["st-s-machines", "st-s-config", "st-s-sharing"], ["st-s-features", "st-s-agents"], ["st-s-updates"], ["st-s-plugins"]]);
     expect([...renderedItems(control(tree, "st-gh-core")!)]).toContain("Core features");
     expect(texts(control(tree, "st-s-config")!)).toContain("Paths");
     expect(texts(control(tree, "st-s-plugins")!)).toContain("Plugins");
@@ -230,12 +232,15 @@ test("Up and Down walk every page across the groups and stop at the ends", () =>
   view.configMachine = "local";
   view.agentViews = {};
   view.agentsMachine = "local";
+  view.sharingState = {};
+  view.sharingMachine = "local";
   const cx = { notify: () => {}, stop_propagation: () => {}, spawn: () => {} };
   const walk = (by: number, times: number) => { for (let i = 0; i < times; i++) view.step(by, cx); return view.section; };
   view.section = "look";
   expect(walk(1, 1)).toBe("alerts");
   expect(walk(1, 1)).toBe("machines");
   expect(walk(1, 1)).toBe("config");
+  expect(walk(1, 1)).toBe("sharing");
   expect(walk(1, 1)).toBe("features");
   expect(walk(1, 1)).toBe("agents");
   expect(walk(1, 10)).toBe("plugins");
@@ -361,6 +366,91 @@ test("Agents picks the view new agents open in per agent on the picked machine, 
     delete daemonAnswers["agent.detect"];
     delete daemonAnswers["agent.view"];
     featureList = [];
+  }
+});
+
+function sharingView(machine = "local") {
+  const view = new Settings();
+  Object.assign(view, { section: "sharing", sharingState: {}, sharingMachine: machine, sharingSeen: -1, relayInput: fakeField(), codeServerInput: fakeField() });
+  return view;
+}
+
+const sharingCx = { notify: () => {}, stop_propagation: () => {} };
+const shareTheme = { danger: "red", dim: "dim", muted: "muted", foreground: "fg", border: "b", popover: "p", background: "bg", input: "in", accent: "ac" };
+
+test("Sharing reads share.settings, writes the switch back, and fades the server rows in place while sharing is off", async () => {
+  record = true;
+  daemonList = [];
+  daemonCalls.length = 0;
+  disk.toasts = [];
+  let held = { machine: "local", enabled: false, relay: "https://relay.ktrlr.app", code_server: "wss://cloud.ktrlr.app/codes" };
+  daemonAnswers["share.settings"] = (input: any) => {
+    const { machine: _m, ...change } = input;
+    held = { ...held, ...change };
+    return { ok: true, result: held };
+  };
+  try {
+    const view = sharingView();
+    await settled((sx: any) => view.loadSharing("local", { ...sharingCx, spawn: sx.spawn }));
+    expect(daemonCalls).toContainEqual(["share.settings", { machine: "local" }]);
+    let tree = view.stacked(view.sharingBlocks(shareTheme, sharingCx));
+    let text = [...renderedItems(tree)].filter((i) => typeof i === "string");
+    expect(text).toContain("Allow sharing from this computer");
+    expect(text).toContain("Relay server");
+    expect(text).toContain("Code server");
+    expect(view.relayInput.value(), "the field shows the saved address").toBe("https://relay.ktrlr.app");
+    expect(view.codeServerInput.value()).toBe("wss://cloud.ktrlr.app/codes");
+    expect(control(tree, "st-sharing-relay")?.tip, "off: the row fades in place and says why").toBe("Turn on sharing to change this");
+    expect(control(tree, "st-sharing-code-server")?.tip).toBe("Turn on sharing to change this");
+
+    await settled((sx: any) => control(tree, "st-sharing-enabled")!.click!({}, { ...sharingCx, spawn: sx.spawn }));
+    expect(daemonCalls.at(-1)).toEqual(["share.settings", { machine: "local", enabled: true }]);
+    tree = view.stacked(view.sharingBlocks(shareTheme, sharingCx));
+    expect(control(tree, "st-sharing-relay"), "on: the row is the field itself").toBeUndefined();
+    expect(control(tree, "st-sharing-code-server")).toBeUndefined();
+
+    view.relayInput.set_value("https://relay.example.org");
+    await settled((sx: any) => view.saveSharingServer("relay", { ...sharingCx, spawn: sx.spawn }));
+    expect(daemonCalls.at(-1)).toEqual(["share.settings", { machine: "local", relay: "https://relay.example.org" }]);
+    expect(held.relay).toBe("https://relay.example.org");
+    const writes = daemonCalls.length;
+    view.saveSharingServer("relay", sharingCx);
+    expect(daemonCalls.length, "an unchanged address writes nothing").toBe(writes);
+    expect(disk.toasts).toEqual([]);
+  } finally {
+    record = false;
+    delete daemonAnswers["share.settings"];
+  }
+});
+
+test("Sharing reads again when sharing() moves, and a refused write tells the person and keeps what the daemon holds", async () => {
+  record = true;
+  daemonList = [];
+  daemonCalls.length = 0;
+  disk.toasts = [];
+  let held = { machine: "local", enabled: true, relay: "r", code_server: "c" };
+  daemonAnswers["share.settings"] = (input: any) => "enabled" in input ? { ok: false, error: { message: "daemon.json is read-only" } } : { ok: true, result: held };
+  try {
+    const view = sharingView();
+    await settled((sx: any) => view.loadSharing("local", { ...sharingCx, spawn: sx.spawn }));
+    const reads = () => daemonCalls.filter(([m]) => m === "share.settings").length;
+    const first = reads();
+    view.stacked(view.sharingBlocks(shareTheme, sharingCx));
+    expect(reads(), "nothing moved: no read").toBe(first);
+    held = { ...held, enabled: false, relay: "edited by hand" };
+    sharingChanged++;
+    await settled((sx: any) => view.sharingBlocks(shareTheme, { ...sharingCx, spawn: sx.spawn }));
+    expect(reads(), "daemon.json changed: the page reads again").toBe(first + 1);
+    expect(view.sharingState.local.settings.relay).toBe("edited by hand");
+
+    const tree = view.stacked(view.sharingBlocks(shareTheme, sharingCx));
+    await settled((sx: any) => control(tree, "st-sharing-enabled")!.click!({}, { ...sharingCx, spawn: sx.spawn }));
+    expect(disk.toasts).toHaveLength(1);
+    expect(disk.toasts[0].body).toContain("daemon.json is read-only");
+    expect(view.sharingState.local.settings.enabled, "the page keeps what the daemon holds").toBe(false);
+  } finally {
+    record = false;
+    delete daemonAnswers["share.settings"];
   }
 });
 

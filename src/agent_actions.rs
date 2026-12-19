@@ -78,6 +78,10 @@ pub fn agent_actions(f: &AgentFacts) -> Vec<Value> {
         }
     }
     out.push(action("history", "Resume past conversation...", "clock", GROUP_CONVERSATION, "agent.history", json!({ "session": f.session, "agent": f.agent }), None));
+    // Only a conversation can be shared: a guest reads its rows, which a terminal has none of.
+    if f.view == AgentView::Conversation {
+        out.push(action("share", "Share...", "share", GROUP_CONVERSATION, "share.open", json!({ "session": f.session, "agent": f.agent }), (!f.running).then_some(NOT_RUNNING)));
+    }
     if f.switch_refusal.is_none() {
         out.push(action("switch", "Switch agent...", "arrow-left-right", GROUP_AGENT, "session.switch", target(), (!f.active).then_some(START_FIRST)));
     }
@@ -149,6 +153,18 @@ mod tests {
         assert_eq!(find(&actions, "view")["args"], json!({ "session": "s-1", "agent": "claude", "pane": "p1", "view": "conversation" }));
         assert_eq!(find(&actions, "notify-default")["checked"], true);
         assert_eq!(find(&actions, "notify-mute")["checked"], false);
+    }
+
+    #[test]
+    fn only_a_conversation_offers_share_and_a_stopped_agent_shows_it_faded() {
+        assert!(!ids(&agent_actions(&facts())).contains(&"share"), "a terminal has no rows to share");
+        let view = AgentFacts { view: AgentView::Conversation, no_conversation_view: Some("x".into()), ..facts() };
+        let share = find(&agent_actions(&view), "share").clone();
+        assert_eq!((share["label"].as_str(), share["command"].as_str()), (Some("Share..."), Some("share.open")));
+        assert_eq!(share["args"], json!({ "session": "s-1", "agent": "claude" }));
+        assert_eq!(share["disabled"], Value::Null);
+        let stopped = agent_actions(&AgentFacts { running: false, ..view });
+        assert_eq!(find(&stopped, "share")["disabled"], NOT_RUNNING);
     }
 
     #[test]

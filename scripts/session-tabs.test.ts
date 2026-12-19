@@ -28,7 +28,7 @@ async function source(file: string, exported: string) {
   return text.replace(/^import .*;\n/gm, "").replace(`export default class ${exported}`, `return class ${exported}`).replace(`export class ${exported}`, `return class ${exported}`);
 }
 
-async function tabBar(space: Record<string, unknown> | null) {
+async function tabBar(space: Record<string, unknown> | null, panes: Record<string, unknown>[] = []) {
   const ran: unknown[] = [];
   const opened: unknown[] = [];
   const element = () => new Element();
@@ -37,7 +37,7 @@ async function tabBar(space: Record<string, unknown> | null) {
     View: class {}, div: element, image: element, h_flex: element, Rename,
     svg: (path: string) => { const el = new Element(); el.calls.path = [path]; return el; },
     Reorder: class { plan() { return null; } tab(el: Element) { return el; } down() {} },
-    spaces: () => space ? [{ tabs: [], ...space, active: true }] : [], panes: () => [],
+    spaces: () => space ? [{ tabs: [], ...space, active: true }] : [], panes: () => panes,
     run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), shell: () => shellStub(),
   };
   const plus = (await source("new.js", "")).replace(/^export function/gm, "function");
@@ -98,6 +98,17 @@ const session = { id: "s1", plain: false, tabs: [
 ] };
 const press = (el: Element, button: string, click_count = 1) =>
   (el.calls[`on_mouse_down:${button}`][0] as (e: unknown, cx: unknown) => void)({ click_count, position: { x: 0 } }, cx);
+
+test("a tab whose conversation is being shared wears the share mark, and the others do not", async () => {
+  const marks = (el: Element | string | null | undefined): number =>
+    !el || typeof el === "string" || !el.calls ? 0 : ((el.calls.path?.[0] === "icons/ui/share.svg" ? 1 : 0) + el.nodes.reduce((n: number, child: Element) => n + marks(child), 0));
+  const bar = await tabBar(session, [
+    { pane: "p1", tab: "tab1", shared: true, program: { agent: true } },
+    { pane: "p2", tab: "tab2", shared: false, program: { agent: true } },
+  ]);
+  expect(marks(bar.render().findById("stab-tab1")!)).toBe(1);
+  expect(marks(bar.render().findById("stab-tab2")!)).toBe(0);
+});
 
 test("a double-click renames a tab in place and Enter saves it", async () => {
   const bar = await tabBar(session);

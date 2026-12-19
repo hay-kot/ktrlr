@@ -76,6 +76,8 @@ pub enum Icon {
     Bell,
     ListPlus,
     Paperclip,
+    /// Two guests on a line to the host: a conversation shared.
+    Share,
     /// A permission mode that asks.
     Shield,
     /// A permission mode that never asks: the shield struck through.
@@ -133,6 +135,7 @@ fn body(icon: Icon) -> &'static str {
         Icon::Archive => r#"<rect x="2" y="3" width="12" height="3" rx=".8"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 9h3"/>"#,
         Icon::Stop => r#"<rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/>"#,
         Icon::Paperclip => r#"<path d="M13 7.4 8 12.4a3 3 0 0 1-4.3-4.2l5.4-5.4a2 2 0 0 1 2.9 2.8L6.7 10.9a1 1 0 0 1-1.4-1.4l4.7-4.7"/>"#,
+        Icon::Share => r#"<circle cx="4" cy="8" r="1.9"/><circle cx="12" cy="3.8" r="1.9"/><circle cx="12" cy="12.2" r="1.9"/><path d="M5.7 7.1 10.3 4.7M5.7 8.9l4.6 2.4"/>"#,
         Icon::Shield => r#"<path d="M8 2 13 3.8v4c0 3-2.1 5.2-5 6.2-2.9-1-5-3.2-5-6.2v-4Z"/>"#,
         Icon::ShieldOff => r#"<path d="M8 2 13 3.8v4c0 3-2.1 5.2-5 6.2-2.9-1-5-3.2-5-6.2v-4Z"/><path d="M2.5 2.5l11 11"/>"#,
         Icon::ArrowDown => r#"<path d="M8 3v10M4 9l4 4 4-4"/>"#,
@@ -162,7 +165,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 65] = [
+const ALL: [Icon; 66] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -226,6 +229,7 @@ const ALL: [Icon; 65] = [
     Icon::Bell,
     Icon::ListPlus,
     Icon::Paperclip,
+    Icon::Share,
     Icon::Shield,
     Icon::ShieldOff,
 ];

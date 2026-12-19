@@ -896,6 +896,7 @@ struct Shared {
     status: Status,
     /// The pending asks of every machine, by the app's ask id.
     asks: BTreeMap<String, Value>,
+    shares: crate::sharing::Shares,
     reviews: ReviewSummaries,
     /// How many `review.changed` events named each session, by the app's session id: a diff pane reads its reviews again when its count moves.
     review_changes: HashMap<String, u64>,
@@ -1064,6 +1065,7 @@ impl Shared {
         Shared {
             status: Status { state: "starting", ..Status::default() },
             asks: BTreeMap::new(),
+            shares: crate::sharing::Shares::default(),
             reviews: ReviewSummaries::default(),
             review_changes: HashMap::new(),
             tasks: Tasks::default(),
@@ -1189,6 +1191,8 @@ impl Shared {
             self.sessions.apply(&machine, seq, data);
         } else if kind == "ask.changed" {
             self.apply_ask(data);
+        } else if kind == "share.changed" {
+            self.shares.apply(&data["share"]);
         } else if kind == "conversation.item" || kind == "conversation.changed" {
             let Some(session) = data["session"].as_str() else { return false };
             let Some(agent) = self.event_agent(session, &data) else { return false };
@@ -2143,6 +2147,9 @@ pub fn start() {
     if let Err(e) = std::thread::Builder::new().name("ktrl-asks".into()).spawn(ask_loop) {
         tracing::warn!("cannot start the asks thread: {e}");
     }
+    if let Err(e) = std::thread::Builder::new().name("ktrl-shares".into()).spawn(share_loop) {
+        tracing::warn!("cannot start the shares thread: {e}");
+    }
     if let Err(e) = std::thread::Builder::new().name("ktrl-group-kv".into()).spawn(group_kv_loop) {
         tracing::warn!("cannot start the group colours thread: {e}");
     }
@@ -2213,6 +2220,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
         Topic::Memories,
         Topic::Kv,
         Topic::Plugins,
+        Topic::Shares,
     ])?;
     CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     change(|s| {
@@ -2229,6 +2237,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     request_group_kv();
     request_task_groups();
     request_asks();
+    request_shares();
     // Rows appended while the stream was down count as news; the first connect only learns where the history ends.
     request_notification_fetch();
     loop {
@@ -2374,6 +2383,53 @@ static ASK_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver
 
 fn request_asks() {
     let _ = ASK_REFRESH.0.try_send(());
+}
+
+static SHARE_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
+
+fn request_shares() {
+    let _ = SHARE_REFRESH.0.try_send(());
+}
+
+/// The topic sends a share only when it changes, so the shares of every machine are listed when the stream starts. Its own connection
+/// keeps a slow machine from holding up `call`.
+fn share_loop() {
+    while SHARE_REFRESH.1.recv_blocking().is_ok() {
+        let listed = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()).and_then(|mut client| client.call("share.list", json!({})));
+        match listed {
+            Ok(mut reply) => {
+                own_ids(&mut reply);
+                change(|s| s.shares.replace(&reply));
+            }
+            Err(e) => tracing::info!("share.list: {}", e.message),
+        }
+    }
+}
+
+pub fn with_shares<T>(f: impl FnOnce(&crate::sharing::Shares) -> T) -> T {
+    f(&shared().shares)
+}
+
+/// How many times the shares changed, from any machine.
+pub fn share_changes() -> u64 {
+    shared().shares.changes
+}
+
+/// What `sharing()` gives mods: it moves when a share changes, when this machine's daemon.json changes and on every connect, which are the
+/// times `share.settings` may answer differently.
+pub fn sharing_changes() -> u64 {
+    let s = shared();
+    s.shares.changes + s.daemon_config_changes + CONNECTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The join requests that came since the last call.
+pub fn take_join_requests() -> Vec<crate::sharing::JoinRequest> {
+    shared().shares.take_requests()
+}
+
+#[cfg(test)]
+pub fn apply_share_for_test(share: Value) {
+    change(|s| s.shares.apply(&share));
 }
 
 /// The snapshot carries no asks, so the pending ones of every machine are listed when the stream starts; `ask.changed`

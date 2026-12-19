@@ -148,6 +148,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("workspaces".into(), json!([])),
         ("notifications".into(), json!({ "unread": 0, "changed": 0 })),
         ("plugins".into(), json!({ "changed": 0 })),
+        ("sharing".into(), json!({ "changed": 0 })),
         ("spaces".into(), json!([])),
         ("agents".into(), json!([])),
         ("terminals".into(), json!([])),

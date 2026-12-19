@@ -1061,6 +1061,10 @@ pub struct AppWindow {
     item_edit: Option<(Entity<crate::item_edit::ItemEdit>, Subscription)>,
     /// The pairing code of a machine (`phone.pair`) with the subscription that closes it.
     pair_phone: Option<(Entity<crate::pair_phone::PairPhone>, Subscription)>,
+    /// The Share dialog of a conversation (`share.open`) with the subscription that closes it.
+    share_dialog: Option<(Entity<crate::sharing::dialog::ShareDialog>, Subscription)>,
+    /// The join-request toasts that are open, by overlay id: each closes when its guest is answered anywhere.
+    share_toasts: Vec<(String, String, u8)>,
     /// The checkout settings of a repository group (`repo.checkout_settings`) with the subscription that closes them.
     repo_checkout: Option<(Entity<crate::repo_checkout::RepoCheckout>, Subscription)>,
     /// The inputs of an `actions.yml` action that asks before it runs.
@@ -1363,6 +1367,8 @@ impl AppWindow {
             risk_waiting: None,
             item_edit: None,
             pair_phone: None,
+            share_dialog: None,
+            share_toasts: Vec::new(),
             repo_checkout: None,
             action_dialog: None,
             inbox_send: None,
@@ -1494,11 +1500,12 @@ impl AppWindow {
                         let workspaces = mods::publish_workspaces(startable_workspaces());
                         let notifications = mods::publish_notifications(this.notifications_value());
                         let plugins = mods::publish_plugins(crate::daemon::plugin_changes());
+                        let sharing = mods::publish_sharing(crate::daemon::sharing_changes());
                         // A mod that waits on the daemon (the welcome's Next) reads its state through `updates()`.
                         let updates = mods::publish_updates(serde_json::to_value(crate::daemon::status()).unwrap_or_default());
                         let surfaces = mods::publish_surfaces(crate::daemon::surface_hashes());
                         crate::machine_scope::forget_removed(crate::daemon::with_machines(|m| m.loaded.then(|| m.items.keys().cloned().collect::<Vec<_>>())).as_deref());
-                        if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || surfaces || workspaces || notifications || plugins || updates {
+                        if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || surfaces || workspaces || notifications || plugins || sharing || updates {
                             this.refresh_snapshot_mods(cx);
                         }
                         this.ask_plugin_roots(window, cx);
@@ -1509,6 +1516,7 @@ impl AppWindow {
                         this.toast_failed_creates(window, cx);
                         this.toast_config_error(window, cx);
                         this.toast_plugin_problems(window, cx);
+                        this.toast_share_requests(window, cx);
                         this.open_drive_shows(window, cx);
                         this.deliver_notifications(window, cx);
                         this.prompt_machine_updates(window, cx);
@@ -5941,6 +5949,7 @@ impl AppWindow {
                             "title": program_name, "name": p.title, "display": display, "program": agent.program, "status": agent.status,
                             "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "pinned": false,
                             "conversation_tip": conversation_pane_tip(p.content()),
+                            "shared": crate::daemon::with_shares(|shares| shares.of_conversation(&pr.id, &agent.agent).is_some()),
                             "agent_actions": self.agent_actions(&pr.id, &agent.agent, Some(&p.id)),
                         }));
                         continue;
@@ -5953,6 +5962,7 @@ impl AppWindow {
                             "pane": p.id, "terminal": null, "view": view, "icon": kind.map(|k| k.icon.clone()), "svg": kind.map(|k| k.svg.clone()), "tab": ctx.id,
                             "title": kind.map_or(view.as_str(), |k| k.title.as_str()), "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "pinned": false,
                             "space": agent.map(|_| pr.id.as_str()), "agent": agent,
+                            "shared": agent.is_some_and(|agent| crate::daemon::with_shares(|shares| shares.of_conversation(&pr.id, agent).is_some())),
                             "agent_actions": agent.map(|agent| self.agent_actions(&pr.id, agent, Some(&p.id))),
                         }));
                         continue;
@@ -6023,6 +6033,7 @@ impl AppWindow {
         changed |= mods::publish_workspaces(startable_workspaces());
         changed |= mods::publish_notifications(self.notifications_value());
         changed |= mods::publish_plugins(crate::daemon::plugin_changes());
+        changed |= mods::publish_sharing(crate::daemon::sharing_changes());
         changed |= mods::publish_updates(serde_json::to_value(crate::daemon::status()).unwrap_or_default());
         for tab in spaces.iter_mut().flat_map(|space| space["tabs"].as_array_mut().into_iter().flatten()) {
             let lead = crate::tab_label::lead_of(&panes, tab["id"].as_str().unwrap_or_default()).map(crate::tab_label::Lead::of);
@@ -8946,6 +8957,57 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// The Share dialog of the agent `agent` of `session` (the app's id, with its machine when it is not this computer's).
+    fn open_share_dialog(&mut self, session: String, agent: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_share_dialog(window, cx);
+        let name = crate::daemon::with_sessions(|d| d.items.get(&session).and_then(|s| s["name"].as_str().map(str::to_owned))).unwrap_or_else(|| session.clone());
+        let subtitle = format!("{name} / {agent}");
+        let dialog = cx.new(|cx| crate::sharing::dialog::ShareDialog::new(std::sync::Arc::new(crate::sharing::dialog::DaemonBackend), session, agent, subtitle, cx));
+        let subscription = cx.subscribe_in(&dialog, window, |this, _, _: &crate::sharing::dialog::ShareDialogEvent, window, cx| this.close_share_dialog(window, cx));
+        self.share_dialog = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    fn close_share_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.share_dialog.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// One `share.*` op (Allow, Deny, Stop sharing) for a share named with its machine. A failure raises one toast; the daemon's
+    /// `share.changed` brings the result.
+    fn share_call(&mut self, op: &str, params: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let title = match op {
+            "share.allow" => "Couldn't let the guest in",
+            "share.deny" => "Couldn't turn the guest away",
+            _ => "Couldn't stop sharing",
+        };
+        let (op, calls) = (op.to_owned(), self.session_calls.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { calls.lifecycle(&op, params) }).await;
+            if let Err(e) = result {
+                let _ = this.update_in(cx, |this, window, cx| this.open_error_toast(title, &e.message, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// One "needs you" toast for each guest who asks to join a share, and the end of the toast of a guest who was answered
+    /// somewhere else (the dialog's Done, another window, `ktrl`).
+    fn toast_share_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for request in crate::daemon::take_join_requests() {
+            let id = crate::sharing::request::overlay_id(&request.share, request.guest);
+            self.open_overlay(id.clone(), json!({ "kind": "toast", "notification": crate::sharing::request::toast(&request) }), window, cx);
+            self.share_toasts.push((id, request.share, request.guest));
+        }
+        let answered: Vec<String> = crate::daemon::with_shares(|shares| self.share_toasts.iter().filter(|(_, share, guest)| !shares.is_requesting(share, *guest)).map(|(id, ..)| id.clone()).collect());
+        for id in answered {
+            self.share_toasts.retain(|(open, ..)| *open != id);
+            self.close_overlay(&id, window, cx);
+        }
+    }
+
     fn close_pair_phone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pair_phone.take().is_some() {
             self.restore_focus(window, cx);
@@ -10575,6 +10637,22 @@ impl AppWindow {
                 self.run_as("machine.scope", to.map_or_else(|| json!({}), |m| json!({ "machine": m })), person, window, cx);
                 return;
             }
+            "share.open" => {
+                let (Some(session), Some(agent)) = (Self::owned(a, "session"), Self::owned(a, "agent")) else { return self.fail("share.open needs session and agent".to_owned()) };
+                self.open_share_dialog(session, agent, window, cx);
+                return;
+            }
+            "share.allow" | "share.deny" | "share.stop" => {
+                let op = name.to_owned();
+                let Some(share) = Self::owned(a, "share") else { return self.fail(format!("{name} needs share")) };
+                let mut params = json!({ "share": share });
+                if name != "share.stop" {
+                    let Some(guest) = a.get("guest").and_then(Value::as_u64) else { return self.fail(format!("{name} needs guest")) };
+                    params["guest"] = json!(guest);
+                }
+                self.share_call(&op, params, window, cx);
+                return;
+            }
             "phone.pair" => {
                 self.open_pair_phone(Self::owned(a, "machine").unwrap_or_else(|| "local".to_owned()), window, cx);
                 return;
@@ -11865,6 +11943,7 @@ impl AppWindow {
                 "session_risk" => self.close_session_risk(window, cx),
                 "session_edit" => self.close_item_edit(window, cx),
                 "pair_phone" => self.close_pair_phone(window, cx),
+                "share" => self.close_share_dialog(window, cx),
                 "repo_checkout" => self.close_repo_checkout(window, cx),
                 "action" => self.close_action_dialog(window, cx),
                 "send" => self.close_inbox_send(window, cx),
@@ -11905,6 +11984,9 @@ impl AppWindow {
         }
         if let Some((pair, _)) = &self.pair_phone {
             open.push(if pair.read(cx).is_loading() { "pair_phone:loading" } else { "pair_phone" });
+        }
+        if self.share_dialog.is_some() {
+            open.push("share");
         }
         if self.repo_checkout.is_some() {
             open.push("repo_checkout");
@@ -14887,6 +14969,7 @@ impl Render for AppWindow {
             .children(self.session_risk.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.item_edit.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.pair_phone.as_ref().map(|(dialog, _)| dialog.clone()))
+            .children(self.share_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.repo_checkout.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.action_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.inbox_send.as_ref().map(|(dialog, _)| dialog.clone()))
@@ -20015,6 +20098,49 @@ mod tests {
                 None => Ok(self.answers.lock().unwrap().get(command).cloned().unwrap_or_else(|| serde_json::json!({}))),
             }
         }
+    }
+
+    #[test]
+    fn a_guest_who_asks_to_join_raises_one_toast_and_allow_and_deny_answer_by_the_machine_qualified_id() {
+        in_own_process("share_join_request");
+    }
+
+    #[gpui::test]
+    fn share_join_request(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("share_join_request") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let fake = FakeCalls::new();
+        view.update(cx, |this, _| this.session_calls = fake.clone());
+        let toasts = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count());
+        let share = |state: &str| json!({ "id": "sh-1", "machine": "box", "session": "box/s-1", "agent": "claude", "state": "live", "guests": [{ "id": 1, "name": "Mia", "state": state, "words": ["amber", "tiger"] }] });
+
+        let before = toasts(&view, cx);
+        crate::daemon::apply_share_for_test(share("requesting"));
+        view.update_in(cx, |this, window, cx| this.toast_share_requests(window, cx));
+        assert_eq!(toasts(&view, cx), before + 1, "a guest who asks raises a toast");
+        crate::daemon::apply_share_for_test(share("requesting"));
+        view.update_in(cx, |this, window, cx| this.toast_share_requests(window, cx));
+        assert_eq!(toasts(&view, cx), before + 1, "the daemon repeating the request is not a second toast");
+
+        let (id, shared, guest) = view.update(cx, |this, _| this.share_toasts[0].clone());
+        assert_eq!((shared.as_str(), guest), ("box/sh-1", 1), "the toast names the share with its machine");
+        for op in ["share.allow", "share.deny"] {
+            view.update_in(cx, |this, window, cx| this.run(op, json!({ "share": shared, "guest": guest }), window, cx));
+            cx.run_until_parked();
+            assert_eq!(fake.calls.lock().unwrap().last().cloned(), Some((op.to_owned(), json!({ "share": "box/sh-1", "guest": 1 }))));
+        }
+
+        crate::daemon::apply_share_for_test(share("allowed"));
+        view.update_in(cx, |this, window, cx| this.toast_share_requests(window, cx));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(this.share_toasts.is_empty(), "answered somewhere else: the toast goes");
+            assert!(this.overlays.iter().all(|o| o.id != id) || this.overlays.iter().any(|o| o.id == id && o.leaving.is_some()), "and it is leaving");
+        });
     }
 
     #[test]
@@ -28318,7 +28444,9 @@ export default class Probe extends View { render() { return div().child("probe")
         assert_eq!(claude[0]["label"], "Conversation View");
         assert_eq!(pi[0]["label"], "Terminal View", "pi runs in the conversation view: {pi}");
         assert_eq!(pi[0]["disabled"], "Open the agent in a tab first", "no pane shows pi: {pi}");
-        assert_eq!(pi[4]["disabled"], serde_json::Value::Null, "the daemon interrupts pi without a pane: {pi}");
+        assert_eq!(ids(&pi)[3], "share", "a conversation view agent can be shared, with no pane needed: {pi}");
+        assert_eq!(pi[3]["disabled"], serde_json::Value::Null, "{pi}");
+        assert_eq!(pi[5]["disabled"], serde_json::Value::Null, "the daemon interrupts pi without a pane: {pi}");
 
         let pane = crate::mods::panes_for_test().as_array().unwrap().iter().find(|p| p["pane"] == "pa").cloned().unwrap();
         assert_eq!(pane["agent_actions"], claude, "the pane and tab menus read the pane's agent_actions");

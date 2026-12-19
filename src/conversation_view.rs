@@ -25,6 +25,7 @@ mod history;
 mod queue;
 mod quotes;
 mod session_info;
+mod share;
 mod shells;
 mod todos;
 pub(crate) mod tracker;
@@ -262,6 +263,10 @@ pub struct ConversationView {
     menu_list: ui::MenuList,
     /// The background shells popover's output reads and the shells the person dismissed.
     shells: shells::Shells,
+    /// The share popover hung from the bar's share chip is open.
+    share_open: bool,
+    /// `daemon::share_changes` at the last draw.
+    seen_shares: u64,
     anchors: ui::Anchors,
     /// The pending asks (`ask.create`) of this pane's agent, drawn in the tail row of its conversation.
     asks: Entity<crate::ask_card::AskCards>,
@@ -814,6 +819,14 @@ impl ConversationView {
         let keys = cx.intercept_keystrokes({
             move |event, window, cx| {
                 let Some(this) = this.upgrade() else { return };
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.read(cx).share_open {
+                    this.update(cx, |this, cx| {
+                        this.share_open = false;
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.read(cx).find_has_keyboard(window, cx) {
                     this.update(cx, |this, cx| this.close_find(window, cx));
                     cx.stop_propagation();
@@ -961,6 +974,8 @@ impl ConversationView {
             attach_focus: cx.focus_handle(),
             chip_menu: None,
             shells: shells::Shells::default(),
+            share_open: false,
+            seen_shares: daemon::share_changes(),
             menu_list: ui::MenuList::default(),
             anchors: ui::Anchors::default(),
             _watch: watch,
@@ -1326,7 +1341,7 @@ impl ConversationView {
         if moved {
             self.clear_timeout_notice();
         }
-        if moved | self.sync_name() {
+        if moved | self.sync_name() | self.sync_share() {
             cx.notify();
         }
     }
@@ -2688,6 +2703,7 @@ impl ConversationView {
             _ => "Not running",
         };
         let interrupt_tip = if can_interrupt { "Interrupt (Esc)" } else { "Interrupt: the agent isn't working" };
+        let shared = self.live_share();
         ui::shell::bar()
             .child(ui::icon(Icon::Chat, sidebar_icons::ROW_ICON, c("dim")))
             .child(div().min_w_0().truncate().text_size(z(tokens::text::BODY)).font_weight(FontWeight::MEDIUM).child(name))
@@ -2709,6 +2725,7 @@ impl ConversationView {
                     .flex_none()
                     .items_center()
                     .gap(z(space::HAIR))
+                    .children(shared.map(|share| self.share_chip(&share, cx)))
                     .child(
                         sidebar_icons::header_button("conversation-interrupt", Icon::Stop)
                             .tooltip(ui::tip(interrupt_tip))
@@ -4023,6 +4040,7 @@ impl Render for ConversationView {
         let root = div().id("conversation-view").group(DROP_GROUP).relative().size_full().flex().flex_col().bg(c("surface")).child(measure).child(self.header(&view, cx));
         let root = root.child(body).children(error).child(composer_area);
         root.children(self.chip_menu(&view, cx))
+            .children(self.share_popover(cx))
             .children(self.completion_popup(cx))
             .children(self.quote_pick_button(cx))
             .when(can_write, |d| d.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.add_files(paths.paths().to_vec(), cx))).child(drop_zone()))

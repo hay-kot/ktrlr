@@ -50,6 +50,8 @@ export default class SessionTabs extends View {
       const editing = this.rename.editing(c.id);
       // A tab that is one view pane (Tasks) goes by the view, as the new-tab menu names it.
       const name = c.view && !c.named ? c.view.title : c.label;
+      // A conversation that is being shared: the share mark, small, after the name.
+      const shared = all.some(p => p.tab === c.id && p.shared);
       return this.reorder.tab(h_flex().id(`stab-${c.id}`), c.id, plan)
         .h(TAB.height).pl(10).pr(6).gap(7).flex_none().items_center().rounded(TAB.radius).text_size(TEXT.body)
         .text_color(ink).when(shown, el => el.bg(t.tab_selected))
@@ -71,6 +73,7 @@ export default class SessionTabs extends View {
         .when(!c.view && Boolean(program?.icon), el => el.child(div().flex_none().opacity(shown ? 1 : 0.7)
           .child(program.tint ? svg(program.icon).size(13).text_color(ink) : image(program.icon).size(13))))
         .child(div().min_w(0).max_w(180).when(!editing, el => el.truncate()).child(editing ? this.rename.field(t) : name))
+        .when(shared, el => el.child(svg("icons/ui/share.svg").size(11).flex_none().text_color(t.dim).tooltip("Shared")))
         .when(c.status === "working", el => el.child(svg("icons/ui/spinner.svg").size(11).flex_none().text_color(t[STATUS.working.token]).spin(SPIN)))
         .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[STATUS[c.status].token])))
         .when(c.unseen && !c.status, el => el.child(div().size(6).rounded(3).flex_none().bg(t[STATUS.done.token])))

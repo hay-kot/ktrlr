@@ -1,0 +1,9 @@
+//! Session sharing in the app: the shares the daemons host (`state`), the Share dialog (`dialog`) and the join-request toast
+//! (`request`). The app holds no sharing logic of its own: it lists shares through `share.list` and `share.changed`, and every
+//! change goes through the `share.*` ops of the machine that hosts the conversation.
+
+pub mod dialog;
+pub mod request;
+pub mod state;
+
+pub use state::{Guest, GuestState, JoinRequest, Share, ShareState, Shares};

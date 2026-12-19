@@ -120,6 +120,7 @@ import {
   workspaces,
   notifications,
   plugins,
+  sharing,
   daemonCall,
   spaces,
   agents,
@@ -471,6 +472,7 @@ export default class KitchenSink extends View {
     void workspaces();
     void notifications();
     void plugins();
+    void sharing();
     void spaces();
     void agents();
     void panes();

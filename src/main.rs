@@ -86,6 +86,7 @@ mod session_tags;
 mod sessions;
 mod settings;
 mod setup;
+mod sharing;
 mod sidebar_list;
 mod sound;
 mod spawn;

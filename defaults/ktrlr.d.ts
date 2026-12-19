@@ -81,6 +81,12 @@ export function notifications(): { unread: number; badge: number; changed: numbe
  *  plugins themselves are not here. */
 export function plugins(): { changed: number };
 
+/** `changed` is a counter that moves whenever a `share.changed` event arrives from any machine, when this
+ *  computer's daemon.json changes, and on every reconnect to the daemon. A page reads the sharing settings
+ *  through `daemonCall("share.settings")` and loads them again when `changed` moves. The shares themselves
+ *  are not here. */
+export function sharing(): { changed: number };
+
 /** Calls one op of the ktrl daemon (`machine.add`, `run.show`, ...) and answers its result. It
  *  never rejects: a refusal comes back as `{ ok: false, error }` with the daemon's error `kind`
  *  (`invalid`, `not_found`, `conflict`, `unavailable`, ...), its `hint`, and `reason`, core's own
@@ -386,7 +392,7 @@ export interface Program {
  *  shows an agent (its pane, its tab, its sidebar row, its session's row, the Agents section, the palette) shows this list. Run it
  *  with `run(command, args)`. */
 export interface AgentAction {
-  /** Which action: "view", "new", "history", "switch", "interrupt", "close", "notify-default", "notify-always", "notify-mute". */
+  /** Which action: "view", "new", "history", "share" (a conversation view only), "switch", "interrupt", "close", "notify-default", "notify-always", "notify-mute". */
   readonly id: string;
   readonly label: string;
   /** An icon name of the app's set (`icons/ui/<icon>.svg`). */
@@ -500,6 +506,8 @@ export interface PaneInfo {
   /** On an agent's pane: the conversation it holds, for a tooltip (its first message, quoted, and when it was last
    *  used, or "New conversation"). Null when ktrlr knows no conversation for it. */
   readonly conversation_tip?: string | null;
+  /** On an agent's conversation pane: a share of it has not ended, so the tab wears the share mark. Sharing is off by default and not usable yet. */
+  readonly shared?: boolean;
   /** On an agent's pane: what a person can do with its agent, the list every agent menu shows. Null on a pane that is no agent's. */
   readonly agent_actions?: readonly AgentAction[] | null;
   /** The session whose space holds an agent's pane. */

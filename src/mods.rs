@@ -1248,6 +1248,8 @@ pub struct Snapshot {
     notifications: Value,
     /// { changed } counts the daemon's `plugin.changed` events and connects.
     plugins: Value,
+    /// { changed } counts the share events of every machine, this machine's daemon.json edits and connects.
+    sharing: Value,
     pub agents: Value,
     /// Every pane: { pane, terminal, tab, title, cwd, branch, status, app, focused, zoomed }.
     pub panes: Value,
@@ -1278,6 +1280,7 @@ impl Default for Snapshot {
             workspaces: json!([]),
             notifications: json!({ "unread": 0, "badge": 0, "changed": 0 }),
             plugins: json!({ "changed": 0 }),
+            sharing: json!({ "changed": 0 }),
             agents: json!([]),
             panes: json!([]),
             program_backgrounds: HashMap::new(),
@@ -1362,6 +1365,15 @@ pub fn publish_plugins(changed: u64) -> bool {
 #[cfg(test)]
 pub fn published_plugins() -> Value {
     SNAPSHOT.with(|s| s.borrow().plugins.clone())
+}
+pub fn publish_sharing(changed: u64) -> bool {
+    let v = json!({ "changed": changed });
+    publish("sharing", |s| (std::mem::replace(&mut s.sharing, v.clone()), v))
+}
+/// What mods read as `sharing()` now.
+#[cfg(test)]
+pub fn published_sharing() -> Value {
+    SNAPSHOT.with(|s| s.borrow().sharing.clone())
 }
 pub fn publish_spaces(v: Value) -> bool {
     publish("spaces", |s| (std::mem::replace(&mut s.spaces, v.clone()), v))
@@ -2273,6 +2285,7 @@ fn module(inst: Instance, copy: u64, dir: &Path) -> HostModule {
         .function("workspaces", reader(reads.clone(), "workspaces", |s| &s.workspaces))
         .function("notifications", reader(reads.clone(), "notifications", |s| &s.notifications))
         .function("plugins", reader(reads.clone(), "plugins", |s| &s.plugins))
+        .function("sharing", reader(reads.clone(), "sharing", |s| &s.sharing))
         .function("daemonMachines", reader(reads.clone(), "daemonMachines", |s| &s.daemon_machines))
         .async_function("daemonCall", |a| {
             let method = a.string(0)?.to_owned();
@@ -2810,6 +2823,14 @@ fn picked_files(paths: Option<Vec<PathBuf>>) -> ktrlr_shell::HostResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sharing_moves_only_when_the_counter_does() {
+        assert!(publish_sharing(3));
+        assert_eq!(published_sharing(), json!({ "changed": 3 }));
+        assert!(!publish_sharing(3), "the same count redraws nothing");
+        assert!(publish_sharing(4));
+    }
 
     #[test]
     fn plugins_moves_only_when_the_counter_does() {
