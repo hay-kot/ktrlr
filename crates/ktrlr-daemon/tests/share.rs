@@ -398,6 +398,12 @@ impl Guest {
         }
     }
 
+    /// Closes the link from the guest's side, so the host sees a connection that ended without a goodbye.
+    fn drop_link(&mut self) {
+        let link = self.link.take().expect("the guest has a link");
+        self.rt.block_on(async { link.close("the test drops the link") });
+    }
+
     fn send(&mut self, msg: GuestMsg) {
         let link = self.link.as_mut().unwrap();
         self.rt.block_on(link.send(&msg)).unwrap();
@@ -1357,6 +1363,98 @@ fn a_guest_that_breaks_the_protocol_has_its_waiting_proposals_dropped_and_the_ho
     assert_eq!(h.agent_messages(), ["host marker"], "{}", h.agent_input());
 }
 
+/// A share of a new chat with one guest let in, and the snapshot read. Answers the share's id, the guest and its id.
+fn share_with_an_allowed_guest(h: &Host, conn: &mut Conn, name: &str) -> (String, Guest, u8) {
+    let shared = h.chat(conn, "Shared", "make a file");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    let share = created["id"].as_str().unwrap().to_owned();
+    let (mut guest, gid) = h.join(conn, &created, name);
+    conn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
+    guest.welcomed_and_snapshot();
+    (share, guest, gid)
+}
+
+fn waiting_proposal(conn: &mut Conn, share: &str, guest: &mut Guest, id: &str) {
+    guest.send(GuestMsg::Propose { id: id.into(), text: "one".into() });
+    share_until(conn, share, |v| listed(v).iter().any(|p| p["id"] == id && p["state"] == "waiting"));
+}
+
+#[test]
+fn an_allowed_guest_whose_link_dropped_is_let_back_in_within_the_grace_and_its_proposal_is_still_approvable() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (share, mut guest, gid) = share_with_an_allowed_guest(&h, &mut conn, "Alex Kim");
+    waiting_proposal(&mut conn, &share, &mut guest, "p1");
+    guest.drop_link();
+    share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "lost");
+
+    h.set_clock(T0 + MINUTE);
+    guest.hello();
+    let back = guest.heard_until(|m| matches!(m, HostMsg::Snapshot { .. }));
+    assert!(matches!(&back[0], HostMsg::Welcome { agent, you, .. } if agent == "claude" && you.0 == gid), "{back:?}");
+    guest.heard_until(|m| matches!(m, HostMsg::Proposal { proposal } if proposal.id == "p1"));
+    let seen = share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "allowed");
+    assert_eq!(seen["guests"].as_array().unwrap().len(), 1, "the same guest, not a new one: {seen}");
+    assert_eq!(guest_of(&seen, gid)["name"], "Alex Kim");
+    assert_eq!(proposal_in(&seen, "p1")["state"], "waiting", "{seen}");
+
+    conn.call("share.approve", json!({"share": share, "proposal": "p1"})).unwrap();
+    let decided = share_until(&mut conn, &share, |v| proposal_in(v, "p1")["state"] == "approved");
+    assert_eq!(guest_of(&decided, gid)["state"], "allowed");
+}
+
+#[test]
+fn a_requesting_guest_whose_link_dropped_is_requesting_again_when_it_returns_and_can_be_allowed() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    let share = created["id"].as_str().unwrap().to_owned();
+    let (mut guest, gid) = h.join(&mut conn, &created, "Dana");
+    guest.drop_link();
+    share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "lost");
+
+    h.set_clock(T0 + MINUTE);
+    guest.hello();
+    let seen = share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "requesting");
+    assert_eq!(seen["guests"].as_array().unwrap().len(), 1, "{seen}");
+    assert_eq!(guest_of(&seen, gid)["words"], json!(guest.words));
+
+    conn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
+    guest.welcomed_and_snapshot();
+    share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "allowed");
+}
+
+#[test]
+fn a_guest_lost_for_two_minutes_has_left_its_proposal_is_dropped_and_its_redial_is_refused() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (share, mut guest, gid) = share_with_an_allowed_guest(&h, &mut conn, "Alex Kim");
+    waiting_proposal(&mut conn, &share, &mut guest, "p1");
+    guest.drop_link();
+    share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "lost");
+
+    h.set_clock(T0 + 2 * MINUTE - 1);
+    assert_eq!(guest_state(&mut conn, &share, gid), "lost", "the grace has not run out");
+    h.set_clock(T0 + 2 * MINUTE);
+    let seen = share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "left");
+    assert_eq!(proposal_in(&seen, "p1")["state"], "dropped", "{seen}");
+    let refused = conn.call("share.approve", json!({"share": share, "proposal": "p1"})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert!(guest.redial_is_refused(), "a guest that left was forgotten");
+}
+
+#[test]
+fn a_guest_whose_link_broke_the_protocol_is_refused_at_once_when_it_dials_again() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (share, mut guest, gid) = share_with_an_allowed_guest(&h, &mut conn, "Alex Kim");
+    guest.send(GuestMsg::Hello { version: PROTOCOL_VERSION });
+    share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "lost");
+    assert!(guest.redial_is_refused(), "a guest that broke the protocol was forgotten");
+    assert_eq!(guest_state(&mut conn, &share, gid), "lost");
+}
+
 #[test]
 fn an_app_client_can_record_an_agent_as_the_decider_and_nobody_can_turn_an_agent_into_a_person() {
     let mut p = joined_pair_with("Alex Kim", &stub_that_shows_its_env());
@@ -1630,4 +1728,9 @@ fn the_share_thread_blocks_between_its_timers_with_sharing_off_on_and_after_a_sh
     guest.welcomed_and_snapshot();
     let woke = idle_wakes(&h);
     assert!(woke <= 6, "with a live share and a quiet guest, the share thread woke {woke} times in 3 s");
+
+    guest.drop_link();
+    share_until(&mut conn, live["id"].as_str().unwrap(), |v| guest_of(v, gid)["state"] == "lost");
+    let woke = idle_wakes(&h);
+    assert!(woke <= 6, "with a lost guest inside its grace, the share thread woke {woke} times in 3 s");
 }

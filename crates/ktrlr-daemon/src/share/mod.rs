@@ -15,7 +15,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ::share::wire::{EndReason, HostMsg, Row, Status};
+use ::share::wire::{EndReason, GuestId, HostMsg, PROTOCOL_VERSION, Row, Status};
 use ::share::{Code, EndpointConfig, EndpointId, LinkError, ShareEndpoint, ShareRuntime, Task};
 use ktrlr_ops::agent::conversation::{ConversationStatus, Item};
 use ktrlr_ops::agent::share::{ProposalState, ShareEndReason, ShareEnded, ShareGuest, ShareGuestState, ShareState, ShareView};
@@ -42,6 +42,9 @@ const DRAIN: Duration = Duration::from_secs(5);
 
 /// How long a guest that paired has to dial and say hello before its place is given up.
 const PEER_WAIT_MS: u64 = 30_000;
+
+/// How long a guest whose link was lost may come back before it counts as having left.
+const GUEST_GRACE_MS: u64 = 2 * 60 * 1000;
 
 /// Shares waiting for a first guest, per machine. Each holds a code on the code server.
 pub(crate) const MAX_PENDING: usize = 8;
@@ -179,6 +182,19 @@ struct Peer {
     since: u64,
 }
 
+/// A guest whose link was lost: where it stood before, and when the link ended on the share clock.
+struct Lost {
+    was: ShareGuestState,
+    at: u64,
+}
+
+/// What a guest that comes back is told again: the host's name and the conversation as it stands.
+struct Conversation {
+    host: String,
+    items: Vec<Item>,
+    status: ConversationStatus,
+}
+
 struct Guest {
     id: u8,
     name: String,
@@ -198,9 +214,16 @@ struct Guest {
     /// The guest's link ended on a frame the protocol does not allow. Such a guest is gone, as a removed one is: nothing it proposed
     /// can be approved.
     broke: bool,
+    /// Set while the guest is `Lost`: the state it returns to and the start of its grace.
+    lost: Option<Lost>,
 }
 
 impl Guest {
+    /// A lost guest that may take its place back: its link ended without breaking the protocol.
+    fn can_return(&self, endpoint: EndpointId) -> bool {
+        self.endpoint == endpoint && self.state == ShareGuestState::Lost && !self.broke && self.lost.is_some()
+    }
+
     fn shows(&self, item: &Item) -> bool {
         self.shown_after.is_none_or(|after| item.started_at.is_some_and(|started| started > after))
     }
@@ -245,6 +268,30 @@ impl Hosted {
         } else {
             ShareState::Pending
         }
+    }
+
+    /// Turns every guest whose link has been lost for the whole grace into one that left: what it had waiting is dropped and told, and
+    /// its place on the allow list is given back. Answers whether any did.
+    fn give_up_lost(&mut self, now: u64, engine: Option<&Engine>) -> bool {
+        let mut gone = Vec::new();
+        for guest in &mut self.guests {
+            let expired = guest.state == ShareGuestState::Lost && guest.lost.as_ref().is_some_and(|lost| now.saturating_sub(lost.at) >= GUEST_GRACE_MS);
+            if !expired {
+                continue;
+            }
+            guest.state = ShareGuestState::Left;
+            guest.lost = None;
+            if std::mem::take(&mut guest.held)
+                && let Some(engine) = engine
+            {
+                engine.forget(guest.endpoint);
+            }
+            gone.push(guest.id);
+        }
+        for id in &gone {
+            self.settle_waiting(now, |p| p.guest == *id, ProposalState::Dropped, true);
+        }
+        !gone.is_empty()
     }
 
     fn view(&self, now: u64) -> ShareView {
@@ -482,6 +529,7 @@ impl Shares {
     fn expire(&mut self) -> Vec<String> {
         let now = self.now();
         let engine = self.engine.clone();
+        let mut moved = Vec::new();
         for hosted in self.hosted.values_mut().filter(|h| h.ended.is_none()) {
             hosted.peers.retain(|peer| {
                 let stale = now >= peer.since + PEER_WAIT_MS;
@@ -490,9 +538,13 @@ impl Shares {
                 }
                 !stale
             });
+            if hosted.give_up_lost(now, engine.as_deref()) {
+                moved.push(hosted.id.clone());
+            }
         }
         let due: Vec<String> = self.active().filter(|h| h.ends_at.is_some_and(|at| now >= at) || h.unpaired_until.is_some_and(|at| now >= at)).map(|h| h.id.clone()).collect();
-        due.iter().flat_map(|id| self.end(id, ShareEndReason::Expired)).collect()
+        moved.extend(due.iter().flat_map(|id| self.end(id, ShareEndReason::Expired)));
+        moved
     }
 
     /// Applies what a network task reported. Answers the ids of the shares that changed.
@@ -517,7 +569,7 @@ impl Shares {
                 hosted.pairing = None;
                 vec![share]
             }
-            Report::Hello { endpoint, link } => self.hello(endpoint, link),
+            Report::Hello { endpoint, link } => self.hello(endpoint, link, None),
             Report::Left { share, guest } => self.leave(&share, guest),
             Report::Propose { share, guest, id, text } => {
                 let now = self.now();
@@ -534,21 +586,30 @@ impl Shares {
                     return Vec::new();
                 }
                 let now = self.now();
+                let engine = self.engine.clone();
                 let id = guest;
-                let Some(guest) = self.guest_mut(&share, guest) else { return Vec::new() };
+                let Some(hosted) = self.hosted.get_mut(&share) else { return Vec::new() };
+                let Some(guest) = hosted.guests.iter_mut().find(|g| g.id == id) else { return Vec::new() };
                 if broke {
                     tracing::info!(share = %share, guest = guest.id, "a guest's link ended on a frame the protocol does not allow");
                 }
                 guest.out = None;
-                if matches!(guest.state, ShareGuestState::Requesting | ShareGuestState::Allowed) {
-                    guest.state = ShareGuestState::Lost;
-                    guest.broke = broke;
-                    if broke && let Some(hosted) = self.hosted.get_mut(&share) {
-                        hosted.settle_waiting(now, |p| p.guest == id, ProposalState::Dropped, true);
-                    }
-                    return vec![share];
+                if !matches!(guest.state, ShareGuestState::Requesting | ShareGuestState::Allowed) {
+                    return Vec::new();
                 }
-                Vec::new()
+                guest.lost = Some(Lost { was: guest.state, at: now });
+                guest.state = ShareGuestState::Lost;
+                guest.broke = broke;
+                if broke {
+                    // A guest that broke the protocol is not taken back, so its redial is refused at the handshake.
+                    if std::mem::take(&mut guest.held)
+                        && let Some(engine) = &engine
+                    {
+                        engine.forget(guest.endpoint);
+                    }
+                    hosted.settle_waiting(now, |p| p.guest == id, ProposalState::Dropped, true);
+                }
+                vec![share]
             }
             Report::Resync { .. } | Report::Check | Report::Guest { .. } => Vec::new(),
         }
@@ -564,18 +625,15 @@ impl Shares {
         hosted.tell_all_to(guest.id);
     }
 
-    fn guest_mut(&mut self, share: &str, guest: u8) -> Option<&mut Guest> {
-        self.hosted.get_mut(share)?.guests.iter_mut().find(|g| g.id == guest)
-    }
-
-    fn hello(&mut self, endpoint: EndpointId, link: GuestLink) -> Vec<String> {
+    /// A guest dialed and said hello. A guest that paired is admitted as requesting; a lost one that did not break the protocol takes
+    /// its place back, given `conversation` to be told again where it stands (needed for one that was allowed in).
+    fn hello(&mut self, endpoint: EndpointId, link: GuestLink, conversation: Option<Conversation>) -> Vec<String> {
         let (Some(engine), Some(guard)) = (self.engine.clone(), self.engine.as_ref().and_then(|e| e.guard())) else {
             link.close("the host is not sharing");
             return Vec::new();
         };
         let Some(hosted) = self.hosted.values_mut().find(|h| h.ended.is_none() && h.peers.iter().any(|p| p.endpoint == endpoint)) else {
-            link.close("not invited");
-            return Vec::new();
+            return self.readmit(&engine, guard, endpoint, link, conversation);
         };
         let at = hosted.peers.iter().position(|p| p.endpoint == endpoint).expect("the peer was just found");
         let peer = hosted.peers.remove(at);
@@ -593,7 +651,45 @@ impl Shares {
             shown_after: None,
             proposals_from: 0,
             broke: false,
+            lost: None,
         });
+        vec![hosted.id.clone()]
+    }
+
+    /// The share that holds a lost guest of `endpoint` which may come back, as the key of its conversation.
+    fn returning_conversation(&self, endpoint: EndpointId) -> Option<ConvKey> {
+        let hosted = self.hosted.values().find(|h| h.ended.is_none() && h.guests.iter().any(|g| g.can_return(endpoint)))?;
+        Some(ConvKey::new(&hosted.session, &hosted.agent))
+    }
+
+    /// A lost guest comes back on a new link: same id, same name, back in the state it was lost from. An allowed one is told what a guest
+    /// that was just let in is told, and its waiting proposals are the same ones.
+    fn readmit(&mut self, engine: &Engine, guard: Guard, endpoint: EndpointId, link: GuestLink, conversation: Option<Conversation>) -> Vec<String> {
+        let Some(hosted) = self.hosted.values_mut().find(|h| h.ended.is_none() && h.guests.iter().any(|g| g.can_return(endpoint))) else {
+            link.close("not invited");
+            return Vec::new();
+        };
+        let at = hosted.guests.iter().position(|g| g.can_return(endpoint)).expect("the guest was just found");
+        let was = hosted.guests[at].lost.as_ref().map(|lost| lost.was).expect("a guest that can return has its lost state");
+        if was == ShareGuestState::Allowed && conversation.is_none() {
+            link.close("the conversation is gone");
+            return Vec::new();
+        }
+        let id = hosted.guests[at].id;
+        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing);
+        if was == ShareGuestState::Allowed
+            && let Some(conversation) = conversation
+        {
+            let rows = hosted.rows_for(&hosted.guests[at], &conversation.items);
+            out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host: conversation.host, agent: hosted.program.clone(), ends_at: hosted.ends_at, you: GuestId(id) });
+            out.push_snapshot(rows, Status { working: working(conversation.status) });
+            hosted.working = working(conversation.status);
+        }
+        let guest = &mut hosted.guests[at];
+        guest.out = Some(out);
+        guest.state = was;
+        guest.lost = None;
+        hosted.tell_all_to(id);
         vec![hosted.id.clone()]
     }
 
@@ -739,6 +835,15 @@ fn apply(inner: &Arc<Inner>, report: Report) {
         }
         return;
     }
+    if let Report::Hello { endpoint, link } = report {
+        let conversation = state.shares.returning_conversation(endpoint).and_then(|key| {
+            let (items, status) = crate::conversation::items_and_status(&state, &key)?;
+            Some(Conversation { host: state.user.clone(), items, status })
+        });
+        let ids = state.shares.hello(endpoint, link, conversation);
+        publish_all(&mut state, ids);
+        return;
+    }
     let ids = state.shares.apply(report);
     publish_all(&mut state, ids);
 }
@@ -785,6 +890,7 @@ mod tests {
             shown_after: Some(100),
             proposals_from: 0,
             broke: false,
+            lost: None,
         };
         let hosted = Hosted {
             id: "sh-1".into(),
@@ -990,6 +1096,7 @@ mod tests {
             shown_after: Some(200),
             proposals_from,
             broke: false,
+            lost: None,
         });
         hosted.tell_all_to(2);
         queue

@@ -72522,7 +72522,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved, and the guest takes its place back (same id and state) when it dials again within two\nminutes of the host's clock; after that it counts as `left` and its waiting proposals are dropped. After a protocol break the\nproposals are dropped at once, as for a guest who left, and the guest cannot dial in again.",
                 "type": "string"
               }
             ]
@@ -72601,7 +72601,7 @@
             "type": "object"
           },
           "ShareState": {
-            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
             "enum": [
               "pending",
               "live",
@@ -72947,7 +72947,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved, and the guest takes its place back (same id and state) when it dials again within two\nminutes of the host's clock; after that it counts as `left` and its waiting proposals are dropped. After a protocol break the\nproposals are dropped at once, as for a guest who left, and the guest cannot dial in again.",
                 "type": "string"
               }
             ]
@@ -73026,7 +73026,7 @@
             "type": "object"
           },
           "ShareState": {
-            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
             "enum": [
               "pending",
               "live",
@@ -73356,7 +73356,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved, and the guest takes its place back (same id and state) when it dials again within two\nminutes of the host's clock; after that it counts as `left` and its waiting proposals are dropped. After a protocol break the\nproposals are dropped at once, as for a guest who left, and the guest cannot dial in again.",
                 "type": "string"
               }
             ]
@@ -73435,7 +73435,7 @@
             "type": "object"
           },
           "ShareState": {
-            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
             "enum": [
               "pending",
               "live",
@@ -73734,7 +73734,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved, and the guest takes its place back (same id and state) when it dials again within two\nminutes of the host's clock; after that it counts as `left` and its waiting proposals are dropped. After a protocol break the\nproposals are dropped at once, as for a guest who left, and the guest cannot dial in again.",
                 "type": "string"
               }
             ]
@@ -73813,7 +73813,7 @@
             "type": "object"
           },
           "ShareState": {
-            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
             "enum": [
               "pending",
               "live",
@@ -77250,7 +77250,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved, and the guest takes its place back (same id and state) when it dials again within two\nminutes of the host's clock; after that it counts as `left` and its waiting proposals are dropped. After a protocol break the\nproposals are dropped at once, as for a guest who left, and the guest cannot dial in again.",
                 "type": "string"
               }
             ]
@@ -77329,7 +77329,7 @@
             "type": "object"
           },
           "ShareState": {
-            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
             "enum": [
               "pending",
               "live",
@@ -78660,7 +78660,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved, and the guest takes its place back (same id and state) when it dials again within two\nminutes of the host's clock; after that it counts as `left` and its waiting proposals are dropped. After a protocol break the\nproposals are dropped at once, as for a guest who left, and the guest cannot dial in again.",
                 "type": "string"
               }
             ]
@@ -78739,7 +78739,7 @@
             "type": "object"
           },
           "ShareState": {
-            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
             "enum": [
               "pending",
               "live",
@@ -79109,7 +79109,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved, and the guest takes its place back (same id and state) when it dials again within two\nminutes of the host's clock; after that it counts as `left` and its waiting proposals are dropped. After a protocol break the\nproposals are dropped at once, as for a guest who left, and the guest cannot dial in again.",
                 "type": "string"
               }
             ]
@@ -79188,7 +79188,7 @@
             "type": "object"
           },
           "ShareState": {
-            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
             "enum": [
               "pending",
               "live",
@@ -79479,7 +79479,7 @@
               },
               {
                 "const": "lost",
-                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved, and the guest takes its place back (same id and state) when it dials again within two\nminutes of the host's clock; after that it counts as `left` and its waiting proposals are dropped. After a protocol break the\nproposals are dropped at once, as for a guest who left, and the guest cannot dial in again.",
                 "type": "string"
               }
             ]
@@ -79558,7 +79558,7 @@
             "type": "object"
           },
           "ShareState": {
-            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.",
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
             "enum": [
               "pending",
               "live",

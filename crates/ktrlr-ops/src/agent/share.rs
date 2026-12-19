@@ -213,7 +213,7 @@ impl Validate for ShareCreateIn {
 }
 
 /// Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one
-/// guest is allowed in (also while a lost link may still come back). `ended`: it is over and `ended` says why.
+/// guest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ShareState {
@@ -229,7 +229,9 @@ pub enum ShareGuestState {
     Requesting,
     Allowed,
     /// The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its
-    /// waiting proposals stay and can be approved; after a protocol break they are dropped, as for a guest who left.
+    /// waiting proposals stay and can be approved, and the guest takes its place back (same id and state) when it dials again within two
+    /// minutes of the host's clock; after that it counts as `left` and its waiting proposals are dropped. After a protocol break the
+    /// proposals are dropped at once, as for a guest who left, and the guest cannot dial in again.
     Lost,
     Left,
     Denied,
