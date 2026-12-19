@@ -420,11 +420,14 @@ impl Shares {
         live
     }
 
-    /// Takes the machines that have sharing on. Answers whether the set moved.
-    pub fn set_enabled(&mut self, machines: BTreeSet<String>) -> bool {
-        let moved = self.enabled != machines;
+    /// Takes what `share.settings` said of `machines`. A machine with no answer (its read failed) keeps what the app knew, so one
+    /// failed read does not hide the Share button; only an answer of false, or the machine leaving `machines`, turns it off.
+    /// Answers whether the set moved.
+    pub fn set_enabled(&mut self, machines: &BTreeSet<String>, answers: &BTreeMap<String, bool>) -> bool {
+        let next: BTreeSet<String> = machines.iter().filter(|m| answers.get(*m).copied().unwrap_or_else(|| self.enabled.contains(*m))).cloned().collect();
+        let moved = self.enabled != next;
         if moved {
-            self.enabled = machines;
+            self.enabled = next;
             self.changes += 1;
         }
         moved
@@ -625,10 +628,16 @@ mod tests {
         let mut shares = Shares::default();
         assert!(!shares.is_announced(false), "never turned on: nothing shows");
         assert!(shares.is_announced(true), "a joined share shows it");
-        assert!(shares.set_enabled(["box".to_owned()].into()));
-        assert!(!shares.set_enabled(["box".to_owned()].into()), "the same answer moves nothing");
+        let box_machine: BTreeSet<String> = ["box".to_owned()].into();
+        let on: BTreeMap<String, bool> = [("box".to_owned(), true)].into();
+        assert!(shares.set_enabled(&box_machine, &on));
+        assert!(!shares.set_enabled(&box_machine, &on), "the same answer moves nothing");
         assert!(shares.is_announced(false));
-        shares.set_enabled(BTreeSet::new());
+        assert!(!shares.set_enabled(&box_machine, &BTreeMap::new()), "a failed read keeps the machine on");
+        assert!(shares.is_announced(false));
+        assert!(shares.set_enabled(&box_machine, &[("box".to_owned(), false)].into()), "an answer of false turns it off");
+        assert!(shares.set_enabled(&box_machine, &on));
+        assert!(shares.set_enabled(&BTreeSet::new(), &BTreeMap::new()), "a machine that left is off");
         assert!(!shares.is_announced(false));
         shares.apply(&view("sh-1", "local", "s-1", json!([])));
         assert!(shares.is_announced(false), "a hosted share that has not ended shows it");

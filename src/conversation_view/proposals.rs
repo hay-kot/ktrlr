@@ -319,7 +319,7 @@ impl ConversationView {
                 .compact()
                 .tab_stop()
                 .disabled(busy)
-                .on_click(cx.listener(move |this, _, _, cx| this.answer_proposal(&reject_share, &reject_key, &reject_proposal, reject_digest.clone(), false, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.answer_proposal(&reject_share, &reject_key, &reject_proposal, reject_digest.clone(), false, window, cx)))
         };
         let approve_key = card.key.clone();
         let approve_tip = if gone { format!("{} left, so this can't be sent", card.author) } else { format!("Send this to {}", crate::programs::name(&self.agent)) };
@@ -328,7 +328,7 @@ impl ConversationView {
             .tab_stop()
             .disabled(busy || gone)
             .tip(approve_tip)
-            .on_click(cx.listener(move |this, _, _, cx| this.answer_proposal(&share_id, &approve_key, &proposal, digest.clone(), true, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| this.answer_proposal(&share_id, &approve_key, &proposal, digest.clone(), true, window, cx)));
         let selector = format!("conversation-card-{slug}");
         div()
             .id(SharedString::from(selector.clone()))
@@ -371,8 +371,12 @@ impl ConversationView {
     }
 
     /// `digest` is the one of the text the card drew, so the answer is for the text the host read.
-    fn answer_proposal(&mut self, share: &str, key: &str, id: &str, digest: Option<String>, approve: bool, cx: &mut Context<Self>) {
+    fn answer_proposal(&mut self, share: &str, key: &str, id: &str, digest: Option<String>, approve: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.proposals.busy.insert(key.to_owned()) {
+            // The button the answer came from is disabled while the call runs, and a disabled button is no focus target: the focus
+            // would fall to the window and the keyboard would lose its place.
+            let composer = self.composer.read(cx).focus_handle(cx);
+            window.focus(&composer, cx);
             cx.emit(ConversationViewEvent::AnswerProposal { share: share.to_owned(), proposal: id.to_owned(), digest, approve });
             cx.notify();
         }
@@ -760,6 +764,16 @@ mod tests {
         crate::daemon::apply_share_for_test(ended);
         follow(&host, cx);
         assert!(cards(&host, cx).is_empty(), "the share ended, so the stand-in does not stay for ever");
+    }
+
+    #[gpui::test]
+    fn a_card_button_that_turns_busy_after_an_answer_hands_the_focus_to_the_composer(cx: &mut TestAppContext) {
+        let alex = guest(1, "Alex Kim", "allowed");
+        let (host, cx) = open(cx, "card-focus", arr(vec![alex]), arr(vec![proposal("p1", 1, "Alex Kim", "waiting", "one")]));
+        let composer = cx.read(|cx| host.read(cx).view.read(cx).composer.read(cx).focus_handle(cx));
+        click(cx, "conversation-card-reject-1-p1");
+        assert_eq!(asked(&host, cx), ["reject local/sh-card-focus p1"]);
+        assert!(cx.update(|window, _| composer.is_focused(window)), "the button went busy, so the keyboard stays in the conversation");
     }
 
     #[gpui::test]

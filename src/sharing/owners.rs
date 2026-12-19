@@ -4,9 +4,22 @@
 //! is being left.
 
 use std::collections::HashMap;
-#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
+
+/// Moves whenever a claim goes, so a window that the joined shares do not tell of the change (the owner closed, another window
+/// released a share) looks for tabs again.
+static RELEASES: AtomicU64 = AtomicU64::new(0);
+
+pub fn changes() -> u64 {
+    RELEASES.load(Ordering::Relaxed)
+}
+
+fn note_if_shrunk(before: usize, owners: &HashMap<String, WindowKey>) {
+    if owners.len() != before {
+        RELEASES.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 /// One window of this app, for the length of its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -62,24 +75,34 @@ pub fn release(joined: &str, window: WindowKey) {
     let mut owners = owners();
     if owners.get(joined) == Some(&window) {
         owners.remove(joined);
+        RELEASES.fetch_add(1, Ordering::Relaxed);
     }
 }
 
 /// A window closed: its claims go, and another window takes its shares on the next look.
 pub fn release_window(window: WindowKey) {
-    owners().retain(|_, owner| *owner != window);
+    let mut owners = owners();
+    let before = owners.len();
+    owners.retain(|_, owner| *owner != window);
+    note_if_shrunk(before, &owners);
 }
 
 /// Drops the claims of every window that is not in `open`. A window's entity can outlive its closing, so a window does not rely on its own
 /// drop: each look for joined shares first frees what closed windows owned.
 pub fn release_closed(open: impl IntoIterator<Item = WindowKey>) {
     let open: Vec<WindowKey> = open.into_iter().collect();
-    owners().retain(|_, owner| open.contains(owner));
+    let mut owners = owners();
+    let before = owners.len();
+    owners.retain(|_, owner| open.contains(owner));
+    note_if_shrunk(before, &owners);
 }
 
 /// Drops the claims of shares that are no longer live or reconnecting: nothing is left to own.
 pub fn keep_only(open: &[String]) {
-    owners().retain(|id, _| open.contains(id));
+    let mut owners = owners();
+    let before = owners.len();
+    owners.retain(|id, _| open.contains(id));
+    note_if_shrunk(before, &owners);
 }
 
 #[cfg(test)]

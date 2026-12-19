@@ -1272,7 +1272,10 @@ impl Shared {
                 self.drive_shows.push(DriveShow { session: session.to_owned(), project: project.to_owned(), path: path.to_owned(), title });
             }
         } else if machine != LOCAL_MACHINE {
-            // The machines and pins topics are the hub's own.
+            // The machines and pins topics are the hub's own. A remote daemon.json can turn that machine's sharing on or off.
+            if kind == "config.changed" && data["file"] == DAEMON_CONFIG_FILE {
+                request_shares();
+            }
         } else if kind == "config.invalid" || kind == "config.changed" {
             // Other config files (an inbox workflow) send the same events with their own `file`; the workflow's error shows in the inbox panel.
             if data["file"] == DAEMON_CONFIG_FILE {
@@ -2427,26 +2430,41 @@ fn share_loop() {
         match listed {
             Ok(mut reply) => {
                 own_ids(&mut reply);
-                let enabled = sharing_enabled_on(&reply);
+                let machines = settings_machines(&reply);
                 let mut read = Vec::new();
                 change(|s| {
                     s.shares.replace(&reply);
-                    s.shares.set_enabled(enabled);
                     read = s.joined.replace(&reply, seen);
                 });
                 read.into_iter().for_each(request_joined_read);
+                // After the list is applied: a slow machine's settings must not hold the shares back.
+                let answers = sharing_settings(&machines);
+                change(|s| {
+                    s.shares.set_enabled(&machines, &answers);
+                });
             }
             Err(e) => tracing::info!("share.list: {}", e.message),
         }
     }
 }
 
-/// The machines (this computer and each connected one) whose `share.settings` says sharing is on. Runs on the share loop's thread.
-fn sharing_enabled_on(listed: &Value) -> std::collections::BTreeSet<String> {
-    let mut machines: Vec<String> = vec![LOCAL_MACHINE.to_owned()];
-    machines.extend(listed["machines"].as_array().into_iter().flatten().filter(|m| m["state"] == "connected").filter_map(|m| m["name"].as_str()).filter(|n| *n != LOCAL_MACHINE).map(str::to_owned));
+/// This computer and each connected machine: the ones whose `share.settings` can be read.
+fn settings_machines(listed: &Value) -> std::collections::BTreeSet<String> {
+    let connected = listed["machines"].as_array().into_iter().flatten().filter(|m| m["state"] == "connected").filter_map(|m| m["name"].as_str());
+    std::iter::once(LOCAL_MACHINE).chain(connected).map(str::to_owned).collect()
+}
+
+/// What `share.settings` says about each machine's sharing. A machine whose read failed has no entry, so the app keeps what it knew.
+/// Runs on the share loop's thread.
+fn sharing_settings(machines: &std::collections::BTreeSet<String>) -> std::collections::BTreeMap<String, bool> {
     let Ok(mut client) = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()) else { return Default::default() };
-    machines.into_iter().filter(|machine| client.call("share.settings", json!({ "machine": machine })).is_ok_and(|reply| reply["enabled"].as_bool() == Some(true))).collect()
+    machines
+        .iter()
+        .filter_map(|machine| {
+            let reply = client.call("share.settings", json!({ "machine": machine })).ok()?;
+            Some((machine.clone(), reply["enabled"].as_bool()?))
+        })
+        .collect()
 }
 
 static JOINED_READ: LazyLock<(async_channel::Sender<String>, async_channel::Receiver<String>)> = LazyLock::new(async_channel::unbounded);

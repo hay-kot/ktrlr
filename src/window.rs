@@ -383,6 +383,16 @@ fn pick_start(saved: Option<&str>, pages: &[String]) -> String {
 /// Where a page tab's sidebar was when another tab took over: its trees' folds and cursors and their
 /// scroll. Each tab keeps its own, so going Code A, Chats, Code B and back finds each as it was left
 /// (t-ce8idf4j). The sort order is a preference, not a place: every tab follows the current one.
+/// What a look for guest tabs depends on (see guest_look).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct GuestLook {
+    joined: u64,
+    owners: u64,
+    windows: usize,
+    /// This window's tab count and how many documents are available.
+    layout: (usize, usize),
+}
+
 #[derive(Default)]
 struct SidebarPlace {
     session_tree: crate::sessions::tree::TreeState,
@@ -1082,8 +1092,8 @@ pub struct AppWindow {
     /// Joined shares this window is leaving (the person closed their tab or pressed Leave): their tab does not come back while the daemon
     /// still lists them as live.
     left_joined: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
-    /// `joined.changes` at the last look for a joined share with no tab.
-    guest_seen: u64,
+    /// What the last look for a joined share with no tab saw.
+    guest_seen: GuestLook,
     /// The join-request toasts that are open, by overlay id: each closes when its guest is answered anywhere.
     share_toasts: Vec<(String, String, u8)>,
     /// The checkout settings of a repository group (`repo.checkout_settings`) with the subscription that closes them.
@@ -1402,7 +1412,7 @@ impl AppWindow {
             join_backend: std::sync::Arc::new(crate::sharing::join::DaemonBackend),
             guest_views: HashMap::new(),
             left_joined: Default::default(),
-            guest_seen: 0,
+            guest_seen: GuestLook::default(),
             share_toasts: Vec::new(),
             repo_checkout: None,
             action_dialog: None,
@@ -9244,13 +9254,22 @@ impl AppWindow {
         }
     }
 
-    /// A live or reconnecting joined share with no guest tab in this window gets one again. It looks only when a joined share changed.
+    /// What decides whether a look for guest tabs can find anything new: the joined shares, who owns each, and this window's own tabs.
+    fn guest_look(&self, cx: &Context<Self>) -> GuestLook {
+        let joined = crate::daemon::with_joined(|j| j.changes);
+        let documents = self.documents.values().filter(|slot| slot.available).count();
+        GuestLook { joined, owners: crate::sharing::owners::changes(), windows: cx.windows().len(), layout: (self.model.tabs().count(), documents) }
+    }
+
+    /// A live or reconnecting joined share with no guest tab in this window gets one again. It looks only when a joined share, an owner,
+    /// the open windows or this window's tabs changed, so a share that cannot open (no document yet) is tried again when that moves, not
+    /// on every look.
     fn reopen_guest_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (changes, open) = crate::daemon::with_joined(|j| (j.changes, j.open_ids()));
-        if changes == self.guest_seen {
+        let look = self.guest_look(cx);
+        if look == self.guest_seen {
             return;
         }
-        let previous = std::mem::replace(&mut self.guest_seen, changes);
+        let open = crate::daemon::with_joined(|j| j.open_ids());
         crate::sharing::owners::keep_only(&open);
         crate::sharing::owners::release_closed(cx.windows().iter().map(|w| crate::sharing::owners::WindowKey::of(w.window_id().as_u64())));
         crate::daemon::with_joined(|j| self.left_joined.lock().unwrap().retain(|id| j.get(id).is_some_and(|v| !v.is_over())));
@@ -9262,9 +9281,9 @@ impl AppWindow {
         for id in missing {
             if let Err(e) = self.open_guest_tab(&id, window, cx) {
                 tracing::info!("cannot reopen the tab of a joined share: {e}");
-                self.guest_seen = previous;
             }
         }
+        self.guest_seen = self.guest_look(cx);
     }
 
     fn close_share_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -20914,13 +20933,13 @@ mod tests {
 
         crate::daemon::apply_joined_for_test("local", live("live", json!({ "id": "sj-w5" })));
         view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = false);
-        let seen = view.update(cx, |this, _| this.guest_seen);
         view.update_in(cx, |this, window, cx| this.reopen_guest_tabs(window, cx));
         assert_eq!(tabs_of(&view, cx, "local/sj-w5"), 0, "no document: the tab cannot open");
-        assert_eq!(view.update(cx, |this, _| this.guest_seen), seen, "a failed open is not marked seen");
+        let tried = view.update_in(cx, |this, _, cx| this.guest_look(cx));
+        assert_eq!(view.update(cx, |this, _| this.guest_seen), tried, "a failed open is not retried while nothing changed");
         view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = true);
         view.update_in(cx, |this, window, cx| this.reopen_guest_tabs(window, cx));
-        assert_eq!(tabs_of(&view, cx, "local/sj-w5"), 1, "the next look retries and opens it");
+        assert_eq!(tabs_of(&view, cx, "local/sj-w5"), 1, "the document came: the look runs again and opens it");
     }
 
     fn tab_of(window: &super::AppWindow, joined: &str) -> String {
@@ -21109,10 +21128,6 @@ mod tests {
         assert_eq!(on_first(cx), 1, "a second share gets its tab in the window that looks first");
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
-        let mut again = live.clone();
-        again["id"] = json!("sj-o2");
-        again["revision"] = json!(2);
-        crate::daemon::apply_joined_for_test("local", again);
         ready(cx);
         second.update(cx, |this, window, cx| this.reopen_guest_tabs(window, cx)).unwrap();
         let on_second = second.update(cx, |this, _, _| this.view_blocks(VIEW).into_iter().filter(|(_, props)| props["joined"] == "local/sj-o2").count()).unwrap();
