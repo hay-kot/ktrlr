@@ -24,7 +24,7 @@ pub fn clean_name(name: &str) -> Option<String> {
     (!name.is_empty() && name.chars().count() <= MAX_NAME_CHARS && name.chars().all(shown)).then(|| name.to_owned())
 }
 
-/// A guest's place in a share: 1 to 4, unique while the share lives.
+/// A guest's place in a share: from 1, counting up. A share never gives an id to a second guest, so a proposal or a row never changes owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct GuestId(pub u8);
 
@@ -103,6 +103,10 @@ pub enum HostMsg {
         reason: EndReason,
         at: u64,
     },
+    /// The host moved the end of the share. Sent to a guest that was let in; `Welcome` carries the end for one that comes later.
+    Ends {
+        ends_at: u64,
+    },
 }
 
 impl HostMsg {
@@ -118,7 +122,7 @@ impl HostMsg {
     }
 }
 
-const HOST_MSG_TYPES: [&str; 8] = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended"];
+const HOST_MSG_TYPES: [&str; 9] = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends"];
 
 /// One transcript entry, as a guest may see it: no images, attachments, file paths of the host's own or session facts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -272,6 +276,15 @@ mod tests {
         assert!(serde_json::from_value::<GuestMsg>(json!({"type": "hello", "version": 1, "name": "Alex"})).is_err());
         assert!(serde_json::from_value::<GuestMsg>(json!({"type": "approve", "id": "p1"})).is_err());
         assert!(serde_json::from_value::<GuestMsg>(json!({"type": "propose", "id": "p1", "text": "hi", "shell": true})).is_err());
+    }
+
+    #[test]
+    fn a_new_end_time_is_a_known_frame_that_an_older_guest_would_skip_as_unknown() {
+        let ends = HostMsg::Ends { ends_at: 5 };
+        let frame = serde_json::to_value(&ends).unwrap();
+        assert_eq!(frame, json!({"type": "ends", "ends_at": 5}));
+        assert_eq!(HostMsg::from_frame(frame).unwrap(), Some(ends));
+        assert!(HostMsg::from_frame(json!({"type": "ends"})).is_err(), "a known type that does not decode is an error");
     }
 
     #[test]

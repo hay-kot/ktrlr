@@ -72373,6 +72373,25 @@
       "name": "share.allow",
       "output_schema": {
         "$defs": {
+          "JoinedPath": {
+            "description": "The path the link to the host takes.",
+            "properties": {
+              "direct": {
+                "description": "False when the bytes go through the relay.",
+                "type": "boolean"
+              },
+              "rtt_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "direct",
+              "rtt_ms"
+            ],
+            "type": "object"
+          },
           "ProposalState": {
             "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
             "oneOf": [
@@ -72388,6 +72407,26 @@
               {
                 "const": "withdrawn",
                 "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareCodeOff": {
+            "description": "Why a share has no code although a guest may still be wanted. `share.invite` makes a new one.",
+            "oneOf": [
+              {
+                "const": "wrong_code",
+                "description": "Someone paired with the code and did not know its words: the code server closed it as failed, so it can never work.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "Nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The pairing broke off for another reason: the code server closed or could not be reached.",
                 "type": "string"
               }
             ]
@@ -72482,6 +72521,17 @@
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JoinedPath"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
@@ -72641,6 +72691,17 @@
               "integer",
               "null"
             ]
+          },
+          "code_off": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareCodeOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no code now, when the code was turned off and not used: `wrong_code` (someone tried it with the wrong words), `expired` or `failed`.\nAbsent while a code is out, once a guest used it, and after `share.invite` made a new one. The share dialog shows the wrong-code case and offers `share.invite`."
           },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",
@@ -72798,6 +72859,25 @@
       "name": "share.approve",
       "output_schema": {
         "$defs": {
+          "JoinedPath": {
+            "description": "The path the link to the host takes.",
+            "properties": {
+              "direct": {
+                "description": "False when the bytes go through the relay.",
+                "type": "boolean"
+              },
+              "rtt_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "direct",
+              "rtt_ms"
+            ],
+            "type": "object"
+          },
           "ProposalState": {
             "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
             "oneOf": [
@@ -72813,6 +72893,26 @@
               {
                 "const": "withdrawn",
                 "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareCodeOff": {
+            "description": "Why a share has no code although a guest may still be wanted. `share.invite` makes a new one.",
+            "oneOf": [
+              {
+                "const": "wrong_code",
+                "description": "Someone paired with the code and did not know its words: the code server closed it as failed, so it can never work.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "Nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The pairing broke off for another reason: the code server closed or could not be reached.",
                 "type": "string"
               }
             ]
@@ -72907,6 +73007,17 @@
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JoinedPath"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
@@ -73066,6 +73177,17 @@
               "integer",
               "null"
             ]
+          },
+          "code_off": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareCodeOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no code now, when the code was turned off and not used: `wrong_code` (someone tried it with the wrong words), `expired` or `failed`.\nAbsent while a code is out, once a guest used it, and after `share.invite` made a new one. The share dialog shows the wrong-code case and offers `share.invite`."
           },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",
@@ -73149,7 +73271,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Answers the share with its code and join link. The guest reads the conversation live and can propose messages; nothing a guest sends reaches the agent unless the host approves it (share.approve). It runs on the session's machine and needs share.enabled there (share.settings --enabled true): sharing is off by default, and a machine that has it off fails with kind invalid. The session needs an agent that runs in the conversation view; one in its terminal, or none, fails with kind invalid. One code per share: it works for one guest, and it stops working ten minutes after the share is made. A share whose code nobody used in that time ends as expired. history false hides the messages from before a guest is allowed in. ends is 1h (default), 4h or manual. A guest who pairs shows in the share as requesting until share.allow or share.deny answers. A daemon restart ends every share; shares are not stored. Events: share.changed carries the share each time it changes.",
+      "guidance": "Answers the share with its code and join link. A conversation has one share: when its session and agent already have a share that has not ended, this answers that share as it stands (with its code if one is out, with none if a guest used it; share.invite makes a new one) and makes no second code; ends and history are then ignored. The guest reads the conversation live and can propose messages; nothing a guest sends reaches the agent unless the host approves it (share.approve). It runs on the session's machine and needs share.enabled there (share.settings --enabled true): sharing is off by default, and a machine that has it off fails with kind invalid. The session needs an agent that runs in the conversation view; one in its terminal, or none, fails with kind invalid. One code at a time: it works for one guest, and it stops working ten minutes after it is made. A share that no guest ever paired with ends as expired then; a share that had a guest keeps going and shows code_off expired. share.invite makes a new code. history false hides the messages from before a guest is allowed in. ends is 1h (default), 4h or manual. A guest who pairs shows in the share as requesting until share.allow or share.deny answers. A daemon restart ends every share; shares are not stored. Events: share.changed carries the share each time it changes.",
       "input_schema": {
         "$defs": {
           "ShareEnds": {
@@ -73207,6 +73329,25 @@
       "name": "share.create",
       "output_schema": {
         "$defs": {
+          "JoinedPath": {
+            "description": "The path the link to the host takes.",
+            "properties": {
+              "direct": {
+                "description": "False when the bytes go through the relay.",
+                "type": "boolean"
+              },
+              "rtt_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "direct",
+              "rtt_ms"
+            ],
+            "type": "object"
+          },
           "ProposalState": {
             "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
             "oneOf": [
@@ -73222,6 +73363,26 @@
               {
                 "const": "withdrawn",
                 "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareCodeOff": {
+            "description": "Why a share has no code although a guest may still be wanted. `share.invite` makes a new one.",
+            "oneOf": [
+              {
+                "const": "wrong_code",
+                "description": "Someone paired with the code and did not know its words: the code server closed it as failed, so it can never work.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "Nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The pairing broke off for another reason: the code server closed or could not be reached.",
                 "type": "string"
               }
             ]
@@ -73316,6 +73477,17 @@
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JoinedPath"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
@@ -73475,6 +73647,17 @@
               "integer",
               "null"
             ]
+          },
+          "code_off": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareCodeOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no code now, when the code was turned off and not used: `wrong_code` (someone tried it with the wrong words), `expired` or `failed`.\nAbsent while a code is out, once a guest used it, and after `share.invite` made a new one. The share dialog shows the wrong-code case and offers `share.invite`."
           },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",
@@ -73585,6 +73768,25 @@
       "name": "share.deny",
       "output_schema": {
         "$defs": {
+          "JoinedPath": {
+            "description": "The path the link to the host takes.",
+            "properties": {
+              "direct": {
+                "description": "False when the bytes go through the relay.",
+                "type": "boolean"
+              },
+              "rtt_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "direct",
+              "rtt_ms"
+            ],
+            "type": "object"
+          },
           "ProposalState": {
             "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
             "oneOf": [
@@ -73600,6 +73802,26 @@
               {
                 "const": "withdrawn",
                 "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareCodeOff": {
+            "description": "Why a share has no code although a guest may still be wanted. `share.invite` makes a new one.",
+            "oneOf": [
+              {
+                "const": "wrong_code",
+                "description": "Someone paired with the code and did not know its words: the code server closed it as failed, so it can never work.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "Nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The pairing broke off for another reason: the code server closed or could not be reached.",
                 "type": "string"
               }
             ]
@@ -73694,6 +73916,17 @@
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JoinedPath"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
@@ -73854,6 +74087,17 @@
               "null"
             ]
           },
+          "code_off": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareCodeOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no code now, when the code was turned off and not used: `wrong_code` (someone tried it with the wrong words), `expired` or `failed`.\nAbsent while a code is out, once a guest used it, and after `share.invite` made a new one. The share dialog shows the wrong-code case and offers `share.invite`."
+          },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",
             "format": "uint64",
@@ -73932,6 +74176,868 @@
         "type": "object"
       },
       "summary": "Turn a guest away from a share",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
+      "guidance": "ends_at becomes the later of ends_at and now, plus one hour, by the host's clock. Each guest that is in hears the new end. A share that never ends by itself (ends manual) and an ended share fail with kind conflict. Sharing is off by default and not usable yet.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "share": {
+            "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share"
+        ],
+        "title": "ShareRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.extend",
+      "output_schema": {
+        "$defs": {
+          "JoinedPath": {
+            "description": "The path the link to the host takes.",
+            "properties": {
+              "direct": {
+                "description": "False when the bytes go through the relay.",
+                "type": "boolean"
+              },
+              "rtt_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "direct",
+              "rtt_ms"
+            ],
+            "type": "object"
+          },
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareCodeOff": {
+            "description": "Why a share has no code although a guest may still be wanted. `share.invite` makes a new one.",
+            "oneOf": [
+              {
+                "const": "wrong_code",
+                "description": "Someone paired with the code and did not know its words: the code server closed it as failed, so it can never work.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "Nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The pairing broke off for another reason: the code server closed or could not be reached.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself\nwith the call, not that a person clicked.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEndReason": {
+            "oneOf": [
+              {
+                "const": "stopped",
+                "description": "The host ran `share.stop`.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "`ends_at` passed, or nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "conversation_closed",
+                "description": "The session or its agent's conversation was closed or deleted.",
+                "type": "string"
+              },
+              {
+                "const": "sharing_off",
+                "description": "`share.enabled` was turned off.",
+                "type": "string"
+              },
+              {
+                "const": "host_shutdown",
+                "description": "The daemon stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEnded": {
+            "properties": {
+              "at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/$defs/ShareEndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
+          "ShareGuest": {
+            "description": "A guest of a share.",
+            "properties": {
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The name the guest typed when they joined, as the pairing carried it.",
+                "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JoinedPath"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
+              },
+              "state": {
+                "$ref": "#/$defs/ShareGuestState"
+              },
+              "words": {
+                "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "state",
+              "words"
+            ],
+            "type": "object"
+          },
+          "ShareGuestState": {
+            "oneOf": [
+              {
+                "enum": [
+                  "allowed",
+                  "left",
+                  "denied",
+                  "removed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "requesting",
+                "description": "The guest paired with the code and connected: it waits for `share.allow` or `share.deny`.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved, and the guest takes its place back (same id and state) when it dials again within two\nminutes of the host's clock; after that it counts as `left` and its waiting proposals are dropped. After a protocol break the\nproposals are dropped at once, as for a guest who left, and the guest cannot dial in again.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareProposal": {
+            "description": "A message a guest proposed, as the host sees it.",
+            "properties": {
+              "at": {
+                "description": "When the host got it. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "decided_at": {
+                "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "decided_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "digest": {
+                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "type": "string"
+              },
+              "guest": {
+                "description": "The guest who proposed it, as in `guests`.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The guest's own name for it. Unique in the share: no two proposals of a share have the same id.",
+                "type": "string"
+              },
+              "item": {
+                "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "guest",
+              "author_name",
+              "text",
+              "digest",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          "ShareState": {
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
+            "enum": [
+              "pending",
+              "live",
+              "ended"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.",
+        "properties": {
+          "agent": {
+            "description": "The shared agent's name in the session.",
+            "type": "string"
+          },
+          "code": {
+            "description": "The one-time code the guest types. Only while it is out: it goes away when a guest uses it, when it expires and when the share ends.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code_expires_at": {
+            "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "code_expires_in_ms": {
+            "description": "Milliseconds the code still works, by the clock of the machine that hosts the share when the view was made. A viewer on another\nmachine counts down from this, not from `code_expires_at`, so that a skewed clock does not change the countdown. Absent without a code.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "code_off": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareCodeOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no code now, when the code was turned off and not used: `wrong_code` (someone tried it with the wrong words), `expired` or `failed`.\nAbsent while a code is out, once a guest used it, and after `share.invite` made a new one. The share dialog shows the wrong-code case and offers `share.invite`."
+          },
+          "created_at": {
+            "description": "Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEnded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ends_at": {
+            "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "guests": {
+            "items": {
+              "$ref": "#/$defs/ShareGuest"
+            },
+            "type": "array"
+          },
+          "history": {
+            "description": "Whether a guest sees the messages from before they were allowed in.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`sh-1a2b3c4d`, with its machine at the socket: `box/sh-1a2b3c4d`.",
+            "type": "string"
+          },
+          "link": {
+            "description": "The join link for the code: `ktrlr://join#7-amber-kelp`. Its secret sits after the `#`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "proposals": {
+            "description": "The messages guests proposed, oldest first: the waiting ones and the latest decided ones of this share.",
+            "items": {
+              "$ref": "#/$defs/ShareProposal"
+            },
+            "type": "array"
+          },
+          "session": {
+            "description": "The shared session, as `share.create` was given it.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/ShareState"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "session",
+          "agent",
+          "state",
+          "history",
+          "created_at",
+          "guests"
+        ],
+        "title": "ShareView",
+        "type": "object"
+      },
+      "summary": "Add one hour to a share's end",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
+      "guidance": "Answers the share with the new code and join link, as share.create does for a new share, and the code works for ten minutes. The share id carries its machine (box/sh-1a2b3c4d), and the share runs there. A share has one code at a time and at most four guests (requesting, allowed or lost) counting those who paired and have not connected yet: it is a conflict while a code is out, at four guests, when the share used every guest id it has (ids are never reused), and when the share ended. Turning a code off because someone tried it with the wrong words (code_off wrong_code in the share) leaves the share as it was: call this to make a new one. Counts toward the eight shares a machine keeps waiting for a guest. Sharing is off by default and not usable yet.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "share": {
+            "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share"
+        ],
+        "title": "ShareRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.invite",
+      "output_schema": {
+        "$defs": {
+          "JoinedPath": {
+            "description": "The path the link to the host takes.",
+            "properties": {
+              "direct": {
+                "description": "False when the bytes go through the relay.",
+                "type": "boolean"
+              },
+              "rtt_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "direct",
+              "rtt_ms"
+            ],
+            "type": "object"
+          },
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareCodeOff": {
+            "description": "Why a share has no code although a guest may still be wanted. `share.invite` makes a new one.",
+            "oneOf": [
+              {
+                "const": "wrong_code",
+                "description": "Someone paired with the code and did not know its words: the code server closed it as failed, so it can never work.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "Nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The pairing broke off for another reason: the code server closed or could not be reached.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself\nwith the call, not that a person clicked.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEndReason": {
+            "oneOf": [
+              {
+                "const": "stopped",
+                "description": "The host ran `share.stop`.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "`ends_at` passed, or nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "conversation_closed",
+                "description": "The session or its agent's conversation was closed or deleted.",
+                "type": "string"
+              },
+              {
+                "const": "sharing_off",
+                "description": "`share.enabled` was turned off.",
+                "type": "string"
+              },
+              {
+                "const": "host_shutdown",
+                "description": "The daemon stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEnded": {
+            "properties": {
+              "at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/$defs/ShareEndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
+          "ShareGuest": {
+            "description": "A guest of a share.",
+            "properties": {
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The name the guest typed when they joined, as the pairing carried it.",
+                "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JoinedPath"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
+              },
+              "state": {
+                "$ref": "#/$defs/ShareGuestState"
+              },
+              "words": {
+                "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "state",
+              "words"
+            ],
+            "type": "object"
+          },
+          "ShareGuestState": {
+            "oneOf": [
+              {
+                "enum": [
+                  "allowed",
+                  "left",
+                  "denied",
+                  "removed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "requesting",
+                "description": "The guest paired with the code and connected: it waits for `share.allow` or `share.deny`.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved, and the guest takes its place back (same id and state) when it dials again within two\nminutes of the host's clock; after that it counts as `left` and its waiting proposals are dropped. After a protocol break the\nproposals are dropped at once, as for a guest who left, and the guest cannot dial in again.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareProposal": {
+            "description": "A message a guest proposed, as the host sees it.",
+            "properties": {
+              "at": {
+                "description": "When the host got it. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "decided_at": {
+                "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "decided_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "digest": {
+                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "type": "string"
+              },
+              "guest": {
+                "description": "The guest who proposed it, as in `guests`.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The guest's own name for it. Unique in the share: no two proposals of a share have the same id.",
+                "type": "string"
+              },
+              "item": {
+                "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "guest",
+              "author_name",
+              "text",
+              "digest",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          "ShareState": {
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
+            "enum": [
+              "pending",
+              "live",
+              "ended"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.",
+        "properties": {
+          "agent": {
+            "description": "The shared agent's name in the session.",
+            "type": "string"
+          },
+          "code": {
+            "description": "The one-time code the guest types. Only while it is out: it goes away when a guest uses it, when it expires and when the share ends.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code_expires_at": {
+            "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "code_expires_in_ms": {
+            "description": "Milliseconds the code still works, by the clock of the machine that hosts the share when the view was made. A viewer on another\nmachine counts down from this, not from `code_expires_at`, so that a skewed clock does not change the countdown. Absent without a code.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "code_off": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareCodeOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no code now, when the code was turned off and not used: `wrong_code` (someone tried it with the wrong words), `expired` or `failed`.\nAbsent while a code is out, once a guest used it, and after `share.invite` made a new one. The share dialog shows the wrong-code case and offers `share.invite`."
+          },
+          "created_at": {
+            "description": "Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEnded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ends_at": {
+            "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "guests": {
+            "items": {
+              "$ref": "#/$defs/ShareGuest"
+            },
+            "type": "array"
+          },
+          "history": {
+            "description": "Whether a guest sees the messages from before they were allowed in.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`sh-1a2b3c4d`, with its machine at the socket: `box/sh-1a2b3c4d`.",
+            "type": "string"
+          },
+          "link": {
+            "description": "The join link for the code: `ktrlr://join#7-amber-kelp`. Its secret sits after the `#`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "proposals": {
+            "description": "The messages guests proposed, oldest first: the waiting ones and the latest decided ones of this share.",
+            "items": {
+              "$ref": "#/$defs/ShareProposal"
+            },
+            "type": "array"
+          },
+          "session": {
+            "description": "The shared session, as `share.create` was given it.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/ShareState"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "session",
+          "agent",
+          "state",
+          "history",
+          "created_at",
+          "guests"
+        ],
+        "title": "ShareView",
+        "type": "object"
+      },
+      "summary": "Give a share a new one-time code for another guest",
       "toolset": "share"
     },
     {
@@ -77120,6 +78226,26 @@
               }
             ]
           },
+          "ShareCodeOff": {
+            "description": "Why a share has no code although a guest may still be wanted. `share.invite` makes a new one.",
+            "oneOf": [
+              {
+                "const": "wrong_code",
+                "description": "Someone paired with the code and did not know its words: the code server closed it as failed, so it can never work.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "Nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The pairing broke off for another reason: the code server closed or could not be reached.",
+                "type": "string"
+              }
+            ]
+          },
           "ShareDecider": {
             "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself\nwith the call, not that a person clicked.",
             "properties": {
@@ -77210,6 +78336,17 @@
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JoinedPath"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
@@ -77368,6 +78505,17 @@
                   "integer",
                   "null"
                 ]
+              },
+              "code_off": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareCodeOff"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why there is no code now, when the code was turned off and not used: `wrong_code` (someone tried it with the wrong words), `expired` or `failed`.\nAbsent while a code is out, once a guest used it, and after `share.invite` made a new one. The share dialog shows the wrong-code case and offers `share.invite`."
               },
               "created_at": {
                 "description": "Milliseconds since the Unix epoch.",
@@ -78511,6 +79659,25 @@
       "name": "share.reject",
       "output_schema": {
         "$defs": {
+          "JoinedPath": {
+            "description": "The path the link to the host takes.",
+            "properties": {
+              "direct": {
+                "description": "False when the bytes go through the relay.",
+                "type": "boolean"
+              },
+              "rtt_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "direct",
+              "rtt_ms"
+            ],
+            "type": "object"
+          },
           "ProposalState": {
             "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
             "oneOf": [
@@ -78526,6 +79693,26 @@
               {
                 "const": "withdrawn",
                 "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareCodeOff": {
+            "description": "Why a share has no code although a guest may still be wanted. `share.invite` makes a new one.",
+            "oneOf": [
+              {
+                "const": "wrong_code",
+                "description": "Someone paired with the code and did not know its words: the code server closed it as failed, so it can never work.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "Nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The pairing broke off for another reason: the code server closed or could not be reached.",
                 "type": "string"
               }
             ]
@@ -78620,6 +79807,17 @@
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JoinedPath"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
@@ -78780,6 +79978,17 @@
               "null"
             ]
           },
+          "code_off": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareCodeOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no code now, when the code was turned off and not used: `wrong_code` (someone tried it with the wrong words), `expired` or `failed`.\nAbsent while a code is out, once a guest used it, and after `share.invite` made a new one. The share dialog shows the wrong-code case and offers `share.invite`."
+          },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",
             "format": "uint64",
@@ -78858,6 +80067,445 @@
         "type": "object"
       },
       "summary": "Turn down a message a guest proposed",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
+      "guidance": "The guest turns removed and hears that it was removed (its joined share ends as removed). Its link closes once that message went out, its waiting proposals are dropped and announced, and it cannot dial in again. Works for a guest that is requesting, allowed or lost; any other state fails with kind conflict. The guest keeps its id, which no later guest gets. Sharing is off by default and not usable yet.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "guest": {
+            "description": "The guest's id in the share, from `share.show`.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "share": {
+            "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest"
+        ],
+        "title": "ShareGuestIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.remove",
+      "output_schema": {
+        "$defs": {
+          "JoinedPath": {
+            "description": "The path the link to the host takes.",
+            "properties": {
+              "direct": {
+                "description": "False when the bytes go through the relay.",
+                "type": "boolean"
+              },
+              "rtt_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "direct",
+              "rtt_ms"
+            ],
+            "type": "object"
+          },
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareCodeOff": {
+            "description": "Why a share has no code although a guest may still be wanted. `share.invite` makes a new one.",
+            "oneOf": [
+              {
+                "const": "wrong_code",
+                "description": "Someone paired with the code and did not know its words: the code server closed it as failed, so it can never work.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "Nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The pairing broke off for another reason: the code server closed or could not be reached.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself\nwith the call, not that a person clicked.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEndReason": {
+            "oneOf": [
+              {
+                "const": "stopped",
+                "description": "The host ran `share.stop`.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "`ends_at` passed, or nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "conversation_closed",
+                "description": "The session or its agent's conversation was closed or deleted.",
+                "type": "string"
+              },
+              {
+                "const": "sharing_off",
+                "description": "`share.enabled` was turned off.",
+                "type": "string"
+              },
+              {
+                "const": "host_shutdown",
+                "description": "The daemon stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEnded": {
+            "properties": {
+              "at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/$defs/ShareEndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
+          "ShareGuest": {
+            "description": "A guest of a share.",
+            "properties": {
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The name the guest typed when they joined, as the pairing carried it.",
+                "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JoinedPath"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
+              },
+              "state": {
+                "$ref": "#/$defs/ShareGuestState"
+              },
+              "words": {
+                "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "state",
+              "words"
+            ],
+            "type": "object"
+          },
+          "ShareGuestState": {
+            "oneOf": [
+              {
+                "enum": [
+                  "allowed",
+                  "left",
+                  "denied",
+                  "removed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "requesting",
+                "description": "The guest paired with the code and connected: it waits for `share.allow` or `share.deny`.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved, and the guest takes its place back (same id and state) when it dials again within two\nminutes of the host's clock; after that it counts as `left` and its waiting proposals are dropped. After a protocol break the\nproposals are dropped at once, as for a guest who left, and the guest cannot dial in again.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareProposal": {
+            "description": "A message a guest proposed, as the host sees it.",
+            "properties": {
+              "at": {
+                "description": "When the host got it. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "decided_at": {
+                "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "decided_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "digest": {
+                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "type": "string"
+              },
+              "guest": {
+                "description": "The guest who proposed it, as in `guests`.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The guest's own name for it. Unique in the share: no two proposals of a share have the same id.",
+                "type": "string"
+              },
+              "item": {
+                "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "guest",
+              "author_name",
+              "text",
+              "digest",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          "ShareState": {
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
+            "enum": [
+              "pending",
+              "live",
+              "ended"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.",
+        "properties": {
+          "agent": {
+            "description": "The shared agent's name in the session.",
+            "type": "string"
+          },
+          "code": {
+            "description": "The one-time code the guest types. Only while it is out: it goes away when a guest uses it, when it expires and when the share ends.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code_expires_at": {
+            "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "code_expires_in_ms": {
+            "description": "Milliseconds the code still works, by the clock of the machine that hosts the share when the view was made. A viewer on another\nmachine counts down from this, not from `code_expires_at`, so that a skewed clock does not change the countdown. Absent without a code.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "code_off": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareCodeOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no code now, when the code was turned off and not used: `wrong_code` (someone tried it with the wrong words), `expired` or `failed`.\nAbsent while a code is out, once a guest used it, and after `share.invite` made a new one. The share dialog shows the wrong-code case and offers `share.invite`."
+          },
+          "created_at": {
+            "description": "Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEnded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ends_at": {
+            "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "guests": {
+            "items": {
+              "$ref": "#/$defs/ShareGuest"
+            },
+            "type": "array"
+          },
+          "history": {
+            "description": "Whether a guest sees the messages from before they were allowed in.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`sh-1a2b3c4d`, with its machine at the socket: `box/sh-1a2b3c4d`.",
+            "type": "string"
+          },
+          "link": {
+            "description": "The join link for the code: `ktrlr://join#7-amber-kelp`. Its secret sits after the `#`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "proposals": {
+            "description": "The messages guests proposed, oldest first: the waiting ones and the latest decided ones of this share.",
+            "items": {
+              "$ref": "#/$defs/ShareProposal"
+            },
+            "type": "array"
+          },
+          "session": {
+            "description": "The shared session, as `share.create` was given it.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/ShareState"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "session",
+          "agent",
+          "state",
+          "history",
+          "created_at",
+          "guests"
+        ],
+        "title": "ShareView",
+        "type": "object"
+      },
+      "summary": "Take a guest out of a share",
       "toolset": "share"
     },
     {
@@ -78960,6 +80608,25 @@
       "name": "share.show",
       "output_schema": {
         "$defs": {
+          "JoinedPath": {
+            "description": "The path the link to the host takes.",
+            "properties": {
+              "direct": {
+                "description": "False when the bytes go through the relay.",
+                "type": "boolean"
+              },
+              "rtt_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "direct",
+              "rtt_ms"
+            ],
+            "type": "object"
+          },
           "ProposalState": {
             "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
             "oneOf": [
@@ -78975,6 +80642,26 @@
               {
                 "const": "withdrawn",
                 "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareCodeOff": {
+            "description": "Why a share has no code although a guest may still be wanted. `share.invite` makes a new one.",
+            "oneOf": [
+              {
+                "const": "wrong_code",
+                "description": "Someone paired with the code and did not know its words: the code server closed it as failed, so it can never work.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "Nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The pairing broke off for another reason: the code server closed or could not be reached.",
                 "type": "string"
               }
             ]
@@ -79069,6 +80756,17 @@
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JoinedPath"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
@@ -79228,6 +80926,17 @@
               "integer",
               "null"
             ]
+          },
+          "code_off": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareCodeOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no code now, when the code was turned off and not used: `wrong_code` (someone tried it with the wrong words), `expired` or `failed`.\nAbsent while a code is out, once a guest used it, and after `share.invite` made a new one. The share dialog shows the wrong-code case and offers `share.invite`."
           },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",
@@ -79330,6 +81039,25 @@
       "name": "share.stop",
       "output_schema": {
         "$defs": {
+          "JoinedPath": {
+            "description": "The path the link to the host takes.",
+            "properties": {
+              "direct": {
+                "description": "False when the bytes go through the relay.",
+                "type": "boolean"
+              },
+              "rtt_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "direct",
+              "rtt_ms"
+            ],
+            "type": "object"
+          },
           "ProposalState": {
             "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
             "oneOf": [
@@ -79345,6 +81073,26 @@
               {
                 "const": "withdrawn",
                 "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareCodeOff": {
+            "description": "Why a share has no code although a guest may still be wanted. `share.invite` makes a new one.",
+            "oneOf": [
+              {
+                "const": "wrong_code",
+                "description": "Someone paired with the code and did not know its words: the code server closed it as failed, so it can never work.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "Nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The pairing broke off for another reason: the code server closed or could not be reached.",
                 "type": "string"
               }
             ]
@@ -79439,6 +81187,17 @@
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JoinedPath"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
@@ -79598,6 +81357,17 @@
               "integer",
               "null"
             ]
+          },
+          "code_off": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareCodeOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no code now, when the code was turned off and not used: `wrong_code` (someone tried it with the wrong words), `expired` or `failed`.\nAbsent while a code is out, once a guest used it, and after `share.invite` made a new one. The share dialog shows the wrong-code case and offers `share.invite`."
           },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",

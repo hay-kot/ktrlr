@@ -32,6 +32,10 @@ const PENDING: &[(&str, &str)] = &[
         "share.deny",
         "needs a guest paired and asking: a guest on the share crate cannot be driven through two daemon processes here; routed like share.show (two_machines_share_show) and covered in crates/ktrlr-daemon/tests/share.rs",
     ),
+    (
+        "share.remove",
+        "needs a guest paired and asking: a guest on the share crate cannot be driven through two daemon processes here; routed like share.show (two_machines_share_show) and covered in crates/ktrlr-daemon/tests/share.rs",
+    ),
     ("diff.files", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
     ("diff.context", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
     ("diff.branches", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
@@ -5276,6 +5280,26 @@ fn two_machines_share_stop() {
     assert_eq!((stopped["state"].as_str(), stopped["ended"]["reason"].as_str()), (Some("ended"), Some("stopped")), "{stopped}");
     let on_box = c.f.machines.remote.json(&["share", "list"]);
     assert_eq!(on_box["shares"][0]["state"], "ended", "the stop ran on box: {on_box}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_extend() {
+    let (c, _server, made) = shared_on_the_remote();
+    let before = made["ends_at"].as_u64().unwrap();
+    let extended = c.f.machines.local.json(&["share", "extend", made["id"].as_str().unwrap()]);
+    assert_eq!((extended["id"].as_str(), extended["ends_at"].as_u64()), (made["id"].as_str(), Some(before + 60 * 60 * 1000)), "{extended}");
+    let on_box = c.f.machines.remote.json(&["share", "show", made["id"].as_str().unwrap().strip_prefix("box/").unwrap()]);
+    assert_eq!(on_box["ends_at"].as_u64(), Some(before + 60 * 60 * 1000), "the extend ran on box: {on_box}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_invite() {
+    let (c, _server, made) = shared_on_the_remote();
+    let refused = c.f.machines.local.run(&["share", "invite", made["id"].as_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && stderr.contains("code out"), "the remote answered that its share has a code: {stderr}");
 }
 
 /// The remote can join shares: its code server answers, so a code nobody made fails at once with a plain error.

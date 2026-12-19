@@ -1,22 +1,23 @@
 //! The `share.*` ops. `share.settings` stores the `share` section of this machine's daemon.json. The hosting ops (`share.create` and
-//! the ones after it) run on the machine that owns the conversation. Only `share.create` waits on the network, and it does so
+//! the ones after it) run on the machine that owns the conversation. Only `share.create` and `share.invite` wait on the network, and they do so
 //! with no lock held; the others queue frames and return. `share.join`, `share.joined` and `share.leave` are the guest's: they run on the
 //! machine that joins, and only `share.leave` waits (for the host to close), with no lock held.
 
 use ::share::mailbox::Mood;
-use ::share::wire::{GuestId, HostMsg, PROTOCOL_VERSION, Status};
-use ::share::{Code, EndpointConfig, Mailbox, MailboxChannel, RelayUrl, WsMailbox};
+use ::share::wire::{EndReason, GuestId, HostMsg, PROTOCOL_VERSION, Status};
+use ::share::{Code, EndpointConfig, Mailbox, MailboxChannel, Nameplate, RelayUrl, ShareEndpoint, Task, WsChannel, WsMailbox};
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::share::{
-    ProposalState, ShareAllow, ShareApprove, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDeny, ShareGuestIn, ShareGuestState, ShareJoin, ShareJoined, ShareLeave, ShareList,
-    ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareSettings, ShareSettingsOut, ShareShow, ShareStop, ShareView, ShareWithdraw,
+    ProposalState, ShareAllow, ShareApprove, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDeny, ShareExtend, ShareGuestIn, ShareGuestState, ShareInvite, ShareJoin, ShareJoined,
+    ShareLeave, ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove, ShareSettings, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareView,
+    ShareWithdraw,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Map, json};
 use std::sync::Arc;
 
-use super::{CODE_TTL_MS, Hosted, MAX_PENDING, ShareEndReason, changed, gateway, guest, publish_all, working};
+use super::{CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, gateway, guest, publish_all, working};
 use crate::config::{self, ShareConfig};
 use crate::conversation::ConvKey;
 use crate::{Caller, Inner, Router, State, lock};
@@ -74,6 +75,9 @@ pub fn share_handlers(router: &mut Router) {
     router.bind::<ShareShow>(|ctx, input| show(ctx.state, &input));
     router.bind::<ShareAllow>(|ctx, input| allow(ctx.state, &input));
     router.bind::<ShareDeny>(|ctx, input| deny(ctx.state, &input));
+    router.bind_free::<ShareInvite>(|inner, _, input| invite(inner, &input));
+    router.bind::<ShareRemove>(|ctx, input| remove(ctx.state, &input));
+    router.bind::<ShareExtend>(|ctx, input| extend(ctx.state, &input));
     router.bind::<ShareStop>(|ctx, input| stop(ctx.state, &input));
     router.bind_free::<ShareApprove>(|inner, caller, input| approve(inner, caller, &input));
     router.bind_free::<ShareReject>(|inner, caller, input| reject(inner, caller, &input));
@@ -103,6 +107,41 @@ pub(super) fn endpoint_config(inner: &Inner, share: &ShareConfig) -> Result<Endp
     Ok(EndpointConfig::new(Some(relay)))
 }
 
+/// A code asked of the code server, with the endpoint it pairs through.
+struct Allocated {
+    endpoint: Arc<ShareEndpoint>,
+    allowlist: Arc<gateway::Allowlist>,
+    nameplate: Nameplate,
+    channel: WsChannel,
+}
+
+/// Binds the endpoint if needed and asks the code server for a code. Waits on the network, so the state lock is never held.
+fn allocate(engine: &Engine, config: &EndpointConfig, code_server: &str) -> Result<Allocated, RpcError> {
+    engine.runtime.block_on(async {
+        let (endpoint, allowlist) = engine.endpoint(config).await.map_err(|e| unavailable(format!("cannot open the sharing endpoint: {e}")))?;
+        let (nameplate, channel) = WsMailbox::new(code_server.to_owned()).allocate().await.map_err(|e| unavailable(e.to_string()).hint("check share.code_server: ktrl share settings"))?;
+        Ok::<_, RpcError>(Allocated { endpoint, allowlist, nameplate, channel })
+    })
+}
+
+/// A code that was asked for and is not used: the code server frees it at once.
+fn free_code(engine: &Engine, channel: WsChannel) {
+    engine.runtime.spawn(async move {
+        let _ = channel.close(Mood::Lonely).await;
+    });
+}
+
+/// Starts the task that waits for a guest to type `code`.
+fn start_pairing(state: &State, engine: &Engine, allocated: Allocated, code: Code, share: &str) -> Result<Task, RpcError> {
+    let reports = state.shares.reports.clone().ok_or_else(|| unavailable("the daemon is stopping".into()))?;
+    let guard = engine.guard_for_task().ok_or_else(|| unavailable("sharing is closing".into()))?;
+    Ok(engine.runtime.spawn(gateway::pair_host(allocated.endpoint, allocated.allowlist, allocated.channel, code, share.to_owned(), reports, guard)))
+}
+
+fn sharing_off_meanwhile() -> RpcError {
+    RpcError::new(ErrorKind::Invalid, "sharing was turned off while the share was being made").hint("run 'ktrl share settings --enabled true' to turn it on")
+}
+
 fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcError> {
     let settings = lock(&inner.config).share.clone();
     if !settings.enabled {
@@ -117,40 +156,39 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
     let key = ConvKey::new(&conversation.session, &agent);
     let (engine, _creating, turned_off) = {
         let mut state = inner.state();
+        if let Some(existing) = state.shares.view_for(&key) {
+            return Ok(existing);
+        }
         refuse_too_many_pending(&state)?;
         let turned_off = state.shares.turned_off;
         let (engine, creating) = state.shares.engine_for_create()?;
         (engine, creating, turned_off)
     };
 
-    let (endpoint, allowlist, nameplate, channel) = engine.runtime.block_on(async {
-        let (endpoint, allowlist) = engine.endpoint(&config).await.map_err(|e| unavailable(format!("cannot open the sharing endpoint: {e}")))?;
-        let (nameplate, channel) = WsMailbox::new(settings.code_server.clone()).allocate().await.map_err(|e| unavailable(e.to_string()).hint("check share.code_server: ktrl share settings"))?;
-        Ok::<_, RpcError>((endpoint, allowlist, nameplate, channel))
-    })?;
+    let allocated = allocate(&engine, &config, &settings.code_server)?;
 
-    let code = Code::generate(nameplate);
+    let code = Code::generate(allocated.nameplate);
     let mut state = inner.state();
-    // The code server took its time, and the world moved: sharing may have been turned off, the conversation may be gone, or other
-    // creates may have filled the room. A refused create frees its code at once.
+    // The code server took its time, and the world moved: another create may have made this conversation's share, sharing may have been
+    // turned off, the conversation may be gone, or other creates may have filled the room. A create that makes nothing frees its code at once.
+    if let Some(existing) = state.shares.view_for(&key) {
+        free_code(&engine, allocated.channel);
+        return Ok(existing);
+    }
     let refusal = if state.shares.turned_off != turned_off || !lock(&inner.config).share.enabled {
-        Some(RpcError::new(ErrorKind::Invalid, "sharing was turned off while the share was being made").hint("run 'ktrl share settings --enabled true' to turn it on"))
+        Some(sharing_off_meanwhile())
     } else if crate::conversation::items_and_status(&state, &key).is_none() {
         Some(conflict("the conversation closed while the share was being made"))
     } else {
         refuse_too_many_pending_among(&state, 1).err()
     };
     if let Some(refusal) = refusal {
-        engine.runtime.spawn(async move {
-            let _ = channel.close(Mood::Lonely).await;
-        });
+        free_code(&engine, allocated.channel);
         return Err(refusal);
     }
     let now = state.shares.now();
     let id = ktrlr_kernel::random_id("sh-");
-    let reports = state.shares.reports.clone().ok_or_else(|| unavailable("the daemon is stopping".into()))?;
-    let guard = engine.guard_for_task().ok_or_else(|| unavailable("sharing is closing".into()))?;
-    let pairing = engine.runtime.spawn(gateway::pair_host(endpoint, allowlist, channel, code, id.clone(), reports, guard));
+    let pairing = start_pairing(&state, &engine, allocated, code, &id)?;
     state.shares.hosted.insert(
         id.clone(),
         Hosted {
@@ -162,6 +200,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             ends_at: input.ends.duration_ms().map(|ms| now + ms),
             history: input.history,
             code: Some(code),
+            code_off: None,
             unpaired_until: Some(now + CODE_TTL_MS),
             pairing: Some(pairing),
             peers: Vec::new(),
@@ -174,6 +213,52 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             used_ids: std::collections::HashSet::new(),
         },
     );
+    publish_all(&mut state, [id.clone()]);
+    state.shares.view(&id).ok_or_else(|| not_found(&id))
+}
+
+/// `share.invite`: a new code for a share that has none out. The code is made the way `share.create` makes one, and the checks that
+/// decide whether the share can take another guest run again after the wait on the code server, since the share may have changed.
+fn invite(inner: &Arc<Inner>, input: &ShareRef) -> Result<ShareView, RpcError> {
+    let id = own_id(&input.share).to_owned();
+    let settings = lock(&inner.config).share.clone();
+    let config = endpoint_config(inner, &settings)?;
+    let (engine, _creating, turned_off) = {
+        let mut state = inner.state();
+        let hosted = state.shares.hosted.get(&id).ok_or_else(|| not_found(&id))?;
+        if let Some(why) = hosted.refuse_invite(&id) {
+            return Err(conflict(why).hint("ktrl share show says where each guest stands"));
+        }
+        let waiting_already = usize::from(hosted.state() == ShareState::Pending);
+        refuse_too_many_pending_among(&state, waiting_already)?;
+        let turned_off = state.shares.turned_off;
+        let (engine, creating) = state.shares.engine_for_create()?;
+        (engine, creating, turned_off)
+    };
+
+    let allocated = allocate(&engine, &config, &settings.code_server)?;
+
+    let code = Code::generate(allocated.nameplate);
+    let mut state = inner.state();
+    let now = state.shares.now();
+    let refusal = match state.shares.hosted.get(&id) {
+        _ if state.shares.turned_off != turned_off => Some(sharing_off_meanwhile()),
+        None => Some(not_found(&id)),
+        Some(hosted) => hosted.refuse_invite(&id).map(conflict).or_else(|| {
+            let waiting_already = usize::from(hosted.state() == ShareState::Pending);
+            refuse_too_many_pending_among(&state, 1 + waiting_already).err()
+        }),
+    };
+    if let Some(refusal) = refusal {
+        free_code(&engine, allocated.channel);
+        return Err(refusal);
+    }
+    let pairing = start_pairing(&state, &engine, allocated, code, &id)?;
+    let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    hosted.code = Some(code);
+    hosted.code_off = None;
+    hosted.unpaired_until = Some(now + CODE_TTL_MS);
+    hosted.pairing = Some(pairing);
     publish_all(&mut state, [id.clone()]);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }
@@ -265,6 +350,62 @@ fn deny(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError> 
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }
 
+/// `share.remove`: takes a guest that is requesting, allowed or lost out of the share. The guest hears it was removed, its link closes once
+/// that frame went out, and its endpoint is forgotten, so a redial is refused at the handshake. A lost guest has no link to tell.
+fn remove(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError> {
+    let id = own_id(&input.share).to_owned();
+    let engine = state.shares.engine.clone();
+    let now = state.shares.now();
+    let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    if hosted.ended.is_some() {
+        return Err(conflict(format!("share {id} has ended")));
+    }
+    let guest = hosted
+        .guests
+        .iter_mut()
+        .find(|g| g.id == input.guest)
+        .ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("share {id} has no guest {}", input.guest)).hint("ktrl share show lists the guests"))?;
+    if !matches!(guest.state, ShareGuestState::Requesting | ShareGuestState::Allowed | ShareGuestState::Lost) {
+        return Err(conflict(format!("guest {} of share {id} is not in the share", input.guest)).hint("ktrl share show says where each guest stands"));
+    }
+    if let Some(out) = guest.out.as_mut() {
+        out.finish(Some(HostMsg::Ended { reason: EndReason::Removed, at: now }));
+    }
+    guest.out = None;
+    guest.lost = None;
+    guest.state = ShareGuestState::Removed;
+    if std::mem::take(&mut guest.held)
+        && let Some(engine) = engine
+    {
+        engine.forget(guest.endpoint);
+    }
+    hosted.settle_waiting(now, |p| p.guest == input.guest, ProposalState::Dropped, true);
+    changed(state, vec![id.clone()]);
+    state.shares.view(&id).ok_or_else(|| not_found(&id))
+}
+
+/// `share.extend`: the end moves to an hour after the later of the old end and now, and the guests that are in hear it.
+fn extend(state: &mut State, input: &ShareRef) -> Result<ShareView, RpcError> {
+    let id = own_id(&input.share).to_owned();
+    let now = state.shares.now();
+    let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    if hosted.ended.is_some() {
+        return Err(conflict(format!("share {id} has ended")));
+    }
+    let Some(ends_at) = hosted.ends_at else {
+        return Err(conflict(format!("share {id} has no end to move: it lasts until it is stopped")).hint("ktrl share stop ends it"));
+    };
+    let ends_at = ends_at.max(now).saturating_add(EXTEND_MS);
+    hosted.ends_at = Some(ends_at);
+    for guest in hosted.guests.iter().filter(|g| g.state == ShareGuestState::Allowed) {
+        if let Some(out) = &guest.out {
+            out.push(HostMsg::Ends { ends_at });
+        }
+    }
+    changed(state, vec![id.clone()]);
+    state.shares.view(&id).ok_or_else(|| not_found(&id))
+}
+
 /// Who a call from `caller` is, as `memory.approve` records an approver: the person at a terminal or the app by name, an agent session by its
 /// label, and a session another machine relayed as an agent too.
 ///
@@ -304,9 +445,7 @@ fn approve(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareProposalRef
         let by = decider(&state, caller, input.on_behalf_of.as_ref());
         let now = state.shares.now();
         let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
-        let text = hosted.decide_checked(&id, &input.proposal, input.digest.as_deref(), now, ProposalState::Approved, by)?;
-        changed(&mut state, vec![id.clone()]);
-        text
+        hosted.decide_checked(&id, &input.proposal, input.digest.as_deref(), now, ProposalState::Approved, by)?
     };
     let sent = crate::conversation::send_approved(inner, &session, &agent, &text);
     let mut state = inner.state();

@@ -248,6 +248,10 @@ pub struct ShareGuest {
     pub state: ShareGuestState,
     /// Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.
     pub words: [String; 2],
+    /// The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has
+    /// no link (lost, left, denied, removed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<JoinedPath>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -270,6 +274,18 @@ pub struct ShareEnded {
     pub reason: ShareEndReason,
     /// Milliseconds since the Unix epoch.
     pub at: u64,
+}
+
+/// Why a share has no code although a guest may still be wanted. `share.invite` makes a new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareCodeOff {
+    /// Someone paired with the code and did not know its words: the code server closed it as failed, so it can never work.
+    WrongCode,
+    /// Nobody used the code in ten minutes.
+    Expired,
+    /// The pairing broke off for another reason: the code server closed or could not be reached.
+    Failed,
 }
 
 /// Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.
@@ -353,6 +369,10 @@ pub struct ShareView {
     /// The one-time code the guest types. Only while it is out: it goes away when a guest uses it, when it expires and when the share ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// Why there is no code now, when the code was turned off and not used: `wrong_code` (someone tried it with the wrong words), `expired` or `failed`.
+    /// Absent while a code is out, once a guest used it, and after `share.invite` made a new one. The share dialog shows the wrong-code case and offers `share.invite`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_off: Option<ShareCodeOff>,
     /// The join link for the code: `ktrlr://join#7-amber-kelp`. Its secret sits after the `#`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
@@ -387,10 +407,10 @@ impl Op for ShareCreate {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Share a session's agent conversation with a guest who joins with a one-time code",
-        guidance: "Answers the share with its code and join link. The guest reads the conversation live and can propose messages; nothing a guest sends reaches the agent unless the host approves it (share.approve). \
+        guidance: "Answers the share with its code and join link. A conversation has one share: when its session and agent already have a share that has not ended, this answers that share as it stands (with its code if one is out, with none if a guest used it; share.invite makes a new one) and makes no second code; ends and history are then ignored. The guest reads the conversation live and can propose messages; nothing a guest sends reaches the agent unless the host approves it (share.approve). \
                    It runs on the session's machine and needs share.enabled there (share.settings --enabled true): sharing is off by default, and a machine that has it off fails with kind invalid. \
                    The session needs an agent that runs in the conversation view; one in its terminal, or none, fails with kind invalid. \
-                   One code per share: it works for one guest, and it stops working ten minutes after the share is made. A share whose code nobody used in that time ends as expired. \
+                   One code at a time: it works for one guest, and it stops working ten minutes after it is made. A share that no guest ever paired with ends as expired then; a share that had a guest keeps going and shows code_off expired. share.invite makes a new code. \
                    history false hides the messages from before a guest is allowed in. ends is 1h (default), 4h or manual. \
                    A guest who pairs shows in the share as requesting until share.allow or share.deny answers. A daemon restart ends every share; shares are not stored. \
                    Events: share.changed carries the share each time it changes.",
@@ -516,6 +536,57 @@ impl Op for ShareDeny {
                    A guest that is not requesting fails with kind conflict.",
     };
     type In = ShareGuestIn;
+    type Out = ShareView;
+}
+
+pub struct ShareInvite;
+
+impl Op for ShareInvite {
+    const SPEC: Spec = Spec {
+        name: "share.invite",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Give a share a new one-time code for another guest",
+        guidance: "Answers the share with the new code and join link, as share.create does for a new share, and the code works for ten minutes. The share id carries its machine (box/sh-1a2b3c4d), and the share runs there. \
+                   A share has one code at a time and at most four guests (requesting, allowed or lost) counting those who paired and have not connected yet: it is a conflict while a code is out, \
+                   at four guests, when the share used every guest id it has (ids are never reused), and when the share ended. Turning a code off because someone tried it with the wrong words (code_off wrong_code in the share) leaves the share as it was: call this to make a new one. \
+                   Counts toward the eight shares a machine keeps waiting for a guest. Sharing is off by default and not usable yet.",
+    };
+    type In = ShareRef;
+    type Out = ShareView;
+}
+
+pub struct ShareRemove;
+
+impl Op for ShareRemove {
+    const SPEC: Spec = Spec {
+        name: "share.remove",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Take a guest out of a share",
+        guidance: "The guest turns removed and hears that it was removed (its joined share ends as removed). Its link closes once that message went out, its waiting proposals are dropped and announced, \
+                   and it cannot dial in again. Works for a guest that is requesting, allowed or lost; any other state fails with kind conflict. The guest keeps its id, which no later guest gets. \
+                   Sharing is off by default and not usable yet.",
+    };
+    type In = ShareGuestIn;
+    type Out = ShareView;
+}
+
+pub struct ShareExtend;
+
+impl Op for ShareExtend {
+    const SPEC: Spec = Spec {
+        name: "share.extend",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Add one hour to a share's end",
+        guidance: "ends_at becomes the later of ends_at and now, plus one hour, by the host's clock. Each guest that is in hears the new end. A share that never ends by itself (ends manual) and an ended share fail with kind conflict. \
+                   Sharing is off by default and not usable yet.",
+    };
+    type In = ShareRef;
     type Out = ShareView;
 }
 

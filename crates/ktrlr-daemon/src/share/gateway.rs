@@ -13,6 +13,7 @@ use std::time::Duration;
 use ::share::wire::{GuestMsg, HostMsg, Row, RowEvent, RowKind, RowTool, RowToolStatus, Status};
 use ::share::{Code, EndpointId, Link, LinkError, LinkHandle, LinkReader, LinkWriter, PairError, PeerAddr, ShareEndpoint, ShareRuntime, pairing};
 use ktrlr_ops::agent::conversation::{Item, ItemKind, ToolCall, ToolStatus};
+use ktrlr_ops::agent::share::{JoinedPath, ShareCodeOff};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -66,8 +67,8 @@ pub(crate) type Reports = SyncSender<Report>;
 pub(crate) enum Report {
     /// A guest paired with the share's code.
     Paired { share: String, endpoint: EndpointId, name: String, words: [String; 2] },
-    /// The pairing ended without a guest: a wrong code, a code server that closed, or no address to share.
-    PairFailed { share: String, why: String },
+    /// The pairing of `code` ended without a guest. `off` says why the code is off; a report for a code the share no longer holds is ignored.
+    PairFailed { share: String, code: Code, off: ShareCodeOff, why: String },
     /// A paired guest connected and sent its hello.
     Hello { endpoint: EndpointId, link: GuestLink },
     /// The guest said it leaves.
@@ -188,6 +189,8 @@ pub(crate) struct Outbox {
     frames: mpsc::Sender<Out>,
     behind: Arc<AtomicBool>,
     last: Option<oneshot::Sender<Option<HostMsg>>>,
+    /// The connection, to read the path it takes when a view of the share is made. None for a queue no link sits behind.
+    link: Option<LinkHandle>,
 }
 
 /// The receiving ends of an `Outbox`, which the writer task owns.
@@ -202,7 +205,7 @@ impl Outbox {
         let (frames, rx) = mpsc::channel(capacity);
         let (last, final_frame) = oneshot::channel();
         let behind = Arc::new(AtomicBool::new(false));
-        (Outbox { frames, behind: behind.clone(), last: Some(last) }, Queue { frames: rx, last: final_frame, behind })
+        (Outbox { frames, behind: behind.clone(), last: Some(last), link: None }, Queue { frames: rx, last: final_frame, behind })
     }
 
     fn queue(&self, out: Out) {
@@ -219,6 +222,12 @@ impl Outbox {
         self.queue(Out::Snapshot { rows, status });
     }
 
+    /// The path the guest's link takes now. Read on demand, so no task polls it.
+    pub(crate) fn path(&self) -> Option<JoinedPath> {
+        let path = self.link.as_ref()?.path()?;
+        Some(JoinedPath { direct: path.direct, rtt_ms: u64::try_from(path.rtt.as_millis()).unwrap_or(u64::MAX) })
+    }
+
     /// Sends `last` ahead of whatever is queued, then closes the connection. Nothing more goes out after it.
     pub(crate) fn finish(&mut self, last: Option<HostMsg>) {
         if let Some(sender) = self.last.take() {
@@ -229,7 +238,8 @@ impl Outbox {
 
 /// Starts the writer and reader tasks of a connected guest and returns the way to talk to the writer.
 pub(crate) fn serve(runtime: &ShareRuntime, share: &str, guest: u8, link: GuestLink, reports: Reports, guard: Guard, timing: Timing) -> Outbox {
-    let (outbox, queue) = Outbox::new(GUEST_QUEUE);
+    let (mut outbox, queue) = Outbox::new(GUEST_QUEUE);
+    outbox.link = Some(link.handle.clone());
     let GuestLink { handle, writer, reader } = link;
     runtime.spawn(write_loop(writer, handle.clone(), queue, reports.clone(), share.to_owned(), guest, timing, guard.clone()));
     runtime.spawn(read_loop(reader, handle, reports, share.to_owned(), guest, timing, guard));
@@ -420,8 +430,8 @@ async fn first_frame(mut link: Link, reports: Reports, _guard: Guard) {
 /// id in. The id is allowed here, before the report, so a guest that dials at once is not turned away.
 pub(crate) async fn pair_host<C: ::share::MailboxChannel>(endpoint: Arc<ShareEndpoint>, allowed: Arc<Allowlist>, channel: C, code: Code, share: String, reports: Reports, _guard: Guard) {
     let paired = async {
-        let me: PeerAddr = endpoint.addr().await.map_err(|e| e.to_string())?;
-        pairing::host(channel, &code, &me, PAIR_WAIT).await.map_err(|e: PairError| e.to_string())
+        let me: PeerAddr = endpoint.addr().await.map_err(|e| (e.to_string(), ShareCodeOff::Failed))?;
+        pairing::host(channel, &code, &me, PAIR_WAIT).await.map_err(|e: PairError| (e.to_string(), code_off_of(&e)))
     }
     .await;
     drop(endpoint);
@@ -430,9 +440,19 @@ pub(crate) async fn pair_host<C: ::share::MailboxChannel>(endpoint: Arc<ShareEnd
             allowed.allow(paired.peer.id());
             Report::Paired { share, endpoint: paired.peer.id(), name: paired.peer_name.unwrap_or_default(), words: paired.check_words }
         }
-        Err(why) => Report::PairFailed { share, why },
+        Err((why, off)) => Report::PairFailed { share, code, off, why },
     };
     report(&reports, out);
+}
+
+/// Why a code is off after a failed pairing. A wrong word and a message out of order both end with the server marking the code as scary,
+/// so the code can never work again: the host is told someone tried it, not that the server broke.
+fn code_off_of(error: &PairError) -> ShareCodeOff {
+    match error {
+        PairError::WrongCode | PairError::Protocol => ShareCodeOff::WrongCode,
+        PairError::Timeout => ShareCodeOff::Expired,
+        PairError::Mailbox(_) | PairError::Name => ShareCodeOff::Failed,
+    }
 }
 
 /// What a guest is allowed to see of one conversation entry. The wire row is the share crate's own type, so an entry's new field

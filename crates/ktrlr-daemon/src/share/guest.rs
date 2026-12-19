@@ -144,6 +144,8 @@ pub(crate) enum Event {
     Row(Box<Held>),
     Working(bool),
     Path(JoinedPath),
+    /// The host moved the end of the share.
+    Ends(u64),
     /// The link dropped and is tried again.
     Offline {
         error: String,
@@ -221,7 +223,7 @@ fn proposal_of(proposal: Proposal) -> Option<JoinedProposal> {
         WireState::Other => return None,
     };
     let valid_id = !proposal.id.trim().is_empty() && proposal.id.chars().count() <= ::share::wire::MAX_PROPOSAL_ID_CHARS;
-    if !valid_id || !(1..=4).contains(&proposal.author.0) {
+    if !valid_id || proposal.author.0 < 1 {
         return None;
     }
     let mut end = proposal.text.len().min(MAX_PROPOSAL_BYTES);
@@ -446,6 +448,12 @@ impl Joined {
                     return Applied::Ignored;
                 }
                 self.working = working;
+            }
+            Event::Ends(ends_at) => {
+                if !self.welcomed || self.ends_at == Some(ends_at) {
+                    return Applied::Ignored;
+                }
+                self.ends_at = Some(ends_at);
             }
             Event::Path(path) => {
                 if self.path == Some(path) {
@@ -1095,6 +1103,11 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
     end
 }
 
+/// The end time is the host's clock; one that is past or years away says nothing a guest could show.
+fn plausible_end(ends_at: Option<u64>, now: u64) -> Option<u64> {
+    ends_at.filter(|&at| at > now && at <= now.saturating_add(MAX_ENDS_AHEAD_MS))
+}
+
 /// Answers the event that ends the share, if the message is one.
 async fn on_message(session: &Session, progress: &mut Progress, message: HostMsg) -> Option<Event> {
     match message {
@@ -1102,7 +1115,7 @@ async fn on_message(session: &Session, progress: &mut Progress, message: HostMsg
             if version > PROTOCOL_VERSION {
                 return Some(Event::Failed("The host uses a newer version of sharing than this ktrlr. Update ktrlr and join again.".to_owned()));
             }
-            if !(1..=4).contains(&you.0) {
+            if you.0 < 1 {
                 return Some(unreadable());
             }
             let now = session.now();
@@ -1114,9 +1127,13 @@ async fn on_message(session: &Session, progress: &mut Progress, message: HostMsg
             }
             let host = ::share::wire::clean_name(&host).unwrap_or_else(|| "the host".to_owned());
             let agent = ::share::wire::clean_name(&agent).unwrap_or_else(|| "the agent".to_owned());
-            // The end time is the host's clock; one that is past or years away says nothing a guest could show.
-            let ends_at = ends_at.filter(|&at| at > now && at <= now.saturating_add(MAX_ENDS_AHEAD_MS));
+            let ends_at = plausible_end(ends_at, now);
             session.emit(Event::Welcomed { host, agent, ends_at, you: you.0 }).await;
+        }
+        HostMsg::Ends { ends_at } if progress.welcomed => {
+            if let Some(ends_at) = plausible_end(Some(ends_at), session.now()) {
+                session.emit(Event::Ends(ends_at)).await;
+            }
         }
         HostMsg::Denied => return Some(Event::Ended(JoinedEndReason::Denied)),
         HostMsg::Ended { reason, .. } => return Some(Event::Ended(ended_reason(reason))),
@@ -1128,7 +1145,7 @@ async fn on_message(session: &Session, progress: &mut Progress, message: HostMsg
                 session.emit(Event::Proposal(Box::new(proposal))).await;
             }
         }
-        HostMsg::Snapshot { .. } | HostMsg::Row { .. } | HostMsg::Status { .. } | HostMsg::Guests { .. } | HostMsg::Proposal { .. } => {}
+        HostMsg::Snapshot { .. } | HostMsg::Row { .. } | HostMsg::Status { .. } | HostMsg::Guests { .. } | HostMsg::Proposal { .. } | HostMsg::Ends { .. } => {}
     }
     None
 }
@@ -1585,11 +1602,37 @@ mod tests {
     }
 
     #[test]
-    fn a_welcome_with_a_guest_number_outside_one_to_four_fails_the_share() {
-        for you in [0, 5, 255] {
-            let Event::Failed(text) = first_event(welcome_with("h", "claude", None, you)) else { panic!("a failure for {you}") };
-            assert!(text.contains("can't read"), "{text}");
+    fn a_welcome_with_guest_number_zero_fails_the_share_and_any_other_number_is_a_guest() {
+        let Event::Failed(text) = first_event(welcome_with("h", "claude", None, 0)) else { panic!("a failure for 0") };
+        assert!(text.contains("can't read"), "{text}");
+        for you in [5, 255] {
+            assert!(matches!(first_event(welcome_with("h", "claude", None, you)), Event::Welcomed { you: seen, .. } if seen == you), "{you}");
         }
+    }
+
+    #[test]
+    fn a_new_end_of_the_share_moves_the_end_a_welcomed_guest_shows_and_one_that_makes_no_sense_changes_nothing() {
+        let mut joined = joined();
+        assert_eq!(joined.apply(Event::Ends(T0 + 5), 2), Applied::Ignored, "before the welcome there is nothing to move");
+        joined.apply(Event::Welcomed { host: "hayden".into(), agent: "claude".into(), ends_at: Some(9), you: 1 }, 3);
+        assert_eq!(joined.apply(Event::Ends(T0 + 5), 4), Applied::Changed);
+        assert_eq!(joined.view().ends_at, Some(T0 + 5));
+        assert_eq!(joined.apply(Event::Ends(T0 + 5), 5), Applied::Ignored, "the same end again");
+
+        let Event::Ends(at) = first_event_after_welcome(HostMsg::Ends { ends_at: T0 + 7 }) else { panic!("an end") };
+        assert_eq!(at, T0 + 7);
+    }
+
+    /// The event for `message`, sent right after a welcome.
+    fn first_event_after_welcome(message: HostMsg) -> Event {
+        let rig = Rig::start(true, fast(), move |host, _guest| async move {
+            let mut link = accepted(&host).await;
+            link.send(&welcome()).await.unwrap();
+            link.send(&message).await.unwrap();
+            until_the_guest_closes(link).await;
+        });
+        assert!(matches!(rig.event(), Event::Welcomed { .. }));
+        rig.event()
     }
 
     #[test]
@@ -1717,7 +1760,7 @@ mod tests {
         assert!(proposal_of(wire_proposal("", 1, "x", WireState::Waiting)).is_none());
         assert!(proposal_of(wire_proposal(&"i".repeat(65), 1, "x", WireState::Waiting)).is_none());
         assert!(proposal_of(wire_proposal("p", 0, "x", WireState::Waiting)).is_none());
-        assert!(proposal_of(wire_proposal("p", 5, "x", WireState::Waiting)).is_none());
+        assert!(proposal_of(wire_proposal("p", 5, "x", WireState::Waiting)).is_some(), "a share counts guests up past four now");
         assert!(proposal_of(wire_proposal("p", 1, "x", WireState::Other)).is_none(), "a state this build does not know");
     }
 

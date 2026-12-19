@@ -573,14 +573,16 @@ fn a_denied_guest_cannot_dial_again_and_neither_can_one_whose_share_was_stopped(
     let h = Host::start();
     let mut conn = h.conn();
     let shared = h.chat(&mut conn, "Shared", "make a file");
+    let other = h.chat(&mut conn, "Other", "make a file");
     // A share that stays pending keeps the endpoint open, so a refused dial is the allow list's doing and not a closed endpoint's.
-    conn.call("share.create", json!({"session": shared, "ends": "manual"})).unwrap();
+    conn.call("share.create", json!({"session": other, "ends": "manual"})).unwrap();
     let denied_share = conn.call("share.create", json!({"session": shared})).unwrap();
     let (mut denied, gid) = h.join(&mut conn, &denied_share, "Dana");
     conn.call("share.deny", json!({"share": denied_share["id"], "guest": gid})).unwrap();
     assert_eq!(denied.heard_to_the_end(), vec![HostMsg::Denied]);
     assert!(denied.redial_is_refused(), "a denied guest was forgotten");
 
+    conn.call("share.stop", json!({"share": denied_share["id"]})).unwrap();
     let stopped_share = conn.call("share.create", json!({"session": shared})).unwrap();
     let (mut stopped, gid) = h.join(&mut conn, &stopped_share, "Sam");
     conn.call("share.allow", json!({"share": stopped_share["id"], "guest": gid})).unwrap();
@@ -607,8 +609,9 @@ fn stopping_a_share_tells_the_guest_why_and_the_engine_closes_with_the_last_shar
     let h = Host::start();
     let mut conn = h.conn();
     let shared = h.chat(&mut conn, "Shared", "make a file");
+    let other = h.chat(&mut conn, "Other", "make a file");
     let first = conn.call("share.create", json!({"session": shared})).unwrap();
-    let second = conn.call("share.create", json!({"session": shared, "ends": "manual"})).unwrap();
+    let second = conn.call("share.create", json!({"session": other, "ends": "manual"})).unwrap();
     assert_eq!(second["ends_at"], Value::Null, "{second}");
     let (first_id, second_id) = (first["id"].as_str().unwrap().to_owned(), second["id"].as_str().unwrap().to_owned());
     let (mut guest, gid) = h.join(&mut conn, &first, "Alex Kim");
@@ -704,7 +707,8 @@ fn a_code_nobody_used_expires_after_ten_minutes_and_a_share_ends_at_its_end() {
     let h = Host::start();
     let mut conn = h.conn();
     let shared = h.chat(&mut conn, "Shared", "make a file");
-    let unused = conn.call("share.create", json!({"session": shared})).unwrap();
+    let other = h.chat(&mut conn, "Other", "make a file");
+    let unused = conn.call("share.create", json!({"session": other})).unwrap();
     let paired = conn.call("share.create", json!({"session": shared})).unwrap();
     let (mut guest, gid) = h.join(&mut conn, &paired, "Alex Kim");
     conn.call("share.allow", json!({"share": paired["id"], "guest": gid})).unwrap();
@@ -786,16 +790,16 @@ fn a_create_that_waits_on_a_slow_code_server_leaves_no_share_when_sharing_is_tur
 fn a_machine_keeps_eight_shares_waiting_for_a_guest() {
     let h = Host::start();
     let mut conn = h.conn();
-    let shared = h.chat(&mut conn, "Shared", "make a file");
-    let first = conn.call("share.create", json!({"session": shared})).unwrap();
-    for _ in 1..8 {
-        conn.call("share.create", json!({"session": shared})).unwrap();
+    let chats: Vec<String> = (0..9).map(|n| h.chat(&mut conn, &format!("Chat {n}"), "make a file")).collect();
+    let first = conn.call("share.create", json!({"session": chats[0]})).unwrap();
+    for chat in &chats[1..8] {
+        conn.call("share.create", json!({"session": chat})).unwrap();
     }
-    let refused = conn.call("share.create", json!({"session": shared})).unwrap_err();
+    let refused = conn.call("share.create", json!({"session": chats[8]})).unwrap_err();
     assert_eq!(kind(&refused), "conflict", "{refused}");
     assert!(refused["data"]["hint"].as_str().unwrap().contains("ktrl share stop"), "{refused}");
     conn.call("share.stop", json!({"share": first["id"]})).unwrap();
-    conn.call("share.create", json!({"session": shared})).unwrap();
+    conn.call("share.create", json!({"session": chats[8]})).unwrap();
 }
 
 #[test]
@@ -1733,4 +1737,280 @@ fn the_share_thread_blocks_between_its_timers_with_sharing_off_on_and_after_a_sh
     share_until(&mut conn, live["id"].as_str().unwrap(), |v| guest_of(v, gid)["state"] == "lost");
     let woke = idle_wakes(&h);
     assert!(woke <= 6, "with a lost guest inside its grace, the share thread woke {woke} times in 3 s");
+}
+
+/// The share of a new chat, its id, and the view that `share.create` answered.
+fn plain_share(h: &Host, conn: &mut Conn, name: &str) -> (String, Value) {
+    let shared = h.chat(conn, name, "make a file");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    (shared, created)
+}
+
+/// Joins as many guests as `names` has, one code each: the first from the share's own code, the others from `share.invite`.
+fn join_each(h: &Host, conn: &mut Conn, created: &Value, names: &[&str]) -> Vec<(Guest, u8)> {
+    let share = created["id"].as_str().unwrap();
+    let mut joined = Vec::new();
+    for (n, name) in names.iter().enumerate() {
+        let view = if n == 0 { created.clone() } else { conn.call("share.invite", json!({"share": share})).unwrap() };
+        joined.push(h.join(conn, &view, name));
+    }
+    joined
+}
+
+#[test]
+fn a_conversation_has_one_share_and_creating_again_answers_it_with_no_second_code() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (shared, created) = plain_share(&h, &mut conn, "Shared");
+    let again = conn.call("share.create", json!({"session": shared, "ends": "manual", "history": false})).unwrap();
+    assert_eq!(again, created, "the same share, unchanged by the second call's settings");
+    assert_eq!(conn.call("share.list", json!({})).unwrap()["shares"].as_array().unwrap().len(), 1);
+
+    let (_guest, _gid) = h.join(&mut conn, &created, "Alex Kim");
+    let after = conn.call("share.create", json!({"session": shared})).unwrap();
+    assert_eq!((after["id"].clone(), after["code"].is_null()), (created["id"].clone(), true), "a used code is not made again: {after}");
+
+    conn.call("share.stop", json!({"share": created["id"]})).unwrap();
+    let fresh = conn.call("share.create", json!({"session": shared})).unwrap();
+    assert_ne!(fresh["id"], created["id"], "a share that ended leaves the conversation free for a new one");
+    assert!(fresh["code"].is_string(), "{fresh}");
+}
+
+#[test]
+fn invite_gives_a_share_a_new_code_only_when_none_is_out_and_places_are_left() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (_shared, created) = plain_share(&h, &mut conn, "Shared");
+    let share = created["id"].as_str().unwrap();
+    let refused = conn.call("share.invite", json!({"share": share})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "a code is out: {refused}");
+
+    let guests = join_each(&h, &mut conn, &created, &["Ann", "Bo", "Cy"]);
+    let fourth = conn.call("share.invite", json!({"share": share})).unwrap();
+    assert!(fourth["code"].is_string() && fourth.get("code_off").is_none(), "{fourth}");
+    let mut dan = Guest::pair(&h.world, fourth["code"].as_str().unwrap(), "Dan");
+    share_until(&mut conn, share, |v| v["code"].is_null());
+    let full = conn.call("share.invite", json!({"share": share})).unwrap_err();
+    assert_eq!(kind(&full), "conflict", "three guests and one that paired and has not dialed are four: {full}");
+
+    dan.hello();
+    let seen = share_until(&mut conn, share, |v| v["guests"].as_array().unwrap().len() == 4);
+    assert_eq!(guest_of_name(&seen, "Dan")["id"], 4, "{seen}");
+    let full = conn.call("share.invite", json!({"share": share})).unwrap_err();
+    assert_eq!(kind(&full), "conflict", "{full}");
+    assert!(full["message"].as_str().unwrap().contains("4 guests"), "{full}");
+
+    conn.call("share.deny", json!({"share": share, "guest": guests[0].1})).unwrap();
+    let again = conn.call("share.invite", json!({"share": share})).unwrap();
+    assert!(again["code"].is_string(), "a denied guest gave its place back: {again}");
+}
+
+fn guest_of_name<'a>(view: &'a Value, name: &str) -> &'a Value {
+    view["guests"].as_array().unwrap().iter().find(|g| g["name"] == name).unwrap()
+}
+
+#[test]
+fn a_guest_id_is_never_given_to_a_second_guest_of_the_share() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (_shared, created) = plain_share(&h, &mut conn, "Shared");
+    let share = created["id"].as_str().unwrap();
+    let (mut first, first_id) = h.join(&mut conn, &created, "Ann");
+    assert_eq!(first_id, 1);
+    first.send(GuestMsg::Leave);
+    share_until(&mut conn, share, |v| guest_of(v, 1)["state"] == "left");
+
+    let invited = conn.call("share.invite", json!({"share": share})).unwrap();
+    let (_second, second_id) = h.join(&mut conn, &invited, "Bo");
+    assert_eq!(second_id, 2, "the place of a guest that left is not given again");
+    let seen = conn.call("share.show", json!({"share": share})).unwrap();
+    assert_eq!(guest_of(&seen, 1)["name"], "Ann");
+}
+
+#[test]
+fn a_removed_guest_hears_removed_has_its_proposals_dropped_and_cannot_dial_in_again() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (share, mut guest, gid) = share_with_an_allowed_guest(&h, &mut conn, "Alex Kim");
+    waiting_proposal(&mut conn, &share, &mut guest, "p1");
+
+    let removed = conn.call("share.remove", json!({"share": share, "guest": gid})).unwrap();
+    assert_eq!(guest_of(&removed, gid)["state"], "removed", "{removed}");
+    assert_eq!(proposal_in(&removed, "p1")["state"], "dropped", "{removed}");
+    let heard = guest.heard_to_the_end();
+    assert!(matches!(heard.last(), Some(HostMsg::Ended { reason: EndReason::Removed, .. })), "{heard:?}");
+    assert!(guest.redial_is_refused(), "a removed guest was forgotten");
+    let refused = conn.call("share.approve", json!({"share": share, "proposal": "p1"})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    let twice = conn.call("share.remove", json!({"share": share, "guest": gid})).unwrap_err();
+    assert_eq!(kind(&twice), "conflict", "{twice}");
+    let nobody = conn.call("share.remove", json!({"share": share, "guest": 9})).unwrap_err();
+    assert_eq!(kind(&nobody), "not_found", "{nobody}");
+}
+
+#[test]
+fn a_requesting_guest_and_a_lost_guest_can_be_removed_too() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (_shared, created) = plain_share(&h, &mut conn, "Shared");
+    let share = created["id"].as_str().unwrap();
+    let mut guests = join_each(&h, &mut conn, &created, &["Ann", "Bo"]);
+    let (mut bo, bo_id) = guests.pop().unwrap();
+    let (mut ann, ann_id) = guests.pop().unwrap();
+
+    conn.call("share.remove", json!({"share": share, "guest": ann_id})).unwrap();
+    let heard = ann.heard_to_the_end();
+    assert!(matches!(heard.last(), Some(HostMsg::Ended { reason: EndReason::Removed, .. })), "{heard:?}");
+
+    bo.drop_link();
+    share_until(&mut conn, share, |v| guest_of(v, bo_id)["state"] == "lost");
+    let removed = conn.call("share.remove", json!({"share": share, "guest": bo_id})).unwrap();
+    assert_eq!(guest_of(&removed, bo_id)["state"], "removed", "{removed}");
+    assert!(bo.redial_is_refused(), "a lost guest that was removed does not come back");
+    assert!(ann.redial_is_refused());
+}
+
+#[test]
+fn extend_moves_the_end_by_an_hour_and_the_guests_that_are_in_hear_it() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (share, mut guest, _gid) = share_with_an_allowed_guest(&h, &mut conn, "Alex Kim");
+    let extended = conn.call("share.extend", json!({"share": share})).unwrap();
+    assert_eq!(extended["ends_at"], T0 + 2 * HOUR, "{extended}");
+    let heard = guest.heard_until(|m| matches!(m, HostMsg::Ends { .. }));
+    assert!(matches!(heard.last(), Some(HostMsg::Ends { ends_at }) if *ends_at == T0 + 2 * HOUR), "{heard:?}");
+
+    h.set_clock(T0 + HOUR);
+    assert_eq!(conn.call("share.show", json!({"share": share})).unwrap()["state"], "live", "the old end passed and the share goes on");
+    h.set_clock(T0 + 3 * HOUR / 2);
+    let again = conn.call("share.extend", json!({"share": share})).unwrap();
+    assert_eq!(again["ends_at"], T0 + 3 * HOUR, "the hour counts from the later of the end and now");
+    h.set_clock(T0 + 3 * HOUR);
+    assert_eq!(conn.call("share.show", json!({"share": share})).unwrap()["ended"]["reason"], "expired");
+    let late = conn.call("share.extend", json!({"share": share})).unwrap_err();
+    assert_eq!(kind(&late), "conflict", "an ended share: {late}");
+}
+
+#[test]
+fn extend_counts_from_now_when_the_end_is_not_in_the_future_and_a_manual_share_has_no_end_to_move() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let manual_chat = h.chat(&mut conn, "Manual", "make a file");
+    let manual = conn.call("share.create", json!({"session": manual_chat, "ends": "manual"})).unwrap();
+    let refused = conn.call("share.extend", json!({"share": manual["id"]})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+
+    let (_shared, hourly) = plain_share(&h, &mut conn, "Hourly");
+    h.clock.store(T0 + HOUR + 5, Ordering::SeqCst);
+    let moved = conn.call("share.extend", json!({"share": hourly["id"]})).unwrap();
+    assert_eq!(moved["ends_at"], T0 + 2 * HOUR + 5, "an end that passed and was not ticked yet counts from now: {moved}");
+}
+
+#[test]
+fn a_guest_daemon_learns_the_new_end_of_its_share() {
+    let mut p = joined_pair("Alex Kim");
+    let (_gid, live) = p.live("Alex Kim");
+    assert_eq!(live["ends_at"], T0 + HOUR, "{live}");
+    p.hconn.call("share.extend", json!({"share": p.share})).unwrap();
+    let moved = joined_until(&mut p.gconn, &p.joined, |v| v["ends_at"] == json!(T0 + 2 * HOUR));
+    assert_eq!(moved["state"], "live", "{moved}");
+}
+
+#[test]
+fn a_wrong_word_turns_the_code_off_for_a_reason_that_the_dialog_can_tell_and_invite_makes_a_new_one() {
+    let host = Host::start();
+    let mut hconn = host.conn();
+    let (_shared, created) = plain_share(&host, &mut hconn, "Shared");
+    let share = created["id"].as_str().unwrap();
+    let guest = Host::start_joining(&host);
+    let mut gconn = guest.conn();
+    let joined = gconn.call("share.join", json!({"code": wrong_words(created["code"].as_str().unwrap()), "name": "Alex"})).unwrap();
+    joined_until(&mut gconn, joined["id"].as_str().unwrap(), |v| v["state"] == "failed");
+
+    let off = share_until(&mut hconn, share, |v| v["code"].is_null());
+    assert_eq!((off["code_off"].as_str(), off["state"].as_str()), (Some("wrong_code"), Some("pending")), "{off}");
+    let listed = hconn.call("share.list", json!({})).unwrap();
+    assert_eq!(listed["shares"][0]["code_off"], "wrong_code", "{listed}");
+
+    let invited = hconn.call("share.invite", json!({"share": share})).unwrap();
+    assert!(invited["code"].is_string() && invited.get("code_off").is_none(), "{invited}");
+    let (_alex, _id) = host.join(&mut hconn, &invited, "Alex");
+}
+
+#[test]
+fn a_code_nobody_used_turns_off_as_expired_on_a_share_that_had_a_guest_and_the_share_goes_on() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (_shared, created) = plain_share(&h, &mut conn, "Shared");
+    let share = created["id"].as_str().unwrap();
+    let (_guest, _gid) = h.join(&mut conn, &created, "Ann");
+    conn.call("share.invite", json!({"share": share})).unwrap();
+
+    h.set_clock(T0 + 10 * MINUTE);
+    let seen = share_until(&mut conn, share, |v| v["code"].is_null());
+    assert_eq!((seen["state"].as_str(), seen["code_off"].as_str()), (Some("pending"), Some("expired")), "a share with a guest is not ended by its code: {seen}");
+    let new = conn.call("share.invite", json!({"share": share})).unwrap();
+    assert!(new["code"].is_string() && new.get("code_off").is_none(), "{new}");
+}
+
+#[test]
+fn approving_a_proposal_publishes_the_share_once() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (share, mut guest, _gid) = share_with_an_allowed_guest(&h, &mut conn, "Alex Kim");
+    waiting_proposal(&mut conn, &share, &mut guest, "p1");
+    let mut events = h.conn();
+    events.call("events.subscribe", json!({"topics": ["shares"]})).unwrap();
+
+    conn.call("share.approve", json!({"share": share, "proposal": "p1"})).unwrap();
+    conn.call("share.stop", json!({"share": share})).unwrap();
+    let mut changes = Vec::new();
+    loop {
+        let line = events.read();
+        if line["method"] != "event" || line["params"]["type"] != "share.changed" {
+            continue;
+        }
+        let view = line["params"]["data"]["share"].clone();
+        let ended = view["state"] == "ended";
+        changes.push(view);
+        if ended {
+            break;
+        }
+    }
+    let states: Vec<(&str, &str)> = changes.iter().map(|v| (v["state"].as_str().unwrap(), proposal_in(v, "p1")["state"].as_str().unwrap())).collect();
+    assert_eq!(states, [("live", "approved"), ("ended", "approved")], "one event for the approve, then the stop: {changes:?}");
+}
+
+#[test]
+fn a_burst_of_proposals_from_four_guests_publishes_no_more_than_one_event_each() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (_shared, created) = plain_share(&h, &mut conn, "Shared");
+    let share = created["id"].as_str().unwrap();
+    let mut guests = join_each(&h, &mut conn, &created, &["Ann", "Bo", "Cy", "Dan"]);
+    for (guest, gid) in &mut guests {
+        conn.call("share.allow", json!({"share": share, "guest": *gid})).unwrap();
+        guest.welcomed_and_snapshot();
+    }
+    let mut events = h.conn();
+    events.call("events.subscribe", json!({"topics": ["shares"]})).unwrap();
+    for (guest, gid) in &mut guests {
+        for n in 0..3 {
+            guest.send(GuestMsg::Propose { id: format!("g{gid}-p{n}"), text: "hello".into() });
+        }
+    }
+    share_until(&mut conn, share, |v| listed(v).len() == 12);
+    conn.call("share.stop", json!({"share": share})).unwrap();
+    let mut changes = 0;
+    loop {
+        let line = events.read();
+        if line["method"] != "event" || line["params"]["type"] != "share.changed" {
+            continue;
+        }
+        changes += 1;
+        if line["params"]["data"]["share"]["state"] == "ended" {
+            break;
+        }
+    }
+    assert!(changes <= 13, "twelve proposals and the stop made {changes} events");
 }

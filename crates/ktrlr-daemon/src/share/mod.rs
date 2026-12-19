@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use ::share::wire::{EndReason, GuestId, HostMsg, PROTOCOL_VERSION, Row, Status};
 use ::share::{Code, EndpointConfig, EndpointId, LinkError, ShareEndpoint, ShareRuntime, Task};
 use ktrlr_ops::agent::conversation::{ConversationStatus, Item};
-use ktrlr_ops::agent::share::{ProposalState, ShareEndReason, ShareEnded, ShareGuest, ShareGuestState, ShareState, ShareView};
+use ktrlr_ops::agent::share::{ProposalState, ShareCodeOff, ShareEndReason, ShareEnded, ShareGuest, ShareGuestState, ShareState, ShareView};
 use ktrlr_proto::Topic;
 use serde_json::json;
 
@@ -45,6 +45,12 @@ const PEER_WAIT_MS: u64 = 30_000;
 
 /// How long a guest whose link was lost may come back before it counts as having left.
 const GUEST_GRACE_MS: u64 = 2 * 60 * 1000;
+
+/// Guests a share holds at once: those requesting, allowed or lost, and the ones that paired and have not dialed yet.
+pub(crate) const MAX_GUESTS: usize = 4;
+
+/// How far `share.extend` moves the end of a share.
+pub(crate) const EXTEND_MS: u64 = 60 * 60 * 1000;
 
 /// Shares waiting for a first guest, per machine. Each holds a code on the code server.
 pub(crate) const MAX_PENDING: usize = 8;
@@ -239,11 +245,14 @@ struct Hosted {
     ends_at: Option<u64>,
     history: bool,
     code: Option<Code>,
-    /// When a share nobody paired with ends as expired.
+    /// Why the share has no code, when the code was turned off before a guest used it.
+    code_off: Option<ShareCodeOff>,
+    /// When the code stops working. A share nobody ever paired with ends as expired then; one that had a guest only loses the code.
     unpaired_until: Option<u64>,
     pairing: Option<Task>,
     peers: Vec<Peer>,
     guests: Vec<Guest>,
+    /// The id of the last guest this share let in. Counts up and is never given again, so a proposal or a row never changes owner.
     next_guest: u8,
     working: bool,
     ended: Option<(ShareEndReason, u64)>,
@@ -258,6 +267,47 @@ struct Hosted {
 impl Hosted {
     fn is_for(&self, key: &ConvKey) -> bool {
         self.ended.is_none() && self.session == key.session() && self.agent == key.agent()
+    }
+
+    /// Guests that hold a place: requesting, allowed or lost, and the ones that paired and have not dialed yet.
+    fn occupied(&self) -> usize {
+        let holding = self.guests.iter().filter(|g| matches!(g.state, ShareGuestState::Requesting | ShareGuestState::Allowed | ShareGuestState::Lost)).count();
+        holding + self.peers.len()
+    }
+
+    /// The id the next guest gets, or none when the share used every id.
+    fn next_id(&self) -> Option<u8> {
+        self.next_guest.checked_add(1)
+    }
+
+    /// Why this share cannot take another code now.
+    fn refuse_invite(&self, id: &str) -> Option<String> {
+        if self.ended.is_some() {
+            return Some(format!("share {id} has ended"));
+        }
+        if self.code.is_some() {
+            return Some(format!("share {id} has a code out already"));
+        }
+        if self.occupied() >= MAX_GUESTS {
+            return Some(format!("share {id} has {MAX_GUESTS} guests already"));
+        }
+        // Every peer that is paired will need an id too, and so will the new guest.
+        if usize::from(self.next_guest) + self.peers.len() >= usize::from(u8::MAX) {
+            return Some(format!("share {id} used every guest id it has"));
+        }
+        None
+    }
+
+    fn had_guests(&self) -> bool {
+        !self.guests.is_empty() || !self.peers.is_empty()
+    }
+
+    fn turn_code_off(&mut self, off: ShareCodeOff) {
+        self.code = None;
+        self.code_off = Some(off);
+        if let Some(pairing) = self.pairing.take() {
+            pairing.abort();
+        }
     }
 
     fn state(&self) -> ShareState {
@@ -303,13 +353,14 @@ impl Hosted {
             agent: self.agent.clone(),
             state: self.state(),
             code: self.code.as_ref().map(ToString::to_string),
+            code_off: self.code_off.filter(|_| self.code.is_none() && self.ended.is_none()),
             link: self.code.as_ref().map(Code::link),
             code_expires_at,
             code_expires_in_ms: code_expires_at.map(|at| at.saturating_sub(now)),
             ends_at: self.ends_at,
             history: self.history,
             created_at: self.created_at,
-            guests: self.guests.iter().map(|g| ShareGuest { id: g.id, name: g.name.clone(), state: g.state, words: g.words.clone() }).collect(),
+            guests: self.guests.iter().map(|g| ShareGuest { id: g.id, name: g.name.clone(), state: g.state, words: g.words.clone(), path: g.out.as_ref().and_then(Outbox::path) }).collect(),
             proposals: self.proposal_views(),
             ended: self.ended.map(|(reason, at)| ShareEnded { reason, at }),
         }
@@ -414,6 +465,12 @@ impl Shares {
         let engine = self.engine.clone().expect("the engine was just made");
         engine.creating.fetch_add(1, Ordering::SeqCst);
         Ok((engine.clone(), Creating(engine)))
+    }
+
+    /// The view of the share this conversation has that has not ended.
+    pub(crate) fn view_for(&self, key: &ConvKey) -> Option<ShareView> {
+        let now = self.now();
+        self.active().find(|h| h.is_for(key)).map(|h| h.view(now))
     }
 
     pub(crate) fn view(&self, id: &str) -> Option<ShareView> {
@@ -542,7 +599,21 @@ impl Shares {
                 moved.push(hosted.id.clone());
             }
         }
-        let due: Vec<String> = self.active().filter(|h| h.ends_at.is_some_and(|at| now >= at) || h.unpaired_until.is_some_and(|at| now >= at)).map(|h| h.id.clone()).collect();
+        let mut due = Vec::new();
+        for hosted in self.hosted.values_mut().filter(|h| h.ended.is_none()) {
+            let ends = hosted.ends_at.is_some_and(|at| now >= at);
+            let code_due = hosted.unpaired_until.is_some_and(|at| now >= at);
+            if ends || (code_due && !hosted.had_guests()) {
+                due.push(hosted.id.clone());
+            } else if code_due {
+                // A share that had a guest goes on without its code: the host can make a new one.
+                if hosted.code.is_some() {
+                    hosted.turn_code_off(ShareCodeOff::Expired);
+                    moved.push(hosted.id.clone());
+                }
+                hosted.unpaired_until = None;
+            }
+        }
         moved.extend(due.iter().flat_map(|id| self.end(id, ShareEndReason::Expired)));
         moved
     }
@@ -557,16 +628,20 @@ impl Shares {
                     return Vec::new();
                 };
                 hosted.code = None;
+                hosted.code_off = None;
                 hosted.unpaired_until = None;
                 hosted.pairing = None;
                 hosted.peers.push(Peer { endpoint, name, words, since });
                 vec![share]
             }
-            Report::PairFailed { share, why } => {
+            Report::PairFailed { share, code, off, why } => {
                 tracing::info!(share = %share, "a pairing ended without a guest: {why}");
-                let Some(hosted) = self.hosted.get_mut(&share).filter(|h| h.ended.is_none() && h.code.is_some()) else { return Vec::new() };
-                hosted.code = None;
-                hosted.pairing = None;
+                let Some(hosted) = self.hosted.get_mut(&share).filter(|h| h.ended.is_none() && h.code == Some(code)) else { return Vec::new() };
+                hosted.turn_code_off(off);
+                // A share nobody paired with still ends when the code's ten minutes are up; one that had a guest has no timer left.
+                if hosted.had_guests() {
+                    hosted.unpaired_until = None;
+                }
                 vec![share]
             }
             Report::Hello { endpoint, link } => self.hello(endpoint, link, None),
@@ -637,8 +712,13 @@ impl Shares {
         };
         let at = hosted.peers.iter().position(|p| p.endpoint == endpoint).expect("the peer was just found");
         let peer = hosted.peers.remove(at);
-        hosted.next_guest += 1;
-        let id = hosted.next_guest;
+        let id = hosted.next_id().filter(|_| hosted.occupied() < MAX_GUESTS);
+        let Some(id) = id else {
+            engine.forget(peer.endpoint);
+            link.close(if hosted.occupied() >= MAX_GUESTS { "this share is full" } else { "this share has no places left" });
+            return Vec::new();
+        };
+        hosted.next_guest = id;
         let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing);
         hosted.guests.push(Guest {
             id,
@@ -805,7 +885,7 @@ pub(crate) fn start(inner: &Arc<Inner>) {
                 return;
             }
             match report {
-                Ok(report) => apply(&inner, report),
+                Ok(report) => apply_batch(&inner, report, &rx),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -821,31 +901,50 @@ pub(crate) fn start(inner: &Arc<Inner>) {
     }
 }
 
-fn apply(inner: &Arc<Inner>, report: Report) {
+/// The most reports one batch applies before the state lock is let go.
+const BATCH: usize = 256;
+
+/// Applies `first` and every report already waiting, under one hold of the state lock, and publishes each share that changed once. A burst
+/// of proposals from several guests is one event per share, not one per proposal.
+fn apply_batch(inner: &Arc<Inner>, first: Report, waiting: &mpsc::Receiver<Report>) {
     let mut state = inner.state();
-    if let Report::Guest { joined, event, flight } = report {
-        guest::apply(&mut state, &joined, event);
-        drop(flight);
-        return;
-    }
-    if let Report::Resync { share, guest } = report {
-        let key = state.shares.hosted.get(&share).map(|h| ConvKey::new(&h.session, &h.agent));
-        if let Some((items, status)) = key.and_then(|key| crate::conversation::items_and_status(&state, &key)) {
-            state.shares.resync(&share, guest, &items, status);
+    let mut changed_ids = Vec::new();
+    let mut next = Some(first);
+    let mut taken = 0;
+    while let Some(report) = next.take() {
+        changed_ids.extend(apply_one(&mut state, report));
+        taken += 1;
+        if taken < BATCH {
+            next = waiting.try_recv().ok();
         }
-        return;
     }
-    if let Report::Hello { endpoint, link } = report {
-        let conversation = state.shares.returning_conversation(endpoint).and_then(|key| {
-            let (items, status) = crate::conversation::items_and_status(&state, &key)?;
-            Some(Conversation { host: state.user.clone(), items, status })
-        });
-        let ids = state.shares.hello(endpoint, link, conversation);
-        publish_all(&mut state, ids);
-        return;
+    publish_all(&mut state, changed_ids);
+}
+
+/// Applies one report. Answers the ids of the shares that changed.
+fn apply_one(state: &mut State, report: Report) -> Vec<String> {
+    match report {
+        Report::Guest { joined, event, flight } => {
+            guest::apply(state, &joined, event);
+            drop(flight);
+            Vec::new()
+        }
+        Report::Resync { share, guest } => {
+            let key = state.shares.hosted.get(&share).map(|h| ConvKey::new(&h.session, &h.agent));
+            if let Some((items, status)) = key.and_then(|key| crate::conversation::items_and_status(state, &key)) {
+                state.shares.resync(&share, guest, &items, status);
+            }
+            Vec::new()
+        }
+        Report::Hello { endpoint, link } => {
+            let conversation = state.shares.returning_conversation(endpoint).and_then(|key| {
+                let (items, status) = crate::conversation::items_and_status(state, &key)?;
+                Some(Conversation { host: state.user.clone(), items, status })
+            });
+            state.shares.hello(endpoint, link, conversation)
+        }
+        report => state.shares.apply(report),
     }
-    let ids = state.shares.apply(report);
-    publish_all(&mut state, ids);
 }
 
 /// Closes the engine once no share is pending or live and no create waits on the code server.
@@ -901,6 +1000,7 @@ mod tests {
             ends_at: None,
             history: false,
             code: None,
+            code_off: None,
             unpaired_until: None,
             pairing: None,
             peers: Vec::new(),
@@ -930,6 +1030,58 @@ mod tests {
         assert!(queue.frames.try_recv().is_err(), "an update to an old entry stays hidden");
         shares.item(&key, &item("said-after", Some(150)));
         assert!(matches!(queue.frames.try_recv(), Ok(Out::Msg(HostMsg::Row { row })) if row.id == "said-after"));
+    }
+
+    fn peer() -> Peer {
+        Peer { endpoint: endpoint_id(), name: "Pia".into(), words: ["a".into(), "b".into()], since: 0 }
+    }
+
+    #[test]
+    fn a_share_takes_another_code_only_with_a_place_and_an_id_left() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        assert_eq!((hosted.occupied(), hosted.refuse_invite("sh-1")), (1, None));
+
+        for gone in [ShareGuestState::Left, ShareGuestState::Denied, ShareGuestState::Removed] {
+            hosted.guests[0].state = gone;
+            assert_eq!(hosted.occupied(), 0, "{gone:?} gave its place back");
+        }
+        hosted.guests[0].state = ShareGuestState::Lost;
+        assert_eq!(hosted.occupied(), 1, "a lost guest may come back, so it keeps its place");
+
+        hosted.peers.extend([peer(), peer(), peer()]);
+        assert_eq!(hosted.occupied(), 4, "guests that paired and did not dial hold a place");
+        assert!(hosted.refuse_invite("sh-1").unwrap().contains("4 guests"));
+        hosted.peers.truncate(2);
+        assert_eq!(hosted.refuse_invite("sh-1"), None);
+
+        hosted.peers.clear();
+        hosted.next_guest = 254;
+        assert_eq!((hosted.next_id(), hosted.refuse_invite("sh-1")), (Some(255), None), "one id is left");
+        hosted.peers.push(peer());
+        assert!(hosted.refuse_invite("sh-1").unwrap().contains("every guest id"), "the guest that paired will need it");
+        hosted.peers.clear();
+        hosted.next_guest = u8::MAX;
+        assert_eq!(hosted.next_id(), None);
+        assert!(hosted.refuse_invite("sh-1").unwrap().contains("every guest id"));
+
+        hosted.next_guest = 1;
+        hosted.ended = Some((ShareEndReason::Stopped, 1));
+        assert!(hosted.refuse_invite("sh-1").unwrap().contains("ended"));
+    }
+
+    #[test]
+    fn a_code_that_failed_for_a_wrong_word_stays_off_and_a_report_for_an_old_code_changes_nothing() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        let code = ::share::Code::generate(::share::Nameplate(7));
+        let other = ::share::Code::generate(::share::Nameplate(8));
+        shares.hosted.get_mut("sh-1").unwrap().code = Some(code);
+        let failed = |code, off| Report::PairFailed { share: "sh-1".into(), code, off, why: "x".into() };
+        assert!(shares.apply(failed(other, ShareCodeOff::WrongCode)).is_empty(), "a code the share no longer holds");
+        assert_eq!(shares.hosted["sh-1"].code_off, None);
+        assert_eq!(shares.apply(failed(code, ShareCodeOff::WrongCode)), vec!["sh-1".to_owned()]);
+        let view = shares.view("sh-1").unwrap();
+        assert_eq!((view.code, view.code_off), (None, Some(ShareCodeOff::WrongCode)));
     }
 
     fn by(name: &str) -> ktrlr_ops::agent::share::ShareDecider {
