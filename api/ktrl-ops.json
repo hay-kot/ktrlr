@@ -72518,6 +72518,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "lost_for_ms": {
+                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
@@ -72721,6 +72730,15 @@
           },
           "ends_at": {
             "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ends_in_ms": {
+            "description": "Milliseconds until the share ends by itself, by the clock of the machine that hosts it when the view was made: a viewer on another\nmachine counts down from this, not from `ends_at`. Absent for `manual`.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -73004,6 +73022,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "lost_for_ms": {
+                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
@@ -73207,6 +73234,15 @@
           },
           "ends_at": {
             "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ends_in_ms": {
+            "description": "Milliseconds until the share ends by itself, by the clock of the machine that hosts it when the view was made: a viewer on another\nmachine counts down from this, not from `ends_at`. Absent for `manual`.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -73474,6 +73510,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "lost_for_ms": {
+                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
@@ -73677,6 +73722,15 @@
           },
           "ends_at": {
             "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ends_in_ms": {
+            "description": "Milliseconds until the share ends by itself, by the clock of the machine that hosts it when the view was made: a viewer on another\nmachine counts down from this, not from `ends_at`. Absent for `manual`.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -73913,6 +73967,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "lost_for_ms": {
+                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
@@ -74116,6 +74179,15 @@
           },
           "ends_at": {
             "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ends_in_ms": {
+            "description": "Milliseconds until the share ends by itself, by the clock of the machine that hosts it when the view was made: a viewer on another\nmachine counts down from this, not from `ends_at`. Absent for `manual`.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -74344,6 +74416,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "lost_for_ms": {
+                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
@@ -74547,6 +74628,15 @@
           },
           "ends_at": {
             "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ends_in_ms": {
+            "description": "Milliseconds until the share ends by itself, by the clock of the machine that hosts it when the view was made: a viewer on another\nmachine counts down from this, not from `ends_at`. Absent for `manual`.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -74775,6 +74865,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "lost_for_ms": {
+                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
@@ -74978,6 +75077,15 @@
           },
           "ends_at": {
             "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ends_in_ms": {
+            "description": "Milliseconds until the share ends by itself, by the clock of the machine that hosts it when the view was made: a viewer on another\nmachine counts down from this, not from `ends_at`. Absent for `manual`.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -78333,6 +78441,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "lost_for_ms": {
+                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
@@ -78535,6 +78652,15 @@
               },
               "ends_at": {
                 "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ends_in_ms": {
+                "description": "Milliseconds until the share ends by itself, by the clock of the machine that hosts it when the view was made: a viewer on another\nmachine counts down from this, not from `ends_at`. Absent for `manual`.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -79804,6 +79930,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "lost_for_ms": {
+                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
@@ -80007,6 +80142,15 @@
           },
           "ends_at": {
             "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ends_in_ms": {
+            "description": "Milliseconds until the share ends by itself, by the clock of the machine that hosts it when the view was made: a viewer on another\nmachine counts down from this, not from `ends_at`. Absent for `manual`.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -80243,6 +80387,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "lost_for_ms": {
+                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
@@ -80446,6 +80599,15 @@
           },
           "ends_at": {
             "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ends_in_ms": {
+            "description": "Milliseconds until the share ends by itself, by the clock of the machine that hosts it when the view was made: a viewer on another\nmachine counts down from this, not from `ends_at`. Absent for `manual`.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -80753,6 +80915,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "lost_for_ms": {
+                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
@@ -80956,6 +81127,15 @@
           },
           "ends_at": {
             "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ends_in_ms": {
+            "description": "Milliseconds until the share ends by itself, by the clock of the machine that hosts it when the view was made: a viewer on another\nmachine counts down from this, not from `ends_at`. Absent for `manual`.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -81184,6 +81364,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "lost_for_ms": {
+                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
                 "type": "string"
@@ -81387,6 +81576,15 @@
           },
           "ends_at": {
             "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ends_in_ms": {
+            "description": "Milliseconds until the share ends by itself, by the clock of the machine that hosts it when the view was made: a viewer on another\nmachine counts down from this, not from `ends_at`. Absent for `manual`.",
             "format": "uint64",
             "minimum": 0,
             "type": [

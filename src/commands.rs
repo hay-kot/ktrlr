@@ -824,6 +824,21 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd("share.withdraw", &[req("joined"), req("proposal")], "As a guest, take back one of your own waiting messages. Sharing is off by default and not usable yet."),
     cmd("share.stop", &[req("share")], "End a share now: its guests hear that it ended. Sharing is off by default and not usable yet."),
+    cmd(
+        "share.invite",
+        &[req("share")],
+        "Make a new one-time code for a share that has none (a guest used it, it expired or a wrong guess turned it off). share is its id with its machine (`box/sh-1a2b3c4d`). A share holds one code at a time and at most four guests. Sharing is off by default and not usable yet.",
+    ),
+    cmd(
+        "share.remove",
+        &[req("share"), req("guest")],
+        "Take a guest out of a share: the guest's share ends as removed and any message they have waiting is dropped. Same ids as share.allow. Sharing is off by default and not usable yet.",
+    ),
+    cmd(
+        "share.extend",
+        &[req("share")],
+        "Add one hour to a share that ends by itself. A share the host stops by hand has nothing to extend. Same id as share.invite. Sharing is off by default and not usable yet.",
+    ),
     cmd("machine.menu", &[], "Open the machine picker: All machines, this computer or one machine, with each machine's link state."),
     cmd("machine.toggle", &[], "Switch the window's machine scope between All machines and the one machine picked last."),
     cmd(

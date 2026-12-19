@@ -12,4 +12,4 @@ pub mod request;
 pub mod state;
 
 pub use joined::{Joined, JoinedView};
-pub use state::{Guest, GuestState, JoinRequest, Share, ShareState, Shares};
+pub use state::{Departure, Guest, GuestState, JoinRequest, Share, ShareState, Shares};

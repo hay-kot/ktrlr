@@ -40,6 +40,7 @@ pub struct Button {
     tip: Option<SharedString>,
     danger_ink: bool,
     selected: bool,
+    tab_stop: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -58,6 +59,7 @@ impl Button {
             tip: None,
             danger_ink: false,
             selected: false,
+            tab_stop: false,
             on_click: None,
         }
     }
@@ -86,6 +88,13 @@ impl Button {
     }
 
     /// A secondary that deletes: its ink is `danger`, its outline stays quiet.
+    /// Makes a labelled button a Tab stop of its own while enabled (Enter or Space clicks it), as an icon button is. For buttons that
+    /// answer something drawn in the feed, such as a card, where no form's fields take Tab.
+    pub fn tab_stop(mut self) -> Self {
+        self.tab_stop = true;
+        self
+    }
+
     pub fn danger_ink(mut self) -> Self {
         self.danger_ink = true;
         self
@@ -156,7 +165,8 @@ impl RenderOnce for Button {
         let selector = self.id.to_string();
         // A labelled button sits in a form whose fields take Tab; an icon button sits in a toolbar, so it is its own stop.
         let icon_only = self.icon.is_some() && self.label.is_empty();
-        let focus = (icon_only && !self.disabled).then(|| window.use_keyed_state(SharedString::from(format!("{selector}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone());
+        let focus = ((icon_only || self.tab_stop) && !self.disabled)
+            .then(|| window.use_keyed_state(SharedString::from(format!("{selector}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone());
         let (side, pad, radius, text) = if self.in_row {
             (crate::ui::sidebar_icons::ROW_BUTTON, 8.0, tokens::radius::CONTROL_SM, tokens::text::DETAIL)
         } else if self.compact {

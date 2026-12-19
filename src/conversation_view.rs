@@ -66,6 +66,20 @@ pub enum ConversationViewEvent {
     StopShare {
         share: String,
     },
+    /// Remove on a guest's row: the window asks before it runs `share.remove`. `name` is the guest's name as the screens show it.
+    RemoveGuest {
+        share: String,
+        guest: u8,
+        name: String,
+    },
+    /// Invite another in the share popover: `share.invite`.
+    InviteShare {
+        share: String,
+    },
+    /// +1 hour in the share popover: `share.extend`.
+    ExtendShare {
+        share: String,
+    },
     /// Approve or Reject on a host's card: `share.approve` or `share.reject`.
     AnswerProposal {
         share: String,
@@ -297,6 +311,13 @@ pub struct ConversationView {
     guest: Option<String>,
     /// Guests whose Allow or Deny was clicked and has not had time to come back as news: their buttons wait, so a second click is not a second call.
     answering: std::collections::BTreeSet<u8>,
+    /// Invite another and +1 hour clicks that have not had time to come back as news: their buttons wait, so a second click does not
+    /// add a second hour.
+    share_calls: std::collections::BTreeSet<&'static str>,
+    /// What the popover counts its times against, moved once a second while it is open.
+    share_now: std::time::Instant,
+    /// The popover's clock, alive while it is open.
+    share_clock: Option<Task<()>>,
     /// The share chip is a stop on the Tab path: Enter and Space open its popover.
     share_focus: FocusHandle,
     /// The guests' proposals as the tail draws them: the host's cards and a guest's rows.
@@ -856,10 +877,7 @@ impl ConversationView {
             move |event, window, cx| {
                 let Some(this) = this.upgrade() else { return };
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.read(cx).share_open {
-                    this.update(cx, |this, cx| {
-                        this.share_open = false;
-                        cx.notify();
-                    });
+                    this.update(cx, |this, cx| this.set_share_open(false, cx));
                     cx.stop_propagation();
                     return;
                 }
@@ -1013,6 +1031,9 @@ impl ConversationView {
             share_open: false,
             guest: props["guest"].as_bool().unwrap_or(false).then(String::new),
             answering: std::collections::BTreeSet::new(),
+            share_calls: std::collections::BTreeSet::new(),
+            share_now: std::time::Instant::now(),
+            share_clock: None,
             share_focus: cx.focus_handle().tab_stop(true),
             proposals: Default::default(),
             seen_shares: daemon::share_changes(),

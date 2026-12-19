@@ -1438,6 +1438,14 @@ fn a_guest_lost_for_two_minutes_has_left_its_proposal_is_dropped_and_its_redial_
     guest.drop_link();
     share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "lost");
 
+    let lost = share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "lost");
+    let (lost_for, ends_in) = (guest_of(&lost, gid)["lost_for_ms"].as_u64().expect("a lost guest says for how long"), lost["ends_in_ms"].as_u64().expect("a timed share says how long it has"));
+    h.set_clock(T0 + MINUTE);
+    let later = conn.call("share.show", json!({"share": share})).unwrap();
+    assert_eq!(guest_of(&later, gid)["lost_for_ms"].as_u64(), Some(lost_for + MINUTE), "lost_for_ms grows with the clock: {later}");
+    assert!(later["ends_in_ms"].as_u64().unwrap() < ends_in, "ends_in_ms shrinks with it: {later}");
+    assert_eq!(ends_in - later["ends_in_ms"].as_u64().unwrap(), MINUTE, "{later}");
+
     h.set_clock(T0 + 2 * MINUTE - 1);
     assert_eq!(guest_state(&mut conn, &share, gid), "lost", "the grace has not run out");
     h.set_clock(T0 + 2 * MINUTE);

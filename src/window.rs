@@ -1536,6 +1536,7 @@ impl AppWindow {
                         this.toast_config_error(window, cx);
                         this.toast_plugin_problems(window, cx);
                         this.toast_share_requests(window, cx);
+                        this.toast_share_departures(window, cx);
                         this.reopen_guest_tabs(window, cx);
                         this.open_drive_shows(window, cx);
                         this.deliver_notifications(window, cx);
@@ -2502,6 +2503,9 @@ impl AppWindow {
                         this.run(if *allow { "share.allow" } else { "share.deny" }, json!({ "share": share, "guest": guest }), window, cx)
                     }
                     crate::conversation_view::ConversationViewEvent::StopShare { share } => this.ask_to_stop_share(share, window, cx),
+                    crate::conversation_view::ConversationViewEvent::RemoveGuest { share, guest, name } => this.ask_to_remove_guest(share, *guest, name, window, cx),
+                    crate::conversation_view::ConversationViewEvent::InviteShare { share } => this.run("share.invite", json!({ "share": share }), window, cx),
+                    crate::conversation_view::ConversationViewEvent::ExtendShare { share } => this.run("share.extend", json!({ "share": share }), window, cx),
                     crate::conversation_view::ConversationViewEvent::AnswerProposal { share, proposal, digest, approve } => {
                         let op = if *approve { "share.approve" } else { "share.reject" };
                         let mut params = json!({ "share": share, "proposal": proposal });
@@ -9148,6 +9152,9 @@ impl AppWindow {
         let title = match op {
             "share.allow" => "Couldn't let the guest in",
             "share.deny" => "Couldn't turn the guest away",
+            "share.invite" => "Couldn't make a new code",
+            "share.remove" => "Couldn't remove the guest",
+            "share.extend" => "Couldn't add an hour",
             _ => "Couldn't stop sharing",
         };
         let (op, calls) = (op.to_owned(), self.session_calls.clone());
@@ -9221,6 +9228,20 @@ impl AppWindow {
     /// The question before Stop sharing from the share chip. The command itself (`share.stop`) asks nothing: an agent's call or a key bound to it means it.
     fn ask_to_stop_share(&mut self, share: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.ask("Stop sharing?", "This ends the share now. Guests who are in lose access, and the code stops working.", "Stop sharing", "share.stop", json!({ "share": share }), window, cx);
+    }
+
+    /// The question before Remove on a guest's row. Like Stop sharing, the command itself (`share.remove`) asks nothing.
+    fn ask_to_remove_guest(&mut self, share: &str, guest: u8, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let detail = format!("{name} loses access now and can't come back with the same code. Any message {name} has waiting is dropped, and the agent never sees it.");
+        self.ask(&format!("Remove {name}?"), &detail, "Remove", "share.remove", json!({ "share": share, "guest": guest }), window, cx);
+    }
+
+    /// One "<name> left" toast for each guest who stayed lost past the host's grace.
+    fn toast_share_departures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for departure in crate::daemon::take_departures() {
+            let notification = json!({ "title": format!("{} left", departure.name), "level": "info" });
+            self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        }
     }
 
     fn close_pair_phone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -10897,11 +10918,11 @@ impl AppWindow {
                 self.proposal_call(name, json!({ "joined": joined, "proposal": proposal }), window, cx);
                 return;
             }
-            "share.allow" | "share.deny" | "share.stop" => {
+            "share.allow" | "share.deny" | "share.remove" | "share.invite" | "share.extend" | "share.stop" => {
                 let op = name.to_owned();
                 let Some(share) = Self::owned(a, "share") else { return self.fail(format!("{name} needs share")) };
                 let mut params = json!({ "share": share });
-                if name != "share.stop" {
+                if matches!(name, "share.allow" | "share.deny" | "share.remove") {
                     let Some(guest) = a.get("guest").and_then(Value::as_u64) else { return self.fail(format!("{name} needs guest")) };
                     params["guest"] = json!(guest);
                 }
@@ -13979,6 +14000,7 @@ const DESTRUCTIVE_COMMANDS: &[&str] = &[
     "inbox.delete",
     "inbox_folder.delete",
     "share.stop",
+    "share.remove",
 ];
 
 /// The ids among `sections` that the inbox swap shows together, in the order the sidebar lists them.
@@ -20440,6 +20462,70 @@ mod tests {
             assert!(this.overlays.iter().filter(|o| o.id == id).all(|o| o.leaving.is_some()), "and it is leaving, or already gone");
             assert_eq!(this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast && o.leaving.is_none()).count(), before, "no toast of the answered guest stays up");
         });
+    }
+
+    #[test]
+    fn the_host_commands_invite_remove_and_extend_call_their_ops_and_remove_asks_first_and_a_guest_who_stayed_lost_leaves_one_toast() {
+        in_own_process("share_host_commands");
+    }
+
+    #[gpui::test]
+    fn share_host_commands(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("share_host_commands") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let fake = FakeCalls::new();
+        view.update(cx, |this, _| this.session_calls = fake.clone());
+        let toasts = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count());
+        let last = |fake: &std::sync::Arc<FakeCalls>| fake.calls.lock().unwrap().last().cloned();
+        for (op, args) in [("share.invite", json!({ "share": "box/sh-1" })), ("share.extend", json!({ "share": "box/sh-1" })), ("share.remove", json!({ "share": "box/sh-1", "guest": 2 }))] {
+            view.update_in(cx, |this, window, cx| this.run(op, args.clone(), window, cx));
+            cx.run_until_parked();
+            assert_eq!(last(&fake), Some((op.to_owned(), args)), "{op} sends the share with its machine, and the guest as a number");
+        }
+        let calls = fake.calls.lock().unwrap().len();
+        view.update_in(cx, |this, window, cx| this.run("share.remove", json!({ "share": "box/sh-1" }), window, cx));
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap().len(), calls, "remove without a guest is refused before any call");
+
+        let ask = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| this.ask_to_remove_guest("box/sh-1", 2, "Sam Ortiz", window, cx));
+            view.update(cx, |this, _| this.question.as_ref().expect("Remove from a row asks first").0.clone())
+        };
+        let question = ask(cx);
+        assert_eq!(question.read_with(cx, |q, _| q.title().to_owned()), "Remove Sam Ortiz?");
+        assert!(question.read_with(cx, |q, _| q.is_danger()), "removing a guest is a danger confirm, like Stop sharing");
+        let calls = fake.calls.lock().unwrap().len();
+        question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Cancel));
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap().len(), calls, "Cancel removes no one");
+        let question = ask(cx);
+        question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
+        cx.run_until_parked();
+        assert_eq!(last(&fake), Some(("share.remove".to_owned(), json!({ "share": "box/sh-1", "guest": 2 }))), "Remove runs share.remove for that guest");
+
+        *fake.fail.lock().unwrap() = Some(ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Conflict, "the share has four guests".to_owned()));
+        let before = toasts(&view, cx);
+        view.update_in(cx, |this, window, cx| this.run("share.invite", json!({ "share": "box/sh-1" }), window, cx));
+        cx.run_until_parked();
+        assert_eq!(toasts(&view, cx), before + 1, "a failed invite raises one toast");
+        *fake.fail.lock().unwrap() = None;
+
+        let share = |state: &str| json!({ "id": "sh-9", "machine": "box", "session": "box/s-1", "agent": "claude", "state": "live", "guests": [{ "id": 1, "name": "Sam", "state": state, "words": ["a", "b"] }] });
+        let before = toasts(&view, cx);
+        for state in ["allowed", "lost", "lost"] {
+            crate::daemon::apply_share_for_test(share(state));
+            view.update_in(cx, |this, window, cx| this.toast_share_departures(window, cx));
+        }
+        assert_eq!(toasts(&view, cx), before, "losing the connection raises no toast");
+        for _ in 0..2 {
+            crate::daemon::apply_share_for_test(share("left"));
+            view.update_in(cx, |this, window, cx| this.toast_share_departures(window, cx));
+        }
+        assert_eq!(toasts(&view, cx), before + 1, "lost then left raises one toast, and the daemon repeating it no second");
     }
 
     #[test]

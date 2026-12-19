@@ -358,9 +358,21 @@ impl Hosted {
             code_expires_at,
             code_expires_in_ms: code_expires_at.map(|at| at.saturating_sub(now)),
             ends_at: self.ends_at,
+            ends_in_ms: self.ends_at.map(|at| at.saturating_sub(now)),
             history: self.history,
             created_at: self.created_at,
-            guests: self.guests.iter().map(|g| ShareGuest { id: g.id, name: g.name.clone(), state: g.state, words: g.words.clone(), path: g.out.as_ref().and_then(Outbox::path) }).collect(),
+            guests: self
+                .guests
+                .iter()
+                .map(|g| ShareGuest {
+                    id: g.id,
+                    name: g.name.clone(),
+                    state: g.state,
+                    words: g.words.clone(),
+                    path: g.out.as_ref().and_then(Outbox::path),
+                    lost_for_ms: g.lost.as_ref().map(|lost| now.saturating_sub(lost.at)),
+                })
+                .collect(),
             proposals: self.proposal_views(),
             ended: self.ended.map(|(reason, at)| ShareEnded { reason, at }),
         }

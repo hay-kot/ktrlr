@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::conversation_view::space;
 use crate::new_session::Failure;
 use crate::settings::{color as c, z};
-use crate::sharing::state::{Guest, GuestState, Share, ShareState};
+use crate::sharing::state::{CodeOff, Guest, GuestState, MAX_GUESTS, Share, ShareState};
 use crate::ui::form::error_band;
 use crate::ui::{self, Button, ButtonKind, Dialog, Icon, tokens};
 
@@ -36,6 +36,8 @@ pub trait Backend: Send + Sync + 'static {
     fn stop(&self, share: &str) -> Result<(), Failure>;
     /// `share.allow` or `share.deny` for one guest of a share, by qualified id.
     fn answer(&self, share: &str, guest: u8, allow: bool) -> Result<(), Failure>;
+    /// `share.invite` by qualified id: the share with its new code.
+    fn invite(&self, share: &str) -> Result<Share, Failure>;
     /// The share as the app knows it now: guests who ask, a code used up or an end change it after `create` answered.
     fn current(&self, share: &str) -> Option<Share>;
 }
@@ -78,6 +80,11 @@ impl Backend for DaemonBackend {
     fn answer(&self, share: &str, guest: u8, allow: bool) -> Result<(), Failure> {
         crate::daemon::call(if allow { "share.allow" } else { "share.deny" }, json!({ "share": share, "guest": guest }))?;
         Ok(())
+    }
+
+    fn invite(&self, share: &str) -> Result<Share, Failure> {
+        let reply = crate::daemon::call("share.invite", json!({ "share": share }))?;
+        Self::share_of(&reply)
     }
 
     fn current(&self, share: &str) -> Option<Share> {
@@ -359,6 +366,34 @@ impl ShareDialog {
         cx.notify();
     }
 
+    /// `share.invite` for a share with no code: a wrong guess, a code that ran out or one a guest used turned it off.
+    fn new_code(&mut self, cx: &mut Context<Self>) {
+        let Step::Code(share) = &self.step else { return };
+        if self.working.is_some() {
+            return;
+        }
+        self.working = Some("Making a new code...");
+        self.failure = None;
+        let (backend, id) = (self.backend.clone(), share.qualified_id());
+        cx.spawn(async move |this, cx| {
+            let answer = cx.background_executor().spawn(async move { backend.invite(&id) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.working = None;
+                match answer {
+                    Ok(share) => {
+                        this.now = Instant::now();
+                        this.step = Step::Code(Box::new(share));
+                        this.start_clock(cx);
+                    }
+                    Err(failure) => this.failure = Some(failure),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn stop(&mut self, cx: &mut Context<Self>) {
         let Step::Code(share) = &self.step else { return };
         if self.working.is_some() {
@@ -504,9 +539,17 @@ fn code_line(share: &Share, now: Instant) -> String {
             None => "The code expired.".to_owned(),
         },
         (Some(_), None) => "Works once.".to_owned(),
-        (None, _) => "A guest used the code.".to_owned(),
+        (None, _) => match share.code_off {
+            Some(CodeOff::WrongCode) => WRONG_CODE.to_owned(),
+            Some(CodeOff::Expired) => "Nobody used the code in time, so it is off. Make a new code to invite a guest.".to_owned(),
+            Some(CodeOff::Failed | CodeOff::Unknown) => "The code stopped working before anyone got in. Make a new code and send it again.".to_owned(),
+            None => "A guest used the code.".to_owned(),
+        },
     }
 }
+
+/// What the dialog says when a wrong guess turned the code off (the design's E3).
+const WRONG_CODE: &str = "Someone tried this code with the wrong words, so it is off. Nobody got in. Make a new code and send it again.";
 
 const FORM_INTRO: &str = "Guests read this conversation. You allow each guest before they get in.";
 
@@ -522,7 +565,7 @@ fn waiting_line(share: &Share) -> String {
     if !names.is_empty() {
         return format!("Shared with {}.", names.join(", "));
     }
-    if share.state == ShareState::Pending && share.code.is_none() {
+    if share.state == ShareState::Pending && share.code.is_none() && share.code_off.is_none() {
         return "Waiting for the guest to finish joining.".to_owned();
     }
     "Waiting for a guest. You allow each guest before they get in.".to_owned()
@@ -656,10 +699,18 @@ impl ShareDialog {
         body.extend(share.guests.iter().filter(|g| g.state == GuestState::Requesting).map(|guest| self.asking_row(guest, cx)));
         if !share.is_over() {
             let busy = self.working.is_some();
+            let full = share.holding_a_place() >= MAX_GUESTS;
+            let new_code = share.code.is_none().then(|| {
+                let button = Button::new("share-new-code", "New code", ButtonKind::Primary).compact().disabled(busy || full).on_click(cx.listener(|this, _, _, cx| this.new_code(cx)));
+                if full { button.tip("Four guests is the most at once") } else { button }
+            });
             body.push(
                 div()
                     .flex()
+                    .items_center()
+                    .justify_between()
                     .child(Button::new("share-stop", "Stop sharing", ButtonKind::Secondary).compact().danger_ink().disabled(busy).on_click(cx.listener(|this, _, _, cx| this.ask_to_stop(cx))))
+                    .children(new_code)
                     .into_any_element(),
             );
         }
@@ -704,7 +755,7 @@ impl ShareDialog {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Backend, Ends, FORM_INTRO, Settings, Share, ShareDialog, ShareDialogEvent, Step, code_line, countdown, opt_in_words, relay_name, waiting_line};
+    use super::{Backend, CodeOff, Ends, FORM_INTRO, Settings, Share, ShareDialog, ShareDialogEvent, Step, WRONG_CODE, code_line, countdown, opt_in_words, relay_name, waiting_line};
     use crate::new_session::Failure;
     use gpui::{AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div};
     use serde_json::{Value, json};
@@ -741,6 +792,8 @@ mod tests {
         fail_create: Arc<Mutex<Option<Failure>>>,
         /// What the app knows of the share after `create` answered.
         known: Arc<Mutex<Option<Share>>>,
+        /// What `invite` answers.
+        invited: Arc<Mutex<Option<Share>>>,
         relay: &'static str,
     }
 
@@ -752,6 +805,7 @@ mod tests {
                 enabled: Arc::new(Mutex::new(enabled)),
                 fail_create: Default::default(),
                 known: Default::default(),
+                invited: Default::default(),
                 relay: "https://relay.ktrlr.app",
             }
         }
@@ -779,6 +833,10 @@ mod tests {
         fn answer(&self, share: &str, guest: u8, allow: bool) -> Result<(), Failure> {
             self.calls.lock().unwrap().push(format!("{} {share} {guest}", if allow { "allow" } else { "deny" }));
             Ok(())
+        }
+        fn invite(&self, id: &str) -> Result<Share, Failure> {
+            self.calls.lock().unwrap().push(format!("invite {id}"));
+            Ok(self.invited.lock().unwrap().clone().unwrap_or_else(|| share("pending", json!([]))))
         }
         fn current(&self, _: &str) -> Option<Share> {
             self.known.lock().unwrap().clone()
@@ -1087,5 +1145,73 @@ mod tests {
         let in_now = share("live", json!([{ "id": 1, "name": "Mia", "state": "allowed", "words": ["amber", "tiger"] }]));
         assert_eq!(waiting_line(&in_now), "Shared with Mia.");
         assert_eq!(waiting_line(&share("ended", json!([]))), "");
+    }
+
+    fn without_code(why: Option<CodeOff>, guests: Value) -> Share {
+        let mut off = share("pending", guests);
+        off.code = None;
+        off.link = None;
+        off.code_expires_in_ms = None;
+        off.code_deadline = None;
+        off.code_off = why;
+        off
+    }
+
+    #[test]
+    fn a_code_that_is_off_says_why_in_plain_words() {
+        let now = Instant::now();
+        assert_eq!(code_line(&without_code(Some(CodeOff::WrongCode), json!([])), now), WRONG_CODE);
+        assert_eq!(WRONG_CODE, "Someone tried this code with the wrong words, so it is off. Nobody got in. Make a new code and send it again.");
+        assert!(code_line(&without_code(Some(CodeOff::Expired), json!([])), now).starts_with("Nobody used the code in time"));
+        assert!(code_line(&without_code(Some(CodeOff::Failed), json!([])), now).starts_with("The code stopped working"));
+        assert_eq!(code_line(&without_code(None, mia_asks()), now), "A guest used the code.", "a code a guest used is not an error");
+        assert_eq!(
+            waiting_line(&without_code(Some(CodeOff::WrongCode), json!([]))),
+            "Waiting for a guest. You allow each guest before they get in.",
+            "the wrong guess is not a guest finishing to join"
+        );
+    }
+
+    #[gpui::test]
+    fn a_share_without_a_code_offers_new_code_which_asks_the_daemon_for_another_and_shows_it(cx: &mut TestAppContext) {
+        let fake = Fake::new(true);
+        let (calls, known) = (fake.calls.clone(), fake.known.clone());
+        let (host, cx) = open(cx, fake, "s-1");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("share-new-code").is_none(), "a code is out: nothing to make");
+
+        *known.lock().unwrap() = Some(without_code(Some(CodeOff::WrongCode), json!([])));
+        draw(cx);
+        assert!(cx.debug_bounds("share-new-code").is_some() && cx.debug_bounds("share-stop").is_some(), "the wrong guess shows New code beside Stop sharing");
+        assert!(cx.debug_bounds("share-copy-code").is_some(), "and the copy buttons stay in place, faded");
+        click(cx, "share-new-code");
+        assert_eq!(calls.lock().unwrap().last().map(String::as_str), Some("invite local/sh-1"), "New code is share.invite by the share's machine-qualified id");
+        let Step::Code(made) = step(&host, cx) else { panic!("the dialog stays on the share") };
+        assert!(made.code.is_some(), "the share it answered has the new code");
+        *known.lock().unwrap() = None;
+        draw(cx);
+        assert!(cx.debug_bounds("share-new-code").is_none(), "with a code out the button goes");
+        assert!(events(&host, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn new_code_is_offered_when_a_guest_used_the_code_and_fades_at_four_guests(cx: &mut TestAppContext) {
+        let fake = Fake::new(true);
+        let (calls, known) = (fake.calls.clone(), fake.known.clone());
+        let (_host, cx) = open(cx, fake, "s-1");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        *known.lock().unwrap() = Some(without_code(None, json!([{ "id": 1, "name": "Mia", "state": "allowed", "words": ["a", "b"] }])));
+        draw(cx);
+        assert!(cx.debug_bounds("share-new-code").is_some(), "the code was used and no code is out: offer another");
+
+        let four: Vec<Value> = (1..=4).map(|id| json!({ "id": id, "name": format!("Guest {id}"), "state": "allowed", "words": ["a", "b"] })).collect();
+        *known.lock().unwrap() = Some(without_code(None, Value::Array(four)));
+        let before = calls.lock().unwrap().len();
+        click(cx, "share-new-code");
+        assert!(cx.debug_bounds("share-new-code").is_some(), "the button stays, faded");
+        assert_eq!(calls.lock().unwrap().len(), before, "four guests hold every place: no call");
     }
 }

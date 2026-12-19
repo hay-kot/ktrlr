@@ -1,8 +1,10 @@
-//! The share chip in a shared conversation's bar and the popover that hangs from it: who is in, Allow and Deny for a guest who asks, and
-//! Stop sharing. The shares come from the daemon (`daemon::with_shares`); the full guest list belongs to a later slice, so this only lists
-//! guests and their state.
+//! The share chip in a shared conversation's bar and the popover that hangs from it: when the share ends (+1 hour), each guest with
+//! their path and what they have waiting (Allow and Deny for one who asks, Remove for one who is in or lost), Invite another and Stop
+//! sharing. The shares come from the daemon (`daemon::with_shares`).
 //!
 //! The chip and its popover are not side panels: nothing here has an edge to drag.
+
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -10,6 +12,8 @@ use gpui::*;
 use super::{ConversationView, ConversationViewEvent, space};
 use crate::daemon;
 use crate::settings::{color as c, z};
+use crate::sharing::dialog::countdown;
+use crate::sharing::state::MAX_GUESTS;
 use crate::sharing::{Guest, GuestState, Share, ShareState};
 use crate::ui::{self, Button, ButtonKind, Icon, sidebar_icons, tokens};
 
@@ -17,7 +21,14 @@ const ANCHOR: &str = "conversation-share";
 /// Tiles drawn in the chip before the rest become "+n".
 const TILES: usize = 3;
 /// How long Allow and Deny wait after a click before they take another: the answer normally comes back as news well before.
-const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const ANSWER_WAIT: Duration = Duration::from_secs(3);
+/// The second line of a guest row has room for this many lines at `DETAIL_LINE` each, drawn or not, so a row's height never depends on its words.
+const DETAIL_LINES: f32 = 2.0;
+const DETAIL_LINE: f32 = tokens::text::DETAIL * 1.4;
+const INVITE: &str = "invite";
+const EXTEND: &str = "extend";
+/// A lost guest's countdown before the app has a time for it.
+const LOST_GRACE_WORDS: &str = "2:00";
 
 /// The room the chip keeps for its guests: three tiles and the gaps between them. "Waiting" and one guest take the same room, so the
 /// chip never changes width when a guest comes or goes.
@@ -42,6 +53,7 @@ impl ConversationView {
         let moved = std::mem::replace(&mut self.seen_shares, seen) != seen;
         if moved && self.share_open && self.live_share().is_none() {
             self.share_open = false;
+            self.share_clock = None;
         }
         if moved {
             let asking: Vec<u8> = self.live_share().iter().flat_map(|s| s.guests.iter().filter(|g| g.state == GuestState::Requesting).map(|g| g.id)).collect();
@@ -85,10 +97,7 @@ impl ConversationView {
                 div().flex().items_center().gap(z(space::TIGHT)).min_w(z(tiles_room())).children(shown).when(more > 0, |d| d.child(format!("+{more}"))).when(guests.is_empty(), |d| d.child("Waiting")),
             )
             .child(self.anchors.track(ANCHOR))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.share_open = !this.share_open;
-                cx.notify();
-            }))
+            .on_click(cx.listener(|this, _, _, cx| this.set_share_open(!this.share_open, cx)))
             .into_any_element()
     }
 
@@ -108,7 +117,47 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// The popover under the chip: each guest with where they stand (Allow and Deny for one who asks), and Stop sharing.
+    pub(super) fn set_share_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.share_open = open;
+        self.share_now = Instant::now();
+        self.share_clock = (open && !cfg!(test)).then(|| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if this.update(cx, |this, cx| this.tick_share(Instant::now(), cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+        cx.notify();
+    }
+
+    /// Moves the popover's clock, which the lost guests' countdowns read. Under test the clock is set by hand.
+    pub(crate) fn tick_share(&mut self, now: Instant, cx: &mut Context<Self>) {
+        self.share_now = now;
+        cx.notify();
+    }
+
+    /// Takes a click on Invite another or +1 hour. False while the last one has not had time to come back as news.
+    fn hold_share_call(&mut self, call: &'static str, cx: &mut Context<Self>) -> bool {
+        if !self.share_calls.insert(call) {
+            return false;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ANSWER_WAIT).await;
+            let _ = this.update(cx, |this, cx| {
+                this.share_calls.remove(call);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+        true
+    }
+
+    /// The popover under the chip: when the share ends, each guest with where they stand and what the host can do about it, then
+    /// Invite another and Stop sharing. Rows keep their height whatever a guest's state, so nothing moves when one changes.
     pub(super) fn share_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.share_open {
             return None;
@@ -116,7 +165,7 @@ impl ConversationView {
         let share = self.live_share()?;
         let this = cx.entity().downgrade();
         let id = share.qualified_id();
-        let rows: Vec<AnyElement> = share.guests.iter().filter(|g| shown_guest(g.state)).map(|g| guest_row(&id, g, self.answering.contains(&g.id), cx)).collect();
+        let rows: Vec<AnyElement> = share.guests.iter().filter(|g| shown_guest(g.state)).map(|g| guest_row(&id, g, self.row_facts(&share, g), cx)).collect();
         let empty = rows.is_empty();
         let stop_id = id.clone();
         let body = div()
@@ -134,22 +183,89 @@ impl ConversationView {
             .shadow_lg()
             .text_size(z(tokens::text::BODY))
             .on_mouse_down_out(move |_, _, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    this.share_open = false;
-                    cx.notify();
-                });
+                let _ = this.update(cx, |this, cx| this.set_share_open(false, cx));
             })
-            .child(div().px(z(space::ROW)).pt(z(space::STACK)).pb(z(space::HAIR)).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(heading(&share)))
+            .child(self.share_head(&share, cx))
             .children(rows)
             .when(empty, |d| d.child(div().min_h(z(tokens::size::MENU_ROW)).px(z(space::ROW)).flex().items_center().text_color(c("muted")).child("No guests yet")))
-            .child(div().mt(z(space::TIGHT)).pt(z(space::STACK)).px(z(space::TIGHT)).pb(z(space::HAIR)).border_t_1().border_color(c("border")).child(
-                Button::new("conversation-share-stop", "Stop sharing", ButtonKind::Secondary).compact().danger_ink().on_click(cx.listener(move |this, _, _, cx| {
-                    this.share_open = false;
-                    cx.emit(ConversationViewEvent::StopShare { share: stop_id.clone() });
-                    cx.notify();
-                })),
-            ));
+            .child(
+                div()
+                    .mt(z(space::TIGHT))
+                    .pt(z(space::STACK))
+                    .px(z(space::TIGHT))
+                    .pb(z(space::HAIR))
+                    .border_t_1()
+                    .border_color(c("border"))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(self.invite_button(&share, cx))
+                    .child(Button::new("conversation-share-stop", "Stop sharing", ButtonKind::Secondary).compact().danger_ink().on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_share_open(false, cx);
+                        cx.emit(ConversationViewEvent::StopShare { share: stop_id.clone() });
+                    }))),
+            );
         Some(deferred(ui::popover::place(self.anchors.below(ANCHOR, Point::default())).child(body)).with_priority(2).into_any_element())
+    }
+
+    fn row_facts(&self, share: &Share, guest: &Guest) -> RowFacts {
+        RowFacts { answering: self.answering.contains(&guest.id), waiting: share.waiting_of(guest.id), lost_left: share.lost_left(guest.id, self.share_now) }
+    }
+
+    /// The second line of each row the popover draws, by guest.
+    #[cfg(test)]
+    pub(crate) fn share_row_lines(&self) -> Vec<(u8, String)> {
+        let Some(share) = self.live_share() else { return Vec::new() };
+        share.guests.iter().filter(|g| shown_guest(g.state) && g.state != GuestState::Requesting).map(|g| (g.id, detail_words(g, &self.row_facts(&share, g)))).collect()
+    }
+
+    /// What the popover says first, and when the share ends with +1 hour. A share the host stops by hand has nothing to extend, so the
+    /// end and its button are not drawn; the row keeps its height.
+    fn share_head(&self, share: &Share, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = share.qualified_id();
+        let ends = share.ends_in(self.share_now).map(crate::sharing::state::ends_in_words);
+        let extend = ends.is_some().then(|| {
+            Button::new("conversation-share-extend", "+1 hour", ButtonKind::Secondary).in_row().disabled(self.share_calls.contains(EXTEND)).on_click(cx.listener(move |this, _, _, cx| {
+                if this.hold_share_call(EXTEND, cx) {
+                    cx.emit(ConversationViewEvent::ExtendShare { share: id.clone() });
+                }
+            }))
+        });
+        div().px(z(space::ROW)).pt(z(space::STACK)).pb(z(space::HAIR)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(z(space::ROW))
+                .h(z(sidebar_icons::ROW_BUTTON))
+                .text_size(z(tokens::text::CAPTION))
+                .text_color(c("dim"))
+                .child(div().flex_1().min_w_0().truncate().child(heading(share)))
+                .children(ends.map(|words| div().id("conversation-share-ends").debug_selector(|| "conversation-share-ends".into()).flex_none().child(words)))
+                .children(extend),
+        )
+    }
+
+    /// Invite another: a new code. It fades in place, with the reason as its tooltip, while a code is out and at four guests.
+    fn invite_button(&self, share: &Share, cx: &mut Context<Self>) -> Button {
+        let why_not = if share.holding_a_place() >= MAX_GUESTS {
+            Some("Four guests is the most at once")
+        } else if share.code.is_some() {
+            Some("A code is waiting for a guest already")
+        } else {
+            None
+        };
+        let id = share.qualified_id();
+        let button = Button::new("conversation-share-invite", "Invite another", ButtonKind::Secondary).compact().disabled(why_not.is_some() || self.share_calls.contains(INVITE)).on_click(
+            cx.listener(move |this, _, _, cx| {
+                if this.hold_share_call(INVITE, cx) {
+                    cx.emit(ConversationViewEvent::InviteShare { share: id.clone() });
+                }
+            }),
+        );
+        match why_not {
+            Some(why) => button.tip(why),
+            None => button,
+        }
     }
 }
 
@@ -182,25 +298,81 @@ pub(super) fn tile(initials: String, id: (&'static str, usize)) -> Stateful<Div>
         .child(initials)
 }
 
-fn guest_row(share: &str, guest: &Guest, answering: bool, cx: &mut Context<ConversationView>) -> AnyElement {
+/// What a guest's row shows besides the guest.
+struct RowFacts {
+    answering: bool,
+    waiting: usize,
+    /// For a lost guest: the time left before the host counts them as gone.
+    lost_left: Option<Duration>,
+}
+
+fn guest_row(share: &str, guest: &Guest, facts: RowFacts, cx: &mut Context<ConversationView>) -> AnyElement {
     let asking = guest.state == GuestState::Requesting;
+    let lost = guest.state == GuestState::Lost;
     let (id, share) = (guest.id, share.to_owned());
-    let answer = |allow: bool, share: String| cx.listener(move |this, _, _, cx| this.answer_guest(&share, id, allow, cx));
     let name = div().truncate().text_color(c("foreground")).child(guest.shown_name());
-    div()
+    let who = div()
         .flex()
         .items_center()
         .gap(z(space::ROW))
-        .min_h(z(tokens::size::MENU_ROW))
-        .px(z(space::ROW))
+        .flex_1()
+        .min_w_0()
+        .when(lost, |d| d.opacity(tokens::fade::INACTIVE))
         .child(tile(guest.initials(), ("conversation-share-guest", usize::from(id))))
-        .child(div().flex().flex_col().flex_1().min_w_0().child(name).when(asking, |d| d.child(check_words(guest))))
-        .when(!asking, |d| d.child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(guest.state.words())))
-        .when(asking, |d| {
-            d.child(Button::new(SharedString::from(format!("conversation-share-deny-{id}")), "Deny", ButtonKind::Secondary).compact().disabled(answering).on_click(answer(false, share.clone())))
-                .child(Button::new(SharedString::from(format!("conversation-share-allow-{id}")), "Allow", ButtonKind::Primary).compact().disabled(answering).on_click(answer(true, share)))
-        })
+        .child(div().flex().flex_col().flex_1().min_w_0().child(name).child(if asking { check_words(guest).into_any_element() } else { detail_line(guest, &facts).into_any_element() }));
+    let trailing: Vec<AnyElement> = if asking {
+        let (deny_share, allow_share) = (share.clone(), share.clone());
+        let deny = cx.listener(move |this, _, _, cx| this.answer_guest(&deny_share, id, false, cx));
+        let allow = cx.listener(move |this, _, _, cx| this.answer_guest(&allow_share, id, true, cx));
+        vec![
+            Button::new(SharedString::from(format!("conversation-share-deny-{id}")), "Deny", ButtonKind::Secondary).compact().disabled(facts.answering).on_click(deny).into_any_element(),
+            Button::new(SharedString::from(format!("conversation-share-allow-{id}")), "Allow", ButtonKind::Primary).compact().disabled(facts.answering).on_click(allow).into_any_element(),
+        ]
+    } else {
+        let name = guest.shown_name();
+        let remove = cx.listener(move |_, _, _, cx| cx.emit(ConversationViewEvent::RemoveGuest { share: share.clone(), guest: id, name: name.clone() }));
+        vec![Button::new(SharedString::from(format!("conversation-share-remove-{id}")), "Remove", ButtonKind::Secondary).in_row().danger_ink().on_click(remove).into_any_element()]
+    };
+    div()
+        .id(("conversation-share-row", usize::from(id)))
+        .debug_selector(move || format!("conversation-share-row-{id}"))
+        .flex()
+        .items_center()
+        .gap(z(space::ROW))
+        .min_h(z(tokens::size::LIST_ROW_TALL))
+        .px(z(space::ROW))
+        .child(who)
+        .children(trailing)
         .into_any_element()
+}
+
+/// The words under a guest who is in or lost: the path and what waits, or how long a lost guest has to come back.
+fn detail_words(guest: &Guest, facts: &RowFacts) -> String {
+    match (guest.state, facts.lost_left) {
+        (GuestState::Lost, left) => {
+            let left = left.map_or_else(|| LOST_GRACE_WORDS.to_owned(), |left| countdown(left).unwrap_or_else(|| "0:00".to_owned()));
+            format!("lost the connection, back within {left} or removed")
+        }
+        _ => {
+            let waiting = (facts.waiting > 0).then(|| format!("{} {} waiting", facts.waiting, if facts.waiting == 1 { "message" } else { "messages" }));
+            guest.path.map(|path| path.words()).into_iter().chain(waiting).collect::<Vec<_>>().join(", ")
+        }
+    }
+}
+
+/// The line under a guest who is in or lost. It is drawn empty when there is nothing to say, so the row keeps its height.
+fn detail_line(guest: &Guest, facts: &RowFacts) -> impl IntoElement {
+    let words = detail_words(guest, facts);
+    let id = guest.id;
+    div()
+        .id(SharedString::from(format!("conversation-share-line-{id}")))
+        .debug_selector(move || format!("conversation-share-line-{id}"))
+        .h(z(DETAIL_LINES * DETAIL_LINE))
+        .overflow_hidden()
+        .text_size(z(tokens::text::DETAIL))
+        .line_height(z(DETAIL_LINE))
+        .text_color(c("dim"))
+        .child(words)
 }
 
 /// The words a guest who asks reads out, for the host to compare with the toast's.
@@ -263,6 +435,9 @@ mod tests {
             let events = cx.subscribe(&view, |this: &mut Host, _, event: &ConversationViewEvent, _| match event {
                 ConversationViewEvent::AnswerGuest { share, guest, allow } => this.asked.push(format!("{} {share} {guest}", if *allow { "allow" } else { "deny" })),
                 ConversationViewEvent::StopShare { share } => this.asked.push(format!("stop {share}")),
+                ConversationViewEvent::RemoveGuest { share, guest, name } => this.asked.push(format!("remove {share} {guest} {name}")),
+                ConversationViewEvent::InviteShare { share } => this.asked.push(format!("invite {share}")),
+                ConversationViewEvent::ExtendShare { share } => this.asked.push(format!("extend {share}")),
                 _ => {}
             });
             Host { view, asked: Vec::new(), _events: events }
@@ -386,5 +561,106 @@ mod tests {
         click(cx, "conversation-share-stop");
         assert_eq!(host.read_with(cx, |host, _| host.asked.last().cloned()).as_deref(), Some("stop local/sh-ask"), "Stop sharing goes to the window, which asks first");
         assert!(cx.debug_bounds("conversation-share-menu").is_none(), "and the popover closes");
+    }
+
+    fn view_of(host: &gpui::Entity<Host>, cx: &mut VisualTestContext) -> Entity<ConversationView> {
+        cx.read(|cx| host.read(cx).view.clone())
+    }
+
+    fn news(host: &gpui::Entity<Host>, cx: &mut VisualTestContext, share: serde_json::Value) {
+        crate::daemon::apply_share_for_test(share);
+        host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.follow_daemon(cx)));
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn asked(host: &gpui::Entity<Host>, cx: &mut VisualTestContext) -> Vec<String> {
+        host.read_with(cx, |host, _| host.asked.clone())
+    }
+
+    #[gpui::test]
+    fn the_popover_says_when_the_share_ends_and_plus_one_hour_asks_once_and_a_manual_share_has_neither(cx: &mut TestAppContext) {
+        let mut timed = share_of("end-s", "sh-end", json!([]));
+        timed["ends_in_ms"] = json!(41 * 60_000 + 30_000);
+        let (host, cx) = open_shared(cx, "end-s", timed.clone());
+        click(cx, "conversation-share");
+        assert!(cx.debug_bounds("conversation-share-ends").is_some() && cx.debug_bounds("conversation-share-extend").is_some(), "a share that ends by itself says when, with +1 hour");
+        let head = cx.debug_bounds("conversation-share-menu").unwrap().size.height;
+        click(cx, "conversation-share-extend");
+        click(cx, "conversation-share-extend");
+        assert_eq!(asked(&host, cx), ["extend local/sh-end"], "a second click before the news is not a second hour");
+        cx.executor().advance_clock(super::ANSWER_WAIT);
+        cx.run_until_parked();
+        click(cx, "conversation-share-extend");
+        assert_eq!(asked(&host, cx).len(), 2, "and it works again after a while");
+
+        news(&host, cx, share_of("end-s", "sh-end", json!([])));
+        assert!(cx.debug_bounds("conversation-share-ends").is_none() && cx.debug_bounds("conversation-share-extend").is_none(), "a share the host stops by hand has nothing to extend");
+        assert_eq!(cx.debug_bounds("conversation-share-menu").unwrap().size.height, head, "and the popover keeps its height");
+    }
+
+    fn lost_and_in(path: serde_json::Value) -> serde_json::Value {
+        let mut raw = share_of(
+            "rows-s",
+            "sh-rows",
+            json!([
+                { "id": 1, "name": "Alex Kim", "state": "allowed", "words": ["a", "b"], "path": path },
+                { "id": 2, "name": "Sam Ortiz", "state": "lost", "words": ["c", "d"], "lost_for_ms": 30_000 },
+                { "id": 3, "name": "Mia", "state": "requesting", "words": ["e", "f"] },
+            ]),
+        );
+        raw["proposals"] = json!([{ "id": "p1", "guest": 1, "state": "waiting" }, { "id": "p2", "guest": 1, "state": "waiting" }, { "id": "p3", "guest": 1, "state": "approved" }]);
+        raw
+    }
+
+    #[gpui::test]
+    fn each_guest_row_has_its_path_what_waits_and_remove_and_a_lost_row_counts_down_with_the_height_of_the_others(cx: &mut TestAppContext) {
+        let (host, cx) = open_shared(cx, "rows-s", lost_and_in(json!({ "direct": true, "rtt_ms": 12 })));
+        click(cx, "conversation-share");
+        let lines = |cx: &mut VisualTestContext| cx.read(|cx| host.read(cx).view.read(cx).share_row_lines());
+        let first = lines(cx);
+        assert!(first[1].1.contains("back within 1:"), "the host said 30 s of 120 are gone: {first:?}");
+        assert_eq!(first[0], (1, "direct, 12 ms, 2 messages waiting".to_owned()));
+        assert!(first[1].1.starts_with("lost the connection, back within ") && first[1].1.ends_with(" or removed"), "{first:?}");
+        assert!(cx.debug_bounds("conversation-share-remove-1").is_some() && cx.debug_bounds("conversation-share-remove-2").is_some(), "Remove for a guest who is in and for one who is lost");
+        assert!(cx.debug_bounds("conversation-share-remove-3").is_none() && cx.debug_bounds("conversation-share-allow-3").is_some(), "a guest who asks has Allow and Deny instead");
+        let heights: Vec<_> = (1..=3).map(|id| cx.debug_bounds(Box::leak(format!("conversation-share-row-{id}").into_boxed_str())).unwrap().size.height).collect();
+        assert!(heights.windows(2).all(|pair| pair[0] == pair[1]), "rows keep one height whatever their state: {heights:?}");
+
+        let view = view_of(&host, cx);
+        view.update(cx, |view, cx| view.tick_share(std::time::Instant::now() + std::time::Duration::from_secs(60), cx));
+        assert!(lines(cx)[1].1.contains("back within 0:"), "30 s lost when the view came and 60 s since: about 30 s is left: {:?}", lines(cx));
+        view.update(cx, |view, cx| view.tick_share(std::time::Instant::now() + std::time::Duration::from_secs(500), cx));
+        assert!(lines(cx)[1].1.contains("back within 0:00 or"), "past the grace nothing is left: {:?}", lines(cx));
+
+        news(&host, cx, lost_and_in(json!({ "direct": false, "rtt_ms": 84 })));
+        assert_eq!(lines(cx)[0], (1, "relay, 84 ms, 2 messages waiting".to_owned()));
+        let mut quiet = lost_and_in(json!(null));
+        quiet["proposals"] = json!([{ "id": "p1", "guest": 1, "state": "waiting" }]);
+        news(&host, cx, quiet);
+        assert_eq!(lines(cx)[0], (1, "1 message waiting".to_owned()), "no path known: only what waits, in the singular");
+        click(cx, "conversation-share-remove-1");
+        assert_eq!(asked(&host, cx), ["remove local/sh-rows 1 Alex Kim"], "Remove asks the window, which asks the person first");
+    }
+
+    #[gpui::test]
+    fn invite_another_fades_with_a_code_out_and_at_four_guests_and_asks_once_otherwise(cx: &mut TestAppContext) {
+        let guest = |id: u8, state: &str| json!({ "id": id, "name": format!("Guest {id}"), "state": state, "words": ["a", "b"] });
+        let mut out = share_of("inv-s", "sh-inv", json!([guest(1, "allowed")]));
+        out["code"] = json!("4821-7730");
+        let (host, cx) = open_shared(cx, "inv-s", out);
+        click(cx, "conversation-share");
+        click(cx, "conversation-share-invite");
+        assert!(asked(&host, cx).is_empty(), "a code is out: a second would replace it, so the button waits");
+
+        news(&host, cx, share_of("inv-s", "sh-inv", json!([guest(1, "allowed"), guest(2, "allowed"), guest(3, "lost"), guest(4, "requesting")])));
+        click(cx, "conversation-share-invite");
+        assert!(asked(&host, cx).is_empty(), "four guests hold the four places, a lost one included");
+
+        news(&host, cx, share_of("inv-s", "sh-inv", json!([guest(1, "allowed"), guest(2, "allowed"), guest(3, "lost"), guest(4, "left")])));
+        click(cx, "conversation-share-invite");
+        click(cx, "conversation-share-invite");
+        assert_eq!(asked(&host, cx), ["invite local/sh-inv"], "a guest who left frees a place, and a second click before the news is not a second code");
+        assert!(cx.debug_bounds("conversation-share-invite").is_some(), "the button never goes away, it only fades");
     }
 }

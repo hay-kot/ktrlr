@@ -311,11 +311,13 @@ impl ConversationView {
         let second = if gone {
             Button::new(SharedString::from(format!("conversation-card-dismiss-{slug}")), "Dismiss", ButtonKind::Secondary)
                 .compact()
+                .tab_stop()
                 .disabled(card.ghost)
                 .on_click(cx.listener(move |this, _, _, cx| this.dismiss_proposal(&dismiss_key, cx)))
         } else {
             Button::new(SharedString::from(format!("conversation-card-reject-{slug}")), "Reject", ButtonKind::Secondary)
                 .compact()
+                .tab_stop()
                 .disabled(busy)
                 .on_click(cx.listener(move |this, _, _, cx| this.answer_proposal(&reject_share, &reject_key, &reject_proposal, reject_digest.clone(), false, cx)))
         };
@@ -323,6 +325,7 @@ impl ConversationView {
         let approve_tip = if gone { format!("{} left, so this can't be sent", card.author) } else { format!("Send this to {}", crate::programs::name(&self.agent)) };
         let approve = Button::new(SharedString::from(format!("conversation-card-approve-{slug}")), "Approve", ButtonKind::Primary)
             .compact()
+            .tab_stop()
             .disabled(busy || gone)
             .tip(approve_tip)
             .on_click(cx.listener(move |this, _, _, cx| this.answer_proposal(&share_id, &approve_key, &proposal, digest.clone(), true, cx)));
@@ -430,6 +433,7 @@ mod tests {
     use super::CardLook;
     use crate::conversation_view::{ConversationView, ConversationViewEvent};
     use crate::settings::z;
+    use gpui::Focusable as _;
     use gpui::{AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div};
     use serde_json::{Value, json};
 
@@ -756,5 +760,30 @@ mod tests {
         crate::daemon::apply_share_for_test(ended);
         follow(&host, cx);
         assert!(cards(&host, cx).is_empty(), "the share ended, so the stand-in does not stay for ever");
+    }
+
+    #[gpui::test]
+    fn the_cards_buttons_are_tab_stops_and_enter_in_the_composer_never_presses_them(cx: &mut TestAppContext) {
+        let alex = guest(1, "Alex Kim", "allowed");
+        let (host, cx) = open(cx, "card-tab", arr(vec![alex]), arr(vec![proposal("p1", 1, "Alex Kim", "waiting", "Also check the invoice export")]));
+        let composer = cx.read(|cx| host.read(cx).view.read(cx).composer.read(cx).focus_handle(cx));
+        cx.update(|window, cx| composer.focus(window, cx));
+        crate::ui::switch::tests::press(cx, "enter");
+        assert!(asked(&host, cx).is_empty(), "Enter in the composer is the composer's, never a card's Approve");
+
+        cx.update(|window, cx| composer.focus(window, cx));
+        cx.update(|window, cx| window.focus_prev(cx));
+        crate::ui::switch::tests::press(cx, "enter");
+        assert_eq!(asked(&host, cx), ["approve local/sh-card-tab p1"], "the stop before the composer is Approve, and Enter presses it");
+
+        host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.proposal_call_failed("local/sh-card-tab", "p1", cx)));
+        draw(cx);
+        cx.update(|window, cx| composer.focus(window, cx));
+        cx.update(|window, cx| {
+            window.focus_prev(cx);
+            window.focus_prev(cx);
+        });
+        crate::ui::switch::tests::press(cx, "enter");
+        assert_eq!(asked(&host, cx).last().map(String::as_str), Some("reject local/sh-card-tab p1"), "one more stop back is Reject");
     }
 }

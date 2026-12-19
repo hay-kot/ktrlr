@@ -36,19 +36,34 @@ impl GuestState {
     pub fn is_gone(self) -> bool {
         matches!(self, GuestState::Left | GuestState::Removed | GuestState::Denied)
     }
+}
 
-    /// The words a guest row shows next to the name.
-    pub fn words(self) -> &'static str {
-        match self {
-            GuestState::Requesting => "waiting for you",
-            GuestState::Allowed => "in",
-            GuestState::Lost => "connection lost",
-            GuestState::Left => "left",
-            GuestState::Denied => "turned away",
-            GuestState::Removed => "removed",
-            GuestState::Unknown => "",
-        }
+/// The path a guest's link takes, as the host's daemon read it when it made the view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct GuestPath {
+    pub direct: bool,
+    pub rtt_ms: u64,
+}
+
+impl GuestPath {
+    /// "direct, 12 ms" or "relay, 84 ms".
+    pub fn words(self) -> String {
+        format!("{}, {} ms", if self.direct { "direct" } else { "relay" }, self.rtt_ms)
     }
+}
+
+/// Why a share has no code although it has not ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeOff {
+    /// Someone paired with the code and did not know its words: it can never work.
+    WrongCode,
+    /// Nobody used the code in ten minutes.
+    Expired,
+    /// The pairing broke off for another reason.
+    Failed,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -60,7 +75,23 @@ pub struct Guest {
     pub state: GuestState,
     #[serde(default)]
     pub words: Vec<String>,
+    /// Absent while the guest has no link, and when the host's daemon cannot read it.
+    #[serde(default)]
+    pub path: Option<GuestPath>,
+    /// Milliseconds the link has been lost on the host's clock when the daemon sent this view; present while the guest is lost.
+    /// `Share::anchored` turns it into `lost_deadline`.
+    #[serde(default)]
+    pub lost_for_ms: Option<u64>,
+    /// When the host's grace for this guest runs out on this app's monotonic clock.
+    #[serde(skip)]
+    pub lost_deadline: Option<Instant>,
 }
+
+/// How many guests a share holds at once, and so when "Invite another" stops: the daemon refuses a fifth.
+pub const MAX_GUESTS: usize = 4;
+
+/// How long the host keeps a guest whose connection dropped before the guest counts as having left (the daemon's grace).
+pub const LOST_GRACE: Duration = Duration::from_secs(120);
 
 /// The most characters of a guest's name or word that any screen shows. The daemon already cleans names; a long one still must not fill a card.
 pub const NAME_LIMIT: usize = 40;
@@ -139,6 +170,9 @@ pub struct Share {
     pub state: ShareState,
     #[serde(default)]
     pub code: Option<String>,
+    /// Why there is no code, when the code was turned off and not used.
+    #[serde(default)]
+    pub code_off: Option<CodeOff>,
     #[serde(default)]
     pub link: Option<String>,
     /// Milliseconds the code had left on the host's clock when the daemon sent this view. `anchored` turns it into `code_deadline`.
@@ -150,6 +184,12 @@ pub struct Share {
     pub code_deadline: Option<Instant>,
     #[serde(default)]
     pub ends_at: Option<u64>,
+    /// Milliseconds until the share ends on the host's clock when the daemon sent this view. `anchored` turns it into `ends_deadline`.
+    #[serde(default)]
+    pub ends_in_ms: Option<u64>,
+    /// When the share ends by itself on this app's monotonic clock: neither this computer's wall clock nor the host's is compared.
+    #[serde(skip)]
+    pub ends_deadline: Option<Instant>,
     #[serde(default)]
     pub history: bool,
     #[serde(default)]
@@ -164,6 +204,10 @@ impl Share {
     /// The share with its code's deadline counted from `arrived`, the moment its view reached this app.
     pub fn anchored(mut self, arrived: Instant) -> Self {
         self.code_deadline = self.code_expires_in_ms.map(|ms| arrived + Duration::from_millis(ms));
+        self.ends_deadline = self.ends_in_ms.map(|ms| arrived + Duration::from_millis(ms));
+        for guest in &mut self.guests {
+            guest.lost_deadline = guest.lost_for_ms.filter(|_| guest.state == GuestState::Lost).map(|lost| arrived + LOST_GRACE.saturating_sub(Duration::from_millis(lost)));
+        }
         self
     }
 
@@ -188,6 +232,39 @@ impl Share {
     pub fn guest(&self, id: u8) -> Option<&Guest> {
         self.guests.iter().find(|g| g.id == id)
     }
+
+    /// The guests who take one of the four places: asking, in, or lost and still coming back.
+    pub fn holding_a_place(&self) -> usize {
+        self.guests.iter().filter(|g| matches!(g.state, GuestState::Requesting | GuestState::Allowed | GuestState::Lost)).count()
+    }
+
+    /// How many messages of this guest wait for the host.
+    pub fn waiting_of(&self, guest: u8) -> usize {
+        self.proposals.iter().filter(|p| p.guest == guest && p.state == super::proposals::ProposalState::Waiting).count()
+    }
+
+    /// The time left before the share ends by itself at `now`, or none for a share that ends when the host stops it.
+    pub fn ends_in(&self, now: Instant) -> Option<Duration> {
+        self.ends_deadline.map(|deadline| deadline.saturating_duration_since(now))
+    }
+
+    /// The time a lost guest has left before the host counts them as gone, at `now`. None for a guest who is not lost.
+    pub fn lost_left(&self, guest: u8, now: Instant) -> Option<Duration> {
+        self.guest(guest)?.lost_deadline.map(|deadline| deadline.saturating_duration_since(now))
+    }
+}
+
+/// "ends in 42 min", "ends in 1 h 5 min": whole minutes, rounded up so the share never shows "0 min" while it still runs.
+pub fn ends_in_words(left: Duration) -> String {
+    if left.is_zero() {
+        return "ends now".to_owned();
+    }
+    let minutes = left.as_secs().div_ceil(60).max(1);
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("ends in {m} min"),
+        (h, 0) => format!("ends in {h} h"),
+        (h, m) => format!("ends in {h} h {m} min"),
+    }
 }
 
 /// `local/sh-1`, `box/sh-1`: an id that already names a machine stays as it is.
@@ -205,6 +282,13 @@ pub struct JoinRequest {
     pub agent: String,
 }
 
+/// A guest who stayed away past the host's grace: the host's "<name> left" toast.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Departure {
+    pub share: String,
+    pub name: String,
+}
+
 /// Every machine's shares, by qualified id.
 #[derive(Debug, Default)]
 pub struct Shares {
@@ -213,6 +297,7 @@ pub struct Shares {
     /// stopped asking leaves it, and so does every guest of a share that ended or left the list: it never outgrows the open requests.
     announced: BTreeSet<(String, u8)>,
     requests: Vec<JoinRequest>,
+    departures: Vec<Departure>,
     /// False until `share.list` answers once.
     pub loaded: bool,
     /// How many times the shares changed.
@@ -225,7 +310,9 @@ impl Shares {
         let Ok(share) = serde_json::from_value::<Share>(view.clone()) else { return };
         let share = share.anchored(Instant::now());
         self.note_requests(&share);
-        self.items.insert(share.qualified_id(), share);
+        let id = share.qualified_id();
+        Self::note_departures(&mut self.departures, self.items.get(&id), &share);
+        self.items.insert(id, share);
         self.changes += 1;
     }
 
@@ -236,12 +323,21 @@ impl Shares {
         let mut answered: BTreeSet<String> = listed["machines"].as_array().into_iter().flatten().filter(|m| m["state"] == "connected").filter_map(|m| m["name"].as_str().map(str::to_owned)).collect();
         answered.insert("local".to_owned());
         answered.extend(shares.iter().map(|s| machine_of(s).to_owned()));
-        self.items.retain(|_, share| !answered.contains(machine_of(share)));
+        let mut before = BTreeMap::new();
+        for (id, share) in std::mem::take(&mut self.items) {
+            if answered.contains(machine_of(&share)) {
+                before.insert(id, share);
+            } else {
+                self.items.insert(id, share);
+            }
+        }
         let arrived = Instant::now();
         for share in shares {
             let share = share.anchored(arrived);
             self.note_requests(&share);
-            self.items.insert(share.qualified_id(), share);
+            let id = share.qualified_id();
+            Self::note_departures(&mut self.departures, before.get(&id), &share);
+            self.items.insert(id, share);
         }
         self.announced.retain(|(id, _)| self.items.contains_key(id));
         self.loaded = true;
@@ -257,6 +353,22 @@ impl Shares {
                 self.requests.push(JoinRequest { share: id.clone(), guest: guest.id, name: guest.name.clone(), words: guest.words.clone(), agent: share.agent.clone() });
             }
         }
+    }
+
+    /// Notes a guest who went from lost to left: the grace ran out. A guest who leaves of their own accord never passes through lost, so
+    /// they are not a departure; neither is anyone of a share that ended.
+    fn note_departures(departures: &mut Vec<Departure>, before: Option<&Share>, share: &Share) {
+        let Some(before) = before.filter(|_| !share.is_over()) else { return };
+        for guest in share.guests.iter().filter(|g| g.state == GuestState::Left) {
+            if before.guest(guest.id).is_some_and(|g| g.state == GuestState::Lost) {
+                departures.push(Departure { share: share.qualified_id(), name: guest.shown_name() });
+            }
+        }
+    }
+
+    /// The guests who left after being lost since the last call, oldest first.
+    pub fn take_departures(&mut self) -> Vec<Departure> {
+        std::mem::take(&mut self.departures)
     }
 
     /// The requests that came since the last call, oldest first.
@@ -423,7 +535,7 @@ mod tests {
 
     #[test]
     fn initials_come_from_the_first_two_words() {
-        let guest = |name: &str| Guest { id: 1, name: name.into(), state: GuestState::Allowed, words: Vec::new() };
+        let guest = |name: &str| Guest { id: 1, name: name.into(), state: GuestState::Allowed, words: Vec::new(), path: None, lost_for_ms: None, lost_deadline: None };
         assert_eq!(guest("Alex Kim").initials(), "AK");
         assert_eq!(guest("sam").initials(), "S");
         assert_eq!(guest("   ").initials(), "?");
@@ -433,10 +545,106 @@ mod tests {
 
     #[test]
     fn a_guests_name_and_words_are_cleaned_in_one_place() {
-        let guest = Guest { id: 1, name: "Al\u{202e}ex\u{200b}".into(), state: GuestState::Requesting, words: vec!["le\u{200d}mon".into(), "\u{202e}orbit".into(), "\u{200b}".into()] };
+        let guest = Guest {
+            id: 1,
+            name: "Al\u{202e}ex\u{200b}".into(),
+            state: GuestState::Requesting,
+            path: None,
+            lost_for_ms: None,
+            lost_deadline: None,
+            words: vec!["le\u{200d}mon".into(), "\u{202e}orbit".into(), "\u{200b}".into()],
+        };
         assert_eq!(guest.shown_name(), "Alex");
         assert_eq!(guest.shown_words(), "lemon-orbit");
         assert_eq!(Guest { name: "\u{200b}  ".into(), ..guest.clone() }.shown_name(), "A guest");
         assert_eq!(Guest { name: "x".repeat(100), ..guest }.shown_name().chars().count(), NAME_LIMIT);
+    }
+
+    fn with_guests(id: &str, state: &str, guests: &[(u8, &str)]) -> Value {
+        let guests: Vec<Value> = guests.iter().map(|(n, s)| json!({ "id": n, "name": format!("Guest {n}"), "state": s })).collect();
+        let mut raw = view(id, "local", "s-1", json!(guests));
+        raw["state"] = json!(state);
+        raw
+    }
+
+    #[test]
+    fn a_lost_guests_countdown_runs_from_how_long_the_host_says_it_was_lost_and_the_time_since_the_view_arrived() {
+        let lost = |ms: u64| {
+            let mut raw = with_guests("sh-1", "live", &[(1, "allowed"), (2, "lost")]);
+            raw["guests"][1]["lost_for_ms"] = json!(ms);
+            raw
+        };
+        let mut shares = Shares::default();
+        shares.apply(&with_guests("sh-1", "live", &[(1, "allowed"), (2, "allowed")]));
+        let share = |shares: &Shares| shares.get("local/sh-1").cloned().unwrap();
+        assert_eq!(share(&shares).lost_left(2, Instant::now()), None, "a guest who is in has no countdown");
+        shares.apply(&lost(50_000));
+        let (view, seen) = (share(&shares), Instant::now());
+        let left = view.lost_left(2, seen).expect("a lost guest counts down");
+        assert!(left <= Duration::from_secs(70) && left > Duration::from_secs(65), "50 s of 120 are gone when the view arrives: {left:?}");
+        let after = view.lost_left(2, seen + Duration::from_secs(60)).expect("still counting");
+        assert!(after <= Duration::from_secs(10) && after > Duration::from_secs(5), "{after:?}");
+        assert_eq!(view.lost_left(2, seen + Duration::from_secs(500)), Some(Duration::ZERO), "past the grace nothing is left");
+        shares.apply(&lost(110_000));
+        assert!(share(&shares).lost_left(2, Instant::now()).unwrap() <= Duration::from_secs(10), "each view restates how long, so the countdown follows the host");
+        shares.apply(&with_guests("sh-1", "live", &[(1, "allowed"), (2, "allowed")]));
+        assert_eq!(share(&shares).lost_left(2, seen), None, "a guest who came back has none");
+    }
+
+    #[test]
+    fn a_guest_whose_grace_ran_out_is_one_departure_and_a_voluntary_leave_is_none() {
+        let mut shares = Shares::default();
+        shares.apply(&with_guests("sh-1", "live", &[(1, "allowed"), (2, "allowed")]));
+        shares.apply(&with_guests("sh-1", "live", &[(1, "allowed"), (2, "lost")]));
+        assert!(shares.take_departures().is_empty(), "losing the connection is not leaving");
+        shares.apply(&with_guests("sh-1", "live", &[(1, "allowed"), (2, "left")]));
+        assert_eq!(shares.take_departures(), [Departure { share: "local/sh-1".into(), name: "Guest 2".into() }], "lost then left: the grace ran out");
+        shares.apply(&with_guests("sh-1", "live", &[(1, "allowed"), (2, "left")]));
+        assert!(shares.take_departures().is_empty(), "the daemon repeating it is not a second one");
+        shares.apply(&with_guests("sh-1", "live", &[(1, "left"), (2, "left")]));
+        assert!(shares.take_departures().is_empty(), "a guest who leaves of their own accord never passes through lost");
+    }
+
+    #[test]
+    fn a_reconnect_listing_and_an_ended_share_note_departures_the_same_way() {
+        let mut shares = Shares::default();
+        shares.apply(&with_guests("sh-1", "live", &[(1, "lost")]));
+        shares.replace(&json!({ "shares": [with_guests("sh-1", "live", &[(1, "left")])], "machines": [] }));
+        assert_eq!(shares.take_departures().len(), 1, "a list that arrives after the grace ran out says so once");
+        shares.apply(&with_guests("sh-2", "live", &[(1, "lost")]));
+        shares.apply(&with_guests("sh-2", "ended", &[(1, "left")]));
+        assert!(shares.take_departures().is_empty(), "the share ending says the rest");
+    }
+
+    #[test]
+    fn the_hosts_view_gives_a_guests_path_the_codes_reason_and_what_waits() {
+        let raw = json!({
+            "id": "sh-1", "machine": "local", "session": "s-1", "agent": "claude", "state": "live", "code_off": "wrong_code", "ends_in_ms": 42 * 60_000u64,
+            "guests": [{ "id": 1, "name": "Alex", "state": "allowed", "path": { "direct": true, "rtt_ms": 12 } }, { "id": 2, "name": "Sam", "state": "allowed", "path": { "direct": false, "rtt_ms": 84 } }, { "id": 3, "name": "Jo", "state": "left" }],
+            "proposals": [{ "id": "p1", "guest": 1, "state": "waiting" }, { "id": "p2", "guest": 1, "state": "approved" }, { "id": "p3", "guest": 2, "state": "waiting" }],
+        });
+        let share: Share = serde_json::from_value(raw).unwrap();
+        assert_eq!(share.code_off, Some(CodeOff::WrongCode));
+        assert_eq!(share.guests[0].path.map(GuestPath::words).as_deref(), Some("direct, 12 ms"));
+        assert_eq!(share.guests[1].path.map(GuestPath::words).as_deref(), Some("relay, 84 ms"));
+        assert_eq!(share.guests[2].path, None);
+        assert_eq!((share.waiting_of(1), share.waiting_of(2), share.waiting_of(3)), (1, 1, 0), "only waiting messages count");
+        assert_eq!(share.holding_a_place(), 2, "a guest who left holds no place");
+        let arrived = Instant::now();
+        assert_eq!(share.clone().anchored(arrived).ends_in(arrived).map(ends_in_words).as_deref(), Some("ends in 42 min"));
+        assert_eq!(share.anchored(arrived).ends_in(arrived + Duration::from_secs(60)).map(ends_in_words).as_deref(), Some("ends in 41 min"), "it counts down from when the view arrived");
+        let unknown: Share = serde_json::from_value(json!({ "id": "sh-1", "session": "s", "agent": "a", "code_off": "something_new" })).unwrap();
+        assert_eq!(unknown.code_off, Some(CodeOff::Unknown), "a reason a newer daemon adds does not break the view");
+    }
+
+    #[test]
+    fn the_end_reads_in_whole_minutes_rounded_up_and_a_manual_share_has_none() {
+        assert_eq!(ends_in_words(Duration::from_secs(41 * 60 + 1)), "ends in 42 min");
+        assert_eq!(ends_in_words(Duration::from_secs(5)), "ends in 1 min");
+        assert_eq!(ends_in_words(Duration::from_secs(3600)), "ends in 1 h");
+        assert_eq!(ends_in_words(Duration::from_secs(3600 + 5 * 60)), "ends in 1 h 5 min");
+        assert_eq!(ends_in_words(Duration::ZERO), "ends now");
+        let manual: Share = serde_json::from_value(view("sh-1", "local", "s-1", json!([]))).unwrap();
+        assert_eq!(manual.anchored(Instant::now()).ends_in(Instant::now()), None);
     }
 }

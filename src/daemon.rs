@@ -2581,6 +2581,11 @@ pub fn sharing_changes() -> u64 {
     s.shares.changes + s.joined.changes + s.daemon_config_changes + CONNECTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The guests who left after losing the connection since the last call.
+pub fn take_departures() -> Vec<crate::sharing::Departure> {
+    shared().shares.take_departures()
+}
+
 /// The join requests that came since the last call.
 pub fn take_join_requests() -> Vec<crate::sharing::JoinRequest> {
     shared().shares.take_requests()

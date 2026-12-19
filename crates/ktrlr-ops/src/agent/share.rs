@@ -252,6 +252,10 @@ pub struct ShareGuest {
     /// no link (lost, left, denied, removed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<JoinedPath>,
+    /// Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on
+    /// another machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_for_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -386,6 +390,10 @@ pub struct ShareView {
     /// When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends_at: Option<u64>,
+    /// Milliseconds until the share ends by itself, by the clock of the machine that hosts it when the view was made: a viewer on another
+    /// machine counts down from this, not from `ends_at`. Absent for `manual`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_in_ms: Option<u64>,
     /// Whether a guest sees the messages from before they were allowed in.
     pub history: bool,
     /// Milliseconds since the Unix epoch.
