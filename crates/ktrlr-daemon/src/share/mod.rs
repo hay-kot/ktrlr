@@ -9,7 +9,7 @@ mod guest;
 mod ops;
 mod proposals;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -237,6 +237,9 @@ struct Hosted {
     id: String,
     session: String,
     agent: String,
+    /// The conversation the slot held when the share was made, or the first id it learned after. A slot that moves to another
+    /// conversation ends the share, so guests never receive a conversation the host did not share.
+    conversation: Option<String>,
     /// The agent's program (`claude`), as the conversation view names it.
     program: String,
     created_at: u64,
@@ -259,7 +262,7 @@ struct Hosted {
     next_proposal: u64,
     /// Every proposal id this share ever kept, decided and trimmed ones too. An id is never used twice in a share, so a guest cannot
     /// put new text under an id the host decided on, and an approve of an id always means the text the host saw. Dropped when the share ends.
-    used_ids: HashSet<String>,
+    used_ids: HashMap<String, u8>,
 }
 
 impl Hosted {
@@ -458,6 +461,7 @@ impl Shares {
     }
 
     /// Closes the live link of one guest, with no goodbye. Whether the guest had a link to close.
+    #[cfg(any(test, feature = "test-utils"))]
     pub(crate) fn drop_guest_link(&self, share: &str, guest: u8) -> bool {
         let out = self.hosted.get(share).and_then(|h| h.guests.iter().find(|g| g.id == guest)).and_then(|g| g.out.as_ref());
         out.inspect(|out| out.drop_link("the test drops the link")).is_some()
@@ -865,6 +869,21 @@ pub(crate) fn conversation_closed(state: &mut State, key: Option<&ConvKey>) {
     changed(state, ids);
 }
 
+/// The row of agent `agent` of `session` now holds conversation `now`. A share that had no id yet takes it; a share whose conversation
+/// the slot left ends, since the slot is not the conversation (`/new`, `/clear` and a `/resume` in a terminal change it in place).
+pub(crate) fn conversation_moved(state: &mut State, session: &str, agent: &str, now: Option<&str>) {
+    let mut left = Vec::new();
+    for hosted in state.shares.hosted.values_mut().filter(|h| h.ended.is_none() && h.session == session && h.agent == agent) {
+        match (&hosted.conversation, now) {
+            (None, Some(id)) => hosted.conversation = Some(id.to_owned()),
+            (Some(held), now) if now != Some(held.as_str()) => left.push(hosted.id.clone()),
+            _ => {}
+        }
+    }
+    let ids: Vec<String> = left.iter().flat_map(|id| state.shares.end(id, ShareEndReason::ConversationClosed)).collect();
+    changed(state, ids);
+}
+
 /// Sharing was turned off: every hosted share ends. Also run when the daemon.json watcher applies a change.
 pub(crate) fn config_changed(inner: &Arc<Inner>) {
     if lock(&inner.config).share.enabled {
@@ -1019,6 +1038,7 @@ mod tests {
             id: id.into(),
             session: session.into(),
             agent: "claude".into(),
+            conversation: None,
             program: "claude".into(),
             created_at: 0,
             ends_at: None,
@@ -1034,7 +1054,7 @@ mod tests {
             ended: None,
             proposals: Vec::new(),
             next_proposal: 0,
-            used_ids: HashSet::new(),
+            used_ids: HashMap::new(),
         }
     }
 
@@ -1625,6 +1645,83 @@ mod tests {
         );
         shares.end("sh-1", ShareEndReason::Stopped);
         assert!(shares.hosted["sh-1"].used_ids.is_empty(), "the ids go with the share");
+    }
+
+    fn heard_states(queue: &mut gateway::Queue) -> Vec<(String, ::share::wire::ProposalState, String)> {
+        let mut heard = Vec::new();
+        while let Ok(frame) = queue.frames.try_recv() {
+            if let Out::Msg(HostMsg::Proposal { proposal }) = frame {
+                heard.push((proposal.id, proposal.state, proposal.text));
+            }
+        }
+        heard
+    }
+
+    #[test]
+    fn a_proposal_that_never_reached_the_agent_keeps_its_words_from_every_guest_but_its_author() {
+        use ::share::wire::ProposalState as Wire;
+        let (mut shares, _, mut author) = shares_with_a_late_guest();
+        let mut other = let_in_a_second_guest(&mut shares, false);
+        let now = shares.now();
+        assert!(proposed(&mut shares, "rejected", "words"));
+        shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "rejected", now, ProposalState::Rejected, by("hayden")).unwrap();
+        assert!(proposed(&mut shares, "withdrawn", "words"));
+        assert!(shares.hosted.get_mut("sh-1").unwrap().withdraw(now, 1, "withdrawn"));
+        assert!(proposed(&mut shares, "approved", "words"));
+        shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "approved", now, ProposalState::Approved, by("hayden")).unwrap();
+        assert!(proposed(&mut shares, "waiting", "words"));
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        let _ = heard_states(&mut other);
+        let _ = heard_states(&mut author);
+        hosted.tell_all_to(2);
+        hosted.tell_all_to(1);
+        let seen_by = |queue: &mut gateway::Queue| heard_states(queue).into_iter().map(|(id, state, text)| (id, state, !text.is_empty())).collect::<Vec<_>>();
+        let expected = |author_sees: bool| {
+            vec![
+                ("rejected".to_owned(), Wire::Rejected, author_sees),
+                ("withdrawn".to_owned(), Wire::Withdrawn, author_sees),
+                ("approved".to_owned(), Wire::Approved, true),
+                ("waiting".to_owned(), Wire::Waiting, true),
+            ]
+        };
+        let mut other_saw = seen_by(&mut other);
+        let mut author_saw = seen_by(&mut author);
+        let by_id = |a: &(String, Wire, bool), b: &(String, Wire, bool)| a.0.cmp(&b.0);
+        let (mut want_other, mut want_author) = (expected(false), expected(true));
+        for list in [&mut other_saw, &mut author_saw, &mut want_other, &mut want_author] {
+            list.sort_by(by_id);
+        }
+        assert_eq!(other_saw, want_other, "another guest hears how each ended, with no words for the ones never sent");
+        assert_eq!(author_saw, want_author, "the author keeps its own words");
+    }
+
+    #[test]
+    fn a_proposal_of_hidden_characters_or_with_an_id_outside_the_set_is_refused() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        for text in ["\u{200b}", "\u{3164}", "\u{2800}\u{ffa0}", "\u{115f}\u{1160}", " \u{202e}\n"] {
+            assert!(!proposed(&mut shares, "p1", text), "{text:?}");
+        }
+        for id in ["a b", "p/1", "p\u{202e}", "é"] {
+            assert!(!proposed(&mut shares, id, "hi"), "{id:?}");
+        }
+        assert!(proposed(&mut shares, "pr-A_9", "hi"));
+    }
+
+    #[test]
+    fn a_guest_makes_a_bounded_number_of_proposals_in_one_share() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        let _other = let_in_a_second_guest(&mut shares, false);
+        for n in 0..proposals::MAX_PROPOSALS_PER_GUEST {
+            let id = format!("p{n}");
+            assert!(proposed(&mut shares, &id, "x"), "{id}");
+            let now = shares.now();
+            shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", &id, now, ProposalState::Rejected, by("hayden")).unwrap();
+        }
+        assert_eq!(shares.hosted["sh-1"].used_ids.len(), proposals::MAX_PROPOSALS_PER_GUEST);
+        assert!(!proposed(&mut shares, "over", "x"), "past the cap a proposal is dropped like one past a full queue");
+        assert_eq!(shares.hosted["sh-1"].used_ids.len(), proposals::MAX_PROPOSALS_PER_GUEST, "so the ids stay bounded");
+        let now = shares.now();
+        assert!(shares.hosted.get_mut("sh-1").unwrap().propose(now, 2, "theirs".into(), "x".into()), "the cap is per guest");
     }
 
     #[test]

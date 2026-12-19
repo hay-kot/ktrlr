@@ -189,11 +189,13 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
     let now = state.shares.now();
     let id = ktrlr_kernel::random_id("sh-");
     let pairing = start_pairing(&state, &engine, allocated, code, &id)?;
+    let held = crate::agent_rows::row(&state, &conversation.session, &agent).ok().and_then(|row| row.conversation);
     state.shares.hosted.insert(
         id.clone(),
         Hosted {
             id: id.clone(),
             session: conversation.session.clone(),
+            conversation: held,
             agent,
             program: conversation.agent.clone(),
             created_at: now,
@@ -210,7 +212,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             ended: None,
             proposals: Vec::new(),
             next_proposal: 0,
-            used_ids: std::collections::HashSet::new(),
+            used_ids: std::collections::HashMap::new(),
         },
     );
     publish_all(&mut state, [id.clone()]);

@@ -222,7 +222,7 @@ fn proposal_of(proposal: Proposal) -> Option<JoinedProposal> {
         WireState::Dropped => ProposalState::Dropped,
         WireState::Other => return None,
     };
-    let valid_id = !proposal.id.trim().is_empty() && proposal.id.chars().count() <= ::share::wire::MAX_PROPOSAL_ID_CHARS;
+    let valid_id = ::share::wire::valid_proposal_id(&proposal.id);
     if !valid_id || proposal.author.0 < 1 {
         return None;
     }

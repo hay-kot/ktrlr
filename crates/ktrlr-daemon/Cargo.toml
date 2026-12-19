@@ -6,6 +6,10 @@ license.workspace = true
 publish.workspace = true
 edition.workspace = true
 
+[features]
+# Hooks only tests use, such as dropping a share guest's link. The integration tests turn it on through the dev-dependency below.
+test-utils = []
+
 [dependencies]
 ktrlr-kernel = { path = "../kernel" }
 ktrlr-cloud-proto = { path = "../cloud-proto" }
@@ -61,6 +65,7 @@ uds_windows = "1.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [dev-dependencies]
+ktrlr-daemon = { path = ".", features = ["test-utils"] }
 ktrlr-test-support = { path = "../test-support" }
 ktrlr-cloud-server = { path = "../cloud-server" }
 # An in-process code server on 127.0.0.1 for the share tests, with a guest built on the share crate.

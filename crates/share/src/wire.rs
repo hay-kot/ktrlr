@@ -57,12 +57,33 @@ pub enum GuestMsg {
 pub enum WireError {
     #[error("the guest speaks share protocol {0}, this host {PROTOCOL_VERSION}")]
     Version(u32),
-    #[error("the proposal id is empty or over {MAX_PROPOSAL_ID_CHARS} characters")]
+    #[error("the proposal id is empty, over {MAX_PROPOSAL_ID_CHARS} characters or has a character outside A-Z, a-z, 0-9, _ and -")]
     ProposalId,
     #[error("the message is empty or over {MAX_PROPOSAL_BYTES} bytes")]
     Text,
     #[error("the share id is empty or over {MAX_SHARE_ID_CHARS} characters")]
     ShareId,
+}
+
+/// Whether `text` shows nothing: only whitespace, control and format characters, and the fillers that render blank (Hangul fillers,
+/// braille blank). `str::trim` keeps most of these, so a message of them would pass an emptiness check and show the host an empty box.
+pub fn is_blank(text: &str) -> bool {
+    text.chars().all(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c,
+                '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{8e2}' | '\u{115f}' | '\u{1160}'
+                | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}')
+    })
+}
+
+/// A proposal id: 1 to `MAX_PROPOSAL_ID_CHARS` of `A-Z a-z 0-9 _ -`. Ids are shown to the host and typed into `ktrl share approve`, so
+/// nothing that could hide or restyle text is allowed.
+pub fn valid_proposal_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_PROPOSAL_ID_CHARS && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 impl GuestMsg {
@@ -71,8 +92,8 @@ impl GuestMsg {
         match self {
             GuestMsg::Hello { version, .. } if *version != PROTOCOL_VERSION => Err(WireError::Version(*version)),
             GuestMsg::Hello { share: Some(share), .. } if !bounded(share, MAX_SHARE_ID_CHARS) => Err(WireError::ShareId),
-            GuestMsg::Propose { id, .. } | GuestMsg::Withdraw { id } if !bounded(id, MAX_PROPOSAL_ID_CHARS) => Err(WireError::ProposalId),
-            GuestMsg::Propose { text, .. } if text.trim().is_empty() || text.len() > MAX_PROPOSAL_BYTES => Err(WireError::Text),
+            GuestMsg::Propose { id, .. } | GuestMsg::Withdraw { id } if !valid_proposal_id(id) => Err(WireError::ProposalId),
+            GuestMsg::Propose { text, .. } if is_blank(text) || text.len() > MAX_PROPOSAL_BYTES => Err(WireError::Text),
             _ => Ok(()),
         }
     }
@@ -270,6 +291,15 @@ mod tests {
         assert_eq!(propose("p1", "hi").validate(), Ok(()));
         assert_eq!(propose("", "hi").validate(), Err(WireError::ProposalId));
         assert_eq!(propose("p1", "  ").validate(), Err(WireError::Text));
+        for hidden in ["\u{200b}", "\u{3164}", "\u{2800}", "\u{115f}\u{1160}", "\u{ffa0}", " \u{202e}\u{feff}\n", "\u{e0041}"] {
+            assert_eq!(propose("p1", hidden).validate(), Err(WireError::Text), "{hidden:?}");
+        }
+        assert_eq!(propose("p1", "\u{200b}hi").validate(), Ok(()));
+        for id in ["a b", "p\u{202e}1", "p/1", "p\n", "pé"] {
+            assert_eq!(propose(id, "hi").validate(), Err(WireError::ProposalId), "{id:?}");
+            assert_eq!(GuestMsg::Withdraw { id: id.into() }.validate(), Err(WireError::ProposalId), "{id:?}");
+        }
+        assert_eq!(propose("pr-A_9", "hi").validate(), Ok(()));
         assert_eq!(propose("p1", &"x".repeat(MAX_PROPOSAL_BYTES + 1)).validate(), Err(WireError::Text));
         assert_eq!(GuestMsg::Withdraw { id: "x".repeat(65) }.validate(), Err(WireError::ProposalId));
     }

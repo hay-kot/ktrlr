@@ -814,6 +814,22 @@ fn deleting_a_session_ends_its_share_as_closed() {
     assert_eq!(ended["ended"]["reason"], "conversation_closed", "{ended}");
 }
 
+#[test]
+fn a_new_conversation_in_the_shared_slot_ends_the_share_and_the_guest_never_gets_a_row_of_it() {
+    let mut p = joined_pair("Alex Kim");
+    let (_, live) = p.live("Alex Kim");
+    let before = live["rows"].clone();
+    assert!(before.as_array().is_some_and(|items| !items.is_empty()), "the guest reads the shared conversation: {live}");
+
+    p.hconn.call("conversation.new", json!({"session": p.shared, "force": true})).unwrap();
+
+    let ended = share_until(&mut p.hconn, &p.share, |v| v["state"] == "ended");
+    assert_eq!(ended["ended"]["reason"], "conversation_closed", "{ended}");
+    let seen = joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "ended");
+    assert_eq!(seen["ended"]["reason"], "conversation_closed", "{seen}");
+    assert_eq!(seen["rows"], before, "no row of the new conversation reached the guest: {seen}");
+}
+
 /// A stub whose conversation outgrows one wire frame: six long answers and a tool that answers with megabytes.
 const STUB_BIG: &str = r#"#!/bin/sh
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'

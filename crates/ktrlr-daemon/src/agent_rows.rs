@@ -81,6 +81,7 @@ pub(crate) fn put(inner: &Arc<Inner>, session: &str, row: &AgentRecord) -> Resul
     let mut state = inner.state();
     let record = state.sessions.get(session).map_err(store_error)?;
     state.sessions.upsert_agent(row).map_err(store_error)?;
+    crate::share::conversation_moved(&mut state, session, &row.name, row.conversation.as_deref());
     crate::agent_sessions::publish(&mut state, &record, "session.updated");
     Ok(())
 }
@@ -96,6 +97,7 @@ pub(crate) fn change(inner: &Arc<Inner>, session: &str, name: &str, change: impl
     record.updated_at = now;
     state.sessions.upsert_agent(&agent).map_err(store_error)?;
     state.sessions.save(&record).map_err(store_error)?;
+    crate::share::conversation_moved(&mut state, session, name, agent.conversation.as_deref());
     crate::agent_sessions::publish(&mut state, &record, "session.updated");
     Ok(agent)
 }

@@ -479,6 +479,13 @@ struct Conversation {
 }
 
 impl Conversation {
+    /// Whether item `id` came from a guest's approved proposal. The set is memory only; after a restart the unsent file still holds the
+    /// text, and `plain_for_agent` put `KEEP_PLAIN` in front of every approved message. A person's own message that starts with it is
+    /// at worst sent plain, which only turns off skill expansion.
+    fn is_approved(&self, id: &str) -> bool {
+        self.approved_items.contains(id) || self.not_sent.iter().any(|item| item.id == id && item.not_sent.as_ref().is_some_and(|unsent| unsent.text.starts_with(KEEP_PLAIN)))
+    }
+
     fn end_turn(&mut self) {
         self.turn_started_at = None;
         self.activity = None;
@@ -1940,7 +1947,7 @@ fn plain_for_agent(text: &str) -> String {
 fn replaces_an_approved_message(inner: &Arc<Inner>, session: &str, agent: Option<&str>, input: &ConversationSendIn) -> bool {
     let Some(replaces) = &input.replaces else { return false };
     let Ok(key) = queue::key_of(inner, session, agent).map(|(key, ..)| key) else { return false };
-    inner.state().conversations.by_key.get(&key).is_some_and(|c| c.approved_items.contains(replaces))
+    inner.state().conversations.by_key.get(&key).is_some_and(|c| c.is_approved(replaces))
 }
 
 /// Sends a message a guest proposed and the host approved (`share.approve`), through the send `conversation.send` uses, at the moment
@@ -3529,6 +3536,17 @@ mod tests {
             assert!(plain.starts_with(KEEP_PLAIN), "so no agent finds a command character first");
         }
         assert_eq!(plain_for_agent("\u{200B}/already"), "\u{200B}/already", "a message sent again keeps one character, not two");
+    }
+
+    #[test]
+    fn an_unsent_approved_message_is_still_approved_after_a_restart() {
+        let unsent = |id: &str, text: &str| Item { not_sent: Some(NotSent { reason: "r".into(), hint: None, text: text.into(), attachments: Vec::new() }), ..adapter::item(id, ItemKind::User) };
+        let mut conversation = Conversation { not_sent: vec![unsent("kept", &plain_for_agent("$deploy")), unsent("own", "$deploy")], ..Conversation::default() };
+        assert!(conversation.is_approved("kept"), "the stored text has the plain prefix, and the in-memory set is empty");
+        assert!(!conversation.is_approved("own"));
+        assert!(!conversation.is_approved("gone"));
+        conversation.approved_items.insert("own".into());
+        assert!(conversation.is_approved("own"));
     }
 
     #[test]

@@ -13,6 +13,9 @@ use super::{Guest, Hosted};
 /// Decided proposals a share keeps for the host and the guests to read; the oldest go first. Waiting ones are never dropped for room.
 pub(super) const KEPT_DECIDED: usize = 20;
 
+/// The most proposals one guest may make in a share, kept or trimmed. It bounds `Hosted::used_ids`, which keeps every id for the share's life.
+pub(super) const MAX_PROPOSALS_PER_GUEST: usize = 1000;
+
 /// What a proposal's author is called when it gave no name.
 const UNNAMED: &str = "a guest";
 
@@ -32,13 +35,16 @@ fn wire_state(state: ProposalState) -> Wire {
     }
 }
 
-fn wire_of(proposal: &ShareProposal) -> HostMsg {
+/// What `to` hears of `proposal`. A proposal that never reached the agent (withdrawn, rejected, dropped) tells its words to its author
+/// only: another guest learns that the proposal ended, and nothing of what it said.
+fn wire_of(proposal: &ShareProposal, to: u8) -> HostMsg {
+    let hidden = matches!(proposal.state, ProposalState::Withdrawn | ProposalState::Rejected | ProposalState::Dropped) && proposal.guest != to;
     HostMsg::Proposal {
         proposal: Proposal {
             id: proposal.id.clone(),
             author: ::share::wire::GuestId(proposal.guest),
             author_name: proposal.author_name.clone(),
-            text: proposal.text.clone(),
+            text: if hidden { String::new() } else { proposal.text.clone() },
             at: proposal.at,
             state: wire_state(proposal.state),
             row: proposal.item.clone(),
@@ -82,7 +88,7 @@ impl Hosted {
     fn tell(&self, proposal: &Proposed) {
         for guest in self.guests.iter().filter(|g| g.state == ShareGuestState::Allowed && g.proposals_from <= proposal.seq) {
             if let Some(out) = &guest.out {
-                out.push(wire_of(&proposal.view));
+                out.push(wire_of(&proposal.view, guest.id));
             }
         }
     }
@@ -92,7 +98,7 @@ impl Hosted {
         let Some(guest) = self.guests.iter().find(|g| g.id == guest && g.state == ShareGuestState::Allowed) else { return };
         let Some(out) = &guest.out else { return };
         for proposal in self.proposals.iter().filter(|p| p.seq >= guest.proposals_from) {
-            out.push(wire_of(&proposal.view));
+            out.push(wire_of(&proposal.view, guest.id));
         }
     }
 
@@ -109,17 +115,18 @@ impl Hosted {
             self.echo_dropped(now, guest, id, text);
             return false;
         };
-        let valid = !id.trim().is_empty() && id.chars().count() <= ::share::wire::MAX_PROPOSAL_ID_CHARS && !text.trim().is_empty() && text.len() <= MAX_PROPOSAL_BYTES;
+        let valid = ::share::wire::valid_proposal_id(&id) && !::share::wire::is_blank(&text) && text.len() <= MAX_PROPOSAL_BYTES;
+        let made = self.used_ids.values().filter(|by| **by == guest).count();
         let taken = self.proposals.iter().find(|p| p.view.id == id);
-        if !valid || self.used_ids.contains(&id) || self.waiting_of(guest) >= MAX_WAITING_PER_GUEST {
+        if !valid || self.used_ids.contains_key(&id) || made >= MAX_PROPOSALS_PER_GUEST || self.waiting_of(guest) >= MAX_WAITING_PER_GUEST {
             match taken.filter(|p| p.view.guest == guest) {
-                Some(own) => self.tell_author(guest, wire_of(&own.view)),
+                Some(own) => self.tell_author(guest, wire_of(&own.view, guest)),
                 None => self.echo_dropped(now, guest, id, text),
             }
             return false;
         }
         let author_name = if author.name.is_empty() { UNNAMED.to_owned() } else { author.name.clone() };
-        self.used_ids.insert(id.clone());
+        self.used_ids.insert(id.clone(), guest);
         let digest = digest_of(&text);
         let view = ShareProposal { id, guest, author_name, text, digest, at: now, state: ProposalState::Waiting, decided_by: None, decided_at: None, item: None };
         let proposed = Proposed { view, seq: self.next_proposal };
@@ -140,7 +147,7 @@ impl Hosted {
         let author_name = self.guests.iter().find(|g| g.id == guest).map_or_else(|| UNNAMED.to_owned(), |g| if g.name.is_empty() { UNNAMED.to_owned() } else { g.name.clone() });
         let digest = digest_of(&text);
         let view = ShareProposal { id, guest, author_name, text, digest, at: now, state: ProposalState::Dropped, decided_by: None, decided_at: Some(now), item: None };
-        self.tell_author(guest, wire_of(&view));
+        self.tell_author(guest, wire_of(&view, guest));
     }
 
     /// Moves every waiting proposal that `pick` takes to `state`. `announce` tells the guests. Answers whether any moved.

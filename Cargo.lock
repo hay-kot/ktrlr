@@ -5443,6 +5443,7 @@ dependencies = [
  "ktrlr-cloud-server",
  "ktrlr-config-watch",
  "ktrlr-core-client",
+ "ktrlr-daemon",
  "ktrlr-drive",
  "ktrlr-flows",
  "ktrlr-gitdiff",
