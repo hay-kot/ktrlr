@@ -46,7 +46,7 @@ mod input_tokens;
 // HERDR: syntax highlighting shipped with script editors.
 mod syntax;
 pub(crate) use input_tokens::InlineTokenCallbacks;
-pub use syntax::{SyntaxStyles, code_highlighter_factory, highlight_code};
+pub use syntax::{SyntaxStyles, code_highlighter_factory, highlight_code, warm_syntax_set};
 pub(crate) mod dependencies;
 pub(crate) mod dock;
 mod drag_paths;

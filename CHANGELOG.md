@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Improvements
+
+- Highlighted code takes less memory: the highlighter keeps about 160 MB instead of 280 MB after it has shown 14 languages, and 50 MB instead of 95 MB for TypeScript alone. In exchange, a letter or digit outside ASCII ends an identifier, so in `const café = 1` only `caf` takes the variable colour, and a Python `def café()` loses its function colour. ASCII code highlights as before.
+
 ## [0.1.331] - 2026-12-19
 
 ### Sessions

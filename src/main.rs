@@ -324,6 +324,8 @@ fn main() {
     }
     // Mods' first exec should not wait for the person's shell to start.
     core_bin::start_login_env();
+    // The first code block would otherwise pay the syntax set's slow first load on the UI thread.
+    let _ = ktrlr_shell::warm_syntax_set();
     launch_log::mark("apply_on_startup", "");
 
     // A first start sizes the app to the screen and the system's text size.
