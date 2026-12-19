@@ -244,9 +244,7 @@ pub fn save_shot<C: gpui::AppContext>(window: gpui::AnyWindowHandle, cx: &mut C,
         encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
         encoder.write_header()?.write_image_data(image.as_raw())?;
     }
-    // A sibling temporary file keeps publication on the same filesystem.
-    let temporary = path.with_file_name(format!(".ktrlr-shot-{}.png", std::process::id()));
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let (temporary, mut file) = shot_temporary(path)?;
     let result = (|| -> anyhow::Result<()> {
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -258,6 +256,24 @@ pub fn save_shot<C: gpui::AppContext>(window: gpui::AnyWindowHandle, cx: &mut C,
         let _ = std::fs::remove_file(&temporary);
     }
     result
+}
+
+/// A new file beside `path`, so publishing it is a rename on one filesystem. A killed app leaves its file behind and
+/// pids come back, and two shots can run at once: a random part keeps the names apart, and a taken name is drawn again.
+fn shot_temporary(path: &std::path::Path) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
+    use std::hash::{BuildHasher, Hasher};
+    let mut last = None;
+    for attempt in 0..8u64 {
+        let mut nonce = std::collections::hash_map::RandomState::new().build_hasher();
+        nonce.write_u64(attempt);
+        let temporary = path.with_file_name(format!(".ktrlr-shot-{}-{:016x}.png", std::process::id(), nonce.finish()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary) {
+            Ok(file) => return Ok((temporary, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("no free name for the shot")))
 }
 
 /// Whether a control call takes a person's path, which opens the dialogs and confirms a click opens. Recordings use it,
@@ -283,6 +299,19 @@ pub fn fail(message: &str) -> i32 {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shot_finds_a_free_temporary_beside_a_dead_apps_leftover_and_beside_another_shot() {
+        let dir = crate::test_tmp().join(format!("ktrlr-shot-temporary-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("shot.png");
+        std::fs::write(dir.join(format!(".ktrlr-shot-{}.png", std::process::id())), "left by a killed app").unwrap();
+        let (first, _a) = shot_temporary(&out).unwrap();
+        let (second, _b) = shot_temporary(&out).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(first.parent(), out.parent(), "beside the shot, so publishing it is a rename");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_control_socket_is_private_whatever_the_umask_left() {

@@ -128,6 +128,8 @@ fn capture(opts: &Options, dir: &Path) -> Result<Vec<(PathBuf, Duration)>, Strin
 fn record(opts: &Options, ffmpeg: &Path) -> Result<(), String> {
     let parent = opts.out.parent().unwrap_or(Path::new("."));
     let dir = parent.join(format!(".ktrlr-record-{}", std::process::id()));
+    // A killed recording leaves its frames here and pids come back: ffmpeg's slot pattern would take them in.
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let result = (|| {
         let frames = capture(opts, &dir)?;

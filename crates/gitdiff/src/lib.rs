@@ -14,7 +14,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -446,19 +446,62 @@ pub fn with_index_copy_at<T>(source: &Path, copy: &Path, read: impl FnOnce(&Path
     Ok(read(copy))
 }
 
+const SCRATCH_PREFIX: &str = "ktrl-git-index-";
+/// A scratch folder lives for one read, under a minute of git timeouts; one this old belongs to a process that was
+/// killed before it could remove it.
+const SCRATCH_STALE_AFTER: Duration = Duration::from_secs(60 * 60);
+
 /// A private folder in the temp folder, removed when dropped.
 struct ScratchDir(PathBuf);
 
 impl ScratchDir {
     fn create() -> Result<Self, GitError> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("ktrl-git-index-{}-{n}", std::process::id()));
+        static SWEPT: std::sync::Once = std::sync::Once::new();
+        let parent = std::env::temp_dir();
+        SWEPT.call_once(|| sweep_stale_scratch(&parent, SystemTime::now()));
+        Self::create_in(&parent)
+    }
+
+    /// A killed process leaves its folder behind and pids come back, so a name of pid and counter alone collides
+    /// with a dead process's folder: the random part keeps names apart, and a name that still exists is drawn again.
+    fn create_in(parent: &Path) -> Result<Self, GitError> {
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&path).map_err(|e| GitError::Io(format!("cannot create a scratch index: {e}")))?;
-        Ok(Self(path))
+        let mut last = None;
+        for _ in 0..8 {
+            let path = parent.join(format!("{SCRATCH_PREFIX}{}-{:016x}", std::process::id(), scratch_nonce()));
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+                Err(e) => return Err(GitError::Io(format!("cannot create a scratch index: {e}"))),
+            }
+        }
+        Err(GitError::Io(format!("cannot create a scratch index: {}", last.map_or_else(String::new, |e| e.to_string()))))
+    }
+}
+
+fn scratch_nonce() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u64(NEXT.fetch_add(1, Ordering::Relaxed));
+    hasher.write_u128(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    hasher.finish()
+}
+
+/// Removes the scratch folders in `parent` last changed `SCRATCH_STALE_AFTER` before `now`. A live read's folder is
+/// younger than that, so it stays.
+fn sweep_stale_scratch(parent: &Path, now: SystemTime) {
+    let Ok(entries) = fs::read_dir(parent) else { return };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(SCRATCH_PREFIX) {
+            continue;
+        }
+        let changed = entry.metadata().and_then(|m| m.modified());
+        if changed.is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age >= SCRATCH_STALE_AFTER)) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
     }
 }
 
@@ -660,5 +703,49 @@ fn file_diff_of(file: &ChangedFile, patch: Result<String, NoPatch>) -> FileDiff 
         Err(NoPatch::Unavailable) => diff(FileState::Unavailable, String::new(), Vec::new(), None),
         Err(NoPatch::Gone) => diff(FileState::Gone, String::new(), Vec::new(), None),
         Err(NoPatch::Git(e)) => diff(FileState::Error, String::new(), Vec::new(), Some(e.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+
+    #[test]
+    fn a_dead_processs_leftover_folder_with_this_pid_does_not_fail_a_read() {
+        let parent = tempfile::tempdir().unwrap();
+        for n in 0..64 {
+            fs::create_dir(parent.path().join(format!("{SCRATCH_PREFIX}{}-{n}", std::process::id()))).unwrap();
+        }
+        let scratch = ScratchDir::create_in(parent.path()).expect("a folder left by the pid's last owner is no obstacle");
+        assert!(scratch.0.is_dir());
+    }
+
+    #[test]
+    fn reads_at_once_never_share_a_folder_and_each_removes_its_own() {
+        let parent = tempfile::tempdir().unwrap();
+        let held: Vec<ScratchDir> = std::thread::scope(|s| {
+            let readers: Vec<_> = (0..16).map(|_| s.spawn(|| ScratchDir::create_in(parent.path()).unwrap())).collect();
+            readers.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        let paths: HashSet<PathBuf> = held.iter().map(|s| s.0.clone()).collect();
+        assert_eq!(paths.len(), held.len());
+        drop(held);
+        assert!(paths.iter().all(|p| !p.exists()));
+    }
+
+    #[test]
+    fn a_sweep_removes_only_old_scratch_folders() {
+        let parent = tempfile::tempdir().unwrap();
+        let old = parent.path().join(format!("{SCRATCH_PREFIX}1-0"));
+        let other = parent.path().join("someone-elses-folder");
+        fs::create_dir_all(old.join("nested")).unwrap();
+        fs::create_dir(&other).unwrap();
+
+        sweep_stale_scratch(parent.path(), SystemTime::now());
+        assert!(old.exists(), "a folder younger than an hour may be a live read's");
+
+        sweep_stale_scratch(parent.path(), SystemTime::now() + SCRATCH_STALE_AFTER);
+        assert!(!old.exists(), "an hour on, it is a dead process's");
+        assert!(other.exists(), "nothing else in the temp folder is touched");
     }
 }
