@@ -664,6 +664,11 @@ impl Daemon {
         share::tick(&self.inner);
     }
 
+    /// How many times the share thread woke. Idle, it wakes once a second for its timers; tests hold it to that.
+    pub fn share_loop_passes(&self) -> usize {
+        self.inner.state().shares.passes()
+    }
+
     /// How many share endpoints were closed to the end. A share's last end closes its endpoint on a thread of its own, so a test waits for this to rise.
     pub fn share_endpoints_closed(&self) -> usize {
         self.inner.state().shares.endpoints_closed()

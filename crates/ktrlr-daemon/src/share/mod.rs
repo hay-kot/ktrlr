@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ::share::wire::{EndReason, HostMsg, Row, Status};
 use ::share::{Code, EndpointConfig, EndpointId, LinkError, ShareEndpoint, ShareRuntime, Task};
@@ -282,6 +282,8 @@ pub(crate) struct Shares {
     /// Counts the times sharing was found off. A create that began before one and ends after it must not leave a share.
     pub(crate) turned_off: u64,
     closed: Arc<AtomicUsize>,
+    /// How many times the apply thread woke, for the test that holds it to the timers when nothing happens.
+    passes: Arc<AtomicUsize>,
 }
 
 impl Default for Shares {
@@ -292,7 +294,21 @@ impl Default for Shares {
 
 impl Shares {
     pub(crate) fn new(clock: Option<ShareClock>) -> Shares {
-        Shares { now: clock.unwrap_or_else(system_clock), reports: None, engine: None, hosted: BTreeMap::new(), joined: BTreeMap::new(), turned_off: 0, closed: Arc::new(AtomicUsize::new(0)) }
+        Shares {
+            now: clock.unwrap_or_else(system_clock),
+            reports: None,
+            engine: None,
+            hosted: BTreeMap::new(),
+            joined: BTreeMap::new(),
+            turned_off: 0,
+            closed: Arc::new(AtomicUsize::new(0)),
+            passes: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// How many times the apply thread woke since the daemon started.
+    pub(crate) fn passes(&self) -> usize {
+        self.passes.load(Ordering::Relaxed)
     }
 
     /// How many share endpoints were closed to the end since the daemon started.
@@ -566,7 +582,13 @@ fn publish_all(state: &mut State, ids: impl IntoIterator<Item = String>) {
 }
 
 /// The share ids' changes as events, and a look at whether the engine is still needed.
+///
+/// The look is a report to the apply thread, so it goes only when a share changed: a Check sent for nothing from the thread's own
+/// timers would wake it again at once and keep it from ever blocking.
 fn changed(state: &mut State, ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
+    }
     publish_all(state, ids);
     if let Some(reports) = &state.shares.reports {
         let _ = reports.try_send(Report::Check);
@@ -601,7 +623,7 @@ pub(crate) fn config_changed(inner: &Arc<Inner>) {
 pub(crate) fn tick(inner: &Arc<Inner>) {
     let mut state = inner.state();
     let ids = state.shares.expire();
-    changed(&mut state, ids);
+    publish_all(&mut state, ids);
 }
 
 /// The daemon stops: every share ends and its guests hear it, and the engine closes.
@@ -621,11 +643,18 @@ pub(crate) fn shutdown(inner: &Arc<Inner>) {
 /// Starts the thread that applies what the network tasks report and runs the timers.
 pub(crate) fn start(inner: &Arc<Inner>) {
     let (tx, rx) = mpsc::sync_channel(gateway::REPORTS);
-    inner.state().shares.reports = Some(tx);
+    let passes = {
+        let mut state = inner.state();
+        state.shares.reports = Some(tx);
+        state.shares.passes.clone()
+    };
     let reach = Arc::downgrade(inner);
     let spawned = std::thread::Builder::new().name("share-apply".into()).spawn(move || {
+        // The timers run on their own deadline, not after every report: a busy share must not rescan them for each frame.
+        let mut next_tick = Instant::now() + TICK;
         loop {
-            let report = rx.recv_timeout(TICK);
+            let report = rx.recv_timeout(next_tick.saturating_duration_since(Instant::now()));
+            passes.fetch_add(1, Ordering::Relaxed);
             let Some(inner) = reach.upgrade() else { return };
             if inner.stopping.load(Ordering::SeqCst) {
                 return;
@@ -635,7 +664,10 @@ pub(crate) fn start(inner: &Arc<Inner>) {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            tick(&inner);
+            if Instant::now() >= next_tick {
+                tick(&inner);
+                next_tick = Instant::now() + TICK;
+            }
             release_idle_engine(&inner);
         }
     });

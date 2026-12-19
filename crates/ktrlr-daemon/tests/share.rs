@@ -1085,3 +1085,35 @@ fn stopping_the_guest_daemon_with_a_live_joined_share_ends_cleanly_and_the_host_
     p.guest.daemon.stop();
     share_until(&mut p.hconn, &p.share, |v| guest_of(v, gid)["state"] == "lost");
 }
+
+/// Wakes of the share thread in a quiet window of three seconds. Its timers tick once a second, so a few is right; a thread
+/// that never blocks makes millions and takes the State lock each time.
+fn idle_wakes(h: &Host) -> usize {
+    let before = h.daemon.share_loop_passes();
+    std::thread::sleep(std::time::Duration::from_secs(3)); // timing: nothing may wake the thread in this quiet window
+    h.daemon.share_loop_passes() - before
+}
+
+#[test]
+fn the_share_thread_blocks_between_its_timers_with_sharing_off_on_and_after_a_share_ended() {
+    for sharing in [false, true] {
+        let h = Host::start_with(sharing);
+        let woke = idle_wakes(&h);
+        assert!(woke <= 6, "with sharing {sharing} and nothing shared, the share thread woke {woke} times in 3 s");
+    }
+    let h = Host::start();
+    let mut conn = h.conn();
+    let session = h.chat(&mut conn, "quiet", "hi");
+    let created = conn.call("share.create", json!({"session": session})).unwrap();
+    conn.call("share.stop", json!({"share": created["id"]})).unwrap();
+    h.wait_engine_closed();
+    let woke = idle_wakes(&h);
+    assert!(woke <= 6, "after the last share ended, the share thread woke {woke} times in 3 s");
+
+    let live = conn.call("share.create", json!({"session": session})).unwrap();
+    let (mut guest, gid) = h.join(&mut conn, &live, "Alex Kim");
+    conn.call("share.allow", json!({"share": live["id"], "guest": gid})).unwrap();
+    guest.welcomed_and_snapshot();
+    let woke = idle_wakes(&h);
+    assert!(woke <= 6, "with a live share and a quiet guest, the share thread woke {woke} times in 3 s");
+}

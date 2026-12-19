@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Platforms
+
+#### Fixes
+
+- The ktrl daemon no longer keeps one CPU core busy. Since v0.1.332, a background thread in the daemon ran without pause from start to stop, even with nothing to do. It now wakes about once a second.
+
 ## [0.1.333] - 2026-12-19
 
 ### Sessions
