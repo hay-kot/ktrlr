@@ -275,6 +275,9 @@ pub struct ConversationView {
     shells: shells::Shells,
     /// The share popover hung from the bar's share chip is open.
     share_open: bool,
+    /// A joined share's conversation (a guest reads it): the host's name. It has no composer, header or way to answer the agent, and
+    /// its rows come from the joined share, not from a session.
+    guest: Option<String>,
     /// Guests whose Allow or Deny was clicked and has not had time to come back as news: their buttons wait, so a second click is not a second call.
     answering: std::collections::BTreeSet<u8>,
     /// The share chip is a stop on the Tab path: Enter and Space open its popover.
@@ -989,6 +992,7 @@ impl ConversationView {
             chip_menu: None,
             shells: shells::Shells::default(),
             share_open: false,
+            guest: props["guest"].as_bool().unwrap_or(false).then(String::new),
             answering: std::collections::BTreeSet::new(),
             share_focus: cx.focus_handle().tab_stop(true),
             seen_shares: daemon::share_changes(),
@@ -999,9 +1003,28 @@ impl ConversationView {
             _keys: keys,
             _tracker_blur: tracker_blur,
         };
-        view.load(cx);
-        view.load_draft(window, cx);
+        if view.guest.is_some() {
+            view.load = ui::Load::from_result(Ok::<(), String>(()));
+        } else {
+            view.load(cx);
+            view.load_draft(window, cx);
+        }
         view
+    }
+
+    /// The read-only conversation of a joined share: `session` is `joined::conversation_session`, `host` the name that answers its questions.
+    pub fn guest(session: &str, agent: &str, host: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::from_props(&json!({ "session": session, "agent": agent, "guest": true }), window, cx);
+        view.guest = Some(host.to_owned());
+        view
+    }
+
+    /// The host's name changed (the welcome came after the view was made).
+    pub fn set_host(&mut self, host: &str, cx: &mut Context<Self>) {
+        if self.guest.as_deref().is_some_and(|now| now != host) {
+            self.guest = Some(host.to_owned());
+            cx.notify();
+        }
     }
 
     /// Brings the list up to the held conversation: new items are added, changed ones remeasured, and a conversation
@@ -1262,6 +1285,9 @@ impl ConversationView {
     /// A failed first read tries again on the next news, and so does a conversation that lost events (`Conversation::stale`):
     /// without the read, a turn whose end was lost would show as working for good.
     fn read_again(&self) -> bool {
+        if self.guest.is_some() {
+            return false;
+        }
         match self.load {
             ui::Load::Failed(_) => true,
             ui::Load::Loading => false,
@@ -1522,6 +1548,9 @@ impl ConversationView {
     /// A selection settled in reply `reply`, or went: the Quote button floats at its end while there is one. A
     /// selection that goes in another reply leaves the button alone.
     fn reply_selected(&mut self, reply: &str, markdown: &str, selection: Option<&gpui_base::TextViewSelection>, cx: &mut Context<Self>) {
+        if self.guest.is_some() {
+            return;
+        }
         let pick = selection.and_then(|selection| {
             let at = selection.position?;
             let above = selection.anchor.is_some_and(|anchor| at.y < anchor.y - z(4.0));
@@ -2523,6 +2552,30 @@ impl ConversationView {
             }))
             .child(div().flex_none().min_w(z(sidebar_icons::ROW_ICON)).child(mark));
         let asking = (status == "asking").then(|| tool["request"].as_str().map(str::to_owned)).flatten();
+        let guest_asks = self.guest.clone().filter(|_| status == "asking" && asking.is_none() && plan_of(tool).is_none() && from_agent_tool(tool).is_empty());
+        if let Some(host) = guest_asks {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(z(space::TIGHT))
+                .child(header)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("conversation-guest-asks-{id}")))
+                        .debug_selector({
+                            let id = id.to_owned();
+                            move || format!("conversation-guest-asks-{id}")
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(z(space::ROW))
+                        .opacity(tokens::fade::DISABLED)
+                        .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("Only {} can answer.", crate::sharing::state::clean_text(&host))))
+                        .child(Button::new(SharedString::from(format!("conversation-decline-{id}")), "Decline", ButtonKind::Secondary).compact().disabled(true))
+                        .child(Button::new(SharedString::from(format!("conversation-allow-{id}")), "Allow", ButtonKind::Primary).compact().disabled(true)),
+                )
+                .into_any_element();
+        }
         if let Some(plan) = plan_of(tool) {
             return self.plan_card(id, plan, asking, tool, window, cx);
         }
@@ -2772,6 +2825,9 @@ impl ConversationView {
     }
 
     fn interrupt(&mut self, cx: &mut Context<Self>) {
+        if self.guest.is_some() {
+            return;
+        }
         self.call("conversation.interrupt", json!({}), cx);
     }
 
@@ -2782,6 +2838,9 @@ impl ConversationView {
 
     /// Nothing was said yet and nothing waits: the feed's room names the agent and the composer's marks.
     fn is_new_chat(&self, view: &Value, cx: &App) -> bool {
+        if self.guest.is_some() {
+            return false;
+        }
         let empty = daemon::with_conversation(&self.session, &self.agent, |c| c.is_some_and(|c| c.items.is_empty()));
         empty && !live(view) && self.asks.read(cx).is_empty()
     }
@@ -3235,7 +3294,7 @@ impl ConversationView {
             .child(words)
             .when_some(view["turn_started_at"].as_u64(), |d, start| d.child(turn_clock("conversation-live-clock", start)))
             .child(div().flex_1())
-            .when(interruptible(&view), |d| {
+            .when(interruptible(&view) && self.guest.is_none(), |d| {
                 d.child(
                     div()
                         .id("conversation-live-stop")
@@ -4002,7 +4061,10 @@ impl Render for ConversationView {
             return div().id("conversation-view").size_full().children(note).into_any_element();
         };
         let agent = view["agent"].as_str().unwrap_or_default();
-        let body: AnyElement = if agent.is_empty() {
+        let guest_empty = self.guest.is_some() && daemon::with_conversation(&self.session, &self.agent, |c| c.is_some_and(|c| c.items.is_empty()));
+        let body: AnyElement = if guest_empty {
+            div().id("conversation-guest-empty").flex_1().min_h_0().child(ui::empty_state("Nothing has been said yet", None)).into_any_element()
+        } else if agent.is_empty() {
             ui::empty_state("No conversation view for this agent", Some("Only claude, codex and pi sessions and chats can show their agent as a conversation so far.".into())).into_any_element()
         } else if view["view"] != "conversation" {
             ui::empty_state("The agent is going back to its terminal", Some("This pane shows it as soon as it runs again.".into())).into_any_element()
@@ -4038,23 +4100,25 @@ impl Render for ConversationView {
                 .into_any_element()
         };
         let error = self.error.clone().or_else(|| daemon::with_conversation(&self.session, &self.agent, |c| agent_error(&view, c.map_or(&[], |c| &c.items)).map(str::to_owned)));
-        let can_write = writable(&view);
+        let can_write = self.guest.is_none() && writable(&view);
         let error = error
             .map(|error| div().debug_selector(|| "conversation-error".into()).flex_none().px(padding).py(z(space::STACK)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error));
-        let composer_area = div()
-            .id("conversation-composer-area")
-            .debug_selector(|| "conversation-composer-area".into())
-            .flex_none()
-            .px(padding)
-            .pb(z(space::TOP))
-            .flex()
-            .flex_col()
-            .gap(z(space::STACK))
-            .children(self.queue_strip(&view, cx))
-            .child(self.composer_box(&view, can_write, cx))
-            .child(self.context_line(&view, can_write, cx));
-        let root = div().id("conversation-view").group(DROP_GROUP).relative().size_full().flex().flex_col().bg(c("surface")).child(measure).child(self.header(&view, cx));
-        let root = root.child(body).children(error).child(composer_area);
+        let composer_area = self.guest.is_none().then(|| {
+            div()
+                .id("conversation-composer-area")
+                .debug_selector(|| "conversation-composer-area".into())
+                .flex_none()
+                .px(padding)
+                .pb(z(space::TOP))
+                .flex()
+                .flex_col()
+                .gap(z(space::STACK))
+                .children(self.queue_strip(&view, cx))
+                .child(self.composer_box(&view, can_write, cx))
+                .child(self.context_line(&view, can_write, cx))
+        });
+        let root = div().id("conversation-view").group(DROP_GROUP).relative().size_full().flex().flex_col().bg(c("surface")).child(measure);
+        let root = if self.guest.is_some() { root.child(body).children(error) } else { root.child(self.header(&view, cx)).child(body).children(error).children(composer_area) };
         root.children(self.chip_menu(&view, cx))
             .children(self.share_popover(cx))
             .children(self.completion_popup(cx))

@@ -897,6 +897,8 @@ struct Shared {
     /// The pending asks of every machine, by the app's ask id.
     asks: BTreeMap<String, Value>,
     shares: crate::sharing::Shares,
+    /// The conversations this computer joined as a guest.
+    joined: crate::sharing::Joined,
     reviews: ReviewSummaries,
     /// How many `review.changed` events named each session, by the app's session id: a diff pane reads its reviews again when its count moves.
     review_changes: HashMap<String, u64>,
@@ -1066,6 +1068,7 @@ impl Shared {
             status: Status { state: "starting", ..Status::default() },
             asks: BTreeMap::new(),
             shares: crate::sharing::Shares::default(),
+            joined: crate::sharing::Joined::default(),
             reviews: ReviewSummaries::default(),
             review_changes: HashMap::new(),
             tasks: Tasks::default(),
@@ -1196,6 +1199,10 @@ impl Shared {
                 request_shares();
             }
             self.shares.apply(&data["share"]);
+        } else if kind == "share.joined.changed" {
+            self.apply_joined(&data);
+        } else if kind == "share.row" {
+            self.apply_joined_row(&data);
         } else if kind == "conversation.item" || kind == "conversation.changed" {
             let Some(session) = data["session"].as_str() else { return false };
             let Some(agent) = self.event_agent(session, &data) else { return false };
@@ -2166,6 +2173,9 @@ pub fn start() {
     if let Err(e) = std::thread::Builder::new().name("ktrl-shares".into()).spawn(share_loop) {
         tracing::warn!("cannot start the shares thread: {e}");
     }
+    if let Err(e) = std::thread::Builder::new().name("ktrl-joined".into()).spawn(joined_loop) {
+        tracing::warn!("cannot start the joined shares thread: {e}");
+    }
     if let Err(e) = std::thread::Builder::new().name("ktrl-group-kv".into()).spawn(group_kv_loop) {
         tracing::warn!("cannot start the group colours thread: {e}");
     }
@@ -2415,11 +2425,136 @@ fn share_loop() {
         match listed {
             Ok(mut reply) => {
                 own_ids(&mut reply);
-                change(|s| s.shares.replace(&reply));
+                let mut read = Vec::new();
+                change(|s| {
+                    s.shares.replace(&reply);
+                    read = s.joined.replace(&reply);
+                });
+                read.into_iter().for_each(request_joined_read);
             }
             Err(e) => tracing::info!("share.list: {}", e.message),
         }
     }
+}
+
+static JOINED_READ: LazyLock<(async_channel::Sender<String>, async_channel::Receiver<String>)> = LazyLock::new(async_channel::unbounded);
+
+fn request_joined_read(id: String) {
+    let _ = JOINED_READ.0.try_send(id);
+}
+
+/// Reads the rows of a joined share with `share.joined` when its revision moved. Its own connection keeps a slow read from holding up `call`.
+fn joined_loop() {
+    while let Ok(id) = JOINED_READ.1.recv_blocking() {
+        let read = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()).and_then(|mut client| client.call("share.joined", json!({ "joined": id })));
+        match read {
+            Ok(mut reply) => {
+                own_ids(&mut reply);
+                change(|s| s.hold_joined(&id, reply));
+            }
+            Err(e) => tracing::info!("share.joined: {}", e.message),
+        }
+    }
+}
+
+/// What the conversation view holds as the head of a joined conversation: the agent, and a live line while the host's agent works.
+fn joined_head(view: &crate::sharing::JoinedView) -> Value {
+    let mut head = json!({ "agent": view.agent_name(), "view": "conversation", "status": if view.working { "working" } else { "idle" } });
+    if view.working {
+        head["activity"] = json!("Working");
+    }
+    head
+}
+
+impl Shared {
+    fn apply_joined(&mut self, data: &Value) {
+        let machine = data["machine"].as_str().unwrap_or("local");
+        let Some(id) = self.joined.apply(machine, &data["joined"]) else {
+            self.refresh_joined_head(machine, &data["joined"]);
+            return;
+        };
+        request_joined_read(id);
+    }
+
+    /// The host's agent started or stopped working: the held conversation's head says so, so its live line follows.
+    fn refresh_joined_head(&mut self, machine: &str, raw: &Value) {
+        let Ok(mut view) = serde_json::from_value::<crate::sharing::JoinedView>(raw.clone()) else { return };
+        if view.machine.is_empty() {
+            view.machine = machine.to_owned();
+        }
+        let key = conversation_key(&crate::sharing::joined::conversation_session(&view.qualified_id()), &view.agent_name());
+        if let Some(conversation) = self.conversations.get_mut(&key) {
+            conversation.set_view(joined_head(&view));
+        }
+    }
+
+    fn apply_joined_row(&mut self, data: &Value) {
+        let machine = data["machine"].as_str().unwrap_or("local");
+        let Some(id) = data["joined"].as_str().map(|id| crate::sharing::state::qualify(machine, id)) else { return };
+        let Some(view) = self.joined.get(&id).cloned() else { return };
+        if self.joined.row(&id, &data["row"]) == crate::sharing::joined::RowAction::Apply {
+            let key = conversation_key(&crate::sharing::joined::conversation_session(&id), &view.agent_name());
+            if let Some(conversation) = self.conversations.get_mut(&key) {
+                conversation.put(data["row"].clone());
+            }
+        }
+    }
+
+    /// The answer of `share.joined`: its rows become the conversation, and rows that came during the read go on top of it.
+    fn hold_joined(&mut self, id: &str, mut reply: Value) {
+        let Some(rows) = reply.get_mut("rows").map(Value::take) else { return };
+        let Ok(mut view) = serde_json::from_value::<crate::sharing::JoinedView>(reply.clone()) else { return };
+        if view.machine.is_empty() {
+            view.machine = id.split_once('/').map_or("local", |(machine, _)| machine).to_owned();
+        }
+        let mut head = joined_head(&view);
+        head["items"] = rows;
+        let mut conversation = Conversation::from_reply(head);
+        for row in self.joined.rows_held(id, view.revision) {
+            conversation.put(row);
+        }
+        self.conversations.insert(conversation_key(&crate::sharing::joined::conversation_session(id), &view.agent_name()), conversation);
+        self.conversation_heads += 1;
+        self.joined.apply(&view.machine.clone(), &reply);
+    }
+}
+
+/// The answer of `share.join`, so the dialog finds its share before the first event brings it.
+pub fn note_joined(machine: &str, view: &Value) {
+    change(|s| s.joined.note(machine, view));
+}
+
+/// Reads the joined shares under the lock.
+pub fn with_joined<T>(f: impl FnOnce(&crate::sharing::Joined) -> T) -> T {
+    f(&shared().joined)
+}
+
+/// The app is done with a joined share the daemon forgot or ended: its rows and its entry go.
+pub fn forget_joined(id: &str) {
+    change(|s| {
+        if let Some(view) = s.joined.get(id).cloned() {
+            s.conversations.remove(&conversation_key(&crate::sharing::joined::conversation_session(id), &view.agent_name()));
+        }
+        s.joined.forget(id);
+    });
+}
+
+#[cfg(test)]
+pub fn apply_joined_for_test(machine: &str, view: Value) {
+    change(|s| {
+        s.joined.apply(machine, &view);
+        s.refresh_joined_head(machine, &view);
+    });
+}
+
+#[cfg(test)]
+pub fn hold_joined_for_test(id: &str, reply: Value) {
+    change(|s| s.hold_joined(id, reply));
+}
+
+#[cfg(test)]
+pub fn apply_joined_row_for_test(machine: &str, joined: &str, row: Value) {
+    change(|s| s.apply_joined_row(&json!({ "machine": machine, "joined": joined, "row": row })));
 }
 
 pub fn with_shares<T>(f: impl FnOnce(&crate::sharing::Shares) -> T) -> T {
@@ -2435,7 +2570,7 @@ pub fn share_changes() -> u64 {
 /// times `share.settings` may answer differently.
 pub fn sharing_changes() -> u64 {
     let s = shared();
-    s.shares.changes + s.daemon_config_changes + CONNECTS.load(std::sync::atomic::Ordering::Relaxed)
+    s.shares.changes + s.joined.changes + s.daemon_config_changes + CONNECTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The join requests that came since the last call.

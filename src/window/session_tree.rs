@@ -388,6 +388,10 @@ impl AppWindow {
                 Some((conversation, _)) => crate::window::cached(conversation),
                 None => div().into_any_element(),
             },
+            crate::sharing::guest_view::VIEW => match self.guest_views.get(block) {
+                Some((guest, _)) => guest.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             crate::run_view::VIEW => match self.run_views.get(block) {
                 Some((run, _)) => run.clone().into_any_element(),
                 None => div().into_any_element(),

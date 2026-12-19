@@ -66,6 +66,7 @@ const NAMED = [
   ...["left", "right", "up", "down"].map((d) => ["pane.go", { direction: d }, "Pane", `Focus pane ${d}`, "move go"]),
   ...["left", "right", "up", "down"].map((d) => ["pane.swap", { direction: d }, "Pane", `Swap pane ${d}`, "move"]),
   ["session.new", {}, "Session", "New session…", "coding repo repository checkout agent prompt"],
+  ["share.join.open", {}, "Session", "Join a shared conversation…", "share join guest code link invite"],
   ["session.open", { terminal: "agent" }, "Session", "Start agent in session", "coding terminal launch resume"],
   ["session.open", { terminal: "shell" }, "Session", "New terminal in session", "coding shell launch"],
   ["session.tasks", {}, "Session", "Session tasks", "coding issues repository"],

@@ -3,7 +3,11 @@
 //! change goes through the `share.*` ops of the machine that hosts the conversation.
 
 pub mod dialog;
+pub mod guest_view;
+pub mod join;
+pub mod joined;
 pub mod request;
 pub mod state;
 
+pub use joined::{Joined, JoinedView};
 pub use state::{Guest, GuestState, JoinRequest, Share, ShareState, Shares};

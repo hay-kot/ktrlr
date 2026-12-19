@@ -1063,6 +1063,12 @@ pub struct AppWindow {
     pair_phone: Option<(Entity<crate::pair_phone::PairPhone>, Subscription)>,
     /// The Share dialog of a conversation (`share.open`) with the subscription that closes it.
     share_dialog: Option<(Entity<crate::sharing::dialog::ShareDialog>, Subscription)>,
+    /// The Join dialog (`share.join.open`, or a `ktrlr://join#` link) with the subscription that closes it.
+    join_dialog: Option<(Entity<crate::sharing::join::JoinDialog>, Subscription)>,
+    /// Where the Join dialog's answers come from: the daemon, or a test's.
+    join_backend: std::sync::Arc<dyn crate::sharing::join::Backend>,
+    /// The guest tab of each `shared-conversation` pane, by pane id. App view state: a joined share dies with the daemon.
+    guest_views: HashMap<String, (Entity<crate::sharing::guest_view::GuestView>, Subscription)>,
     /// The join-request toasts that are open, by overlay id: each closes when its guest is answered anywhere.
     share_toasts: Vec<(String, String, u8)>,
     /// The checkout settings of a repository group (`repo.checkout_settings`) with the subscription that closes them.
@@ -1368,6 +1374,9 @@ impl AppWindow {
             item_edit: None,
             pair_phone: None,
             share_dialog: None,
+            join_dialog: None,
+            join_backend: std::sync::Arc::new(crate::sharing::join::DaemonBackend),
+            guest_views: HashMap::new(),
             share_toasts: Vec::new(),
             repo_checkout: None,
             action_dialog: None,
@@ -2457,6 +2466,7 @@ impl AppWindow {
             });
             self.run_views.insert(pane, (view, subscription));
         }
+        self.sync_guest_views(window, cx);
         let conversations = self.view_blocks(crate::conversation_view::VIEW);
         // A pane saved before it named its agent gets the name once the session's rows arrive (`session_spaces::converge`),
         // after its view was built with none: that view is rebuilt on the name, else it would show no conversation until a restart.
@@ -7566,6 +7576,10 @@ impl AppWindow {
     /// Opens a `ktrlr://file/<machine>/<path>` link in the Drive reader, in a new tab of the active session.
     /// A tab that shows the file already is shown instead.
     fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        if let Some(code) = crate::sharing::join::code_from_link(url) {
+            self.open_join_dialog(Some(code), None, window, cx);
+            return Ok(json!({ "dialog": "join_share" }));
+        }
         let link = crate::file_link::FileLink::parse(url)?;
         let props = json!({ "machine": link.machine, "file": link.path });
         let open = self.model.spaces.iter().find_map(|space| {
@@ -8970,6 +8984,106 @@ impl AppWindow {
         let subscription = cx.subscribe_in(&dialog, window, |this, _, _: &crate::sharing::dialog::ShareDialogEvent, window, cx| this.close_share_dialog(window, cx));
         self.share_dialog = Some((dialog, subscription));
         cx.notify();
+    }
+
+    /// The Join dialog. `code` fills its code field (a `ktrlr://join#` link), `machine` picks the machine that holds the link.
+    fn open_join_dialog(&mut self, code: Option<String>, machine: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_join_dialog(window, cx);
+        let dialog = cx.new(|cx| crate::sharing::join::JoinDialog::new(self.join_backend.clone(), code, machine, window, cx));
+        let subscription = cx.subscribe_in(&dialog, window, |this, _, event: &crate::sharing::join::JoinDialogEvent, window, cx| {
+            this.close_join_dialog(window, cx);
+            if let crate::sharing::join::JoinDialogEvent::Live(id) = event
+                && let Err(e) = this.open_guest_tab(id, window, cx)
+            {
+                this.open_error_toast("Couldn't open the shared conversation", &e, window, cx);
+            }
+        });
+        self.join_dialog = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    fn close_join_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.join_dialog.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// The guest tab of a joined share: the one that shows it already, else a new one in the shown space.
+    fn open_guest_tab(&mut self, joined: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        use crate::sharing::guest_view::VIEW;
+        let shown = self.model.tabs().find_map(|t| {
+            let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == VIEW && props["joined"] == joined))?;
+            Some((t.id.clone(), pane.id.clone()))
+        });
+        if let Some((tab, pane)) = shown {
+            self.model.select_tab(&tab);
+            return Ok(json!({ "tab": tab, "pane": pane }));
+        }
+        let name = crate::daemon::with_joined(|j| j.get(joined).map(|v| format!("{} / {}", v.host_name(), v.agent_name()))).ok_or_else(|| "The shared conversation is gone.".to_owned())?;
+        let space = self.tab_target(None)?;
+        let machine = self.machine_of(&space);
+        self.require_document(machine.as_deref())?;
+        let (tab, pane) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
+        let content = Content::View { view: VIEW.to_owned(), props: json!({ "joined": joined }) };
+        let folder = self.folder_for(&space);
+        self.model.place_tab(&space, Tab::with_pane(&tab, &name, Node::block(pane.clone(), content)), &folder, true);
+        self.sync_pane_views(window, cx);
+        Ok(json!({ "space": space, "tab": tab, "pane": pane }))
+    }
+
+    /// Builds the guest view of each `shared-conversation` pane and drops the ones whose pane is gone. A pane that went leaves its share:
+    /// a share nobody can see must not keep a link to the host.
+    fn sync_guest_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panes: Vec<(String, String)> = self.view_blocks(crate::sharing::guest_view::VIEW).into_iter().filter_map(|(id, props)| Some((id, props["joined"].as_str()?.to_owned()))).collect();
+        let gone: Vec<String> = self.guest_views.iter().filter(|(id, _)| !panes.iter().any(|(p, _)| p == *id)).map(|(_, (view, _))| view.read(cx).joined_id().to_owned()).collect();
+        self.guest_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
+        for joined in gone {
+            self.leave_joined(&joined, false, window, cx);
+        }
+        for (pane, joined) in panes {
+            if self.guest_views.contains_key(&pane) {
+                continue;
+            }
+            let view = cx.new(|cx| crate::sharing::guest_view::GuestView::new(joined, window, cx));
+            let at = pane.clone();
+            let subscription = cx.subscribe_in(&view, window, move |this, _, event: &crate::sharing::guest_view::GuestViewEvent, window, cx| match event {
+                crate::sharing::guest_view::GuestViewEvent::Leave(joined) => this.leave_joined(joined, false, window, cx),
+                crate::sharing::guest_view::GuestViewEvent::Close(_) => {
+                    if let Some(tab) = this.model.tab_of(&at).map(|t| t.id.clone()) {
+                        this.run("tab.close", json!({ "id": tab, "confirmed": true }), window, cx);
+                    }
+                }
+            });
+            self.guest_views.insert(pane, (view, subscription));
+        }
+    }
+
+    /// `share.leave` for a joined share (by its id with its machine). On a share that is over the daemon forgets it, and so does the app.
+    /// A failure raises one toast. `close` is for a caller that has no tab of it left.
+    fn leave_joined(&mut self, joined: &str, close: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, calls) = (joined.to_owned(), self.session_calls.clone());
+        let was_over = crate::daemon::with_joined(|j| j.get(joined).is_none_or(|v| v.is_over()));
+        cx.spawn_in(window, async move |this, cx| {
+            let params = json!({ "joined": id });
+            let result = cx.background_executor().spawn(async move { calls.lifecycle("share.leave", params) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(_) if was_over => crate::daemon::forget_joined(&id),
+                    Ok(_) => {}
+                    Err(e) => this.open_error_toast("Couldn't leave the shared conversation", &e.message, window, cx),
+                }
+                if close
+                    && was_over
+                    && let Some(pane) = this.guest_views.iter().find(|(_, (view, _))| view.read(cx).joined_id() == id).map(|(pane, _)| pane.clone())
+                {
+                    if let Some(tab) = this.model.tab_of(&pane).map(|t| t.id.clone()) {
+                        this.run("tab.close", json!({ "id": tab, "confirmed": true }), window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn close_share_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -10651,6 +10765,16 @@ impl AppWindow {
                 self.open_share_dialog(session, agent, window, cx);
                 return;
             }
+            "share.join.open" => {
+                let from_link = Self::owned(a, "code");
+                self.open_join_dialog(from_link, Self::owned(a, "machine"), window, cx);
+                return;
+            }
+            "share.leave" => {
+                let Some(joined) = Self::owned(a, "joined") else { return self.fail("share.leave needs joined".to_owned()) };
+                self.leave_joined(&joined, true, window, cx);
+                return;
+            }
             "share.allow" | "share.deny" | "share.stop" => {
                 let op = name.to_owned();
                 let Some(share) = Self::owned(a, "share") else { return self.fail(format!("{name} needs share")) };
@@ -11953,6 +12077,7 @@ impl AppWindow {
                 "session_edit" => self.close_item_edit(window, cx),
                 "pair_phone" => self.close_pair_phone(window, cx),
                 "share" => self.close_share_dialog(window, cx),
+                "join_share" => self.close_join_dialog(window, cx),
                 "repo_checkout" => self.close_repo_checkout(window, cx),
                 "action" => self.close_action_dialog(window, cx),
                 "send" => self.close_inbox_send(window, cx),
@@ -11996,6 +12121,9 @@ impl AppWindow {
         }
         if self.share_dialog.is_some() {
             open.push("share");
+        }
+        if self.join_dialog.is_some() {
+            open.push("join_share");
         }
         if self.repo_checkout.is_some() {
             open.push("repo_checkout");
@@ -14990,6 +15118,7 @@ impl Render for AppWindow {
             .children(self.item_edit.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.pair_phone.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.share_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
+            .children(self.join_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.repo_checkout.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.action_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.inbox_send.as_ref().map(|(dialog, _)| dialog.clone()))
@@ -20178,6 +20307,100 @@ mod tests {
             assert!(this.overlays.iter().filter(|o| o.id == id).all(|o| o.leaving.is_some()), "and it is leaving, or already gone");
             assert_eq!(this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast && o.leaving.is_none()).count(), before, "no toast of the answered guest stays up");
         });
+    }
+
+    #[test]
+    fn a_join_link_opens_the_dialog_with_its_code_and_a_live_share_opens_a_guest_tab_that_leaves_with_its_pane() {
+        in_own_process("share_guest_tab");
+    }
+
+    /// The Join dialog's answers in a window test: the joined shares come from the daemon state the test fills.
+    struct JoinStub;
+
+    impl crate::sharing::join::Backend for JoinStub {
+        fn name(&self, _: &str) -> Result<String, crate::new_session::Failure> {
+            Ok("Alex".to_owned())
+        }
+        fn save_name(&self, _: &str, _: &str) -> Result<(), crate::new_session::Failure> {
+            Ok(())
+        }
+        fn join(&self, _: &str, _: &str, _: &str) -> Result<crate::sharing::JoinedView, crate::new_session::Failure> {
+            Err(crate::new_session::Failure { message: "no daemon in this test".into(), hint: String::new(), op_id: None })
+        }
+        fn leave(&self, _: &str) -> Result<(), crate::new_session::Failure> {
+            Ok(())
+        }
+        fn current(&self, joined: &str) -> Option<crate::sharing::JoinedView> {
+            crate::daemon::with_joined(|j| j.get(joined).cloned())
+        }
+        fn machines(&self) -> Vec<serde_json::Value> {
+            Vec::new()
+        }
+    }
+
+    #[gpui::test]
+    fn share_guest_tab(cx: &mut gpui::TestAppContext) {
+        use crate::sharing::guest_view::{GuestViewEvent, VIEW};
+        use crate::sharing::join::JoinDialogEvent;
+        use serde_json::json;
+        if !running_alone("share_guest_tab") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let fake = FakeCalls::new();
+        view.update(cx, |this, _| {
+            this.session_calls = fake.clone();
+            this.join_backend = std::sync::Arc::new(JoinStub);
+            this.documents.entry(String::new()).or_default().available = true;
+        });
+        let typed = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.join_dialog.as_ref().map(|(dialog, _)| dialog.read(cx).typed(cx)));
+
+        let opened = view.update_in(cx, |this, window, cx| this.open_link("ktrlr://join#7-amber-kelp", window, cx));
+        assert!(opened.is_ok(), "{opened:?}");
+        cx.run_until_parked();
+        assert_eq!(typed(&view, cx).map(|t| t.0).as_deref(), Some("7-amber-kelp"), "the link fills the code");
+        view.update_in(cx, |this, window, cx| this.run("share.join.open", json!({}), window, cx));
+        cx.run_until_parked();
+        assert_eq!(typed(&view, cx).map(|t| t.0).as_deref(), Some(""), "the command opens it empty, in place of the first one");
+
+        let live = |state: &str, extra: serde_json::Value| {
+            let mut raw = json!({ "id": "sj-w1", "machine": "local", "state": state, "name": "Alex", "host": "Priya", "agent": "claude", "working": false, "revision": 1, "created_at": 1 });
+            raw.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            raw
+        };
+        let mut reply = live("live", json!({}));
+        reply["rows"] = json!([{ "id": "m1", "kind": "user", "text": "hi" }]);
+        crate::daemon::apply_joined_for_test("local", reply.clone());
+        crate::daemon::hold_joined_for_test("local/sj-w1", reply);
+        let dialog = view.update(cx, |this, _| this.join_dialog.as_ref().expect("the dialog is open").0.clone());
+        dialog.update(cx, |_, cx| cx.emit(JoinDialogEvent::Live("local/sj-w1".to_owned())));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(this.join_dialog.is_none(), "a live share closes the dialog");
+            assert_eq!(this.guest_views.len(), 1, "and opens its tab");
+            let tabs = this
+                .model
+                .tabs()
+                .filter(|t| t.root.panes().into_iter().any(|n| matches!(n.content(), Some(crate::layout::Content::View { view, props }) if view == VIEW && props["joined"] == "local/sj-w1")))
+                .count();
+            assert_eq!(tabs, 1);
+        });
+        view.update_in(cx, |this, window, cx| this.open_guest_tab("local/sj-w1", window, cx).unwrap());
+        assert_eq!(view.update(cx, |this, _| this.guest_views.len()), 1, "a share has one tab");
+
+        let guest = view.update(cx, |this, _| this.guest_views.values().next().expect("a guest view").0.clone());
+        guest.update(cx, |_, cx| cx.emit(GuestViewEvent::Leave("local/sj-w1".to_owned())));
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap().last().cloned(), Some(("share.leave".to_owned(), json!({ "joined": "local/sj-w1" }))), "Leave calls share.leave with the machine-qualified id");
+        assert_eq!(view.update(cx, |this, _| this.guest_views.len()), 1, "the tab stays to show that the share ended");
+
+        crate::daemon::apply_joined_for_test("local", live("ended", json!({ "ended": { "reason": "left", "at": 5 } })));
+        guest.update(cx, |_, cx| cx.emit(GuestViewEvent::Close("local/sj-w1".to_owned())));
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |this, _| this.guest_views.len()), 0, "Close closes the tab");
+        assert_eq!(fake.calls.lock().unwrap().last().cloned(), Some(("share.leave".to_owned(), json!({ "joined": "local/sj-w1" }))), "and the share is forgotten through share.leave");
+        assert!(crate::daemon::with_joined(|j| j.get("local/sj-w1").is_none()), "the app forgets it too");
     }
 
     #[test]

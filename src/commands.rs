@@ -797,6 +797,16 @@ pub const COMMANDS: &[Command] = &[
         "Let a guest into a share: share is its id with its machine (`box/sh-1a2b3c4d`), guest the number the toast or `ktrl share show` gives. Sharing is off by default and not usable yet.",
     ),
     cmd("share.deny", &[req("share"), req("guest")], "Turn a guest away from a share, with the same ids as share.allow. Sharing is off by default and not usable yet."),
+    cmd(
+        "share.join.open",
+        &[opt("code"), opt("machine")],
+        "Open the Join dialog: a code, the name the host sees and, with more than one machine linked, the machine that holds the link (default: this computer). code fills the code field, as a ktrlr://join#<code> link does. The dialog follows the join in place, and a live share opens as its own tab. Sharing is off by default and not usable yet.",
+    ),
+    cmd(
+        "share.leave",
+        &[req("joined")],
+        "Leave a joined shared conversation, by its id with its machine (`local/sj-1a2b3c4d`). On a share that already ended it forgets it and closes its tab. Sharing is off by default and not usable yet.",
+    ),
     cmd("share.stop", &[req("share")], "End a share now: its guests hear that it ended. Sharing is off by default and not usable yet."),
     cmd("machine.menu", &[], "Open the machine picker: All machines, this computer or one machine, with each machine's link state."),
     cmd("machine.toggle", &[], "Switch the window's machine scope between All machines and the one machine picked last."),

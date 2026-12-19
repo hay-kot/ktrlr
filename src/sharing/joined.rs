@@ -1,0 +1,322 @@
+//! The shared conversations this computer joined as a guest, as the daemon lists them and `share.joined.changed` keeps them. The rows of
+//! a joined conversation are held as a conversation in `daemon.rs` (under `conversation_session`), so the conversation view draws them
+//! with its own rows. The app holds no sharing logic of its own: every change goes through the `share.*` ops.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::state::{clean_text, qualify};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinedState {
+    Pairing,
+    Waiting,
+    Live,
+    Offline,
+    Ended,
+    Failed,
+    #[serde(other)]
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndReason {
+    Stopped,
+    Expired,
+    ConversationClosed,
+    SharingOff,
+    HostShutdown,
+    Removed,
+    Denied,
+    Left,
+    HostUnreachable,
+    #[serde(other)]
+    #[default]
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct Path {
+    pub direct: bool,
+    #[serde(default)]
+    pub rtt_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct Ended {
+    #[serde(default)]
+    pub reason: EndReason,
+    /// Milliseconds since the Unix epoch, on this computer's clock.
+    #[serde(default)]
+    pub at: u64,
+}
+
+/// One joined share, as `JoinedView` has it on the wire, without its rows.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct JoinedView {
+    pub id: String,
+    #[serde(default)]
+    pub machine: String,
+    #[serde(default)]
+    pub state: JoinedState,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub words: Option<Vec<String>>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub ends_at: Option<u64>,
+    #[serde(default)]
+    pub working: bool,
+    #[serde(default)]
+    pub path: Option<Path>,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub ended: Option<Ended>,
+    #[serde(default)]
+    pub created_at: u64,
+}
+
+impl JoinedView {
+    /// The id the `share.*` ops take: always with its machine.
+    pub fn qualified_id(&self) -> String {
+        qualify(&self.machine, &self.id)
+    }
+
+    pub fn is_over(&self) -> bool {
+        matches!(self.state, JoinedState::Ended | JoinedState::Failed)
+    }
+
+    /// The host's name as every screen shows it: cleaned, or "the host" while the welcome has not come.
+    pub fn host_name(&self) -> String {
+        self.host.as_deref().map(clean_text).filter(|name| !name.is_empty()).unwrap_or_else(|| "the host".to_owned())
+    }
+
+    pub fn agent_name(&self) -> String {
+        self.agent.as_deref().map(clean_text).filter(|name| !name.is_empty()).unwrap_or_else(|| "agent".to_owned())
+    }
+
+    /// The first letter of the host's name, for the header's avatar.
+    pub fn host_initial(&self) -> String {
+        self.host.as_deref().map(clean_text).and_then(|name| name.chars().find(|c| c.is_alphanumeric())).map_or_else(|| "?".to_owned(), |c| c.to_uppercase().to_string())
+    }
+
+    /// "direct, 12 ms" or "relayed", once a path is chosen.
+    pub fn path_words(&self) -> Option<String> {
+        self.path.map(|path| if path.direct { format!("direct, {} ms", path.rtt_ms) } else { "relayed".to_owned() })
+    }
+
+    /// "10:41"-style words for why the share ended, or none while it has not.
+    pub fn ended_words(&self, clock: impl Fn(u64) -> String) -> Option<String> {
+        let ended = self.ended?;
+        let host = self.host_name();
+        let at = clock(ended.at);
+        Some(match ended.reason {
+            EndReason::Stopped => format!("{host} stopped sharing at {at}"),
+            EndReason::Denied => format!("{host} didn't let you in"),
+            EndReason::HostUnreachable => format!("Lost the connection to {host} at {at}"),
+            EndReason::Left => format!("You left at {at}"),
+            EndReason::Expired => format!("The share ran out of time at {at}"),
+            EndReason::ConversationClosed => format!("{host} closed the conversation at {at}"),
+            EndReason::SharingOff => format!("{host} turned sharing off at {at}"),
+            EndReason::HostShutdown => format!("{host} stopped ktrlr at {at}"),
+            EndReason::Removed => format!("{host} removed you at {at}"),
+            EndReason::Other => format!("The share ended at {at}"),
+        })
+    }
+
+    /// "ends in 58 min" while the share has a time limit that has not run out. The host's clock may differ from this computer's by a
+    /// few minutes: the line is a guide, not a countdown.
+    pub fn ends_in_words(&self, now_ms: u64) -> Option<String> {
+        let left = self.ends_at?.saturating_sub(now_ms) / 60_000;
+        Some(match left {
+            0 => "ends in under a minute".to_owned(),
+            1..=119 => format!("ends in {left} min"),
+            _ => format!("ends in {} h", left / 60),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct Entry {
+    view: JoinedView,
+    /// The revision of the rows the conversation holds. None until the first read of `share.joined` answered.
+    rows_revision: Option<u64>,
+    /// Rows that came while the read was on its way: they apply on top of its answer.
+    pending: Vec<Value>,
+}
+
+/// The most rows kept while a read is on its way.
+const PENDING_LIMIT: usize = 2000;
+
+/// What a `share.row` event does to the held conversation.
+#[derive(Debug, PartialEq)]
+pub enum RowAction {
+    Apply,
+    Held,
+    Unknown,
+}
+
+#[derive(Debug, Default)]
+pub struct Joined {
+    items: BTreeMap<String, Entry>,
+    /// How many times a joined share changed.
+    pub changes: u64,
+}
+
+/// The session id the conversation view holds a joined share's rows under. It names no real session, and its `:` keeps it from naming a machine.
+pub fn conversation_session(qualified_id: &str) -> String {
+    format!("joined:{qualified_id}")
+}
+
+impl Joined {
+    /// Takes one view as `share.joined.changed` or `share.joined` has it. Answers the id when its rows must be read: a new revision came.
+    pub fn apply(&mut self, machine: &str, view: &Value) -> Option<String> {
+        let mut view: JoinedView = serde_json::from_value(view.clone()).ok()?;
+        if view.machine.is_empty() {
+            view.machine = machine.to_owned();
+        }
+        let id = view.qualified_id();
+        let entry = self.items.entry(id.clone()).or_insert_with(|| Entry { view: view.clone(), rows_revision: None, pending: Vec::new() });
+        let wanted = view.revision > 0 && entry.rows_revision != Some(view.revision) && view.state != JoinedState::Failed;
+        entry.view = view;
+        self.changes += 1;
+        wanted.then_some(id)
+    }
+
+    /// Takes `share.list`'s `joined`: the views replace what the app held, and the ones the daemon no longer has go. Answers the ids to read.
+    pub fn replace(&mut self, listed: &Value) -> Vec<String> {
+        let views: Vec<Value> = listed["joined"].as_array().cloned().unwrap_or_default();
+        let machines: Vec<String> = views.iter().filter_map(|v| v["machine"].as_str().map(str::to_owned)).collect();
+        let mut kept = Vec::new();
+        let mut read = Vec::new();
+        for view in &views {
+            let machine = view["machine"].as_str().unwrap_or("local");
+            if let Some(id) = self.apply(machine, view) {
+                read.push(id);
+            }
+            if let Ok(parsed) = serde_json::from_value::<JoinedView>(view.clone()) {
+                kept.push(qualify(if parsed.machine.is_empty() { machine } else { &parsed.machine }, &parsed.id));
+            }
+        }
+        let answered = |machine: &str| machines.iter().any(|m| m == machine) || machine == "local";
+        self.items.retain(|id, entry| kept.contains(id) || !answered(&entry.view.machine));
+        read
+    }
+
+    /// A view the app has not heard of yet (the answer of `share.join`), unless an event brought a newer one first.
+    pub fn note(&mut self, machine: &str, view: &Value) {
+        let Ok(parsed) = serde_json::from_value::<JoinedView>(view.clone()) else { return };
+        if !self.items.contains_key(&qualify(if parsed.machine.is_empty() { machine } else { &parsed.machine }, &parsed.id)) {
+            self.apply(machine, view);
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<&JoinedView> {
+        self.items.get(id).map(|entry| &entry.view)
+    }
+
+    pub fn forget(&mut self, id: &str) {
+        if self.items.remove(id).is_some() {
+            self.changes += 1;
+        }
+    }
+
+    /// A row of `share.row`: it applies at once when the rows are held, else it waits for the read.
+    pub fn row(&mut self, id: &str, row: &Value) -> RowAction {
+        let Some(entry) = self.items.get_mut(id) else { return RowAction::Unknown };
+        self.changes += 1;
+        if entry.rows_revision.is_some() {
+            return RowAction::Apply;
+        }
+        if entry.pending.len() < PENDING_LIMIT {
+            entry.pending.push(row.clone());
+        }
+        RowAction::Held
+    }
+
+    /// The read of `share.joined` answered: its rows are held for `revision`. Answers the rows that came meanwhile.
+    pub fn rows_held(&mut self, id: &str, revision: u64) -> Vec<Value> {
+        let Some(entry) = self.items.get_mut(id) else { return Vec::new() };
+        entry.rows_revision = Some(revision);
+        self.changes += 1;
+        std::mem::take(&mut entry.pending)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn view(id: &str, state: &str, revision: u64) -> Value {
+        json!({ "id": id, "machine": "local", "state": state, "name": "Alex", "host": "Priya", "agent": "claude", "working": false, "revision": revision, "created_at": 5 })
+    }
+
+    #[test]
+    fn a_new_revision_asks_for_the_rows_and_the_same_one_does_not() {
+        let mut joined = Joined::default();
+        assert_eq!(joined.apply("local", &view("sj-1", "pairing", 0)), None, "nothing to read before a snapshot");
+        assert_eq!(joined.apply("local", &view("sj-1", "live", 1)).as_deref(), Some("local/sj-1"));
+        joined.rows_held("local/sj-1", 1);
+        assert_eq!(joined.apply("local", &view("sj-1", "live", 1)), None, "the same revision is read already");
+        assert_eq!(joined.apply("local", &view("sj-1", "live", 2)).as_deref(), Some("local/sj-1"), "a new snapshot is read again");
+    }
+
+    #[test]
+    fn a_row_waits_for_the_read_and_then_applies_on_top_of_it() {
+        let mut joined = Joined::default();
+        joined.apply("local", &view("sj-1", "live", 1));
+        assert_eq!(joined.row("local/sj-1", &json!({ "id": "a" })), RowAction::Held);
+        assert_eq!(joined.rows_held("local/sj-1", 1), [json!({ "id": "a" })]);
+        assert_eq!(joined.row("local/sj-1", &json!({ "id": "b" })), RowAction::Apply);
+        assert_eq!(joined.row("local/sj-9", &json!({ "id": "b" })), RowAction::Unknown);
+    }
+
+    #[test]
+    fn a_list_replaces_the_joined_shares_of_the_machines_that_answered() {
+        let mut joined = Joined::default();
+        joined.apply("local", &view("sj-1", "live", 0));
+        joined.apply("box", &json!({ "id": "sj-2", "machine": "box", "state": "live", "name": "A" }));
+        let read = joined.replace(&json!({ "joined": [view("sj-3", "live", 1)] }));
+        assert_eq!(read, ["local/sj-3"]);
+        assert!(joined.get("local/sj-1").is_none(), "this computer answered without it");
+        assert!(joined.get("box/sj-2").is_some(), "box did not answer");
+    }
+
+    #[test]
+    fn the_header_and_the_ended_line_use_the_hosts_words() {
+        let mut view: JoinedView =
+            serde_json::from_value(json!({ "id": "sj-1", "machine": "local", "state": "live", "host": "Priya", "agent": "claude", "path": { "direct": true, "rtt_ms": 12 }, "ends_at": 3_600_000u64 }))
+                .unwrap();
+        assert_eq!((view.host_initial().as_str(), view.path_words().as_deref()), ("P", Some("direct, 12 ms")));
+        assert_eq!(view.ends_in_words(60_000).as_deref(), Some("ends in 59 min"));
+        view.path = Some(Path { direct: false, rtt_ms: 80 });
+        assert_eq!(view.path_words().as_deref(), Some("relayed"));
+        let clock = |_: u64| "10:41".to_owned();
+        for (reason, words) in [
+            (EndReason::Stopped, "Priya stopped sharing at 10:41"),
+            (EndReason::Denied, "Priya didn't let you in"),
+            (EndReason::HostUnreachable, "Lost the connection to Priya at 10:41"),
+            (EndReason::Left, "You left at 10:41"),
+            (EndReason::Removed, "Priya removed you at 10:41"),
+        ] {
+            view.ended = Some(Ended { reason, at: 1 });
+            assert_eq!(view.ended_words(clock).as_deref(), Some(words));
+        }
+        view.host = None;
+        assert_eq!(view.host_name(), "the host");
+    }
+}

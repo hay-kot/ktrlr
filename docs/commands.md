@@ -2004,6 +2004,23 @@ Turn a guest away from a share, with the same ids as share.allow. Sharing is off
 | `share` | yes |
 | `guest` | yes |
 
+## `share.join.open`
+
+Open the Join dialog: a code, the name the host sees and, with more than one machine linked, the machine that holds the link (default: this computer). code fills the code field, as a ktrlr://join#<code> link does. The dialog follows the join in place, and a live share opens as its own tab. Sharing is off by default and not usable yet.
+
+| Argument | Required |
+|---|---|
+| `code` | no |
+| `machine` | no |
+
+## `share.leave`
+
+Leave a joined shared conversation, by its id with its machine (`local/sj-1a2b3c4d`). On a share that already ended it forgets it and closes its tab. Sharing is off by default and not usable yet.
+
+| Argument | Required |
+|---|---|
+| `joined` | yes |
+
 ## `share.stop`
 
 End a share now: its guests hear that it ended. Sharing is off by default and not usable yet.
