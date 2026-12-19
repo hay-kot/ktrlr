@@ -2421,6 +2421,7 @@ fn request_shares() {
 /// keeps a slow machine from holding up `call`.
 fn share_loop() {
     while SHARE_REFRESH.1.recv_blocking().is_ok() {
+        let seen = shared().joined.mark();
         let listed = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()).and_then(|mut client| client.call("share.list", json!({})));
         match listed {
             Ok(mut reply) => {
@@ -2428,7 +2429,7 @@ fn share_loop() {
                 let mut read = Vec::new();
                 change(|s| {
                     s.shares.replace(&reply);
-                    read = s.joined.replace(&reply);
+                    read = s.joined.replace(&reply, seen);
                 });
                 read.into_iter().for_each(request_joined_read);
             }

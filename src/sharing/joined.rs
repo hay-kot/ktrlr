@@ -155,6 +155,8 @@ struct Entry {
     rows_revision: Option<u64>,
     /// Rows that came while the read was on its way: they apply on top of its answer.
     pending: Vec<Value>,
+    /// Which entry this is by order of arrival (`Joined::births` when it came). A list only removes entries that came before it was asked for.
+    born: u64,
     /// Counts the events and lists that moved the view. A read that started before the latest one is stale.
     stamp: u64,
 }
@@ -187,6 +189,7 @@ pub struct Joined {
     pub changes: u64,
     /// `share.list` answered at least once. Until then a missing share may only not have been listed yet.
     pub listed: bool,
+    births: u64,
 }
 
 /// The agent name a joined share's rows are held under. It is fixed: the host's agent name arrives later (at Welcome) and a key that
@@ -206,12 +209,27 @@ impl Joined {
             view.machine = machine.to_owned();
         }
         let id = view.qualified_id();
-        let entry = self.items.entry(id.clone()).or_insert_with(|| Entry { view: view.clone(), rows_revision: None, pending: Vec::new(), stamp: 0 });
+        let entry = self.items.entry(id.clone()).or_insert_with(|| Entry { view: view.clone(), rows_revision: None, pending: Vec::new(), born: 0, stamp: 0 });
+        if entry.born == 0 {
+            entry.born = self.births + 1;
+            self.births += 1;
+        }
         entry.stamp += 1;
         let wanted = view.revision > 0 && entry.rows_revision != Some(view.revision) && view.state != JoinedState::Failed;
         entry.take(view);
         self.changes += 1;
         wanted.then_some(id)
+    }
+
+    #[cfg(test)]
+    fn replace_now(&mut self, listed: &Value) -> Vec<String> {
+        let seen = self.mark();
+        self.replace(listed, seen)
+    }
+
+    /// What to pass `replace` for a list asked for now: the list can only have seen the shares that exist at this point.
+    pub fn mark(&self) -> u64 {
+        self.births
     }
 
     /// The stamp a read of `id` starts with.
@@ -235,7 +253,7 @@ impl Joined {
     }
 
     /// Takes `share.list`'s `joined`: the views replace what the app held, and the ones the daemon no longer has go. Answers the ids to read.
-    pub fn replace(&mut self, listed: &Value) -> Vec<String> {
+    pub fn replace(&mut self, listed: &Value, seen: u64) -> Vec<String> {
         let views: Vec<Value> = listed["joined"].as_array().cloned().unwrap_or_default();
         let mut answered: Vec<String> = listed["machines"].as_array().into_iter().flatten().filter(|m| m["state"] == "connected").filter_map(|m| m["name"].as_str().map(str::to_owned)).collect();
         answered.push("local".to_owned());
@@ -251,7 +269,7 @@ impl Joined {
                 kept.push(qualify(if parsed.machine.is_empty() { machine } else { &parsed.machine }, &parsed.id));
             }
         }
-        self.items.retain(|id, entry| kept.contains(id) || !answered.contains(&entry.view.machine));
+        self.items.retain(|id, entry| kept.contains(id) || entry.born > seen || !answered.contains(&entry.view.machine));
         self.listed = true;
         self.changes += 1;
         read
@@ -342,7 +360,7 @@ mod tests {
         let mut joined = Joined::default();
         joined.apply("local", &view("sj-1", "live", 0));
         joined.apply("box", &json!({ "id": "sj-2", "machine": "box", "state": "live", "name": "A" }));
-        let read = joined.replace(&json!({ "joined": [view("sj-3", "live", 1)] }));
+        let read = joined.replace_now(&json!({ "joined": [view("sj-3", "live", 1)] }));
         assert_eq!(read, ["local/sj-3"]);
         assert!(joined.get("local/sj-1").is_none(), "this computer answered without it");
         assert!(joined.get("box/sj-2").is_some(), "box did not answer");
@@ -352,10 +370,23 @@ mod tests {
     fn a_remote_machine_that_answered_without_the_share_drops_it_and_one_that_did_not_keeps_it() {
         let mut joined = Joined::default();
         joined.apply("box", &json!({ "id": "sj-2", "machine": "box", "state": "live", "name": "A" }));
-        joined.replace(&json!({ "joined": [], "machines": [{ "name": "box", "state": "connecting" }] }));
+        joined.replace_now(&json!({ "joined": [], "machines": [{ "name": "box", "state": "connecting" }] }));
         assert!(joined.get("box/sj-2").is_some(), "box is not connected: its answer is missing, not empty");
-        joined.replace(&json!({ "joined": [], "machines": [{ "name": "box", "state": "connected" }] }));
+        joined.replace_now(&json!({ "joined": [], "machines": [{ "name": "box", "state": "connected" }] }));
         assert!(joined.get("box/sj-2").is_none(), "box answered without it");
+    }
+
+    #[test]
+    fn a_list_asked_for_before_a_share_came_does_not_remove_it() {
+        let mut joined = Joined::default();
+        joined.apply("local", &view("sj-1", "live", 0));
+        let seen = joined.mark();
+        joined.note("local", &view("sj-2", "pairing", 0));
+        joined.replace(&json!({ "joined": [view("sj-1", "live", 0)] }), seen);
+        assert!(joined.get("local/sj-2").is_some(), "the list went out before share.join answered, so it could not have held the share");
+        let seen = joined.mark();
+        joined.replace(&json!({ "joined": [view("sj-1", "live", 0)] }), seen);
+        assert!(joined.get("local/sj-2").is_none(), "a later list that lacks it removes it");
     }
 
     #[test]

@@ -35,12 +35,46 @@ pub trait Backend: Send + Sync + 'static {
     fn save_name(&self, machine: &str, name: &str) -> Result<(), Failure>;
     /// `share.join`: the joined share in state pairing.
     fn join(&self, code: &str, name: &str, machine: &str) -> Result<JoinedView, Failure>;
+    /// Called at once, before `leave` runs on the background executor, so the window stops treating the share as one to show.
+    fn leaving(&self, _joined: &str) {}
     /// `share.leave`: on a share that is still pairing or waiting it ends it, on an ended or failed one it forgets it.
     fn leave(&self, joined: &str) -> Result<(), Failure>;
     /// The joined share as the app knows it now.
     fn current(&self, joined: &str) -> Option<JoinedView>;
     /// The machines linked to this one, as `machine.list` has them.
     fn machines(&self) -> Vec<Value>;
+}
+
+/// The window's backend for the dialog: it notes a share the dialog leaves, so the window does not open a tab for it if the host lets
+/// the guest in before the leave lands.
+pub struct Guarded {
+    pub inner: Arc<dyn Backend>,
+    pub left: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+}
+
+impl Backend for Guarded {
+    fn name(&self, machine: &str) -> Result<String, Failure> {
+        self.inner.name(machine)
+    }
+    fn save_name(&self, machine: &str, name: &str) -> Result<(), Failure> {
+        self.inner.save_name(machine, name)
+    }
+    fn join(&self, code: &str, name: &str, machine: &str) -> Result<JoinedView, Failure> {
+        self.inner.join(code, name, machine)
+    }
+    fn leaving(&self, joined: &str) {
+        self.left.lock().unwrap().insert(joined.to_owned());
+        self.inner.leaving(joined);
+    }
+    fn leave(&self, joined: &str) -> Result<(), Failure> {
+        self.inner.leave(joined)
+    }
+    fn current(&self, joined: &str) -> Option<JoinedView> {
+        self.inner.current(joined)
+    }
+    fn machines(&self) -> Vec<Value> {
+        self.inner.machines()
+    }
 }
 
 pub struct DaemonBackend;
@@ -208,10 +242,14 @@ impl JoinDialog {
             let asked = machine.clone();
             let answer = cx.background_executor().spawn(async move { backend.name(&asked) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let Ok(name) = answer else { return };
                 if this.machine != machine {
                     return;
                 }
+                let Ok(name) = answer else {
+                    // The old machine's name no longer counts as one the settings gave, so a typed name is saved to this one.
+                    this.prefilled = String::new();
+                    return;
+                };
                 let typed = this.name.read(cx).value().to_string();
                 if typed.is_empty() || typed == this.prefilled {
                     this.name.update(cx, |s, cx| s.set_value(name.clone(), window, cx));
@@ -412,6 +450,7 @@ fn clean(failure: Failure) -> Failure {
 
 /// `share.leave` for a share nobody holds a dialog for. A failure goes to the log with the share's id and never the code.
 fn leave_in_background(backend: Arc<dyn Backend>, id: String, executor: &BackgroundExecutor) {
+    backend.leaving(&id);
     executor
         .spawn(async move {
             if let Err(failure) = backend.leave(&id) {
@@ -516,11 +555,12 @@ mod tests {
         joined: Arc<Mutex<Option<JoinedView>>>,
         join_error: Arc<Mutex<Option<Failure>>>,
         machines: Vec<Value>,
+        failing_names: Vec<&'static str>,
     }
 
     impl Fake {
         fn new() -> Fake {
-            Fake { calls: Default::default(), name: "Alex", joined: Default::default(), join_error: Default::default(), machines: Vec::new() }
+            Fake { calls: Default::default(), name: "Alex", joined: Default::default(), join_error: Default::default(), machines: Vec::new(), failing_names: Vec::new() }
         }
 
         fn calls(&self) -> Vec<String> {
@@ -535,6 +575,9 @@ mod tests {
     impl Backend for Fake {
         fn name(&self, machine: &str) -> Result<String, Failure> {
             self.calls.lock().unwrap().push(format!("name {machine}"));
+            if self.failing_names.contains(&machine) {
+                return Err(Failure { message: "unreachable".into(), hint: String::new(), op_id: None });
+            }
             Ok(self.name.to_owned())
         }
         fn save_name(&self, machine: &str, name: &str) -> Result<(), Failure> {
@@ -822,5 +865,17 @@ mod tests {
         click(cx, "join-primary");
         let shown = cx.read(|cx| host.read(cx).dialog.read(cx).failure().map(|f| (f.message.clone(), f.hint.clone())));
         assert_eq!(shown, Some(("noroute".to_owned(), "try again".to_owned())));
+    }
+
+    #[gpui::test]
+    fn a_name_read_that_fails_for_the_new_machine_still_saves_the_typed_name_to_it(cx: &mut TestAppContext) {
+        let mut fake = Fake::new();
+        fake.failing_names = vec!["box"];
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp"));
+        let dialog = dialog(&host, cx);
+        cx.update(|window, cx| dialog.update(cx, |dialog, cx| dialog.pick_machine("box".to_owned(), window, cx)));
+        cx.run_until_parked();
+        click(cx, "join-primary");
+        assert_eq!(&fake.calls()[2..], ["save_name box Alex", "join 7-amber-kelp|Alex|box"], "the name that came from the old machine is saved to the new one");
     }
 }

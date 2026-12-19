@@ -1071,7 +1071,7 @@ pub struct AppWindow {
     guest_views: HashMap<String, (Entity<crate::sharing::guest_view::GuestView>, Subscription)>,
     /// Joined shares this window is leaving (the person closed their tab or pressed Leave): their tab does not come back while the daemon
     /// still lists them as live.
-    left_joined: HashSet<String>,
+    left_joined: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
     /// `joined.changes` at the last look for a joined share with no tab.
     guest_seen: u64,
     /// The join-request toasts that are open, by overlay id: each closes when its guest is answered anywhere.
@@ -1382,7 +1382,7 @@ impl AppWindow {
             join_dialog: None,
             join_backend: std::sync::Arc::new(crate::sharing::join::DaemonBackend),
             guest_views: HashMap::new(),
-            left_joined: HashSet::new(),
+            left_joined: Default::default(),
             guest_seen: 0,
             share_toasts: Vec::new(),
             repo_checkout: None,
@@ -8997,7 +8997,8 @@ impl AppWindow {
     /// The Join dialog. `code` fills its code field (a `ktrlr://join#` link), `machine` picks the machine that holds the link.
     fn open_join_dialog(&mut self, code: Option<String>, machine: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_join_dialog(window, cx);
-        let dialog = cx.new(|cx| crate::sharing::join::JoinDialog::new(self.join_backend.clone(), code, machine, window, cx));
+        let backend: std::sync::Arc<dyn crate::sharing::join::Backend> = std::sync::Arc::new(crate::sharing::join::Guarded { inner: self.join_backend.clone(), left: self.left_joined.clone() });
+        let dialog = cx.new(|cx| crate::sharing::join::JoinDialog::new(backend, code, machine, window, cx));
         let subscription = cx.subscribe_in(&dialog, window, |this, _, event: &crate::sharing::join::JoinDialogEvent, window, cx| {
             this.close_join_dialog(window, cx);
             if let crate::sharing::join::JoinDialogEvent::Live(id) = event
@@ -9072,7 +9073,7 @@ impl AppWindow {
         if gone {
             return;
         }
-        self.left_joined.insert(id.clone());
+        self.left_joined.lock().unwrap().insert(id.clone());
         cx.spawn_in(window, async move |this, cx| {
             let params = json!({ "joined": id });
             let result = cx.background_executor().spawn(async move { calls.lifecycle("share.leave", params) }).await;
@@ -9080,7 +9081,7 @@ impl AppWindow {
                 Ok(_) if was_over => crate::daemon::forget_joined(&id),
                 Ok(_) => {}
                 Err(e) => {
-                    this.left_joined.remove(&id);
+                    this.left_joined.lock().unwrap().remove(&id);
                     let showing: Vec<_> = this.guest_views.values().map(|(view, _)| view.clone()).filter(|view| view.read(cx).joined_id() == id).collect();
                     for view in showing {
                         view.update(cx, |view, cx| view.leave_failed(cx));
@@ -9105,13 +9106,17 @@ impl AppWindow {
         if changes == self.guest_seen {
             return;
         }
-        self.guest_seen = changes;
-        self.left_joined.retain(|id| open.contains(id));
+        let previous = std::mem::replace(&mut self.guest_seen, changes);
+        crate::daemon::with_joined(|j| self.left_joined.lock().unwrap().retain(|id| j.get(id).is_some_and(|v| !v.is_over())));
         let shown: HashSet<String> = self.view_blocks(crate::sharing::guest_view::VIEW).into_iter().filter_map(|(_, props)| props["joined"].as_str().map(str::to_owned)).collect();
-        let missing: Vec<String> = open.into_iter().filter(|id| !shown.contains(id) && !self.left_joined.contains(id)).collect();
+        let missing: Vec<String> = {
+            let left = self.left_joined.lock().unwrap();
+            open.into_iter().filter(|id| !shown.contains(id) && !left.contains(id)).collect()
+        };
         for id in missing {
             if let Err(e) = self.open_guest_tab(&id, window, cx) {
                 tracing::info!("cannot reopen the tab of a joined share: {e}");
+                self.guest_seen = previous;
             }
         }
     }
@@ -20372,7 +20377,9 @@ mod tests {
             Ok(())
         }
         fn join(&self, _: &str, _: &str, _: &str) -> Result<crate::sharing::JoinedView, crate::new_session::Failure> {
-            Err(crate::new_session::Failure { message: "no daemon in this test".into(), hint: String::new(), op_id: None })
+            let pairing = serde_json::json!({ "id": "sj-w4", "machine": "local", "state": "pairing", "name": "Alex", "working": false, "revision": 0, "created_at": 1 });
+            crate::daemon::apply_joined_for_test("local", pairing.clone());
+            Ok(serde_json::from_value(pairing).unwrap())
         }
         fn leave(&self, _: &str) -> Result<(), crate::new_session::Failure> {
             Ok(())
@@ -20511,6 +20518,33 @@ mod tests {
         crate::daemon::mark_joined_listed_for_test();
         redraw(cx);
         assert!(cx.debug_bounds("guest-gone-close").is_some(), "after it answered, a share that is not listed offers Close");
+
+        let tabs_of = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, joined: &'static str| {
+            view.update(cx, |this, _| this.view_blocks(VIEW).into_iter().filter(|(_, props)| props["joined"] == joined).count())
+        };
+        view.update_in(cx, |this, window, cx| this.open_link("ktrlr://join#7-amber-kelp", window, cx)).unwrap();
+        cx.run_until_parked();
+        let dialog = view.update(cx, |this, _| this.join_dialog.as_ref().expect("the dialog is open").0.clone());
+        dialog.update(cx, |dialog, cx| dialog.join(cx));
+        cx.run_until_parked();
+        assert_eq!(dialog.read_with(cx, |d, _| d.step().clone()), crate::sharing::join::Step::Joining("local/sj-w4".to_owned()));
+        dialog.update(cx, |dialog, cx| dialog.cancel(cx));
+        cx.run_until_parked();
+        assert!(view.update(cx, |this, _| this.join_dialog.is_none()), "Cancel closes the dialog");
+        crate::daemon::apply_joined_for_test("local", live("live", json!({ "id": "sj-w4" })));
+        view.update_in(cx, |this, window, cx| this.reopen_guest_tabs(window, cx));
+        cx.run_until_parked();
+        assert_eq!(tabs_of(&view, cx, "local/sj-w4"), 0, "the host let the guest in before the leave landed: the cancelled share gets no tab");
+
+        crate::daemon::apply_joined_for_test("local", live("live", json!({ "id": "sj-w5" })));
+        view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = false);
+        let seen = view.update(cx, |this, _| this.guest_seen);
+        view.update_in(cx, |this, window, cx| this.reopen_guest_tabs(window, cx));
+        assert_eq!(tabs_of(&view, cx, "local/sj-w5"), 0, "no document: the tab cannot open");
+        assert_eq!(view.update(cx, |this, _| this.guest_seen), seen, "a failed open is not marked seen");
+        view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = true);
+        view.update_in(cx, |this, window, cx| this.reopen_guest_tabs(window, cx));
+        assert_eq!(tabs_of(&view, cx, "local/sj-w5"), 1, "the next look retries and opens it");
     }
 
     fn tab_of(window: &super::AppWindow, joined: &str) -> String {
