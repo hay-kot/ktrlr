@@ -6,7 +6,7 @@
 /// Frames kept from the top of the stack. The bottom of a UI thread's stack is the run loop, which says nothing.
 pub const DEPTH: usize = 64;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct Stack {
     pcs: [usize; DEPTH],
     len: usize,
@@ -31,21 +31,75 @@ impl Stack {
     }
 }
 
-/// The stack seen most often among `samples`, and how many samples had it. A pause in one blocking call shows the
-/// same stack in every sample; busy work shows a different leaf in each, and then the first sample stands.
-pub fn most_seen(samples: &[Stack]) -> Option<(&Stack, usize)> {
-    let mut best: Option<(&Stack, usize)> = None;
-    for stack in samples {
-        let seen = samples.iter().filter(|other| *other == stack).count();
+/// Where the UI thread was over the samples of one pause.
+#[derive(Debug, PartialEq)]
+pub struct Held {
+    pub samples: usize,
+    /// Samples in which the UI thread waited for events, or was woken and waited for a CPU: the two look the same.
+    pub idle: usize,
+    /// Samples that show `stack`.
+    pub same: usize,
+    /// The busy stack seen most, top first (`a | b | c`), at most `frames` names. Empty when every sample was idle.
+    pub stack: String,
+}
+
+/// Counts the idle samples and names the stack seen most among the others, the first one on a tie. Busy samples are
+/// compared by function name: work in one function lands on a different instruction in each sample, while an idle
+/// wait is the same to the byte, so a vote over addresses picks the idle wait over the work.
+pub fn held_in(samples: &[Stack], frames: usize) -> Held {
+    vote(
+        samples
+            .iter()
+            .map(|stack| {
+                let names = names(stack);
+                (!idle(&names)).then(|| names[..names.len().min(frames)].join(" | "))
+            })
+            .collect(),
+    )
+}
+
+/// `described` holds one entry per sample: its stack as a line, or None for an idle sample.
+fn vote(described: Vec<Option<String>>) -> Held {
+    let samples = described.len();
+    let busy: Vec<String> = described.into_iter().flatten().collect();
+    let mut best: Option<(&String, usize)> = None;
+    for stack in &busy {
+        let seen = busy.iter().filter(|other| *other == stack).count();
         if best.is_none_or(|(_, most)| seen > most) {
             best = Some((stack, seen));
         }
     }
-    best
+    let (stack, same) = best.map_or((String::new(), 0), |(stack, same)| (stack.clone(), same));
+    Held { samples, idle: samples - busy.len(), same, stack }
 }
 
-/// The stack as one line, top first: `a | b | c`. Repeated frames show once, and at most `frames` are named.
-pub fn describe(stack: &Stack, frames: usize) -> String {
+/// The frames of AppKit's wait for the next event, top first from the kernel call to `-[NSApplication run]`.
+const WAIT_FOR_EVENTS: [&str; 12] = [
+    "mach_msg",
+    "__CFRunLoopServiceMachPort",
+    "__CFRunLoopRun",
+    "_CFRunLoopRunSpecific",
+    "CFRunLoopRunSpecific",
+    "RunCurrentEventLoopInMode",
+    "ReceiveNextEventCommon",
+    "_BlockUntilNextEventMatchingListInMode",
+    "_DPSBlockUntilNextEventMatchingListInMode",
+    "_DPSNextEvent",
+    "-[NSApplication(NSEventRouting) _nextEventMatchingEventMask:",
+    "-[NSApplication(NSEventRouting) nextEventMatchingMask:",
+];
+
+/// The top-level wait for events: every frame above `-[NSApplication run]` is AppKit's wait for the next event. A
+/// nested run loop (a modal, a live resize, a menu, a call that spins one) has other frames between and is busy. A
+/// macOS that renames a frame makes no sample idle, which reports as before rather than hiding work.
+fn idle(names: &[String]) -> bool {
+    let Some(run) = names.iter().position(|name| name == "-[NSApplication run]") else { return false };
+    let above = &names[..run];
+    above.iter().any(|name| name == "__CFRunLoopServiceMachPort") && above.iter().all(|name| WAIT_FOR_EVENTS.iter().any(|frame| name.starts_with(frame)))
+}
+
+/// The stack's function names, top first. A frame repeated in a row shows once.
+fn names(stack: &Stack) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for (i, pc) in stack.frames().iter().enumerate() {
         // A return address points after its call, which may already be the next function.
@@ -53,11 +107,8 @@ pub fn describe(stack: &Stack, frames: usize) -> String {
         if names.last() != Some(&name) {
             names.push(name);
         }
-        if names.len() == frames {
-            break;
-        }
     }
-    names.join(" | ")
+    names
 }
 
 /// A demangled name without hashes or generic arguments (`<Vec<u8>>::push::<u8>` reads `<Vec>::push`), cut at
@@ -247,20 +298,45 @@ mod mac {
 mod tests {
     use super::*;
 
-    fn stack(pcs: &[usize]) -> Stack {
-        let mut stack = Stack::empty();
-        for pc in pcs {
-            stack.push(*pc);
-        }
-        stack
+    fn named(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
     }
 
     #[test]
-    fn the_stack_seen_most_wins_and_the_first_breaks_a_tie() {
-        let (a, b) = (stack(&[1, 2]), stack(&[3, 2]));
-        assert_eq!(most_seen(&[a, b, b]).map(|(s, n)| (s.frames().to_vec(), n)), Some((vec![3, 2], 2)));
-        assert_eq!(most_seen(&[a, b]).map(|(s, n)| (s.frames().to_vec(), n)), Some((vec![1, 2], 1)));
-        assert!(most_seen(&[]).is_none());
+    fn busy_samples_vote_by_name_and_idle_samples_are_counted() {
+        let (a, b) = (Some("a | run".to_owned()), Some("b | run".to_owned()));
+        assert_eq!(vote(vec![None, b.clone(), None, a.clone(), a.clone(), None]), Held { samples: 6, idle: 3, same: 2, stack: "a | run".into() });
+        assert_eq!(vote(vec![a.clone(), b.clone()]), Held { samples: 2, idle: 0, same: 1, stack: "a | run".into() }, "the first breaks a tie");
+        assert_eq!(vote(vec![None, None]), Held { samples: 2, idle: 2, same: 0, stack: String::new() });
+        assert_eq!(vote(Vec::new()), Held { samples: 0, idle: 0, same: 0, stack: String::new() });
+    }
+
+    #[test]
+    fn only_the_top_level_wait_for_events_is_idle() {
+        let run_loop = [
+            "mach_msg2_trap",
+            "mach_msg2_internal",
+            "mach_msg_overwrite",
+            "mach_msg",
+            "__CFRunLoopServiceMachPort",
+            "__CFRunLoopRun",
+            "_CFRunLoopRunSpecificWithOptions",
+            "RunCurrentEventLoopInMode",
+            "ReceiveNextEventCommon",
+            "_BlockUntilNextEventMatchingListInMode",
+            "_DPSBlockUntilNextEventMatchingListInMode",
+            "_DPSNextEvent",
+            "-[NSApplication(NSEventRouting) _nextEventMatchingEventMask:untilDate:inMode:dequeue:]",
+            "-[NSApplication(NSEventRouting) nextEventMatchingMask:untilDate:inMode:dequeue:]",
+        ];
+        let top = [&run_loop[..], &["-[NSApplication run]", "<gpui_macos::platform::MacPlatform as gpui::platform::Platform>::run", "ktrlr::main", "main"]].concat();
+        assert!(idle(&named(&top)), "the stack of the pause lines after an update");
+        let resize = [&run_loop[..], &["-[NSWindow(NSWindowResizing) _resizeWithEvent:]", "-[NSWindow sendEvent:]", "-[NSApplication sendEvent:]", "-[NSApplication run]"]].concat();
+        assert!(!idle(&named(&resize)), "a live resize spins a run loop of its own");
+        let nested = [&run_loop[..], &["-[NSApplication runModalForWindow:]", "ktrlr::dialog::open", "__CFRUNLOOP_IS_SERVICING_THE_MAIN_DISPATCH_QUEUE__", "-[NSApplication run]"]].concat();
+        assert!(!idle(&named(&nested)));
+        assert!(!idle(&named(&["ktrlr::terminal::TerminalView::ingest", "-[NSApplication run]"])));
+        assert!(!idle(&named(&run_loop)), "a wait outside NSApplication's run is no wait for events");
     }
 
     #[test]
@@ -303,7 +379,7 @@ mod tests {
         let mut seen = String::new();
         while !seen.contains("hold_here") && std::time::Instant::now() < deadline {
             if let Some(stack) = sample() {
-                seen = describe(&stack, 40);
+                seen = held_in(&[stack], 40).stack;
             }
             std::thread::yield_now();
         }

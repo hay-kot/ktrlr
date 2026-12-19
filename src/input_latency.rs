@@ -161,30 +161,32 @@ const STACK_FRAMES: usize = 24;
 
 /// Logs a UI thread pause that ended, with where the UI thread was held. Called from the watch thread.
 /// `late` is how late the UI thread's own beat came: well under `blocked`, the watch was late and the UI was not.
-pub(crate) fn pause(blocked: Duration, late: Duration, samples: &[crate::ui_stack::Stack]) {
+/// `fire_late` is how late the beat's timer fired, off the UI thread: `late` less that is the wait for the UI thread.
+pub(crate) fn pause(blocked: Duration, late: Duration, fire_late: Duration, samples: &[crate::ui_stack::Stack]) {
     let Ok(mut reporter) = PAUSES.lock() else { return };
     let Some(suppressed) = reporter.admit(Instant::now()) else { return };
     drop(reporter);
     let env = Environment::now();
-    let (samples, same, stack) = held_in(samples);
+    let held = held_in(samples);
     tracing::warn!(
         blocked_ms = blocked.as_millis() as u64,
         late_ms = late.as_millis() as u64,
+        fire_late_ms = fire_late.as_millis() as u64,
         load_1m = env.load_1m,
         memory_pressure = env.memory_pressure,
         busy_terminals = env.busy_terminals,
         suppressed,
-        samples,
-        same,
-        stack = ?stack,
+        samples = held.samples as u64,
+        idle = held.idle as u64,
+        same = held.same as u64,
+        stack = ?held.stack,
         "the UI thread paused"
     );
 }
 
-/// How many samples were taken, how many of them show the stack named, and that stack, top first.
-pub(crate) fn held_in(samples: &[crate::ui_stack::Stack]) -> (u64, u64, String) {
-    let Some((stack, same)) = crate::ui_stack::most_seen(samples) else { return (0, 0, String::new()) };
-    (samples.len() as u64, same as u64, crate::ui_stack::describe(stack, STACK_FRAMES))
+/// Where the UI thread was over `samples`, its stack cut to the frames a log line names.
+pub(crate) fn held_in(samples: &[crate::ui_stack::Stack]) -> crate::ui_stack::Held {
+    crate::ui_stack::held_in(samples, STACK_FRAMES)
 }
 
 /// Hands one slow key to the logger thread. The UI thread never writes the log itself: app.log is a file.

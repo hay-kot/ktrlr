@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- A "the UI thread paused" line in app.log now names the work the UI thread did, not its wait for events. It counts the samples in which the UI thread only waited (`idle`) and says how much of the delay came before the UI thread was asked (`fire_late_ms`), so a pause right after an update tells real work from a late timer. `ktrlr diagnostics` keeps both fields.
+
 ## [0.1.332] - 2026-12-19
 
 ### Chats

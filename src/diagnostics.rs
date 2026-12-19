@@ -11,7 +11,7 @@ use crate::{app_log, build_info};
 
 /// A message that starts with another one comes first: the first that a line contains names it.
 const MESSAGES: [&str; 5] = ["slow key to drawn text", "the UI thread paused briefly", "the UI thread paused", "the UI thread does not answer", "the UI thread answers again"];
-const FIELDS: [&str; 18] = [
+const FIELDS: [&str; 20] = [
     "surface",
     "total_ms",
     "write_queued_ms",
@@ -19,6 +19,7 @@ const FIELDS: [&str; 18] = [
     "rendered_ms",
     "blocked_ms",
     "late_ms",
+    "fire_late_ms",
     "load_1m",
     "memory_pressure",
     "busy_terminals",
@@ -27,6 +28,7 @@ const FIELDS: [&str; 18] = [
     "machine",
     "agent",
     "samples",
+    "idle",
     "same",
     "short_pauses",
     "long_pauses",
@@ -109,10 +111,10 @@ mod tests {
 
     #[test]
     fn a_pause_line_keeps_the_stack_it_was_held_in() {
-        let line = r#"2026-12-18T16:05:48.100Z  WARN ktrlr::input_latency: the UI thread paused blocked_ms=300 load_1m=Some(5.1) memory_pressure=normal busy_terminals=1 suppressed=0 samples=4 same=4 stack="mach_msg2_trap | -[CAMetalLayer nextDrawable] | <gpui_apple::metal_renderer::MetalRenderer>::draw""#;
+        let line = r#"2026-12-18T16:05:48.100Z  WARN ktrlr::input_latency: the UI thread paused blocked_ms=300 late_ms=280 fire_late_ms=20 load_1m=Some(5.1) memory_pressure=normal busy_terminals=1 suppressed=0 samples=6 idle=2 same=4 stack="mach_msg2_trap | -[CAMetalLayer nextDrawable] | <gpui_apple::metal_renderer::MetalRenderer>::draw""#;
         assert_eq!(
             keep(line).unwrap(),
-            r#"2026-12-18T16:05:48.100Z WARN the UI thread paused blocked_ms=300 load_1m=Some(5.1) memory_pressure=normal busy_terminals=1 suppressed=0 samples=4 same=4 stack="mach_msg2_trap | -[CAMetalLayer nextDrawable] | <gpui_apple::metal_renderer::MetalRenderer>::draw""#
+            r#"2026-12-18T16:05:48.100Z WARN the UI thread paused blocked_ms=300 late_ms=280 fire_late_ms=20 load_1m=Some(5.1) memory_pressure=normal busy_terminals=1 suppressed=0 samples=6 idle=2 same=4 stack="mach_msg2_trap | -[CAMetalLayer nextDrawable] | <gpui_apple::metal_renderer::MetalRenderer>::draw""#
         );
     }
 
