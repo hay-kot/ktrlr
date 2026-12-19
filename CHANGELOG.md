@@ -10,7 +10,7 @@
 
 #### Fixes
 
-- Diffs, changed-file counts and turn snapshots no longer fail with "cannot create a scratch index: File exists" after the app or a daemon was killed. Ktrlr also removes the scratch folders that killed processes left in the temp folder.
+- Diffs, changed-file counts and turn snapshots no longer fail with "cannot create a scratch index: File exists" after the app or a daemon was killed. Ktrlr also removes the scratch folders that killed processes left in the temp folder. For the same reason, `ktrlr shot` no longer fails on a file a killed app left, and `ktrlr record` no longer takes in frames from a killed recording.
 
 ## [0.1.330] - 2026-12-18
 
