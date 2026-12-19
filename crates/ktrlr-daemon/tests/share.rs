@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -124,6 +124,8 @@ const HOUR: u64 = 60 * MINUTE;
 struct World {
     rt: Arc<tokio::runtime::Runtime>,
     code_server: String,
+    /// While false, the code server takes connections and answers none: a slow server.
+    gate: tokio::sync::watch::Sender<bool>,
 }
 
 impl World {
@@ -133,15 +135,25 @@ impl World {
         let code_server = format!("ws://{}", listener.local_addr().unwrap());
         // One test makes dozens of shares from one address: the defaults would turn the later ones away.
         let config = MailboxConfig { max_plates_per_key: 256, rate: RateLimit { burst: 10_000, ..RateLimit::default() }, ..MailboxConfig::default() };
-        rt.spawn(accept_loop(listener, MailboxServer::new(config)));
-        World { rt: Arc::new(rt), code_server }
+        let (gate, open) = tokio::sync::watch::channel(true);
+        rt.spawn(accept_loop(listener, MailboxServer::new(config), open));
+        World { rt: Arc::new(rt), code_server, gate }
+    }
+
+    fn hold_the_code_server(&self) {
+        self.gate.send_replace(false);
+    }
+
+    fn release_the_code_server(&self) {
+        self.gate.send_replace(true);
     }
 }
 
 /// Admits each connection by its peer address, upgrades it by the admission's deadline and hands it to the server.
-async fn accept_loop(listener: tokio::net::TcpListener, server: MailboxServer) {
+async fn accept_loop(listener: tokio::net::TcpListener, server: MailboxServer, mut gate: tokio::sync::watch::Receiver<bool>) {
     loop {
         let Ok((stream, peer)) = listener.accept().await else { continue };
+        let _ = gate.wait_for(|open| *open).await;
         let Ok(admission) = server.admit(RateKey::new(peer.ip())) else { continue };
         let server = server.clone();
         tokio::spawn(async move {
@@ -159,6 +171,8 @@ struct Host {
     fake: Arc<Fake>,
     clock: Arc<AtomicU64>,
     world: World,
+    /// Endpoints the daemon was seen to close to the end.
+    closed_seen: AtomicUsize,
 }
 
 impl Host {
@@ -167,6 +181,10 @@ impl Host {
     }
 
     fn start_with(sharing: bool) -> Host {
+        Self::start_stub(sharing, STUB_CLAUDE)
+    }
+
+    fn start_stub(sharing: bool, stub: &str) -> Host {
         let world = World::start();
         let dir = common::socket_tempdir("kh");
         let paths = Paths::under(dir.path());
@@ -174,7 +192,8 @@ impl Host {
             std::fs::create_dir_all(folder).unwrap();
         }
         std::fs::write(paths.config_home.join("workspaces/cv/agent-workspace.yaml"), "version: 7\nname: Cv\n").unwrap();
-        executable(&paths.config_home.join("bin/claude"), STUB_CLAUDE);
+        executable(&paths.config_home.join("bin/claude"), stub);
+        executable(&paths.config_home.join("bin/pi"), "#!/bin/sh\nwhile IFS= read -r line; do :; done\n");
         write_config(&paths, &world.code_server, sharing);
 
         let fake = Arc::new(Fake::default());
@@ -193,7 +212,7 @@ impl Host {
         options.share_clock = Some(Arc::new(move || ticking.load(Ordering::SeqCst)));
         let daemon = Daemon::open(options).unwrap();
         common::serve(&daemon, &paths);
-        Host { dir, paths, daemon, fake, clock, world }
+        Host { dir, paths, daemon, fake, clock, world, closed_seen: AtomicUsize::new(0) }
     }
 
     fn conn(&self) -> Conn {
@@ -220,6 +239,20 @@ impl Host {
     fn answer(&self, conn: &mut Conn, session: &str) {
         conn.call("conversation.answer", json!({"session": session, "request": "r1", "allow": true})).unwrap();
         conversation_until(conn, session, |v| v["status"] == "idle");
+    }
+
+    /// The share engine is gone and its endpoint was closed to the end, not only dropped.
+    fn wait_engine_closed(&self) {
+        wait_for("the engine closes with the last share", || !self.daemon.share_engine_open());
+        let seen = self.closed_seen.load(Ordering::SeqCst);
+        wait_for("the endpoint closes to the end", || self.daemon.share_endpoints_closed() > seen);
+        self.closed_seen.store(seen + 1, Ordering::SeqCst);
+    }
+
+    /// Sends a host message and waits until the agent has read it. What a guest sent before it would have reached the agent first.
+    fn marker(&self, conn: &mut Conn, session: &str, text: &str) {
+        conn.call("conversation.send", json!({"session": session, "text": text})).unwrap();
+        wait_for("the agent reads the host's message", || self.agent_input().contains(text));
     }
 
     /// What the stub agent has read, as lines.
@@ -254,7 +287,7 @@ impl Drop for Host {
 fn write_config(paths: &Paths, code_server: &str, sharing: bool) {
     // The Drive watch publishes at times of its own; a root whose parent is missing keeps it quiet.
     let unwatched = paths.run_dir.join("no-such-parent/drive");
-    let agents = json!({"default": "claude", "profiles": {"claude": {"command": paths.config_home.join("bin/claude")}}, "open_in": {"claude": "conversation"}});
+    let agents = json!({"default": "claude", "profiles": {"claude": {"command": paths.config_home.join("bin/claude")}, "pi": {"command": paths.config_home.join("bin/pi")}}, "open_in": {"claude": "conversation"}});
     let config = json!({"drive": {"root": unwatched}, "agents": agents, "share": {"enabled": sharing, "code_server": code_server}});
     std::fs::write(paths.config_home.join("daemon.json"), config.to_string()).unwrap();
 }
@@ -330,6 +363,22 @@ impl Guest {
             link
         });
         self.link = Some(link);
+    }
+
+    /// Whether the host turns the guest away when it dials again: its place was given back, or it gets nothing and the link closes.
+    fn redial_is_refused(&mut self) -> bool {
+        let rt = self.rt.clone();
+        let dialed = rt.block_on(async { tokio::time::timeout(test_support::PATIENCE, self.endpoint.dial(&self.host)).await }).expect("the dial ends");
+        match dialed {
+            Err(_) => true,
+            Ok(mut link) => rt
+                .block_on(async {
+                    let _ = link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION }).await;
+                    tokio::time::timeout(test_support::PATIENCE, link.recv::<Value>()).await
+                })
+                .expect("the host answers or closes")
+                .is_err(),
+        }
     }
 
     fn send(&mut self, msg: GuestMsg) {
@@ -464,6 +513,8 @@ fn a_guest_pairs_asks_to_join_and_reads_only_the_shared_conversation_with_no_way
     share_until(&mut conn, &share, |v| v["guests"][0]["state"] == "left");
     let after = conn.call("conversation.show", json!({"session": shared})).unwrap()["items"].clone();
     assert_eq!(before, after, "a proposal changes nothing in the conversation");
+    // The agent reads its input in order: once it has read a host message sent after the proposal, a proposal that was forwarded would be in.
+    h.marker(&mut conn, &shared, "host marker");
     assert!(!h.agent_input().contains("rm -rf"), "no proposal reached an agent: {}", h.agent_input());
 
     let rest = guest.heard_to_the_end();
@@ -475,7 +526,7 @@ fn a_guest_pairs_asks_to_join_and_reads_only_the_shared_conversation_with_no_way
 
     let stopped = conn.call("share.stop", json!({"share": share})).unwrap();
     assert_eq!(stopped["ended"]["reason"], "stopped", "{stopped}");
-    wait_for("the engine closes with the last share", || !h.daemon.share_engine_open());
+    h.wait_engine_closed();
 }
 
 #[test]
@@ -492,6 +543,40 @@ fn a_denied_guest_hears_denied_and_its_link_closes() {
     assert_eq!(guest.heard_to_the_end(), vec![HostMsg::Denied]);
     let again = conn.call("share.allow", json!({"share": share, "guest": gid})).unwrap_err();
     assert_eq!(kind(&again), "conflict", "a denied guest stays out: {again}");
+}
+
+#[test]
+fn a_denied_guest_cannot_dial_again_and_neither_can_one_whose_share_was_stopped() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    // A share that stays pending keeps the endpoint open, so a refused dial is the allow list's doing and not a closed endpoint's.
+    conn.call("share.create", json!({"session": shared, "ends": "manual"})).unwrap();
+    let denied_share = conn.call("share.create", json!({"session": shared})).unwrap();
+    let (mut denied, gid) = h.join(&mut conn, &denied_share, "Dana");
+    conn.call("share.deny", json!({"share": denied_share["id"], "guest": gid})).unwrap();
+    assert_eq!(denied.heard_to_the_end(), vec![HostMsg::Denied]);
+    assert!(denied.redial_is_refused(), "a denied guest was forgotten");
+
+    let stopped_share = conn.call("share.create", json!({"session": shared})).unwrap();
+    let (mut stopped, gid) = h.join(&mut conn, &stopped_share, "Sam");
+    conn.call("share.allow", json!({"share": stopped_share["id"], "guest": gid})).unwrap();
+    stopped.welcomed_and_snapshot();
+    conn.call("share.stop", json!({"share": stopped_share["id"]})).unwrap();
+    assert!(matches!(stopped.heard_to_the_end().as_slice(), [HostMsg::Ended { reason: EndReason::Stopped, .. }]));
+    assert!(stopped.redial_is_refused(), "a stopped share's guest was forgotten");
+}
+
+#[test]
+fn a_guest_who_paired_and_never_says_hello_loses_its_place_after_thirty_seconds() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    let mut guest = Guest::pair(&h.world, created["code"].as_str().unwrap(), "Quiet");
+    share_until(&mut conn, created["id"].as_str().unwrap(), |v| v["code"].is_null());
+    h.set_clock(T0 + 31_000);
+    assert!(guest.redial_is_refused(), "the host gave the paired place up");
 }
 
 #[test]
@@ -516,7 +601,7 @@ fn stopping_a_share_tells_the_guest_why_and_the_engine_closes_with_the_last_shar
     assert_eq!(again["ended"], stopped["ended"], "stopping an ended share changes nothing");
 
     conn.call("share.stop", json!({"share": second_id})).unwrap();
-    wait_for("the engine closes with the last share", || !h.daemon.share_engine_open());
+    h.wait_engine_closed();
     let listed = conn.call("share.list", json!({})).unwrap();
     assert_eq!(listed["shares"].as_array().unwrap().iter().map(|s| s["state"].as_str().unwrap()).collect::<Vec<_>>(), ["ended", "ended"], "ended shares stay listed: {listed}");
     let created_again = conn.call("share.create", json!({"session": shared})).unwrap();
@@ -538,14 +623,16 @@ fn turning_sharing_off_in_daemon_json_ends_every_share_with_sharing_off() {
     guest.welcomed_and_snapshot();
 
     h.set_sharing(false);
-    for share in [&pending, &live] {
-        let id = share["id"].clone();
-        let ended = events.event_matching(|kind, data| kind == "share.changed" && data["share"]["id"] == id && data["share"]["state"] == "ended");
+    // The shares end in no fixed order, so one pass takes both announcements.
+    let mut waiting: Vec<Value> = vec![pending["id"].clone(), live["id"].clone()];
+    while !waiting.is_empty() {
+        let ended = events.event_matching(|kind, data| kind == "share.changed" && data["share"]["state"] == "ended" && waiting.contains(&data["share"]["id"]));
         assert_eq!(ended["share"]["ended"]["reason"], "sharing_off", "{ended}");
+        waiting.retain(|id| *id != ended["share"]["id"]);
     }
     let heard = guest.heard_to_the_end();
     assert!(matches!(heard.as_slice(), [HostMsg::Ended { reason: EndReason::SharingOff, .. }]), "{heard:?}");
-    wait_for("the engine closes", || !h.daemon.share_engine_open());
+    h.wait_engine_closed();
     let refused = conn.call("share.create", json!({"session": shared})).unwrap_err();
     assert_eq!(kind(&refused), "invalid", "{refused}");
 }
@@ -579,12 +666,14 @@ fn a_guest_message_the_protocol_does_not_allow_closes_that_guests_link_and_nothi
     conn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
     guest.welcomed_and_snapshot();
 
-    guest.send(GuestMsg::Propose { id: "p1".into(), text: "   ".into() });
+    guest.send(GuestMsg::Propose { id: String::new(), text: "smuggled words".into() });
     wait_for("the host drops the guest", || guest_state(&mut conn, &share, gid) == "lost");
     assert!(guest.heard_to_the_end().is_empty());
     let view = conn.call("share.show", json!({"share": share})).unwrap();
     assert_eq!(view["state"], "live", "a lost link may come back, so the share stays live: {view}");
-    assert!(!h.agent_input().contains("   "));
+    h.answer(&mut conn, &shared);
+    h.marker(&mut conn, &shared, "host marker");
+    assert!(!h.agent_input().contains("smuggled words"), "{}", h.agent_input());
 }
 
 #[test]
@@ -611,7 +700,7 @@ fn a_code_nobody_used_expires_after_ten_minutes_and_a_share_ends_at_its_end() {
     assert_eq!(ended["ended"]["reason"], "expired", "{ended}");
     let heard = guest.heard_to_the_end();
     assert!(matches!(heard.as_slice(), [HostMsg::Ended { reason: EndReason::Expired, .. }]), "{heard:?}");
-    wait_for("the engine closes", || !h.daemon.share_engine_open());
+    h.wait_engine_closed();
 }
 
 #[test]
@@ -631,4 +720,119 @@ fn ended_shares_stay_listed_newest_first_and_only_the_last_twenty_are_kept() {
     assert_eq!(ids.len(), 20, "{listed}");
     assert!(!ids.contains(&made[0].as_str()) && !ids.contains(&made[1].as_str()), "the oldest two were dropped");
     assert_eq!(ids[0], made[21], "newest first");
+}
+
+#[test]
+fn the_code_view_counts_down_by_the_hosts_clock_and_goes_with_the_code() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["code_expires_in_ms"], 10 * MINUTE, "{created}");
+    h.set_clock(T0 + 3 * MINUTE);
+    let shown = conn.call("share.show", json!({"share": id})).unwrap();
+    assert_eq!((shown["code_expires_in_ms"].clone(), shown["code_expires_at"].clone()), (json!(7 * MINUTE), json!(T0 + 10 * MINUTE)), "{shown}");
+    let listed = conn.call("share.list", json!({})).unwrap();
+    assert_eq!(listed["shares"][0]["code_expires_in_ms"], 7 * MINUTE, "{listed}");
+
+    let _guest = Guest::pair(&h.world, created["code"].as_str().unwrap(), "Alex Kim");
+    let paired = share_until(&mut conn, &id, |v| v["code"].is_null());
+    assert!(paired.get("code_expires_in_ms").is_none(), "no code, no countdown: {paired}");
+}
+
+#[test]
+fn a_create_that_waits_on_a_slow_code_server_leaves_no_share_when_sharing_is_turned_off_meanwhile() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    h.world.hold_the_code_server();
+    let (socket, session) = (h.paths.socket.clone(), shared.clone());
+    let creating = std::thread::spawn(move || Conn::greeted(&socket).call("share.create", json!({"session": session})));
+    wait_for("the create waits on the code server", || h.daemon.share_engine_open());
+    h.set_sharing(false);
+    wait_for("the daemon reads the new config", || conn.call("share.settings", json!({})).unwrap()["enabled"] == false);
+    h.world.release_the_code_server();
+    let refused = creating.join().unwrap().unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "{refused}");
+    assert_eq!(conn.call("share.list", json!({})).unwrap()["shares"], json!([]), "the create left nothing behind");
+    h.wait_engine_closed();
+}
+
+#[test]
+fn a_machine_keeps_eight_shares_waiting_for_a_guest() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let first = conn.call("share.create", json!({"session": shared})).unwrap();
+    for _ in 1..8 {
+        conn.call("share.create", json!({"session": shared})).unwrap();
+    }
+    let refused = conn.call("share.create", json!({"session": shared})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert!(refused["data"]["hint"].as_str().unwrap().contains("ktrl share stop"), "{refused}");
+    conn.call("share.stop", json!({"share": first["id"]})).unwrap();
+    conn.call("share.create", json!({"session": shared})).unwrap();
+}
+
+#[test]
+fn deleting_a_session_ends_its_share_as_closed() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let deleted = h.chat(&mut conn, "Deleted", "make a file");
+    h.answer(&mut conn, &deleted);
+    let made = conn.call("share.create", json!({"session": deleted})).unwrap();
+    conn.call("session.delete", json!({"session": deleted})).unwrap();
+    let ended = share_until(&mut conn, made["id"].as_str().unwrap(), |v| v["state"] == "ended");
+    assert_eq!(ended["ended"]["reason"], "conversation_closed", "{ended}");
+}
+
+/// A stub whose conversation outgrows one wire frame: six long answers and a tool that answers with megabytes.
+const STUB_BIG: &str = r#"#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+big() { head -c "$1" /dev/zero | tr '\0' x; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.in"
+  case "$line" in
+    *'"type":"user"'*)
+      for n in 1 2 3 4 5 6; do
+        printf '{"type":"assistant","message":{"id":"m%s","content":[{"type":"text","text":"%s"}]}}\n' "$n" "$(big 250000)"
+      done
+      printf '%s\n' '{"type":"assistant","message":{"id":"mt","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}'
+      printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"%s","is_error":false}]}}\n' "$(big 3000000)"
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_transcript_over_one_frame_and_a_huge_tool_output_reach_the_guest_in_pieces_that_fit() {
+    let h = Host::start_stub(true, STUB_BIG);
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Big", "workspace": "local/workspace/personal:cv", "prompt": "go"})).unwrap();
+    let shared = bare(created["id"].as_str().unwrap()).to_owned();
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && v["items"].as_array().unwrap().iter().any(|i| i["kind"] == "tool"));
+    let ids = item_ids(&mut conn, &shared);
+
+    let made = conn.call("share.create", json!({"session": shared})).unwrap();
+    let (mut guest, gid) = h.join(&mut conn, &made, "Alex Kim");
+    conn.call("share.allow", json!({"share": made["id"], "guest": gid})).unwrap();
+    let mut seen = BTreeSet::new();
+    let mut heard = Vec::new();
+    while seen != ids {
+        let msg = guest.next().expect("the link survives a transcript over one frame");
+        seen.extend(rows_of(std::slice::from_ref(&msg)).iter().map(|r| r.id.clone()));
+        heard.push(msg);
+    }
+    let first_snapshot = heard.iter().find_map(|m| if let HostMsg::Snapshot { rows, .. } = m { Some(rows.len()) } else { None }).unwrap();
+    assert!(first_snapshot < ids.len(), "the snapshot carries the rows that fit and the rest follow as rows");
+    let rows = rows_of(&heard);
+    let long: Vec<&&Row> = rows.iter().filter(|r| r.kind == RowKind::Assistant).collect();
+    assert_eq!(long.len(), 6, "{}", rows.len());
+    assert!(long.iter().all(|r| r.text.len() < 250_000 && r.text.contains("more bytes not shared")), "a long answer is clipped and says so");
+    let tool = rows.iter().find(|r| r.kind == RowKind::Tool).unwrap();
+    assert!(tool.tool.as_ref().unwrap().output.len() < 300_000, "a tool's megabytes are clipped");
+
+    guest.send(GuestMsg::Leave);
+    share_until(&mut conn, made["id"].as_str().unwrap(), |v| v["guests"][0]["state"] == "left");
 }

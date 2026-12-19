@@ -664,6 +664,11 @@ impl Daemon {
         share::tick(&self.inner);
     }
 
+    /// How many share endpoints were closed to the end. A share's last end closes its endpoint on a thread of its own, so a test waits for this to rise.
+    pub fn share_endpoints_closed(&self) -> usize {
+        self.inner.state().shares.endpoints_closed()
+    }
+
     /// Whether the share runtime and endpoint exist. They do only while a hosted share is pending or live.
     pub fn share_engine_open(&self) -> bool {
         self.inner.state().shares.engine_open()

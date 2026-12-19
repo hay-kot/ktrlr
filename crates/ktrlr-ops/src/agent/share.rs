@@ -265,6 +265,10 @@ pub struct ShareView {
     /// When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_expires_at: Option<u64>,
+    /// Milliseconds the code still works, by the clock of the machine that hosts the share when the view was made. A viewer on another
+    /// machine counts down from this, not from `code_expires_at`, so that a skewed clock does not change the countdown. Absent without a code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_expires_in_ms: Option<u64>,
     /// When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends_at: Option<u64>,

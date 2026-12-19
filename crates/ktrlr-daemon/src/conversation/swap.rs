@@ -278,7 +278,12 @@ fn take_back(inner: &Arc<Inner>, session: &str, name: &str) {
 /// Ends the process or terminal of the agent a switch replaced.
 fn end_old_agent(inner: &Arc<Inner>, old: &Slot, terminal: Option<&Terminal>) {
     // The old agent's runtime goes whole: its models, commands and items belong to the old agent.
-    let runtime = inner.state().conversations.by_key.remove(&old.key);
+    let runtime = {
+        let mut state = inner.state();
+        // A share of the old agent's conversation ends with it: the new agent's conversation is another one.
+        crate::share::conversation_closed(&mut state, Some(&old.key));
+        state.conversations.by_key.remove(&old.key)
+    };
     stop_process(runtime.and_then(|conversation| conversation.process));
     if let Some(terminal) = terminal
         && let Err(e) = inner.terminals.kill(&terminal.address)

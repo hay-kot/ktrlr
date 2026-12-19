@@ -1,34 +1,65 @@
 //! The host side of a share, as the network sees it: rows out, a guest's few messages in. Everything here runs on the share
-//! runtime and knows nothing of the daemon's state: a task reports what happened through a channel, and the daemon thread
-//! that reads it (`Shares::apply`) decides what it means under the state lock. The only thing a guest's frame can become
-//! is a `Report`, which the thread matches on; no frame reaches a conversation or an op.
+//! runtime and knows nothing of the daemon's state: a task reports what happened through a bounded channel, and the daemon
+//! thread that reads it (`Shares::apply`) decides what it means under the state lock. Nothing a guest sends becomes more than a
+//! `Report`: a proposal is read, checked and dropped here, so no frame reaches a conversation or an op.
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use ::share::wire::{GuestMsg, HostMsg, Row, RowEvent, RowKind, RowTool, RowToolStatus};
+use ::share::wire::{GuestMsg, HostMsg, Row, RowEvent, RowKind, RowTool, RowToolStatus, Status};
 use ::share::{Code, EndpointId, Link, LinkError, LinkHandle, LinkReader, LinkWriter, PairError, PeerAddr, ShareEndpoint, ShareRuntime, pairing};
 use ktrlr_ops::agent::conversation::{Item, ItemKind, ToolCall, ToolStatus};
 use serde::Serialize;
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 /// Frames a guest's queue holds. Past it the guest gets a fresh snapshot in place of the backlog.
 pub(crate) const GUEST_QUEUE: usize = 256;
 
+/// Reports the daemon thread has not applied yet. A task that finds it full does not wait for room on a runtime thread.
+pub(crate) const REPORTS: usize = 1024;
+
 /// How long a link that dialed gets to send its hello.
 const HELLO_WAIT: Duration = Duration::from_secs(10);
-
-/// How long a host waits for a guest to close after the last frame: closing at once could cut that frame off.
-const LINGER: Duration = Duration::from_secs(2);
 
 /// The longest a pairing waits for the guest: the code server forgets the code then.
 pub(crate) const PAIR_WAIT: Duration = Duration::from_secs(10 * 60);
 
-/// Held by every task that reaches a guest. The engine waits for all of them to drop before it closes the endpoint.
+/// The most a row's text or a tool's output carries to a guest, in bytes. With the input cap a row always fits one frame.
+const MAX_ROW_TEXT: usize = 192 * 1024;
+const MAX_ROW_INPUT: usize = 32 * 1024;
+
+/// The rows a snapshot carries before the rest follow as row frames, so that no frame nears the wire's frame limit.
+const SNAPSHOT_BUDGET: usize = 512 * 1024;
+
+/// The waits that keep a guest that stops reading from holding a link and a task for ever.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Timing {
+    /// The longest one frame may take to send.
+    pub send_wait: Duration,
+    /// How long a frame already under way may finish once the share is over, before the link closes with it.
+    pub finish_wait: Duration,
+    /// How long the host waits for the guest to close after the last frame: closing at once could cut that frame off.
+    pub linger: Duration,
+    /// Messages a guest may send at once, and how often it gets one more.
+    pub burst: u32,
+    pub refill: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing { send_wait: Duration::from_secs(10), finish_wait: Duration::from_secs(2), linger: Duration::from_secs(2), burst: 30, refill: Duration::from_millis(500) }
+    }
+}
+
+/// Held by every task that reaches a guest or the endpoint. The engine waits for all of them to drop before it closes the endpoint.
 pub(crate) type Guard = mpsc::Sender<()>;
+
+pub(crate) type Reports = SyncSender<Report>;
 
 /// What a task reports to the daemon thread that applies it.
 pub(crate) enum Report {
@@ -38,14 +69,66 @@ pub(crate) enum Report {
     PairFailed { share: String, why: String },
     /// A paired guest connected and sent its hello.
     Hello { endpoint: EndpointId, link: GuestLink },
-    /// A guest's message, decoded and not yet checked.
-    Guest { share: String, guest: u8, msg: GuestMsg },
-    /// A guest's link ended. `broke`: it sent a frame that did not decode or was too large.
+    /// The guest said it leaves.
+    Left { share: String, guest: u8 },
+    /// A guest's link ended. `broke`: it sent what the protocol does not allow, or too much of it.
     LinkEnded { share: String, guest: u8, broke: bool },
     /// The guest's writer dropped its backlog: it needs a fresh snapshot.
     Resync { share: String, guest: u8 },
     /// Something ended: look whether the engine is still needed.
     Check,
+}
+
+/// Hands a report to the daemon thread. A full channel does not block the task: a blocking-pool thread waits for room instead, since
+/// the reports that matter (a pairing, a hello, a link's end) cannot be dropped.
+pub(crate) fn report(reports: &Reports, report: Report) {
+    match reports.try_send(report) {
+        Ok(()) => {}
+        Err(TrySendError::Full(report)) => {
+            let reports = reports.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = reports.send(report);
+            });
+        }
+        Err(TrySendError::Disconnected(report)) => {
+            if let Report::Hello { link, .. } = report {
+                link.close("the host is gone");
+            }
+        }
+    }
+}
+
+/// The endpoint ids this host lets in, counted: one guest can be paired with two shares, and the end of one must not lock it out of
+/// the other.
+pub(crate) struct Allowlist {
+    endpoint: Weak<ShareEndpoint>,
+    counts: Mutex<HashMap<EndpointId, usize>>,
+}
+
+impl Allowlist {
+    pub(crate) fn new(endpoint: &Arc<ShareEndpoint>) -> Allowlist {
+        Allowlist { endpoint: Arc::downgrade(endpoint), counts: Mutex::new(HashMap::new()) }
+    }
+
+    pub(crate) fn allow(&self, id: EndpointId) {
+        *crate::lock(&self.counts).entry(id).or_default() += 1;
+        if let Some(endpoint) = self.endpoint.upgrade() {
+            endpoint.allow(id);
+        }
+    }
+
+    /// Gives one allowance back. The id is refused from the last one on.
+    pub(crate) fn forget(&self, id: EndpointId) {
+        let mut counts = crate::lock(&self.counts);
+        let Some(count) = counts.get_mut(&id) else { return };
+        *count -= 1;
+        if *count == 0 {
+            counts.remove(&id);
+            if let Some(endpoint) = self.endpoint.upgrade() {
+                endpoint.forget(id);
+            }
+        }
+    }
 }
 
 /// The three halves of a guest's connection after its hello.
@@ -61,32 +144,52 @@ impl GuestLink {
     }
 }
 
+/// What goes to one guest.
+// A frame is built, queued once and sent: boxing it would only add an allocation per row.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Out {
+    Msg(HostMsg),
+    /// The whole transcript. The writer cuts it into frames that fit, so a long one needs no more room in the queue.
+    Snapshot {
+        rows: Vec<Row>,
+        status: Status,
+    },
+}
+
 /// What the daemon says to one guest, queued without waiting: a full queue marks the guest behind and the frame is dropped.
 pub(crate) struct Outbox {
-    frames: mpsc::Sender<HostMsg>,
+    frames: mpsc::Sender<Out>,
     behind: Arc<AtomicBool>,
     last: Option<oneshot::Sender<Option<HostMsg>>>,
 }
 
 /// The receiving ends of an `Outbox`, which the writer task owns.
-struct Queue {
-    frames: mpsc::Receiver<HostMsg>,
-    last: oneshot::Receiver<Option<HostMsg>>,
-    behind: Arc<AtomicBool>,
+pub(crate) struct Queue {
+    pub(crate) frames: mpsc::Receiver<Out>,
+    pub(crate) last: oneshot::Receiver<Option<HostMsg>>,
+    pub(crate) behind: Arc<AtomicBool>,
 }
 
 impl Outbox {
-    fn new(capacity: usize) -> (Outbox, Queue) {
+    pub(crate) fn new(capacity: usize) -> (Outbox, Queue) {
         let (frames, rx) = mpsc::channel(capacity);
         let (last, final_frame) = oneshot::channel();
         let behind = Arc::new(AtomicBool::new(false));
         (Outbox { frames, behind: behind.clone(), last: Some(last) }, Queue { frames: rx, last: final_frame, behind })
     }
 
-    pub(crate) fn push(&self, msg: HostMsg) {
-        if self.frames.try_send(msg).is_err() {
+    fn queue(&self, out: Out) {
+        if self.frames.try_send(out).is_err() {
             self.behind.store(true, Ordering::SeqCst);
         }
+    }
+
+    pub(crate) fn push(&self, msg: HostMsg) {
+        self.queue(Out::Msg(msg));
+    }
+
+    pub(crate) fn push_snapshot(&self, rows: Vec<Row>, status: Status) {
+        self.queue(Out::Snapshot { rows, status });
     }
 
     /// Sends `last` ahead of whatever is queued, then closes the connection. Nothing more goes out after it.
@@ -98,77 +201,178 @@ impl Outbox {
 }
 
 /// Starts the writer and reader tasks of a connected guest and returns the way to talk to the writer.
-pub(crate) fn serve(runtime: &ShareRuntime, share: &str, guest: u8, link: GuestLink, reports: Sender<Report>, guard: Guard) -> Outbox {
+pub(crate) fn serve(runtime: &ShareRuntime, share: &str, guest: u8, link: GuestLink, reports: Reports, guard: Guard, timing: Timing) -> Outbox {
     let (outbox, queue) = Outbox::new(GUEST_QUEUE);
     let GuestLink { handle, writer, reader } = link;
-    runtime.spawn(write_loop(writer, handle, queue, reports.clone(), share.to_owned(), guest, guard.clone()));
-    runtime.spawn(read_loop(reader, reports, share.to_owned(), guest, guard));
+    runtime.spawn(write_loop(writer, handle.clone(), queue, reports.clone(), share.to_owned(), guest, timing, guard.clone()));
+    runtime.spawn(read_loop(reader, handle, reports, share.to_owned(), guest, timing, guard));
     outbox
 }
 
-async fn write_loop(mut writer: LinkWriter, handle: LinkHandle, mut queue: Queue, reports: Sender<Report>, share: String, guest: u8, _guard: Guard) {
-    loop {
-        tokio::select! {
+/// A snapshot as frames that each fit: the first rows that stay under `SNAPSHOT_BUDGET` in a snapshot, the rest as row frames in order.
+fn snapshot_frames(rows: Vec<Row>, status: Status) -> Vec<HostMsg> {
+    let mut first = Vec::new();
+    let mut later = Vec::new();
+    let mut size = 0;
+    for row in rows {
+        let bytes = serde_json::to_vec(&row).map_or(0, |v| v.len());
+        if later.is_empty() && (first.is_empty() || size + bytes <= SNAPSHOT_BUDGET) {
+            size += bytes;
+            first.push(row);
+        } else {
+            later.push(row);
+        }
+    }
+    let mut frames = vec![HostMsg::Snapshot { rows: first, status }];
+    frames.extend(later.into_iter().map(|row| HostMsg::Row { row }));
+    frames
+}
+
+fn frames_of(out: Out) -> Vec<HostMsg> {
+    match out {
+        Out::Msg(msg) => vec![msg],
+        Out::Snapshot { rows, status } => snapshot_frames(rows, status),
+    }
+}
+
+/// Sends one frame within `wait`. A frame too large for the wire is skipped, since it would only fail again; any other
+/// failure, or a guest that stops taking frames, ends the link.
+async fn send_frame(writer: &mut LinkWriter, msg: &HostMsg, wait: Duration) -> Result<(), ()> {
+    match timeout(wait, writer.send(msg)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(LinkError::FrameTooLarge(size))) => {
+            tracing::warn!(size, "a frame for a guest was too large and was skipped");
+            Ok(())
+        }
+        _ => Err(()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn write_loop(mut writer: LinkWriter, handle: LinkHandle, mut queue: Queue, reports: Reports, share: String, guest: u8, timing: Timing, _guard: Guard) {
+    let mut finished: Option<Option<HostMsg>> = None;
+    'frames: loop {
+        let out = tokio::select! {
             biased;
             last = &mut queue.last => {
-                if let Ok(Some(msg)) = last
-                    && writer.send(&msg).await.is_ok()
-                {
-                    let _ = timeout(LINGER, handle.closed()).await;
-                }
-                break;
+                finished = Some(last.ok().flatten());
+                break 'frames;
             }
-            frame = queue.frames.recv() => {
-                let Some(frame) = frame else { break };
-                if writer.send(&frame).await.is_err() {
-                    break;
+            out = queue.frames.recv() => match out {
+                Some(out) => out,
+                None => break 'frames,
+            },
+        };
+        for msg in frames_of(out) {
+            let send = timeout(timing.send_wait, writer.send(&msg));
+            tokio::pin!(send);
+            let sent = tokio::select! {
+                sent = &mut send => sent,
+                last = &mut queue.last => {
+                    // The share is over while a frame is under way: it gets a moment to finish, since the last frame cannot follow a cut one.
+                    finished = Some(last.ok().flatten());
+                    match timeout(timing.finish_wait, &mut send).await {
+                        Ok(sent) => sent,
+                        Err(_) => break 'frames,
+                    }
                 }
-                if queue.behind.swap(false, Ordering::SeqCst) {
-                    while queue.frames.try_recv().is_ok() {}
-                    let _ = reports.send(Report::Resync { share: share.clone(), guest });
-                }
+            };
+            match sent {
+                Ok(Ok(())) => {}
+                Ok(Err(LinkError::FrameTooLarge(size))) => tracing::warn!(size, "a frame for a guest was too large and was skipped"),
+                _ => break 'frames,
+            }
+            if finished.is_some() {
+                break 'frames;
             }
         }
+        if queue.behind.swap(false, Ordering::SeqCst) {
+            while queue.frames.try_recv().is_ok() {}
+            if reports.try_send(Report::Resync { share: share.clone(), guest }).is_err() {
+                queue.behind.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+    if let Some(Some(msg)) = finished
+        && send_frame(&mut writer, &msg, timing.finish_wait).await.is_ok()
+    {
+        let _ = timeout(timing.linger, handle.closed()).await;
     }
     handle.close("done");
 }
 
-async fn read_loop(mut reader: LinkReader, reports: Sender<Report>, share: String, guest: u8, _guard: Guard) {
+/// How many messages a guest may send: a burst, then one more each `refill`.
+struct Budget {
+    tokens: f64,
+    burst: f64,
+    refill: Duration,
+    at: Instant,
+}
+
+impl Budget {
+    fn new(timing: Timing) -> Budget {
+        Budget { tokens: f64::from(timing.burst), burst: f64::from(timing.burst), refill: timing.refill, at: Instant::now() }
+    }
+
+    fn take(&mut self) -> bool {
+        let now = Instant::now();
+        self.tokens = (self.tokens + now.duration_since(self.at).as_secs_f64() / self.refill.as_secs_f64().max(f64::MIN_POSITIVE)).min(self.burst);
+        self.at = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Reads what a guest sends. A proposal is validated and dropped here, since this slice has nowhere to send it; a guest that leaves is
+/// reported once; one that sends what the protocol does not allow, or more than its budget, loses its link. Nothing else reaches the
+/// daemon thread, so a guest cannot make it work by flooding.
+async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports, share: String, guest: u8, timing: Timing, _guard: Guard) {
+    let mut budget = Budget::new(timing);
     loop {
-        match reader.recv::<GuestMsg>().await {
+        let broke = match reader.recv::<GuestMsg>().await {
             Ok(msg) => {
-                if reports.send(Report::Guest { share: share.clone(), guest, msg }).is_err() {
-                    return;
+                if !budget.take() || msg.validate().is_err() {
+                    true
+                } else {
+                    match msg {
+                        GuestMsg::Hello { .. } => true,
+                        GuestMsg::Propose { .. } | GuestMsg::Withdraw { .. } => continue,
+                        GuestMsg::Leave => {
+                            report(&reports, Report::Left { share, guest });
+                            return;
+                        }
+                    }
                 }
             }
-            Err(error) => {
-                let broke = matches!(error, LinkError::Decode(_) | LinkError::FrameTooLarge(_));
-                let _ = reports.send(Report::LinkEnded { share, guest, broke });
-                return;
-            }
+            Err(error) => matches!(error, LinkError::Decode(_) | LinkError::FrameTooLarge(_)),
+        };
+        if broke {
+            handle.close("a message the protocol does not allow");
         }
+        report(&reports, Report::LinkEnded { share, guest, broke });
+        return;
     }
 }
 
 /// Takes every connection the endpoint accepts, waits for its hello, and hands it to the daemon thread. A link that does not
 /// say hello at once, or says something else first, is closed.
-pub(crate) async fn accept_loop(endpoint: Arc<ShareEndpoint>, reports: Sender<Report>, guard: Guard) {
+pub(crate) async fn accept_loop(endpoint: Arc<ShareEndpoint>, reports: Reports, guard: Guard) {
     while let Ok(link) = endpoint.accept().await {
         tokio::spawn(first_frame(link, reports.clone(), guard.clone()));
     }
 }
 
-async fn first_frame(mut link: Link, reports: Sender<Report>, _guard: Guard) {
+async fn first_frame(mut link: Link, reports: Reports, _guard: Guard) {
     let hello = timeout(HELLO_WAIT, link.recv::<GuestMsg>()).await;
     match hello {
         Ok(Ok(msg @ GuestMsg::Hello { .. })) if msg.validate().is_ok() => {
             let endpoint = link.peer();
             let (handle, writer, reader) = link.split();
-            let link = GuestLink { handle, writer, reader };
-            if let Err(lost) = reports.send(Report::Hello { endpoint, link }) {
-                let Report::Hello { link, .. } = lost.0 else { return };
-                link.close("the host is gone");
-            }
+            report(&reports, Report::Hello { endpoint, link: GuestLink { handle, writer, reader } });
         }
         _ => link.close("expected a hello"),
     }
@@ -176,20 +380,21 @@ async fn first_frame(mut link: Link, reports: Sender<Report>, _guard: Guard) {
 
 /// Pairs with the guest who types `code`: shares this endpoint's address through the code server, then lets the guest's endpoint
 /// id in. The id is allowed here, before the report, so a guest that dials at once is not turned away.
-pub(crate) async fn pair_host<C: ::share::MailboxChannel>(endpoint: Arc<ShareEndpoint>, channel: C, code: Code, share: String, reports: Sender<Report>) {
+pub(crate) async fn pair_host<C: ::share::MailboxChannel>(endpoint: Arc<ShareEndpoint>, allowed: Arc<Allowlist>, channel: C, code: Code, share: String, reports: Reports, _guard: Guard) {
     let paired = async {
         let me: PeerAddr = endpoint.addr().await.map_err(|e| e.to_string())?;
         pairing::host(channel, &code, &me, PAIR_WAIT).await.map_err(|e: PairError| e.to_string())
     }
     .await;
-    let report = match paired {
+    drop(endpoint);
+    let out = match paired {
         Ok(paired) => {
-            endpoint.allow(paired.peer.id());
+            allowed.allow(paired.peer.id());
             Report::Paired { share, endpoint: paired.peer.id(), name: paired.peer_name.unwrap_or_default(), words: paired.check_words }
         }
         Err(why) => Report::PairFailed { share, why },
     };
-    let _ = reports.send(report);
+    report(&reports, out);
 }
 
 /// What a guest is allowed to see of one conversation entry. The wire row is the share crate's own type, so an entry's new field
@@ -206,7 +411,7 @@ pub(crate) fn row_of(item: &Item) -> Row {
             ItemKind::Notice => RowKind::Notice,
             ItemKind::Event => RowKind::Event,
         },
-        text: item.text.clone(),
+        text: clip(&item.text, MAX_ROW_TEXT),
         tool: item.tool.as_ref().map(tool_of),
         event: item.event.as_ref().map(|event| RowEvent { kind: word(&event.kind), summary: event.summary.clone(), failed: event.failed }),
         streaming: item.streaming,
@@ -218,8 +423,8 @@ fn tool_of(tool: &ToolCall) -> RowTool {
     RowTool {
         name: tool.name.clone(),
         kind: tool.kind.as_ref().map(word),
-        input: tool.input.clone(),
-        output: tool.output.clone(),
+        input: clip_input(&tool.input),
+        output: clip(&tool.output, MAX_ROW_TEXT),
         status: match tool.status {
             ToolStatus::Running => RowToolStatus::Running,
             ToolStatus::Asking => RowToolStatus::Asking,
@@ -229,6 +434,25 @@ fn tool_of(tool: &ToolCall) -> RowTool {
             ToolStatus::Lost => RowToolStatus::Lost,
         },
     }
+}
+
+/// The first `max` bytes of `text`, cut on a character, with a line that says how much was left out. A row stays well under the
+/// wire's frame limit whatever the agent wrote: a tool can answer with megabytes.
+fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n[... {} more bytes not shared]", &text[..end], text.len() - end)
+}
+
+/// A tool's input as it is, or as a clipped string of its JSON when it is large.
+fn clip_input(input: &Value) -> Value {
+    let text = input.to_string();
+    if text.len() <= MAX_ROW_INPUT { input.clone() } else { Value::String(clip(&text, MAX_ROW_INPUT)) }
 }
 
 /// An enum's name on the wire (`shell`, `interrupted`), as serde writes it.
@@ -316,8 +540,8 @@ mod tests {
         assert!(!queue.behind.load(Ordering::SeqCst));
         outbox.push(status(true));
         assert!(queue.behind.load(Ordering::SeqCst), "the third frame did not fit");
-        assert_eq!(queue.frames.try_recv().unwrap(), status(true));
-        assert_eq!(queue.frames.try_recv().unwrap(), status(false));
+        assert!(matches!(queue.frames.try_recv().unwrap(), Out::Msg(m) if m == status(true)));
+        assert!(matches!(queue.frames.try_recv().unwrap(), Out::Msg(m) if m == status(false)));
         assert!(queue.frames.try_recv().is_err(), "the third frame was dropped, not queued");
     }
 
@@ -328,5 +552,189 @@ mod tests {
         outbox.finish(Some(HostMsg::Denied));
         outbox.finish(Some(HostMsg::Ended { reason: ::share::wire::EndReason::Stopped, at: 1 }));
         assert_eq!(queue.last.try_recv().unwrap(), Some(HostMsg::Denied), "the first finish counts, a second changes nothing");
+    }
+
+    /// A host-side link and the guest's, over loopback, with the guest's hello already read.
+    struct Wired {
+        guest: ::share::Link,
+        host: Option<GuestLink>,
+        _endpoints: (ShareEndpoint, ShareEndpoint),
+    }
+
+    fn wired(rt: &ShareRuntime) -> Wired {
+        use ::share::EndpointConfig;
+        use ::share::wire::PROTOCOL_VERSION;
+        rt.block_on(async {
+            let host = ShareEndpoint::bind(&EndpointConfig::new(None).loopback()).await.unwrap();
+            let guest = ShareEndpoint::bind(&EndpointConfig::new(None).loopback()).await.unwrap();
+            host.allow(guest.id());
+            guest.allow(host.id());
+            let addr = host.addr().await.unwrap();
+            let dial = async {
+                let mut link = guest.dial(&addr).await.unwrap();
+                link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION }).await.unwrap();
+                link
+            };
+            let (accepted, dialed) = tokio::join!(host.accept(), dial);
+            let mut link = accepted.unwrap();
+            assert!(matches!(link.recv::<GuestMsg>().await, Ok(GuestMsg::Hello { .. })));
+            let (handle, writer, reader) = link.split();
+            Wired { guest: dialed, host: Some(GuestLink { handle, writer, reader }), _endpoints: (host, guest) }
+        })
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn row(id: &str, text: String) -> Row {
+        Row { id: id.into(), kind: RowKind::Assistant, text, tool: None, event: None, streaming: false, parent: None }
+    }
+
+    fn start(rt: &ShareRuntime, wired: &mut Wired, timing: Timing) -> (Outbox, std::sync::mpsc::Receiver<Report>, mpsc::Receiver<()>) {
+        let (reports, received) = std::sync::mpsc::sync_channel(REPORTS);
+        let (guard, drained) = mpsc::channel(1);
+        (serve(rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, timing), received, drained)
+    }
+
+    #[test]
+    fn a_guest_that_never_reads_loses_its_link_within_the_deadlines_once_the_share_ends() {
+        let rt = ShareRuntime::start().unwrap();
+        let mut wired = wired(&rt);
+        let timing = Timing { send_wait: ms(300), finish_wait: ms(300), linger: ms(300), ..Timing::default() };
+        let (mut outbox, _reports, _drained) = start(&rt, &mut wired, timing);
+        // Far more than the connection's windows hold: the writer is stuck in a send the guest never takes.
+        let big = "x".repeat(700 * 1024);
+        for n in 0..64 {
+            outbox.push(HostMsg::Row { row: row(&format!("r{n}"), big.clone()) });
+        }
+        outbox.finish(Some(HostMsg::Ended { reason: ::share::wire::EndReason::Stopped, at: 1 }));
+        let (handle, _writer, _reader) = wired.guest.split();
+        rt.block_on(async { timeout(test_support::PATIENCE, handle.closed()).await.expect("the link closes once the deadlines pass") });
+    }
+
+    #[test]
+    fn a_guest_that_floods_messages_loses_its_link_and_costs_the_daemon_one_report() {
+        let rt = ShareRuntime::start().unwrap();
+        let mut wired = wired(&rt);
+        let (_outbox, reports, _drained) = start(&rt, &mut wired, Timing::default());
+        rt.block_on(async {
+            for n in 0..400 {
+                if wired.guest.send(&GuestMsg::Propose { id: format!("p{n}"), text: "x".into() }).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let first = test_support::wait_for_some("the host reports the flood", || reports.try_recv().ok());
+        assert!(matches!(first, Report::LinkEnded { broke: true, guest: 1, .. }));
+        assert!(reports.try_recv().is_err(), "the messages before it never reached the daemon thread");
+    }
+
+    #[test]
+    fn proposals_are_dropped_in_the_gateway_and_a_leave_is_reported_once() {
+        let rt = ShareRuntime::start().unwrap();
+        let mut wired = wired(&rt);
+        let (_outbox, reports, _drained) = start(&rt, &mut wired, Timing::default());
+        rt.block_on(async {
+            for n in 0..5 {
+                wired.guest.send(&GuestMsg::Propose { id: format!("p{n}"), text: "rm -rf /".into() }).await.unwrap();
+                wired.guest.send(&GuestMsg::Withdraw { id: format!("p{n}") }).await.unwrap();
+            }
+            wired.guest.send(&GuestMsg::Leave).await.unwrap();
+        });
+        let first = test_support::wait_for_some("the host reports the leave", || reports.try_recv().ok());
+        assert!(matches!(first, Report::Left { guest: 1, .. }), "the first report is the leave, so the proposals reported nothing");
+        assert!(reports.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_second_hello_or_an_invalid_message_ends_the_link_as_a_violation() {
+        for bad in [GuestMsg::Hello { version: 1 }, GuestMsg::Propose { id: String::new(), text: "x".into() }, GuestMsg::Propose { id: "p".into(), text: "  ".into() }] {
+            let rt = ShareRuntime::start().unwrap();
+            let mut wired = wired(&rt);
+            let (_outbox, reports, _drained) = start(&rt, &mut wired, Timing::default());
+            rt.block_on(wired.guest.send(&bad)).unwrap();
+            let first = test_support::wait_for_some("the host reports the violation", || reports.try_recv().ok());
+            assert!(matches!(first, Report::LinkEnded { broke: true, .. }), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_is_clipped_to_fit_one_frame_and_says_how_much_was_left_out() {
+        let mut shell = item("t1", ItemKind::Tool);
+        shell.text = "y".repeat(5 * 1024 * 1024);
+        shell.tool = Some(ToolCall {
+            name: "Bash".into(),
+            input: json!({"command": "z".repeat(1024 * 1024)}),
+            output: "é".repeat(3 * 1024 * 1024),
+            status: ToolStatus::Done,
+            request: None,
+            kind: None,
+            todos: Vec::new(),
+            tokens: None,
+            background: None,
+        });
+        let row = row_of(&shell);
+        assert!(serde_json::to_vec(&row).unwrap().len() < (::share::MAX_FRAME / 2) as usize);
+        assert!(row.text.contains("more bytes not shared"));
+        let tool = row.tool.unwrap();
+        assert!(tool.output.contains("more bytes not shared") && tool.output.starts_with('é'), "a cut lands on a character");
+        assert!(tool.input.is_string(), "a large input goes as clipped text");
+    }
+
+    #[test]
+    fn a_snapshot_is_cut_into_frames_that_fit_with_every_row_in_order() {
+        let rows: Vec<Row> = (0..40).map(|n| row(&format!("r{n}"), "x".repeat(100 * 1024))).collect();
+        let frames = snapshot_frames(rows.clone(), ::share::wire::Status { working: true });
+        let HostMsg::Snapshot { rows: first, .. } = &frames[0] else { panic!("a snapshot comes first") };
+        assert!(!first.is_empty() && first.len() < rows.len());
+        assert!(serde_json::to_vec(&frames[0]).unwrap().len() <= SNAPSHOT_BUDGET + 4096);
+        let ids: Vec<String> = frames
+            .iter()
+            .flat_map(|f| match f {
+                HostMsg::Snapshot { rows, .. } => rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+                HostMsg::Row { row } => vec![row.id.clone()],
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(ids, rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_long_transcript_and_a_huge_tool_output_reach_a_guest_over_a_real_link() {
+        let rt = ShareRuntime::start().unwrap();
+        let mut wired = wired(&rt);
+        let (outbox, _reports, _drained) = start(&rt, &mut wired, Timing::default());
+        let mut items: Vec<Item> = (0..8)
+            .map(|n| {
+                let mut a = item(&format!("a{n}"), ItemKind::Assistant);
+                a.text = "x".repeat(150 * 1024);
+                a
+            })
+            .collect();
+        let mut tool = item("t", ItemKind::Tool);
+        tool.tool = Some(ToolCall {
+            name: "Bash".into(),
+            input: json!({}),
+            output: "o".repeat(5 * 1024 * 1024),
+            status: ToolStatus::Done,
+            request: None,
+            kind: None,
+            todos: Vec::new(),
+            tokens: None,
+            background: None,
+        });
+        items.push(tool);
+        outbox.push_snapshot(items.iter().map(row_of).collect(), ::share::wire::Status { working: false });
+        let mut seen = Vec::new();
+        while seen.len() < items.len() {
+            let frame = rt.block_on(async { timeout(test_support::PATIENCE, wired.guest.recv::<Value>()).await }).expect("a frame in time").expect("the link stays open");
+            match HostMsg::from_frame(frame).unwrap() {
+                Some(HostMsg::Snapshot { rows, .. }) => seen.extend(rows.into_iter().map(|r| r.id)),
+                Some(HostMsg::Row { row }) => seen.push(row.id),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(seen, items.iter().map(|i| i.id.clone()).collect::<Vec<_>>());
     }
 }

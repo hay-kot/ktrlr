@@ -3174,7 +3174,11 @@ fn task_stop(inner: &Arc<Inner>, input: ConversationTaskIn) -> Result<Conversati
 
 /// Stops a session's conversation processes and forgets their items, when the session goes.
 pub(crate) fn forget(inner: &Inner, session: &str) {
-    inner.state().conversations.forget(session);
+    {
+        let mut state = inner.state();
+        crate::share::session_deleted(&mut state, session);
+        state.conversations.forget(session);
+    }
     unsent::forget(inner, session);
     turn_changes::forget(inner, session);
     host::end_session(inner, session);

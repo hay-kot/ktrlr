@@ -72511,6 +72511,15 @@
               "null"
             ]
           },
+          "code_expires_in_ms": {
+            "description": "Milliseconds the code still works, by the clock of the machine that hosts the share when the view was made. A viewer on another\nmachine counts down from this, not from `code_expires_at`, so that a skewed clock does not change the countdown. Absent without a code.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",
             "format": "uint64",
@@ -72782,6 +72791,15 @@
               "null"
             ]
           },
+          "code_expires_in_ms": {
+            "description": "Milliseconds the code still works, by the clock of the machine that hosts the share when the view was made. A viewer on another\nmachine counts down from this, not from `code_expires_at`, so that a skewed clock does not change the countdown. Absent without a code.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",
             "format": "uint64",
@@ -73015,6 +73033,15 @@
           },
           "code_expires_at": {
             "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "code_expires_in_ms": {
+            "description": "Milliseconds the code still works, by the clock of the machine that hosts the share when the view was made. A viewer on another\nmachine counts down from this, not from `code_expires_at`, so that a skewed clock does not change the countdown. Absent without a code.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -73330,6 +73357,15 @@
               },
               "code_expires_at": {
                 "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "code_expires_in_ms": {
+                "description": "Milliseconds the code still works, by the clock of the machine that hosts the share when the view was made. A viewer on another\nmachine counts down from this, not from `code_expires_at`, so that a skewed clock does not change the countdown. Absent without a code.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -73664,6 +73700,15 @@
               "null"
             ]
           },
+          "code_expires_in_ms": {
+            "description": "Milliseconds the code still works, by the clock of the machine that hosts the share when the view was made. A viewer on another\nmachine counts down from this, not from `code_expires_at`, so that a skewed clock does not change the countdown. Absent without a code.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",
             "format": "uint64",
@@ -73889,6 +73934,15 @@
           },
           "code_expires_at": {
             "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "code_expires_in_ms": {
+            "description": "Milliseconds the code still works, by the clock of the machine that hosts the share when the view was made. A viewer on another\nmachine counts down from this, not from `code_expires_at`, so that a skewed clock does not change the countdown. Absent without a code.",
             "format": "uint64",
             "minimum": 0,
             "type": [

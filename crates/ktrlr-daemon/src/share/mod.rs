@@ -8,7 +8,7 @@ mod ops;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,7 +19,7 @@ use ktrlr_ops::agent::share::{ShareEndReason, ShareEnded, ShareGuest, ShareGuest
 use ktrlr_proto::Topic;
 use serde_json::json;
 
-use self::gateway::{Guard, GuestLink, Outbox, Report};
+use self::gateway::{Allowlist, Guard, GuestLink, Outbox, Report, Reports, Timing};
 pub(crate) use self::ops::share_handlers;
 use crate::conversation::ConvKey;
 use crate::{Inner, State, lock};
@@ -33,8 +33,14 @@ const KEPT_ENDED: usize = 20;
 /// How often the apply thread looks at the timers when no report comes.
 const TICK: Duration = Duration::from_secs(1);
 
-/// How long closing the engine waits for the guests' last frames.
+/// How long closing the engine waits for the tasks that reach a guest or the endpoint to end.
 const DRAIN: Duration = Duration::from_secs(5);
+
+/// How long a guest that paired has to dial and say hello before its place is given up.
+const PEER_WAIT_MS: u64 = 30_000;
+
+/// Shares waiting for a first guest, per machine. Each holds a code on the code server.
+pub(crate) const MAX_PENDING: usize = 8;
 
 /// Milliseconds since the Unix epoch, as the share timers read them. Tests put their own clock in `DaemonOptions::share_clock`.
 pub type ShareClock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -46,8 +52,12 @@ pub(crate) fn system_clock() -> ShareClock {
 /// The tokio runtime and the endpoint, alive while a hosted share is pending or live.
 pub(crate) struct Engine {
     runtime: ShareRuntime,
-    reports: Sender<Report>,
+    reports: Reports,
+    timing: Timing,
+    /// Endpoints closed so far: a test reads it to see that closing ran to its end.
+    closed: Arc<AtomicUsize>,
     endpoint: Mutex<Option<Arc<ShareEndpoint>>>,
+    allowlist: Mutex<Option<Arc<Allowlist>>>,
     binding: tokio::sync::Mutex<()>,
     accepting: Mutex<Option<Task>>,
     /// Creates that wait on the code server. The engine stays while one does, so a create never loses its runtime.
@@ -57,12 +67,15 @@ pub(crate) struct Engine {
 }
 
 impl Engine {
-    fn start(reports: Sender<Report>) -> std::io::Result<Engine> {
+    fn start(reports: Reports, closed: Arc<AtomicUsize>) -> std::io::Result<Engine> {
         let (guard, drained) = tokio::sync::mpsc::channel(1);
         Ok(Engine {
             runtime: ShareRuntime::start()?,
             reports,
+            timing: Timing::default(),
+            closed,
             endpoint: Mutex::new(None),
+            allowlist: Mutex::new(None),
             binding: tokio::sync::Mutex::new(()),
             accepting: Mutex::new(None),
             creating: AtomicUsize::new(0),
@@ -77,25 +90,35 @@ impl Engine {
 
     /// The endpoint, bound on first use. Binding opens sockets and, with a relay, reaches for it in the background: it is not
     /// done on the state lock.
-    async fn endpoint(&self, config: &EndpointConfig) -> Result<Arc<ShareEndpoint>, LinkError> {
+    async fn endpoint(&self, config: &EndpointConfig) -> Result<(Arc<ShareEndpoint>, Arc<Allowlist>), LinkError> {
         let _binding = self.binding.lock().await;
-        if let Some(endpoint) = lock(&self.endpoint).clone() {
-            return Ok(endpoint);
+        let open = lock(&self.endpoint).clone().zip(lock(&self.allowlist).clone());
+        if let Some(open) = open {
+            return Ok(open);
         }
         let endpoint = Arc::new(ShareEndpoint::bind(config).await?);
+        let allowlist = Arc::new(Allowlist::new(&endpoint));
         let guard = self.guard().ok_or(LinkError::Closed)?;
         *lock(&self.accepting) = Some(self.runtime.spawn(gateway::accept_loop(endpoint.clone(), self.reports.clone(), guard)));
         *lock(&self.endpoint) = Some(endpoint.clone());
-        Ok(endpoint)
+        *lock(&self.allowlist) = Some(allowlist.clone());
+        Ok((endpoint, allowlist))
     }
 
+    /// A guest's place on the allow list is given back.
     fn forget(&self, endpoint: EndpointId) {
-        if let Some(open) = lock(&self.endpoint).as_ref() {
-            open.forget(endpoint);
+        if let Some(allowlist) = lock(&self.allowlist).as_ref() {
+            allowlist.forget(endpoint);
         }
     }
 
-    /// Ends the accept loop, waits for the guests' tasks to send their last frames, and closes the endpoint. Only off the state lock.
+    fn guard_for_task(&self) -> Option<Guard> {
+        self.guard()
+    }
+
+    /// Ends the accept loop, waits for every task that reaches a guest or the endpoint to end, and closes the endpoint. Only off
+    /// the state lock. The pairing tasks of ended shares were aborted and the guests' writers end within their own deadlines, so
+    /// the wait is short; the endpoint can only close once the last of them dropped it, and it is waited for rather than skipped.
     fn close(&self) {
         drop(lock(&self.guard).take());
         if let Some(accepting) = lock(&self.accepting).take() {
@@ -103,14 +126,29 @@ impl Engine {
         }
         let mut drained = lock(&self.drained).take();
         let endpoint = lock(&self.endpoint).take();
+        drop(lock(&self.allowlist).take());
         self.runtime.block_on(async {
             if let Some(drained) = drained.as_mut() {
                 let _ = tokio::time::timeout(DRAIN, async { while drained.recv().await.is_some() {} }).await;
             }
-            // The tasks that held the endpoint were aborted a moment ago and drop it at their next poll.
-            tokio::task::yield_now().await;
-            if let Some(endpoint) = endpoint.and_then(Arc::into_inner) {
-                let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.close()).await;
+            let Some(mut endpoint) = endpoint else { return };
+            let give_up = tokio::time::Instant::now() + DRAIN;
+            loop {
+                match Arc::try_unwrap(endpoint) {
+                    Ok(endpoint) => {
+                        endpoint.close().await;
+                        self.closed.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                    Err(still_held) => {
+                        endpoint = still_held;
+                        if tokio::time::Instant::now() >= give_up {
+                            tracing::warn!("the share endpoint is still held by a task and was not closed");
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }
             }
         });
     }
@@ -122,25 +160,38 @@ struct Creating(Arc<Engine>);
 impl Drop for Creating {
     fn drop(&mut self) {
         self.0.creating.fetch_sub(1, Ordering::SeqCst);
-        let _ = self.0.reports.send(Report::Check);
+        let _ = self.0.reports.try_send(Report::Check);
     }
 }
 
+/// A guest that paired and has not said hello yet.
 struct Peer {
     endpoint: EndpointId,
     name: String,
     words: [String; 2],
+    /// When it paired, on the share clock.
+    since: u64,
 }
 
 struct Guest {
     id: u8,
     name: String,
     endpoint: EndpointId,
+    /// Whether the guest still holds its place on the endpoint's allow list. It gives it back once.
+    held: bool,
     words: [String; 2],
     state: ShareGuestState,
     out: Option<Outbox>,
-    /// Entries that were already there when the guest was let in, for a share that hides its history: their updates stay hidden too.
-    hidden: HashSet<String>,
+    /// For a share that hides its history: when the guest was let in, in milliseconds since the Unix epoch on the system clock (the
+    /// one entries are stamped with). Only entries that started later show. An entry with no start time came from the agent's own
+    /// record, so it is older than the guest and stays hidden, whatever its id says after a reload.
+    shown_after: Option<u64>,
+}
+
+impl Guest {
+    fn shows(&self, item: &Item) -> bool {
+        self.shown_after.is_none_or(|after| item.started_at.is_some_and(|started| started > after))
+    }
 }
 
 struct Hosted {
@@ -178,7 +229,8 @@ impl Hosted {
         }
     }
 
-    fn view(&self) -> ShareView {
+    fn view(&self, now: u64) -> ShareView {
+        let code_expires_at = self.code.as_ref().and(self.unpaired_until);
         ShareView {
             id: self.id.clone(),
             machine: sessions::LOCAL_MACHINE.to_owned(),
@@ -187,7 +239,8 @@ impl Hosted {
             state: self.state(),
             code: self.code.as_ref().map(ToString::to_string),
             link: self.code.as_ref().map(Code::link),
-            code_expires_at: self.code.as_ref().and(self.unpaired_until),
+            code_expires_at,
+            code_expires_in_ms: code_expires_at.map(|at| at.saturating_sub(now)),
             ends_at: self.ends_at,
             history: self.history,
             created_at: self.created_at,
@@ -197,7 +250,7 @@ impl Hosted {
     }
 
     fn rows_for(&self, guest: &Guest, items: &[Item]) -> Vec<Row> {
-        items.iter().filter(|item| !guest.hidden.contains(&item.id)).map(gateway::row_of).collect()
+        items.iter().filter(|item| guest.shows(item)).map(gateway::row_of).collect()
     }
 }
 
@@ -217,9 +270,12 @@ fn working(status: ConversationStatus) -> bool {
 
 pub(crate) struct Shares {
     now: ShareClock,
-    reports: Option<Sender<Report>>,
+    reports: Option<Reports>,
     engine: Option<Arc<Engine>>,
     hosted: BTreeMap<String, Hosted>,
+    /// Counts the times sharing was found off. A create that began before one and ends after it must not leave a share.
+    pub(crate) turned_off: u64,
+    closed: Arc<AtomicUsize>,
 }
 
 impl Default for Shares {
@@ -230,7 +286,18 @@ impl Default for Shares {
 
 impl Shares {
     pub(crate) fn new(clock: Option<ShareClock>) -> Shares {
-        Shares { now: clock.unwrap_or_else(system_clock), reports: None, engine: None, hosted: BTreeMap::new() }
+        Shares { now: clock.unwrap_or_else(system_clock), reports: None, engine: None, hosted: BTreeMap::new(), turned_off: 0, closed: Arc::new(AtomicUsize::new(0)) }
+    }
+
+    /// How many share endpoints were closed to the end since the daemon started.
+    pub(crate) fn endpoints_closed(&self) -> usize {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Shares that wait for a first guest, and creates that are on their way to be one.
+    pub(crate) fn pending(&self) -> usize {
+        let waiting = self.active().filter(|h| h.state() == ShareState::Pending).count();
+        waiting + self.engine.as_ref().map_or(0, |engine| engine.creating.load(Ordering::SeqCst))
     }
 
     pub(crate) fn now(&self) -> u64 {
@@ -253,7 +320,7 @@ impl Shares {
     fn engine_for_create(&mut self) -> Result<(Arc<Engine>, Creating), ktrlr_proto::RpcError> {
         let reports = self.reports.clone().ok_or_else(|| ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Unavailable, "the daemon is stopping"))?;
         if self.engine.is_none() {
-            let engine = Engine::start(reports).map_err(|e| ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Unavailable, format!("cannot start sharing: {e}")))?;
+            let engine = Engine::start(reports, self.closed.clone()).map_err(|e| ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Unavailable, format!("cannot start sharing: {e}")))?;
             self.engine = Some(Arc::new(engine));
         }
         let engine = self.engine.clone().expect("the engine was just made");
@@ -262,25 +329,25 @@ impl Shares {
     }
 
     pub(crate) fn view(&self, id: &str) -> Option<ShareView> {
-        self.hosted.get(id).map(Hosted::view)
+        let now = self.now();
+        self.hosted.get(id).map(|h| h.view(now))
     }
 
     /// Every share, newest first.
     pub(crate) fn views(&self) -> Vec<ShareView> {
         let mut shares: Vec<&Hosted> = self.hosted.values().collect();
         shares.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
-        shares.into_iter().map(Hosted::view).collect()
+        let now = self.now();
+        shares.into_iter().map(|h| h.view(now)).collect()
     }
 
     /// A conversation entry changed or arrived: every allowed guest of its share gets the row.
     pub(crate) fn item(&mut self, key: &ConvKey, item: &Item) {
-        if self.hosted.is_empty() {
-            return;
-        }
-        let row = gateway::row_of(item);
+        let mut row = None;
         for share in self.hosted.values().filter(|h| h.is_for(key)) {
-            for guest in share.guests.iter().filter(|g| g.state == ShareGuestState::Allowed && !g.hidden.contains(&item.id)) {
+            for guest in share.guests.iter().filter(|g| g.state == ShareGuestState::Allowed && g.shows(item)) {
                 if let Some(out) = &guest.out {
+                    let row = row.get_or_insert_with(|| gateway::row_of(item));
                     out.push(HostMsg::Row { row: row.clone() });
                 }
             }
@@ -296,7 +363,7 @@ impl Shares {
             share.working = working(status);
             for guest in share.guests.iter().filter(|g| g.state == ShareGuestState::Allowed) {
                 if let Some(out) = &guest.out {
-                    out.push(HostMsg::Snapshot { rows: share.rows_for(guest, items), status: Status { working: share.working } });
+                    out.push_snapshot(share.rows_for(guest, items), Status { working: share.working });
                 }
             }
         }
@@ -334,7 +401,9 @@ impl Shares {
             forget(peer.endpoint);
         }
         for guest in &mut share.guests {
-            forget(guest.endpoint);
+            if std::mem::take(&mut guest.held) {
+                forget(guest.endpoint);
+            }
             if let Some(out) = &mut guest.out {
                 out.finish(Some(HostMsg::Ended { reason: wire_reason(reason), at }));
             }
@@ -368,6 +437,16 @@ impl Shares {
     /// Ends the shares whose time came: one past its `ends_at`, and one whose code nobody used in ten minutes.
     fn expire(&mut self) -> Vec<String> {
         let now = self.now();
+        let engine = self.engine.clone();
+        for hosted in self.hosted.values_mut().filter(|h| h.ended.is_none()) {
+            hosted.peers.retain(|peer| {
+                let stale = now >= peer.since + PEER_WAIT_MS;
+                if stale && let Some(engine) = &engine {
+                    engine.forget(peer.endpoint);
+                }
+                !stale
+            });
+        }
         let due: Vec<String> = self.active().filter(|h| h.ends_at.is_some_and(|at| now >= at) || h.unpaired_until.is_some_and(|at| now >= at)).map(|h| h.id.clone()).collect();
         due.iter().flat_map(|id| self.end(id, ShareEndReason::Expired)).collect()
     }
@@ -376,6 +455,7 @@ impl Shares {
     fn apply(&mut self, report: Report) -> Vec<String> {
         match report {
             Report::Paired { share, endpoint, name, words } => {
+                let since = self.now();
                 let Some(hosted) = self.hosted.get_mut(&share).filter(|h| h.ended.is_none()) else {
                     self.engine.iter().for_each(|engine| engine.forget(endpoint));
                     return Vec::new();
@@ -383,7 +463,7 @@ impl Shares {
                 hosted.code = None;
                 hosted.unpaired_until = None;
                 hosted.pairing = None;
-                hosted.peers.push(Peer { endpoint, name, words });
+                hosted.peers.push(Peer { endpoint, name, words, since });
                 vec![share]
             }
             Report::PairFailed { share, why } => {
@@ -394,8 +474,11 @@ impl Shares {
                 vec![share]
             }
             Report::Hello { endpoint, link } => self.hello(endpoint, link),
-            Report::Guest { share, guest, msg } => self.guest_message(&share, guest, msg),
+            Report::Left { share, guest } => self.leave(&share, guest),
             Report::LinkEnded { share, guest, broke } => {
+                if self.hosted.get(&share).is_none_or(|h| h.ended.is_some()) {
+                    return Vec::new();
+                }
                 let Some(guest) = self.guest_mut(&share, guest) else { return Vec::new() };
                 if broke {
                     tracing::info!(share = %share, guest = guest.id, "a guest's link ended on a frame the protocol does not allow");
@@ -416,7 +499,7 @@ impl Shares {
         let Some(hosted) = self.hosted.get(share) else { return };
         let Some(guest) = hosted.guests.iter().find(|g| g.id == guest && g.state == ShareGuestState::Allowed) else { return };
         if let Some(out) = &guest.out {
-            out.push(HostMsg::Snapshot { rows: hosted.rows_for(guest, items), status: Status { working: working(status) } });
+            out.push_snapshot(hosted.rows_for(guest, items), Status { working: working(status) });
         }
     }
 
@@ -437,32 +520,27 @@ impl Shares {
         let peer = hosted.peers.remove(at);
         hosted.next_guest += 1;
         let id = hosted.next_guest;
-        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard);
-        hosted.guests.push(Guest { id, name: peer.name, endpoint, words: peer.words, state: ShareGuestState::Requesting, out: Some(out), hidden: HashSet::new() });
+        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing);
+        hosted.guests.push(Guest { id, name: peer.name, endpoint, held: true, words: peer.words, state: ShareGuestState::Requesting, out: Some(out), shown_after: None });
         vec![hosted.id.clone()]
     }
 
-    /// What a guest may say. Hello is only the first frame, and a proposal is read and dropped: this slice has no path from a
-    /// guest to the conversation, and this function, which sees no state beyond the shares, has none to give.
-    fn guest_message(&mut self, share: &str, guest: u8, msg: ::share::wire::GuestMsg) -> Vec<String> {
-        use ::share::wire::GuestMsg;
+    /// A guest said it leaves: its link closes and its place on the allow list is given back.
+    fn leave(&mut self, share: &str, guest: u8) -> Vec<String> {
+        let engine = self.engine.clone();
         let Some(found) = self.guest_mut(share, guest) else { return Vec::new() };
         if !matches!(found.state, ShareGuestState::Requesting | ShareGuestState::Allowed) {
             return Vec::new();
         }
-        let verdict = match (&msg, msg.validate()) {
-            (_, Err(_)) | (GuestMsg::Hello { .. }, _) => Err(()),
-            (GuestMsg::Propose { .. } | GuestMsg::Withdraw { .. }, Ok(())) => return Vec::new(),
-            (GuestMsg::Leave, Ok(())) => Ok(()),
-        };
-        found.state = if verdict.is_ok() { ShareGuestState::Left } else { ShareGuestState::Lost };
-        let endpoint = found.endpoint;
+        found.state = ShareGuestState::Left;
         if let Some(out) = &mut found.out {
             out.finish(None);
         }
         found.out = None;
-        if let Some(engine) = &self.engine {
-            engine.forget(endpoint);
+        if std::mem::take(&mut found.held)
+            && let Some(engine) = engine
+        {
+            engine.forget(found.endpoint);
         }
         vec![share.to_owned()]
     }
@@ -481,7 +559,7 @@ fn publish_all(state: &mut State, ids: impl IntoIterator<Item = String>) {
 fn changed(state: &mut State, ids: Vec<String>) {
     publish_all(state, ids);
     if let Some(reports) = &state.shares.reports {
-        let _ = reports.send(Report::Check);
+        let _ = reports.try_send(Report::Check);
     }
 }
 
@@ -504,6 +582,7 @@ pub(crate) fn config_changed(inner: &Arc<Inner>) {
         return;
     }
     let mut state = inner.state();
+    state.shares.turned_off += 1;
     let ids = state.shares.end_all(ShareEndReason::SharingOff);
     changed(&mut state, ids);
 }
@@ -530,7 +609,7 @@ pub(crate) fn shutdown(inner: &Arc<Inner>) {
 
 /// Starts the thread that applies what the network tasks report and runs the timers.
 pub(crate) fn start(inner: &Arc<Inner>) {
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(gateway::REPORTS);
     inner.state().shares.reports = Some(tx);
     let reach = Arc::downgrade(inner);
     let spawned = std::thread::Builder::new().name("share-apply".into()).spawn(move || {
@@ -575,5 +654,65 @@ fn release_idle_engine(inner: &Arc<Inner>) {
     };
     if let Some(engine) = engine {
         engine.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::share::EndpointConfig;
+    use ktrlr_ops::agent::conversation::ItemKind;
+
+    use super::gateway::Out;
+    use super::*;
+
+    fn item(id: &str, started_at: Option<u64>) -> Item {
+        Item { id: id.into(), kind: ItemKind::Assistant, text: id.into(), tool: None, event: None, images: Vec::new(), streaming: false, started_at, ended_at: None, parent: None, not_sent: None }
+    }
+
+    fn endpoint_id() -> EndpointId {
+        let rt = ShareRuntime::start().unwrap();
+        rt.block_on(async { ShareEndpoint::bind(&EndpointConfig::new(None).loopback()).await.unwrap().id() })
+    }
+
+    /// A share of s-1's claude with one allowed guest who was let in at 100, and the queue its frames go to.
+    fn shares_with_a_late_guest() -> (Shares, ConvKey, gateway::Queue) {
+        let (out, queue) = Outbox::new(8);
+        let guest =
+            Guest { id: 1, name: "Alex".into(), endpoint: endpoint_id(), held: false, words: ["a".into(), "b".into()], state: ShareGuestState::Allowed, out: Some(out), shown_after: Some(100) };
+        let hosted = Hosted {
+            id: "sh-1".into(),
+            session: "s-1".into(),
+            agent: "claude".into(),
+            program: "claude".into(),
+            created_at: 0,
+            ends_at: None,
+            history: false,
+            code: None,
+            unpaired_until: None,
+            pairing: None,
+            peers: Vec::new(),
+            guests: vec![guest],
+            next_guest: 1,
+            working: false,
+            ended: None,
+        };
+        let mut shares = Shares::new(None);
+        shares.hosted.insert("sh-1".into(), hosted);
+        (shares, ConvKey::new("s-1", "claude"), queue)
+    }
+
+    #[test]
+    fn a_reload_that_renames_ids_cannot_show_a_guest_what_was_said_before_it_was_let_in() {
+        let (mut shares, key, mut queue) = shares_with_a_late_guest();
+        // The agent's own record came back after a restart: the same old entries under new ids, with no start time or an old one.
+        let reloaded = [item("renamed-1", None), item("renamed-2", Some(50)), item("said-after", Some(150))];
+        shares.restarted(&key, &reloaded, ConversationStatus::Idle);
+        let Out::Snapshot { rows, .. } = queue.frames.try_recv().expect("the guest gets the conversation again") else { panic!("a snapshot") };
+        assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["said-after"]);
+
+        shares.item(&key, &item("renamed-1", Some(60)));
+        assert!(queue.frames.try_recv().is_err(), "an update to an old entry stays hidden");
+        shares.item(&key, &item("said-after", Some(150)));
+        assert!(matches!(queue.frames.try_recv(), Ok(Out::Msg(HostMsg::Row { row })) if row.id == "said-after"));
     }
 }
