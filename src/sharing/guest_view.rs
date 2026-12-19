@@ -6,10 +6,13 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
+use crate::conversation_view::ConversationViewEvent;
 use crate::conversation_view::{ConversationView, space};
 use crate::daemon;
 use crate::settings::{color as c, z};
 use crate::sharing::joined::{CONVERSATION_AGENT, JoinedState, JoinedView, conversation_session};
+use crate::sharing::proposals::{MAX_BYTES, MAX_WAITING, own_waiting};
+use crate::sharing::propose::{Composer, ComposerEvent, Standing};
 use crate::ui::{self, Button, ButtonKind, shell, tokens};
 
 /// The pane's `view` id.
@@ -21,6 +24,10 @@ pub enum GuestViewEvent {
     Leave(String),
     /// Close on an ended share, or on a tab whose share is gone: the window closes the tab, which forgets the share.
     Close(String),
+    /// Send on the composer: the window runs `share.propose` and answers with `propose_finished`.
+    Propose { joined: String, text: String },
+    /// Withdraw on the guest's own waiting row: the window runs `share.withdraw`.
+    Withdraw { joined: String, proposal: String },
 }
 
 impl EventEmitter<GuestViewEvent> for GuestView {}
@@ -28,6 +35,9 @@ impl EventEmitter<GuestViewEvent> for GuestView {}
 pub struct GuestView {
     joined: String,
     conversation: Option<Entity<ConversationView>>,
+    composer: Entity<Composer>,
+    _conversation: Option<Subscription>,
+    _composer: Subscription,
     /// A Leave is on its way: its button waits so a second click is not a second call.
     leaving: bool,
     _watch: Task<()>,
@@ -35,7 +45,17 @@ pub struct GuestView {
 
 impl GuestView {
     pub fn new(joined: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut view = GuestView { joined, conversation: None, leaving: false, _watch: daemon::watch_view_in(window, cx, |this: &mut Self, window, cx| this.sync(window, cx)) };
+        let composer = cx.new(|cx| Composer::new(window, cx));
+        let sends = cx.subscribe_in(&composer, window, |this: &mut Self, _, _: &ComposerEvent, _, cx| this.send(cx));
+        let mut view = GuestView {
+            joined,
+            conversation: None,
+            composer,
+            _conversation: None,
+            _composer: sends,
+            leaving: false,
+            _watch: daemon::watch_view_in(window, cx, |this: &mut Self, window, cx| this.sync(window, cx)),
+        };
         view.sync(window, cx);
         view
     }
@@ -60,12 +80,40 @@ impl GuestView {
             conversation.update(cx, |conversation, cx| conversation.set_host(&host, cx));
         } else {
             let session = conversation_session(&self.joined);
-            self.conversation = Some(cx.new(|cx| ConversationView::guest(&session, CONVERSATION_AGENT, &host, window, cx)));
+            let conversation = cx.new(|cx| ConversationView::guest(&session, CONVERSATION_AGENT, &host, window, cx));
+            self._conversation = Some(cx.subscribe_in(&conversation, window, |this: &mut Self, _, event: &ConversationViewEvent, window, cx| match event {
+                ConversationViewEvent::WithdrawProposal { proposal } => cx.emit(GuestViewEvent::Withdraw { joined: this.joined.clone(), proposal: proposal.clone() }),
+                ConversationViewEvent::EditProposal { text } => this.composer.update(cx, |composer, cx| composer.bring_back(text, window, cx)),
+                _ => {}
+            }));
+            self.conversation = Some(conversation);
         }
         if view.is_over() || self.leaving && view.state != JoinedState::Live {
             self.leaving = false;
         }
         cx.notify();
+    }
+
+    fn send(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.current().filter(|view| view.state == JoinedState::Live) else { return };
+        let (text, sending) = self.composer.read_with(cx, |composer, cx| (composer.text(cx), composer.is_sending()));
+        if text.is_empty() || sending || text.len() > MAX_BYTES || own_waiting(&view.proposals) >= MAX_WAITING {
+            return;
+        }
+        self.composer.update(cx, |composer, cx| composer.begin_send(text.clone(), cx));
+        cx.emit(GuestViewEvent::Propose { joined: self.joined.clone(), text });
+    }
+
+    /// `share.propose` answered: on success the box empties, on failure its words stay and Send works again.
+    pub fn propose_finished(&mut self, ok: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| composer.end_send(ok, window, cx));
+    }
+
+    /// `share.withdraw` failed: the row's Withdraw works again.
+    pub fn withdraw_failed(&mut self, proposal: &str, cx: &mut Context<Self>) {
+        if let Some(conversation) = &self.conversation {
+            conversation.update(cx, |conversation, cx| conversation.proposal_call_failed(proposal, cx));
+        }
     }
 
     /// `share.leave` failed: Leave works again.
@@ -182,13 +230,23 @@ impl GuestView {
             .text_size(z(tokens::text::DETAIL))
             .text_color(c("dim"))
             .child(div().flex_1().min_w_0().truncate().child(format!("{host}'s agent {}", view.agent_name())))
+            .child(div().id("guest-approves").debug_selector(|| "guest-approves".into()).flex_none().child(format!("{host} approves each message")))
             .child(div().flex_none().child(format!("Shared by {host}{ends}")))
             .into_any_element()
     }
 }
 
+/// Whether the composer can send, and the words that say why it cannot.
+fn standing_of(view: &JoinedView) -> Standing {
+    match view.state {
+        JoinedState::Live => Standing::Live,
+        JoinedState::Offline => Standing::Closed(format!("Not connected to {}", view.host_name())),
+        _ => Standing::Closed("This share has ended".to_owned()),
+    }
+}
+
 impl Render for GuestView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div().id("guest-view").size_full().flex().flex_col().bg(c("surface"));
         let Some(view) = self.current() else {
             if !daemon::with_joined(|joined| joined.listed) {
@@ -203,7 +261,22 @@ impl Render for GuestView {
         let dimmed = over || view.state == JoinedState::Offline;
         let transcript =
             div().id("guest-transcript").debug_selector(|| "guest-transcript".into()).flex_1().min_h_0().when(dimmed, |d| d.opacity(tokens::fade::INACTIVE)).children(self.conversation.clone());
-        root.child(self.bar(&view, over, cx)).child(transcript).child(self.footer(&view))
+        let host = view.host_name();
+        let standing = standing_of(&view);
+        let waiting = own_waiting(&view.proposals);
+        let agent = view.agent_name();
+        let composer = self.composer.update(cx, |composer, cx| composer.render_box(&host, &agent, &standing, waiting, window, cx));
+        let lane = z(crate::markdown::reader::conversation_settings().width);
+        let composer_area = div()
+            .id("guest-composer-area")
+            .debug_selector(|| "guest-composer-area".into())
+            .flex()
+            .flex_none()
+            .justify_center()
+            .px(z(space::TOP))
+            .pb(z(space::TOP))
+            .child(div().w_full().max_w(lane).child(composer));
+        root.child(self.bar(&view, over, cx)).child(transcript).child(composer_area).child(self.footer(&view))
     }
 }
 
@@ -303,10 +376,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_live_share_shows_the_bar_the_info_line_and_leave_with_no_composer(cx: &mut TestAppContext) {
+    fn a_live_share_shows_the_bar_the_info_line_and_the_guests_own_composer_and_leave(cx: &mut TestAppContext) {
         let id = hold("sj-live", "live", json!({}), vec![message("m1", "user", "Fix the QC checkout"), message("m2", "assistant", "On it.")]);
         let (_host, cx) = open(cx, &id);
-        for selector in ["guest-bar", "guest-title", "guest-path", "guest-leave", "guest-info", "guest-transcript"] {
+        for selector in ["guest-bar", "guest-title", "guest-path", "guest-leave", "guest-info", "guest-transcript", "guest-composer-area", "guest-composer", "guest-approves"] {
             assert!(drawn(cx, selector), "{selector} is drawn");
         }
         for selector in ["guest-close", "guest-ended", "guest-offline", "guest-state", "conversation-composer-area", "conversation-live-stop"] {
@@ -439,5 +512,231 @@ mod tests {
         }
         let built = cx.read(|cx| host.read(cx).view.read(cx).conversation.as_ref().map(|c| c.read(cx).answer_cards()));
         assert_eq!(built, Some(0), "no answer card exists for a guest to type into");
+    }
+
+    fn mine(id: &str, state: &str, text: &str) -> Value {
+        json!({ "id": id, "author": 2, "author_name": "Alex", "text": text, "at": 1, "state": state, "mine": true })
+    }
+
+    fn theirs(id: &str, state: &str, text: &str) -> Value {
+        json!({ "id": id, "author": 3, "author_name": "Sam Ortiz", "text": text, "at": 2, "state": state, "mine": false })
+    }
+
+    fn proposals(list: Vec<Value>) -> Value {
+        json!({ "proposals": list })
+    }
+
+    fn type_in(host: &Entity<Host>, cx: &mut VisualTestContext, text: &str) {
+        let composer = cx.read(|cx| host.read(cx).view.read(cx).composer.clone());
+        cx.update(|window, cx| composer.update(cx, |composer, cx| composer.set_text(text, window, cx)));
+        draw(cx);
+    }
+
+    fn composer_text(host: &Entity<Host>, cx: &mut VisualTestContext) -> String {
+        let composer = cx.read(|cx| host.read(cx).view.read(cx).composer.clone());
+        cx.read(|cx| composer.read(cx).text(cx))
+    }
+
+    fn view_of(host: &Entity<Host>, cx: &mut VisualTestContext) -> Entity<GuestView> {
+        cx.read(|cx| host.read(cx).view.clone())
+    }
+
+    fn proposal_rows(host: &Entity<Host>, cx: &mut VisualTestContext) -> Vec<(String, crate::sharing::proposals::GuestLook)> {
+        let view = view_of(host, cx);
+        cx.read(|cx| view.read(cx).conversation.as_ref().map(|conversation| conversation.read(cx).proposal_rows()).unwrap_or_default())
+    }
+
+    fn news(host: &Entity<Host>, cx: &mut VisualTestContext, id: &str, state: &str, extra: Value) {
+        daemon::apply_joined_for_test("local", view(id, state, extra));
+        sync(host, cx);
+    }
+
+    #[gpui::test]
+    fn the_composer_takes_text_only_and_says_who_approves_before_the_agent_sees_it(cx: &mut TestAppContext) {
+        let id = hold("sj-words", "live", json!({}), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        let view = view_of(&host, cx);
+        let composer = cx.read(|cx| view.read(cx).composer.clone());
+        assert_eq!(cx.read(|cx| composer.read(cx).placeholder().to_owned()), "Suggest a message. Priya approves it before claude sees it.");
+        assert!(drawn(cx, "guest-approves"), "the line under it says who approves each message");
+        for selector in ["conversation-composer-area", "conversation-share", "conversation-send-ready", "conversation-attach"] {
+            assert!(!drawn(cx, selector), "{selector}: no attachments, model, mode or shell for a guest");
+        }
+    }
+
+    #[gpui::test]
+    fn send_proposes_the_text_exactly_as_written_once_and_the_box_empties_when_the_host_took_it(cx: &mut TestAppContext) {
+        let id = hold("sj-send", "live", json!({}), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        assert!(drawn(cx, "guest-composer-send-rest"), "nothing to send yet");
+        type_in(&host, cx, "/clear");
+        assert!(drawn(cx, "guest-composer-send-ready"));
+        click(cx, "guest-composer-send-ready");
+        assert_eq!(events(&host, cx), [GuestViewEvent::Propose { joined: "local/sj-send".to_owned(), text: "/clear".to_owned() }], "a leading / is plain text, sent as written");
+        assert!(drawn(cx, "guest-composer-send-held"), "a send on its way holds the button");
+        click(cx, "guest-composer-send-held");
+        assert_eq!(events(&host, cx).len(), 1, "a second click is not a second call");
+
+        let view = view_of(&host, cx);
+        cx.update(|window, cx| view.update(cx, |view, cx| view.propose_finished(false, window, cx)));
+        draw(cx);
+        assert_eq!(composer_text(&host, cx), "/clear", "a failed send keeps the words");
+        click(cx, "guest-composer-send-ready");
+        assert_eq!(events(&host, cx).len(), 2);
+        cx.update(|window, cx| view.update(cx, |view, cx| view.propose_finished(true, window, cx)));
+        draw(cx);
+        assert_eq!(composer_text(&host, cx), "", "a sent message empties the box");
+        assert!(drawn(cx, "guest-composer-send-rest"));
+    }
+
+    #[gpui::test]
+    fn words_written_while_a_send_was_on_its_way_are_not_lost_when_it_lands(cx: &mut TestAppContext) {
+        let id = hold("sj-more", "live", json!({}), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        type_in(&host, cx, "first");
+        click(cx, "guest-composer-send-ready");
+        type_in(&host, cx, "first and more");
+        let view = view_of(&host, cx);
+        cx.update(|window, cx| view.update(cx, |view, cx| view.propose_finished(true, window, cx)));
+        draw(cx);
+        assert_eq!(composer_text(&host, cx), "first and more");
+    }
+
+    #[gpui::test]
+    fn three_waiting_fade_the_send_with_the_hosts_name_in_its_tooltip_and_nothing_is_sent(cx: &mut TestAppContext) {
+        let three = proposals(vec![mine("p1", "waiting", "a"), mine("p2", "waiting", "b"), mine("p3", "waiting", "c"), theirs("q1", "waiting", "not mine")]);
+        let id = hold("sj-three", "live", three, vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        type_in(&host, cx, "a fourth");
+        assert!(drawn(cx, "guest-composer-send-held"), "the send fades at three of the guest's own");
+        click(cx, "guest-composer-send-held");
+        assert!(events(&host, cx).is_empty());
+        let composer = cx.read(|cx| host.read(cx).view.read(cx).composer.clone());
+        let tip = cx.read(|cx| composer.read(cx).look("Priya", &crate::sharing::propose::Standing::Live, 3, cx).2);
+        assert_eq!(tip, "Three messages are waiting for Priya");
+        news(
+            &host,
+            cx,
+            "sj-three",
+            "live",
+            proposals(vec![mine("p1", "waiting", "a"), mine("p2", "waiting", "b"), theirs("q1", "waiting", "x"), theirs("q2", "waiting", "y"), theirs("q3", "waiting", "z")]),
+        );
+        assert!(drawn(cx, "guest-composer-send-ready"), "another guest's waiting messages do not count against this guest");
+    }
+
+    #[gpui::test]
+    fn a_message_over_8_kib_is_refused_in_place_with_a_plain_hint(cx: &mut TestAppContext) {
+        let id = hold("sj-long", "live", json!({}), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        type_in(&host, cx, &"a".repeat(8 * 1024));
+        assert!(drawn(cx, "guest-composer-send-ready") && !drawn(cx, "guest-composer-hint"), "exactly 8 KiB is allowed");
+        type_in(&host, cx, &"a".repeat(8 * 1024 + 1));
+        assert!(drawn(cx, "guest-composer-send-held") && drawn(cx, "guest-composer-hint"), "one byte over is refused where the guest is typing");
+        click(cx, "guest-composer-send-held");
+        assert!(events(&host, cx).is_empty());
+        assert_eq!(crate::sharing::proposals::TOO_LONG, "That message is too long to suggest. The limit is 8 KiB.");
+    }
+
+    #[gpui::test]
+    fn waiting_rows_are_the_last_rows_faded_with_withdraw_on_the_guests_own_only(cx: &mut TestAppContext) {
+        let waiting = proposals(vec![mine("p1", "waiting", "Also check the invoice export"), theirs("q1", "waiting", "Print the rates at startup")]);
+        let id = hold("sj-wait", "live", waiting, vec![message("m1", "user", "hi"), message("m2", "assistant", "On it.")]);
+        let (host, cx) = open(cx, &id);
+        for selector in ["conversation-proposal-2-p1", "conversation-proposal-3-q1", "conversation-proposal-caption-2-p1", "conversation-proposal-caption-3-q1", "conversation-withdraw-2-p1"] {
+            assert!(drawn(cx, selector), "{selector}");
+        }
+        assert!(!drawn(cx, "conversation-withdraw-3-q1"), "another guest's row has no Withdraw");
+        let (first, second) = (cx.debug_bounds("conversation-proposal-2-p1").unwrap(), cx.debug_bounds("conversation-proposal-3-q1").unwrap());
+        assert!(second.origin.y > first.origin.y, "in the order they came");
+        click(cx, "conversation-withdraw-2-p1");
+        assert_eq!(events(&host, cx), [GuestViewEvent::Withdraw { joined: "local/sj-wait".to_owned(), proposal: "p1".to_owned() }]);
+        click(cx, "conversation-withdraw-2-p1");
+        assert_eq!(events(&host, cx).len(), 1, "a second click while the withdraw is on its way does nothing");
+        let view = view_of(&host, cx);
+        cx.update(|_, cx| view.update(cx, |view, cx| view.withdraw_failed("p1", cx)));
+        click(cx, "conversation-withdraw-2-p1");
+        assert_eq!(events(&host, cx).len(), 2, "it works again once the window says the call failed");
+        news(&host, cx, "sj-wait", "live", proposals(vec![mine("p1", "withdrawn", "Also check the invoice export"), theirs("q1", "waiting", "Print the rates at startup")]));
+        assert!(!drawn(cx, "conversation-proposal-2-p1"), "a withdrawn row goes");
+        assert!(drawn(cx, "conversation-proposal-3-q1"));
+    }
+
+    #[gpui::test]
+    fn a_rejected_row_stays_faded_and_edit_puts_its_words_back_while_dismiss_only_hides_it(cx: &mut TestAppContext) {
+        use crate::sharing::proposals::GuestLook;
+        let two = proposals(vec![mine("p1", "rejected", "Also check the invoice export"), mine("p2", "rejected", "Second try"), theirs("q1", "rejected", "someone else's no")]);
+        let id = hold("sj-no", "live", two, vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        assert_eq!(proposal_rows(&host, cx), [("p1".to_owned(), GuestLook::Rejected), ("p2".to_owned(), GuestLook::Rejected)], "only the guest's own rejected rows stay");
+        assert!(drawn(cx, "conversation-edit-2-p1") && drawn(cx, "conversation-dismiss-2-p1"));
+        click(cx, "conversation-dismiss-2-p2");
+        assert_eq!(proposal_rows(&host, cx).len(), 1, "Dismiss hides the row");
+        assert_eq!(composer_text(&host, cx), "", "and writes nothing to the box");
+        click(cx, "conversation-edit-2-p1");
+        assert_eq!(composer_text(&host, cx), "Also check the invoice export", "Edit moves the words back into the box");
+        assert!(proposal_rows(&host, cx).is_empty() && !drawn(cx, "conversation-proposal-2-p1"), "and hides the row");
+        assert!(events(&host, cx).is_empty(), "neither asks the daemon for anything");
+        news(&host, cx, "sj-no", "live", proposals(vec![mine("p1", "rejected", "Also check the invoice export"), mine("p2", "rejected", "Second try")]));
+        assert!(proposal_rows(&host, cx).is_empty(), "the hidden rows stay hidden when the daemon repeats them");
+    }
+
+    #[gpui::test]
+    fn an_approved_message_is_an_ordinary_row_where_it_stood_until_its_real_row_takes_its_place(cx: &mut TestAppContext) {
+        use crate::sharing::proposals::GuestLook;
+        let text = "Also check the invoice export";
+        let id = hold("sj-ok", "live", proposals(vec![mine("p1", "waiting", text)]), vec![message("m1", "user", "hi"), message("m2", "assistant", "Done.")]);
+        let (host, cx) = open(cx, &id);
+        assert!(drawn(cx, "conversation-proposal-caption-2-p1"), "waiting: the caption is under it");
+        let waiting = cx.debug_bounds("conversation-bubble-proposal-2-p1").expect("the waiting bubble is drawn");
+        news(&host, cx, "sj-ok", "live", proposals(vec![mine("p1", "approved", text)]));
+        assert_eq!(proposal_rows(&host, cx), [("p1".to_owned(), GuestLook::Sent)]);
+        assert!(!drawn(cx, "conversation-proposal-caption-2-p1") && !drawn(cx, "conversation-withdraw-2-p1"), "approved: no caption and no Withdraw");
+        let sent = cx.debug_bounds("conversation-bubble-proposal-2-p1").expect("the sent bubble is drawn");
+        assert_eq!((sent.origin, sent.size), (waiting.origin, waiting.size), "the bubble does not move when the host approves");
+        daemon::apply_joined_row_for_test("local", "sj-ok", message("m3", "user", text));
+        sync(&host, cx);
+        assert!(!drawn(cx, "conversation-proposal-2-p1") && proposal_rows(&host, cx).is_empty(), "the row goes once the transcript has its own");
+        let real = cx.debug_bounds("conversation-bubble-m3").expect("the real row is drawn");
+        assert_eq!((real.origin, real.size), (sent.origin, sent.size), "the real row stands exactly where the sent one did: no flash and no jump");
+    }
+
+    #[gpui::test]
+    fn what_waited_when_the_share_ended_is_marked_not_sent_and_cannot_be_withdrawn(cx: &mut TestAppContext) {
+        use crate::sharing::proposals::GuestLook;
+        let id = hold("sj-gone", "live", proposals(vec![mine("p1", "waiting", "one"), theirs("q1", "waiting", "two")]), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        assert!(drawn(cx, "conversation-withdraw-2-p1"));
+        let ended = json!({ "ended": { "reason": "stopped", "at": 1_800_000_000_000u64 }, "proposals": [mine("p1", "dropped", "one"), theirs("q1", "dropped", "two")] });
+        news(&host, cx, "sj-gone", "ended", ended);
+        assert_eq!(proposal_rows(&host, cx), [("p1".to_owned(), GuestLook::NotSent), ("q1".to_owned(), GuestLook::NotSent)]);
+        assert!(drawn(cx, "conversation-proposal-caption-2-p1") && drawn(cx, "conversation-proposal-caption-3-q1"), "Not sent is on the rows");
+        assert!(!drawn(cx, "conversation-withdraw-2-p1"), "nothing to withdraw any more");
+    }
+
+    #[gpui::test]
+    fn offline_and_ended_shares_keep_the_composer_in_place_with_nothing_to_send(cx: &mut TestAppContext) {
+        let id = hold("sj-place", "live", json!({}), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        type_in(&host, cx, "typed before the link dropped");
+        let live = cx.debug_bounds("guest-composer-area").unwrap();
+        let transcript = cx.debug_bounds("guest-transcript").unwrap();
+        news(&host, cx, "sj-place", "offline", json!({ "error": "no route to host" }));
+        assert_eq!(cx.debug_bounds("guest-composer-area"), Some(live), "offline: the composer does not move");
+        assert_eq!(cx.debug_bounds("guest-transcript"), Some(transcript));
+        assert!(drawn(cx, "guest-composer-send-held"));
+        click(cx, "guest-composer-send-held");
+        assert!(events(&host, cx).is_empty(), "nothing is sent while the host is out of reach");
+        news(&host, cx, "sj-place", "ended", json!({ "ended": { "reason": "stopped", "at": 1_800_000_000_000u64 } }));
+        assert_eq!(cx.debug_bounds("guest-composer-area"), Some(live), "ended: still in place");
+        assert_eq!(cx.debug_bounds("guest-transcript"), Some(transcript));
+        click(cx, "guest-composer-send-held");
+        assert!(events(&host, cx).is_empty());
+        let composer = cx.read(|cx| host.read(cx).view.read(cx).composer.clone());
+        let tip = |standing: &crate::sharing::propose::Standing, cx: &mut VisualTestContext| cx.read(|cx| composer.read(cx).look("Priya", standing, 0, cx).2);
+        for (state, words) in [("offline", "Not connected to Priya"), ("ended", "This share has ended")] {
+            let view = serde_json::from_value(view("sj-x", state, json!({}))).unwrap();
+            let standing = super::standing_of(&view);
+            assert_eq!(tip(&standing, cx), words, "{state}");
+        }
     }
 }

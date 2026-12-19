@@ -2499,6 +2499,11 @@ impl AppWindow {
                         this.run(if *allow { "share.allow" } else { "share.deny" }, json!({ "share": share, "guest": guest }), window, cx)
                     }
                     crate::conversation_view::ConversationViewEvent::StopShare { share } => this.ask_to_stop_share(share, window, cx),
+                    crate::conversation_view::ConversationViewEvent::AnswerProposal { share, proposal, approve } => {
+                        let op = if *approve { "share.approve" } else { "share.reject" };
+                        this.proposal_call(op, json!({ "share": share, "proposal": proposal }), window, cx)
+                    }
+                    crate::conversation_view::ConversationViewEvent::WithdrawProposal { .. } | crate::conversation_view::ConversationViewEvent::EditProposal { .. } => {}
                     crate::conversation_view::ConversationViewEvent::OpenTurnDiff { target, path } => {
                         let session = this.model.space_of(&at).map(|space| space.id.clone());
                         let mut args = json!({ "session": session, "path": path });
@@ -9055,6 +9060,8 @@ impl AppWindow {
             let at = pane.clone();
             let subscription = cx.subscribe_in(&view, window, move |this, _, event: &crate::sharing::guest_view::GuestViewEvent, window, cx| match event {
                 crate::sharing::guest_view::GuestViewEvent::Leave(joined) => this.leave_joined(joined, window, cx),
+                crate::sharing::guest_view::GuestViewEvent::Propose { joined, text } => this.proposal_call("share.propose", json!({ "joined": joined, "text": text }), window, cx),
+                crate::sharing::guest_view::GuestViewEvent::Withdraw { joined, proposal } => this.proposal_call("share.withdraw", json!({ "joined": joined, "proposal": proposal }), window, cx),
                 crate::sharing::guest_view::GuestViewEvent::Close(_) => {
                     if let Some(tab) = this.model.tab_of(&at).map(|t| t.id.clone()) {
                         this.run("tab.close", json!({ "id": tab, "confirmed": true }), window, cx);
@@ -9144,6 +9151,48 @@ impl AppWindow {
             }
         })
         .detach();
+    }
+
+    /// One proposal op: Approve and Reject on the host's card, Send and Withdraw on a guest's. A failure raises one toast and lets the
+    /// button that asked work again; the daemon's news brings the result into the rows.
+    fn proposal_call(&mut self, op: &str, params: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let title = match op {
+            "share.approve" => "Couldn't send the message to the agent",
+            "share.reject" => "Couldn't reject the message",
+            "share.propose" => "Couldn't suggest the message",
+            _ => "Couldn't withdraw the message",
+        };
+        let (op, calls) = (op.to_owned(), self.session_calls.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let (call, sent) = (op.clone(), params.clone());
+            let result = cx.background_executor().spawn(async move { calls.lifecycle(&call, sent) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Err(e) = &result {
+                    this.open_error_toast(title, &e.message, window, cx);
+                }
+                this.proposal_call_done(&op, &params, result.is_ok(), window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Tells the views that asked how the call ended, so their buttons and the guest's box work again.
+    fn proposal_call_done(&mut self, op: &str, params: &Value, ok: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let proposal = params["proposal"].as_str().unwrap_or_default();
+        if !ok && !proposal.is_empty() {
+            for (view, _) in self.conversation_views.values() {
+                view.update(cx, |view, cx| view.proposal_call_failed(proposal, cx));
+            }
+        }
+        let joined = params["joined"].as_str().unwrap_or_default();
+        let showing: Vec<_> = self.guest_views.values().map(|(view, _)| view.clone()).filter(|view| view.read(cx).joined_id() == joined).collect();
+        for view in showing {
+            view.update(cx, |view, cx| match op {
+                "share.propose" => view.propose_finished(ok, window, cx),
+                "share.withdraw" if !ok => view.withdraw_failed(proposal, cx),
+                _ => {}
+            });
+        }
     }
 
     /// One "needs you" toast for each guest who asks to join a share, and the end of the toast of a guest who was answered
@@ -10814,6 +10863,21 @@ impl AppWindow {
             "share.leave" => {
                 let Some(joined) = Self::owned(a, "joined") else { return self.fail("share.leave needs joined".to_owned()) };
                 self.leave_joined(&joined, window, cx);
+                return;
+            }
+            "share.approve" | "share.reject" => {
+                let (Some(share), Some(proposal)) = (Self::owned(a, "share"), Self::owned(a, "proposal")) else { return self.fail(format!("{name} needs share and proposal")) };
+                self.proposal_call(name, json!({ "share": share, "proposal": proposal }), window, cx);
+                return;
+            }
+            "share.propose" => {
+                let (Some(joined), Some(text)) = (Self::owned(a, "joined"), Self::owned(a, "text")) else { return self.fail("share.propose needs joined and text".to_owned()) };
+                self.proposal_call(name, json!({ "joined": joined, "text": text }), window, cx);
+                return;
+            }
+            "share.withdraw" => {
+                let (Some(joined), Some(proposal)) = (Self::owned(a, "joined"), Self::owned(a, "proposal")) else { return self.fail("share.withdraw needs joined and proposal".to_owned()) };
+                self.proposal_call(name, json!({ "joined": joined, "proposal": proposal }), window, cx);
                 return;
             }
             "share.allow" | "share.deny" | "share.stop" => {
@@ -20359,6 +20423,43 @@ mod tests {
             assert!(this.overlays.iter().filter(|o| o.id == id).all(|o| o.leaving.is_some()), "and it is leaving, or already gone");
             assert_eq!(this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast && o.leaving.is_none()).count(), before, "no toast of the answered guest stays up");
         });
+    }
+
+    #[test]
+    fn the_proposal_commands_call_their_ops_and_a_failure_raises_one_toast() {
+        in_own_process("share_proposal_commands");
+    }
+
+    #[gpui::test]
+    fn share_proposal_commands(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("share_proposal_commands") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let fake = FakeCalls::new();
+        view.update(cx, |this, _| this.session_calls = fake.clone());
+        let toasts = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count());
+        let cases = [
+            ("share.approve", json!({ "share": "box/sh-1", "proposal": "p1" })),
+            ("share.reject", json!({ "share": "box/sh-1", "proposal": "p1" })),
+            ("share.propose", json!({ "joined": "local/sj-1", "text": "/clear" })),
+            ("share.withdraw", json!({ "joined": "local/sj-1", "proposal": "p1" })),
+        ];
+        for (op, args) in &cases {
+            view.update_in(cx, |this, window, cx| this.run(op, args.clone(), window, cx));
+            cx.run_until_parked();
+            assert_eq!(fake.calls.lock().unwrap().last().cloned(), Some((op.to_string(), args.clone())), "{op} sends its ids with their machines as given, and a text as written");
+        }
+        let before = toasts(&view, cx);
+        *fake.fail.lock().unwrap() = Some(ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Conflict, "the guest is gone".to_owned()));
+        view.update_in(cx, |this, window, cx| this.run("share.approve", cases[0].1.clone(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(toasts(&view, cx), before + 1, "a failed approve raises one toast");
+        view.update_in(cx, |this, window, cx| this.run("share.approve", json!({ "share": "box/sh-1" }), window, cx));
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap().len(), cases.len() + 1, "a call without its proposal is refused before it goes out");
     }
 
     #[test]

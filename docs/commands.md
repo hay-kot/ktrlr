@@ -2021,6 +2021,42 @@ Leave a joined shared conversation, by its id with its machine (`local/sj-1a2b3c
 |---|---|
 | `joined` | yes |
 
+## `share.approve`
+
+Approve a guest's waiting message: the agent gets exactly that text, as a plain message and never a command or a shell line. share is the share's id with its machine (`box/sh-1a2b3c4d`), proposal the id `ktrl share show` lists. A guest who left cannot be approved. Sharing is off by default and not usable yet.
+
+| Argument | Required |
+|---|---|
+| `share` | yes |
+| `proposal` | yes |
+
+## `share.reject`
+
+Reject a guest's waiting message: the agent never sees it and the guest is told. Same ids as share.approve. Sharing is off by default and not usable yet.
+
+| Argument | Required |
+|---|---|
+| `share` | yes |
+| `proposal` | yes |
+
+## `share.propose`
+
+As a guest, suggest a message in a joined shared conversation (joined is `local/sj-1a2b3c4d`). It waits for the host, who approves or rejects it before the agent sees it; at most three wait at once and each is 8 KiB at most. Sharing is off by default and not usable yet.
+
+| Argument | Required |
+|---|---|
+| `joined` | yes |
+| `text` | yes |
+
+## `share.withdraw`
+
+As a guest, take back one of your own waiting messages. Sharing is off by default and not usable yet.
+
+| Argument | Required |
+|---|---|
+| `joined` | yes |
+| `proposal` | yes |
+
 ## `share.stop`
 
 End a share now: its guests hear that it ended. Sharing is off by default and not usable yet.

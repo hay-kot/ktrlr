@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::proposals::{Proposal, ProposalState};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShareState {
@@ -32,6 +34,11 @@ pub enum GuestState {
 }
 
 impl GuestState {
+    /// A guest who left, was removed or was turned away: nothing they proposed can be sent any more.
+    pub fn is_gone(self) -> bool {
+        matches!(self, GuestState::Left | GuestState::Removed | GuestState::Denied)
+    }
+
     /// The words a guest row shows next to the name.
     pub fn words(self) -> &'static str {
         match self {
@@ -87,6 +94,12 @@ fn cleaned(raw: &str, limit: usize) -> String {
     clean.trim().to_owned()
 }
 
+/// The one or two letters of a name's tile.
+pub fn initials_of(name: &str) -> String {
+    let letters: String = clean_text(name).split_whitespace().filter_map(|word| word.chars().find(|c| c.is_alphanumeric())).take(2).collect();
+    if letters.is_empty() { "?".to_owned() } else { letters.to_uppercase() }
+}
+
 /// `clean_text` of a name, or "A guest" when nothing is left.
 pub fn shown_name(raw: &str) -> String {
     let clean = clean_text(raw);
@@ -111,8 +124,7 @@ impl Guest {
 
     /// The one or two letters of the guest's tile.
     pub fn initials(&self) -> String {
-        let letters: String = clean_text(&self.name).split_whitespace().filter_map(|word| word.chars().find(|c| c.is_alphanumeric())).take(2).collect();
-        if letters.is_empty() { "?".to_owned() } else { letters.to_uppercase() }
+        initials_of(&self.name)
     }
 }
 
@@ -146,6 +158,8 @@ pub struct Share {
     pub created_at: u64,
     #[serde(default)]
     pub guests: Vec<Guest>,
+    #[serde(default)]
+    pub proposals: Vec<super::proposals::Proposal>,
 }
 
 impl Share {
@@ -200,6 +214,10 @@ pub struct Shares {
     /// The guests who are asking and already raised a toast, so a repeat of the same request is not a second toast. A guest who
     /// stopped asking leaves it, and so does every guest of a share that ended or left the list: it never outgrows the open requests.
     announced: BTreeSet<(String, u8)>,
+    /// The proposals that were waiting when their guest left or was removed, as (share, proposal key): the host's card for one stays,
+    /// faded. The daemon marks such a proposal withdrawn, the same word as a guest taking its own back, so only the change from
+    /// waiting in the same view that shows the guest gone tells them apart.
+    left_waiting: BTreeSet<(String, String)>,
     requests: Vec<JoinRequest>,
     /// False until `share.list` answers once.
     pub loaded: bool,
@@ -213,6 +231,7 @@ impl Shares {
         let Ok(share) = serde_json::from_value::<Share>(view.clone()) else { return };
         let share = share.anchored(Instant::now());
         self.note_requests(&share);
+        self.note_proposals(&share);
         self.items.insert(share.qualified_id(), share);
         self.changes += 1;
     }
@@ -229,9 +248,11 @@ impl Shares {
         for share in shares {
             let share = share.anchored(arrived);
             self.note_requests(&share);
+            self.note_proposals(&share);
             self.items.insert(share.qualified_id(), share);
         }
         self.announced.retain(|(id, _)| self.items.contains_key(id));
+        self.left_waiting.retain(|(id, _)| self.items.contains_key(id));
         self.loaded = true;
         self.changes += 1;
     }
@@ -245,6 +266,20 @@ impl Shares {
                 self.requests.push(JoinRequest { share: id.clone(), guest: guest.id, name: guest.name.clone(), words: guest.words.clone(), agent: share.agent.clone() });
             }
         }
+    }
+
+    fn note_proposals(&mut self, share: &Share) {
+        let id = share.qualified_id();
+        let was_waiting = |key: &str| self.items.get(&id).is_some_and(|old| old.proposals.iter().any(|p| p.key() == key && p.state == ProposalState::Waiting));
+        let left: Vec<String> =
+            share.proposals.iter().filter(|p| p.state == ProposalState::Withdrawn && share.guest(p.guest).is_some_and(|g| g.state.is_gone()) && was_waiting(&p.key())).map(Proposal::key).collect();
+        self.left_waiting.retain(|(owner, key)| *owner != id || share.proposals.iter().any(|p| p.key() == *key));
+        self.left_waiting.extend(left.into_iter().map(|key| (id.clone(), key)));
+    }
+
+    /// Whether a proposal was withdrawn because its guest left, so the host's card for it stays.
+    pub fn left_with_waiting(&self, share: &str, proposal_key: &str) -> bool {
+        self.left_waiting.contains(&(share.to_owned(), proposal_key.to_owned()))
     }
 
     /// The requests that came since the last call, oldest first.
@@ -385,6 +420,28 @@ mod tests {
         shares.apply(&view("sh-3", "local", "s-1", json!([])));
         shares.apply(&newer);
         assert_eq!(shares.of_conversation("s-1", "claude").map(|s| s.id.as_str()), Some("sh-2"));
+    }
+
+    #[test]
+    fn a_proposal_withdrawn_as_its_guest_left_is_told_apart_from_one_the_guest_took_back() {
+        let mut shares = Shares::default();
+        let with = |first: &str, a: &str, b: &str| {
+            let guests = json!([{ "id": 1, "name": "Alex", "state": first }, { "id": 2, "name": "Sam", "state": "allowed" }]);
+            let mut raw = view("sh-1", "local", "s-1", guests);
+            raw["proposals"] = json!([{ "id": "a", "guest": 1, "text": "x", "state": a }, { "id": "b", "guest": 2, "text": "y", "state": b }]);
+            raw
+        };
+        shares.apply(&with("allowed", "waiting", "waiting"));
+        shares.apply(&with("left", "withdrawn", "withdrawn"));
+        assert!(shares.left_with_waiting("local/sh-1", "1:a"), "it waited, then its guest left: the card stays");
+        assert!(!shares.left_with_waiting("local/sh-1", "2:b"), "Sam is still in: that was Sam's own Withdraw");
+        shares.apply(&with("left", "withdrawn", "withdrawn"));
+        assert!(shares.left_with_waiting("local/sh-1", "1:a"), "the daemon repeating the view keeps it");
+        let mut fresh = Shares::default();
+        fresh.apply(&with("left", "withdrawn", "withdrawn"));
+        assert!(!fresh.left_with_waiting("local/sh-1", "1:a"), "an app that never saw it waiting has no card to keep");
+        shares.apply(&view("sh-1", "local", "s-1", json!([])));
+        assert!(!shares.left_with_waiting("local/sh-1", "1:a"), "a proposal the daemon trimmed leaves nothing behind");
     }
 
     #[test]

@@ -22,6 +22,7 @@ use crate::conversation_draft as draft;
 mod context_meter;
 mod find;
 mod history;
+mod proposals;
 mod queue;
 mod quotes;
 mod session_info;
@@ -64,6 +65,20 @@ pub enum ConversationViewEvent {
     /// Stop sharing in the share popover: the window asks before it runs `share.stop`.
     StopShare {
         share: String,
+    },
+    /// Approve or Reject on a host's card: `share.approve` or `share.reject`.
+    AnswerProposal {
+        share: String,
+        proposal: String,
+        approve: bool,
+    },
+    /// Withdraw on a guest's own waiting row: `share.withdraw`.
+    WithdrawProposal {
+        proposal: String,
+    },
+    /// Edit on a rejected row: its words belong in the guest's composer again.
+    EditProposal {
+        text: String,
     },
 }
 
@@ -116,7 +131,7 @@ pub(crate) mod space {
 /// text's own line height, so the space around a row is the gap that `gap_before` gives it, not slack inside the row.
 const DIM_ROW: f32 = 22.0;
 /// The send button: a 28 px control, as `radius::CONTROL` is drawn for.
-const SEND: f32 = 28.0;
+pub(crate) const SEND: f32 = 28.0;
 
 /// The composer's bottom row holds what acts on the next message (Hayden, t-du0xurze): attach at the left, the model
 /// and the send button at the right. The controls are shorter than the send button and sit on its bottom edge
@@ -282,6 +297,8 @@ pub struct ConversationView {
     answering: std::collections::BTreeSet<u8>,
     /// The share chip is a stop on the Tab path: Enter and Space open its popover.
     share_focus: FocusHandle,
+    /// The guests' proposals as the tail draws them: the host's cards and a guest's rows.
+    proposals: proposals::Proposals,
     /// `daemon::share_changes` at the last draw.
     seen_shares: u64,
     anchors: ui::Anchors,
@@ -995,6 +1012,7 @@ impl ConversationView {
             guest: props["guest"].as_bool().unwrap_or(false).then(String::new),
             answering: std::collections::BTreeSet::new(),
             share_focus: cx.focus_handle().tab_stop(true),
+            proposals: Default::default(),
             seen_shares: daemon::share_changes(),
             menu_list: ui::MenuList::default(),
             anchors: ui::Anchors::default(),
@@ -1389,7 +1407,7 @@ impl ConversationView {
         if moved {
             self.clear_timeout_notice();
         }
-        if moved | self.sync_name() | self.sync_share() {
+        if moved | self.sync_name() | self.sync_share() | self.sync_proposals() {
             cx.notify();
         }
     }
@@ -2074,6 +2092,10 @@ impl ConversationView {
             .flex()
             .flex_col()
             .gap(z(space::STACK))
+            .debug_selector({
+                let selector = format!("conversation-bubble-{id}");
+                move || selector.clone()
+            })
             .max_w(relative(0.8))
             .when_some(width, |d, width| d.w(width + z(2.0 * BUBBLE_PAD_X)))
             .px(z(BUBBLE_PAD_X))
@@ -2858,7 +2880,7 @@ impl ConversationView {
             return false;
         }
         let empty = daemon::with_conversation(&self.session, &self.agent, |c| c.is_some_and(|c| c.items.is_empty()));
-        empty && !live(view) && self.asks.read(cx).is_empty()
+        empty && !live(view) && self.asks.read(cx).is_empty() && !self.has_proposal_rows()
     }
 
     /// The left of the line under the composer while it holds a `!` command: where it runs and when the agent sees it.
@@ -3288,11 +3310,12 @@ impl ConversationView {
     /// The list's last row. While a turn runs it is the turn's activity line, so the line sits under the latest
     /// message and scrolls with the transcript; between turns it is the space under the last message. Nothing between
     /// the transcript and the composer keeps room for it (Hayden, t-ab80b7bk: a band there hid what scrolled under it).
-    fn tail_row(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn tail_row(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = daemon::with_conversation(&self.session, &self.agent, |c| c.map(|c| c.view.clone())).unwrap_or_default();
+        let proposals = self.proposal_tail(window, cx);
         let asks = (!self.asks.read(cx).is_empty()).then(|| div().px(self.lane_padding()).pt(z(space::BLOCK)).child(self.asks.clone()));
         if !live(&view) {
-            return div().id("conversation-tail").when_some(asks, |d, asks| d.child(asks)).pb(z(space::TURN)).into_any_element();
+            return div().id("conversation-tail").when_some(asks, |d, asks| d.child(asks)).children(proposals).pb(z(space::TURN)).into_any_element();
         }
         let words = view["activity"].as_str().unwrap_or_default().to_owned();
         let mark = if view["status"] == "blocked" { AgentStatus::Blocked } else { AgentStatus::Working };
@@ -3325,7 +3348,12 @@ impl ConversationView {
                         .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx))),
                 )
             });
-        div().id("conversation-tail").when_some(asks, |d, asks| d.child(asks)).child(div().px(self.lane_padding() + z(8.0)).pt(z(space::BLOCK)).pb(z(space::BLOCK)).child(line)).into_any_element()
+        div()
+            .id("conversation-tail")
+            .when_some(asks, |d, asks| d.child(asks))
+            .children(proposals)
+            .child(div().px(self.lane_padding() + z(8.0)).pt(z(space::BLOCK)).pb(z(space::BLOCK)).child(line))
+            .into_any_element()
     }
 
     /// The round button that scrolls back to the latest message, over the transcript's bottom edge while the person
@@ -4064,6 +4092,7 @@ impl Render for ConversationView {
             self.composer.update(cx, |s, cx| s.set_placeholder(words, window, cx));
         }
         self.sync_list();
+        self.sync_proposals();
         self.refresh_find(cx);
         self.leave_hidden_tracker(window, cx);
         let padding = self.lane_padding();
@@ -4077,7 +4106,7 @@ impl Render for ConversationView {
             return div().id("conversation-view").size_full().children(note).into_any_element();
         };
         let agent = view["agent"].as_str().unwrap_or_default();
-        let guest_empty = self.guest.is_some() && daemon::with_conversation(&self.session, &self.agent, |c| c.is_some_and(|c| c.items.is_empty()));
+        let guest_empty = self.guest.is_some() && daemon::with_conversation(&self.session, &self.agent, |c| c.is_some_and(|c| c.items.is_empty())) && !self.has_proposal_rows();
         let body: AnyElement = if guest_empty {
             div().id("conversation-guest-empty").flex_1().min_h_0().child(ui::empty_state("Nothing has been said yet", None)).into_any_element()
         } else if agent.is_empty() {

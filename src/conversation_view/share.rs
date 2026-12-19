@@ -160,7 +160,7 @@ fn heading(share: &Share) -> String {
     }
 }
 
-fn tile(initials: String, id: (&'static str, usize)) -> Stateful<Div> {
+pub(super) fn tile(initials: String, id: (&'static str, usize)) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || format!("{}-{}", id.0, id.1))

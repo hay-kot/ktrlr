@@ -2791,7 +2791,10 @@ when the feature is on again; only closing a tab removes it.
   and `share.row`. A guest can propose messages: `share.propose {joined, text}` sends one to the host (at most 8 KiB, three waiting at a time) and `share.withdraw {joined, proposal}`
   takes one back; `proposals` in the joined share and in the host's `ShareView` show each as waiting, approved, rejected, withdrawn or dropped. Nothing a guest sends reaches the host's
   agent unless the host runs `share.approve {share, proposal}`, which sends it once as plain message text (never as a shell line or an agent command) and records who approved;
-  `share.reject {share, proposal}` turns it down. These four ops have no screen yet. Sharing is off by default and not usable yet.
+  `share.reject {share, proposal}` turns it down. The app has commands of the same names (`share.propose`, `share.withdraw`, `share.approve`, `share.reject`) and screens for them: the guest tab
+  has a text-only composer (a leading `/` or `!` is plain text) and shows its waiting messages as the transcript's last rows, faded, with Withdraw; a rejected one shows Edit and Dismiss, which
+  only the app remembers. The host's conversation shows a card for each waiting message with the whole text as plain text, Approve and Reject; the card of a guest who left stays, faded,
+  with Dismiss. The commands are open to agents like every op, and the daemon records which caller approved. Sharing is off by default and not usable yet.
 - `share.join.open {code?, machine?}` opens the Join dialog (the palette's "Join a shared conversation..."; a `ktrlr://join#<code>` link opens it with the code filled in, and
   the code never reaches a log). It asks for the code, the name the host sees (kept in `share.settings`) and, with more than one machine linked, the machine that holds
   the link. It follows the join in place and, once the host lets the guest in, closes into the guest tab: a `shared-conversation` tab next to the sessions, with no sidebar row.

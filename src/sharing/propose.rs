@@ -1,0 +1,168 @@
+//! The guest's composer: a box for text only. A guest can attach nothing and choose no model, mode or shell, and a leading `/` or `!`
+//! is plain text, so the box offers no completion. Send asks the window to run `share.propose`; the host's approval, not this box,
+//! decides what the agent reads. The box stays in its place while the share is offline or ended, faded and with nothing to send.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_base::input::{InputEvent, Textarea, TextareaState};
+
+use super::proposals::{MAX_BYTES, MAX_WAITING, TOO_LONG, waiting_limit_tip};
+use crate::conversation_view::{SEND, space};
+use crate::settings::{color as c, z};
+use crate::ui::{self, Icon, sidebar_icons, tokens};
+
+/// What the send button is right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendLook {
+    /// Nothing to send.
+    Rest,
+    Ready,
+    /// The share cannot take a message now: offline, ended, three waiting, too long, or a send on its way.
+    Held,
+}
+
+/// Where the share stands for the composer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Standing {
+    Live,
+    /// Offline or ended: the words that say why nothing can be sent.
+    Closed(String),
+}
+
+pub struct Composer {
+    field: Entity<TextareaState>,
+    /// The words of a send on its way: a second Send waits, and the box keeps its text until the host's daemon took it.
+    sending: Option<String>,
+    placeholder: String,
+    _field: Subscription,
+}
+
+pub enum ComposerEvent {
+    Send,
+}
+
+impl EventEmitter<ComposerEvent> for Composer {}
+
+impl Composer {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true));
+        let subscription = cx.subscribe_in(&field, window, |_, _, event: &InputEvent, _, cx| match event {
+            InputEvent::PressEnter { secondary: false, shift: false } => cx.emit(ComposerEvent::Send),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        });
+        Composer { field, sending: None, placeholder: String::new(), _field: subscription }
+    }
+
+    #[cfg(test)]
+    pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| field.set_value(text, window, cx));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn placeholder(&self) -> &str {
+        &self.placeholder
+    }
+
+    pub fn text(&self, cx: &App) -> String {
+        self.field.read(cx).value().trim().to_owned()
+    }
+
+    pub fn is_sending(&self) -> bool {
+        self.sending.is_some()
+    }
+
+    pub fn begin_send(&mut self, text: String, cx: &mut Context<Self>) {
+        self.sending = Some(text);
+        cx.notify();
+    }
+
+    /// The send ended. On success the box empties unless the guest wrote something else meanwhile; on failure the words stay.
+    pub fn end_send(&mut self, ok: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let sent = self.sending.take();
+        if ok && sent.is_some_and(|sent| sent == self.text(cx)) {
+            self.field.update(cx, |field, cx| field.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Edit on a rejected row: the words come back. Words already in the box stay, with these after a blank line.
+    pub fn bring_back(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.field.read(cx).value().to_string();
+        let words = if now.trim().is_empty() { text.to_owned() } else { format!("{}\n\n{text}", now.trim_end()) };
+        self.field.update(cx, |field, cx| {
+            field.set_value(words, window, cx);
+            field.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn look(&self, host: &str, standing: &Standing, waiting: usize, cx: &App) -> (SendLook, Option<String>, String) {
+        let text = self.text(cx);
+        match standing {
+            Standing::Closed(why) => (SendLook::Held, None, why.clone()),
+            Standing::Live if self.sending.is_some() => (SendLook::Held, None, "Sending".to_owned()),
+            Standing::Live if text.len() > MAX_BYTES => (SendLook::Held, Some(TOO_LONG.to_owned()), TOO_LONG.to_owned()),
+            Standing::Live if waiting >= MAX_WAITING => (SendLook::Held, None, waiting_limit_tip(host)),
+            Standing::Live if text.is_empty() => (SendLook::Rest, None, "Send: write a message first".to_owned()),
+            Standing::Live => (SendLook::Ready, None, "Send (Enter) \u{b7} Shift+Enter for a new line".to_owned()),
+        }
+    }
+
+    /// The box and its control row. `host` names who approves; `waiting` is how many of the guest's own messages wait.
+    pub fn render_box(&mut self, host: &str, agent: &str, standing: &Standing, waiting: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let words = format!("Suggest a message. {host} approves it before {agent} sees it.");
+        if words != self.placeholder {
+            self.placeholder.clone_from(&words);
+            self.field.update(cx, |field, cx| field.set_placeholder(words, window, cx));
+        }
+        let live = *standing == Standing::Live;
+        self.field.update(cx, |field, cx| field.set_disabled(!live, cx));
+        let (look, hint, tip) = self.look(host, standing, waiting, cx);
+        let ink = c("foreground");
+        let (fill, mark) = match look {
+            SendLook::Ready => (ink, ui::button::ink_on(ink)),
+            _ => (c("selected"), c("dim")),
+        };
+        let send = div()
+            .id("guest-composer-send")
+            .debug_selector(move || format!("guest-composer-send-{look:?}").to_lowercase())
+            .flex_none()
+            .size(z(SEND))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(z(tokens::radius::CONTROL))
+            .bg(fill)
+            .when(look == SendLook::Held, |d| d.opacity(tokens::fade::DISABLED))
+            .child(ui::icon(Icon::ArrowUp, sidebar_icons::HEADER_ICON, mark))
+            .tooltip(ui::tip(tip))
+            .map(|d| match look {
+                SendLook::Ready => d.cursor_pointer().on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Send))),
+                SendLook::Rest => d.cursor_default(),
+                SendLook::Held => d.cursor(CursorStyle::OperationNotAllowed),
+            });
+        let hint = hint.map(|words| {
+            div().id("guest-composer-hint").debug_selector(|| "guest-composer-hint".into()).flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(words)
+        });
+        div()
+            .id("guest-composer")
+            .debug_selector(|| "guest-composer".into())
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(z(space::STACK))
+            .px(z(10.0))
+            .pt(z(10.0))
+            .pb(z(8.0))
+            .rounded(z(tokens::radius::XL))
+            .border_1()
+            .border_color(c("border"))
+            .bg(c("raised"))
+            .when(!live, |d| d.opacity(tokens::fade::DISABLED))
+            .child(div().min_w_0().px(z(4.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(&self.field)))
+            .child(div().flex().items_end().gap(z(space::TIGHT)).children(hint).child(div().flex_1()).child(send))
+            .into_any_element()
+    }
+}

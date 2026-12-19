@@ -86,6 +86,8 @@ pub struct JoinedView {
     pub ended: Option<Ended>,
     #[serde(default)]
     pub created_at: u64,
+    #[serde(default)]
+    pub proposals: Vec<super::proposals::Proposal>,
 }
 
 impl JoinedView {
