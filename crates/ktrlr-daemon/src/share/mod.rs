@@ -52,7 +52,7 @@ pub(crate) const MAX_GUESTS: usize = 4;
 /// How far `share.extend` moves the end of a share.
 pub(crate) const EXTEND_MS: u64 = 60 * 60 * 1000;
 
-/// Shares waiting for a first guest, per machine. Each holds a code on the code server.
+/// Shares that hold a code out, per machine. Each holds a code on the code server.
 pub(crate) const MAX_PENDING: usize = 8;
 
 /// Milliseconds since the Unix epoch, as the share timers read them. Tests put their own clock in `DaemonOptions::share_clock`.
@@ -217,17 +217,15 @@ struct Guest {
     /// The first proposal (by `Hosted::next_proposal` at the time) this guest hears of: all of them, or for a share that hides history
     /// only those made after the guest was let in.
     proposals_from: u64,
-    /// The guest's link ended on a frame the protocol does not allow. Such a guest is gone, as a removed one is: nothing it proposed
-    /// can be approved.
-    broke: bool,
     /// Set while the guest is `Lost`: the state it returns to and the start of its grace.
     lost: Option<Lost>,
 }
 
 impl Guest {
-    /// A lost guest that may take its place back: its link ended without breaking the protocol.
-    fn can_return(&self, endpoint: EndpointId) -> bool {
-        self.endpoint == endpoint && self.state == ShareGuestState::Lost && !self.broke && self.lost.is_some()
+    /// A lost guest that may take its place back: its grace has not run out. The tick that gives a place up runs on its own timer, so
+    /// a hello can arrive after the grace and before that tick.
+    fn can_return(&self, endpoint: EndpointId, now: u64) -> bool {
+        self.endpoint == endpoint && self.state == ShareGuestState::Lost && self.lost.as_ref().is_some_and(|lost| now.saturating_sub(lost.at) < GUEST_GRACE_MS)
     }
 
     fn shows(&self, item: &Item) -> bool {
@@ -358,7 +356,7 @@ impl Hosted {
             code_expires_at,
             code_expires_in_ms: code_expires_at.map(|at| at.saturating_sub(now)),
             ends_at: self.ends_at,
-            ends_in_ms: self.ends_at.map(|at| at.saturating_sub(now)),
+            ends_in_ms: self.ends_at.filter(|_| self.ended.is_none()).map(|at| at.saturating_sub(now)),
             history: self.history,
             created_at: self.created_at,
             guests: self
@@ -370,7 +368,7 @@ impl Hosted {
                     state: g.state,
                     words: g.words.clone(),
                     path: g.out.as_ref().and_then(Outbox::path),
-                    lost_for_ms: g.lost.as_ref().map(|lost| now.saturating_sub(lost.at)),
+                    back_within_ms: g.lost.as_ref().map(|lost| GUEST_GRACE_MS.saturating_sub(now.saturating_sub(lost.at))),
                 })
                 .collect(),
             proposals: self.proposal_views(),
@@ -441,9 +439,9 @@ impl Shares {
         self.closed.load(Ordering::SeqCst)
     }
 
-    /// Shares that wait for a first guest, and creates that are on their way to be one.
+    /// Shares that hold a code out, and creates that are on their way to be one. A share whose code is off holds nothing on the code server.
     pub(crate) fn pending(&self) -> usize {
-        let waiting = self.active().filter(|h| h.state() == ShareState::Pending).count();
+        let waiting = self.active().filter(|h| h.code.is_some()).count();
         waiting + self.engine.as_ref().map_or(0, |engine| engine.creating.load(Ordering::SeqCst))
     }
 
@@ -574,6 +572,7 @@ impl Shares {
                 out.finish(Some(HostMsg::Ended { reason: wire_reason(reason), at }));
             }
             guest.out = None;
+            guest.lost = None;
         }
         self.prune_ended();
         vec![id.to_owned()]
@@ -606,6 +605,7 @@ impl Shares {
         let engine = self.engine.clone();
         let mut moved = Vec::new();
         for hosted in self.hosted.values_mut().filter(|h| h.ended.is_none()) {
+            let waiting = hosted.peers.len();
             hosted.peers.retain(|peer| {
                 let stale = now >= peer.since + PEER_WAIT_MS;
                 if stale && let Some(engine) = &engine {
@@ -613,7 +613,8 @@ impl Shares {
                 }
                 !stale
             });
-            if hosted.give_up_lost(now, engine.as_deref()) {
+            let gave_up = hosted.give_up_lost(now, engine.as_deref());
+            if gave_up || hosted.peers.len() != waiting {
                 moved.push(hosted.id.clone());
             }
         }
@@ -639,9 +640,9 @@ impl Shares {
     /// Applies what a network task reported. Answers the ids of the shares that changed.
     fn apply(&mut self, report: Report) -> Vec<String> {
         match report {
-            Report::Paired { share, endpoint, name, words } => {
+            Report::Paired { share, code, endpoint, name, words } => {
                 let since = self.now();
-                let Some(hosted) = self.hosted.get_mut(&share).filter(|h| h.ended.is_none()) else {
+                let Some(hosted) = self.hosted.get_mut(&share).filter(|h| h.ended.is_none() && h.code == Some(code)) else {
                     self.engine.iter().for_each(|engine| engine.forget(endpoint));
                     return Vec::new();
                 };
@@ -662,7 +663,7 @@ impl Shares {
                 }
                 vec![share]
             }
-            Report::Hello { endpoint, link } => self.hello(endpoint, link, None),
+            Report::Hello { endpoint, share, link } => self.hello(endpoint, share.as_deref(), link, None),
             Report::Left { share, guest } => self.leave(&share, guest),
             Report::Propose { share, guest, id, text } => {
                 let now = self.now();
@@ -690,17 +691,18 @@ impl Shares {
                 if !matches!(guest.state, ShareGuestState::Requesting | ShareGuestState::Allowed) {
                     return Vec::new();
                 }
-                guest.lost = Some(Lost { was: guest.state, at: now });
-                guest.state = ShareGuestState::Lost;
-                guest.broke = broke;
                 if broke {
-                    // A guest that broke the protocol is not taken back, so its redial is refused at the handshake.
+                    // A guest that broke the protocol is gone, as a removed one is: it holds no place and its redial is refused at the handshake.
+                    guest.state = ShareGuestState::Left;
                     if std::mem::take(&mut guest.held)
                         && let Some(engine) = &engine
                     {
                         engine.forget(guest.endpoint);
                     }
                     hosted.settle_waiting(now, |p| p.guest == id, ProposalState::Dropped, true);
+                } else {
+                    guest.lost = Some(Lost { was: guest.state, at: now });
+                    guest.state = ShareGuestState::Lost;
                 }
                 vec![share]
             }
@@ -714,19 +716,23 @@ impl Shares {
         let Some(guest) = hosted.guests.iter().find(|g| g.id == guest && g.state == ShareGuestState::Allowed) else { return };
         if let Some(out) = &guest.out {
             out.push_snapshot(hosted.rows_for(guest, items), Status { working: working(status) });
+            if let Some(ends_at) = hosted.ends_at {
+                out.push(HostMsg::Ends { ends_at });
+            }
         }
         hosted.tell_all_to(guest.id);
     }
 
-    /// A guest dialed and said hello. A guest that paired is admitted as requesting; a lost one that did not break the protocol takes
-    /// its place back, given `conversation` to be told again where it stands (needed for one that was allowed in).
-    fn hello(&mut self, endpoint: EndpointId, link: GuestLink, conversation: Option<Conversation>) -> Vec<String> {
+    /// A guest dialed and said hello. A guest that paired is admitted as requesting; a lost one within its grace takes its place back,
+    /// given `conversation` to be told again where it stands (needed for one that was allowed in). A hello that names `share` is a
+    /// redial and only ever returns to that share.
+    fn hello(&mut self, endpoint: EndpointId, share: Option<&str>, link: GuestLink, conversation: Option<Conversation>) -> Vec<String> {
         let (Some(engine), Some(guard)) = (self.engine.clone(), self.engine.as_ref().and_then(|e| e.guard())) else {
             link.close("the host is not sharing");
             return Vec::new();
         };
-        let Some(hosted) = self.hosted.values_mut().find(|h| h.ended.is_none() && h.peers.iter().any(|p| p.endpoint == endpoint)) else {
-            return self.readmit(&engine, guard, endpoint, link, conversation);
+        let Some(hosted) = self.hosted.values_mut().find(|h| share.is_none() && h.ended.is_none() && h.peers.iter().any(|p| p.endpoint == endpoint)) else {
+            return self.readmit(&engine, guard, endpoint, share, link, conversation);
         };
         let at = hosted.peers.iter().position(|p| p.endpoint == endpoint).expect("the peer was just found");
         let peer = hosted.peers.remove(at);
@@ -748,26 +754,35 @@ impl Shares {
             out: Some(out),
             shown_after: None,
             proposals_from: 0,
-            broke: false,
             lost: None,
         });
         vec![hosted.id.clone()]
     }
 
-    /// The share that holds a lost guest of `endpoint` which may come back, as the key of its conversation.
-    fn returning_conversation(&self, endpoint: EndpointId) -> Option<ConvKey> {
-        let hosted = self.hosted.values().find(|h| h.ended.is_none() && h.guests.iter().any(|g| g.can_return(endpoint)))?;
+    /// The shares that hold a lost guest of `endpoint` which may come back, only `share` when the hello names one.
+    fn returnable(&self, endpoint: EndpointId, share: Option<&str>) -> Vec<&Hosted> {
+        let now = self.now();
+        self.active().filter(|h| share.is_none_or(|share| h.id == share) && h.guests.iter().any(|g| g.can_return(endpoint, now))).collect()
+    }
+
+    /// The share that holds a lost guest of `endpoint` which may come back, as the key of its conversation. None when there is no such
+    /// share or, for a hello that names none, more than one.
+    fn returning_conversation(&self, endpoint: EndpointId, share: Option<&str>) -> Option<ConvKey> {
+        let [hosted] = self.returnable(endpoint, share)[..] else { return None };
         Some(ConvKey::new(&hosted.session, &hosted.agent))
     }
 
     /// A lost guest comes back on a new link: same id, same name, back in the state it was lost from. An allowed one is told what a guest
     /// that was just let in is told, and its waiting proposals are the same ones.
-    fn readmit(&mut self, engine: &Engine, guard: Guard, endpoint: EndpointId, link: GuestLink, conversation: Option<Conversation>) -> Vec<String> {
-        let Some(hosted) = self.hosted.values_mut().find(|h| h.ended.is_none() && h.guests.iter().any(|g| g.can_return(endpoint))) else {
-            link.close("not invited");
+    fn readmit(&mut self, engine: &Engine, guard: Guard, endpoint: EndpointId, share: Option<&str>, link: GuestLink, conversation: Option<Conversation>) -> Vec<String> {
+        let now = self.now();
+        let found: Vec<String> = self.returnable(endpoint, share).into_iter().map(|h| h.id.clone()).collect();
+        let [id] = &found[..] else {
+            link.close(if found.is_empty() { "not invited" } else { "this guest is lost from more than one share, so it cannot say which to return to" });
             return Vec::new();
         };
-        let at = hosted.guests.iter().position(|g| g.can_return(endpoint)).expect("the guest was just found");
+        let hosted = self.hosted.get_mut(id).expect("the share was just found");
+        let at = hosted.guests.iter().position(|g| g.can_return(endpoint, now)).expect("the guest was just found");
         let was = hosted.guests[at].lost.as_ref().map(|lost| lost.was).expect("a guest that can return has its lost state");
         if was == ShareGuestState::Allowed && conversation.is_none() {
             link.close("the conversation is gone");
@@ -779,9 +794,8 @@ impl Shares {
             && let Some(conversation) = conversation
         {
             let rows = hosted.rows_for(&hosted.guests[at], &conversation.items);
-            out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host: conversation.host, agent: hosted.program.clone(), ends_at: hosted.ends_at, you: GuestId(id) });
+            out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host: conversation.host, agent: hosted.program.clone(), ends_at: hosted.ends_at, you: GuestId(id), share: hosted.id.clone() });
             out.push_snapshot(rows, Status { working: working(conversation.status) });
-            hosted.working = working(conversation.status);
         }
         let guest = &mut hosted.guests[at];
         guest.out = Some(out);
@@ -922,28 +936,32 @@ pub(crate) fn start(inner: &Arc<Inner>) {
 /// The most reports one batch applies before the state lock is let go.
 const BATCH: usize = 256;
 
-/// Applies `first` and every report already waiting, under one hold of the state lock, and publishes each share that changed once. A burst
-/// of proposals from several guests is one event per share, not one per proposal.
+/// Applies `first` and every report already waiting, under one hold of the state lock, and publishes each share that changed once, hosted
+/// or joined. A burst of proposals from several guests, or of frames from one host, is one event per share, not one per report.
 fn apply_batch(inner: &Arc<Inner>, first: Report, waiting: &mpsc::Receiver<Report>) {
     let mut state = inner.state();
     let mut changed_ids = Vec::new();
+    let mut changed_joined = Vec::new();
     let mut next = Some(first);
     let mut taken = 0;
     while let Some(report) = next.take() {
-        changed_ids.extend(apply_one(&mut state, report));
+        changed_ids.extend(apply_one(&mut state, report, &mut changed_joined));
         taken += 1;
         if taken < BATCH {
             next = waiting.try_recv().ok();
         }
     }
     publish_all(&mut state, changed_ids);
+    guest::publish_joined(&mut state, changed_joined);
 }
 
-/// Applies one report. Answers the ids of the shares that changed.
-fn apply_one(state: &mut State, report: Report) -> Vec<String> {
+/// Applies one report. Answers the ids of the hosted shares that changed; the joined ones that changed go to `joined`.
+fn apply_one(state: &mut State, report: Report, joined: &mut Vec<String>) -> Vec<String> {
     match report {
-        Report::Guest { joined, event, flight } => {
-            guest::apply(state, &joined, event);
+        Report::Guest { joined: id, event, flight } => {
+            if guest::apply(state, &id, event) {
+                joined.push(id);
+            }
             drop(flight);
             Vec::new()
         }
@@ -954,12 +972,12 @@ fn apply_one(state: &mut State, report: Report) -> Vec<String> {
             }
             Vec::new()
         }
-        Report::Hello { endpoint, link } => {
-            let conversation = state.shares.returning_conversation(endpoint).and_then(|key| {
+        Report::Hello { endpoint, share, link } => {
+            let conversation = state.shares.returning_conversation(endpoint, share.as_deref()).and_then(|key| {
                 let (items, status) = crate::conversation::items_and_status(state, &key)?;
                 Some(Conversation { host: state.user.clone(), items, status })
             });
-            state.shares.hello(endpoint, link, conversation)
+            state.shares.hello(endpoint, share.as_deref(), link, conversation)
         }
         report => state.shares.apply(report),
     }
@@ -981,8 +999,11 @@ mod tests {
     use ::share::EndpointConfig;
     use ktrlr_ops::agent::conversation::ItemKind;
 
+    use std::sync::atomic::AtomicU64;
+
     use super::gateway::Out;
     use super::*;
+    use ::share::wire::GuestMsg;
 
     fn item(id: &str, started_at: Option<u64>) -> Item {
         Item { id: id.into(), kind: ItemKind::Assistant, text: id.into(), tool: None, event: None, images: Vec::new(), streaming: false, started_at, ended_at: None, parent: None, not_sent: None }
@@ -991,6 +1012,51 @@ mod tests {
     fn endpoint_id() -> EndpointId {
         let rt = ShareRuntime::start().unwrap();
         rt.block_on(async { ShareEndpoint::bind(&EndpointConfig::new(None).loopback()).await.unwrap().id() })
+    }
+
+    fn hosted_of(id: &str, session: &str, guests: Vec<Guest>) -> Hosted {
+        Hosted {
+            id: id.into(),
+            session: session.into(),
+            agent: "claude".into(),
+            program: "claude".into(),
+            created_at: 0,
+            ends_at: None,
+            history: false,
+            code: None,
+            code_off: None,
+            unpaired_until: None,
+            pairing: None,
+            peers: Vec::new(),
+            next_guest: u8::try_from(guests.len()).unwrap(),
+            guests,
+            working: false,
+            ended: None,
+            proposals: Vec::new(),
+            next_proposal: 0,
+            used_ids: HashSet::new(),
+        }
+    }
+
+    fn lost_guest(id: u8, endpoint: EndpointId, was: ShareGuestState, at: u64) -> Guest {
+        Guest {
+            id,
+            name: "Lou".into(),
+            endpoint,
+            held: false,
+            words: ["a".into(), "b".into()],
+            state: ShareGuestState::Lost,
+            out: None,
+            shown_after: None,
+            proposals_from: 0,
+            lost: Some(Lost { was, at }),
+        }
+    }
+
+    /// Shares that read the time from `clock`.
+    fn shares_at(clock: &Arc<AtomicU64>) -> Shares {
+        let clock = clock.clone();
+        Shares::new(Some(Arc::new(move || clock.load(Ordering::SeqCst))))
     }
 
     /// A share of s-1's claude with one allowed guest who was let in at 100, and the queue its frames go to.
@@ -1006,30 +1072,9 @@ mod tests {
             out: Some(out),
             shown_after: Some(100),
             proposals_from: 0,
-            broke: false,
             lost: None,
         };
-        let hosted = Hosted {
-            id: "sh-1".into(),
-            session: "s-1".into(),
-            agent: "claude".into(),
-            program: "claude".into(),
-            created_at: 0,
-            ends_at: None,
-            history: false,
-            code: None,
-            code_off: None,
-            unpaired_until: None,
-            pairing: None,
-            peers: Vec::new(),
-            guests: vec![guest],
-            next_guest: 1,
-            working: false,
-            ended: None,
-            proposals: Vec::new(),
-            next_proposal: 0,
-            used_ids: HashSet::new(),
-        };
+        let hosted = hosted_of("sh-1", "s-1", vec![guest]);
         let mut shares = Shares::new(None);
         shares.hosted.insert("sh-1".into(), hosted);
         (shares, ConvKey::new("s-1", "claude"), queue)
@@ -1206,7 +1251,9 @@ mod tests {
         let now = shares.now();
         shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "p2", now, ProposalState::Rejected, by("hayden")).unwrap();
         assert_eq!(shares.apply(Report::LinkEnded { share: "sh-1".into(), guest: 1, broke: true }), vec!["sh-1".to_owned()]);
-        assert_eq!(shares.hosted["sh-1"].guests[0].state, ShareGuestState::Lost);
+        let guest = &shares.hosted["sh-1"].guests[0];
+        assert_eq!((guest.state, guest.lost.is_none(), guest.held), (ShareGuestState::Left, true, false), "it holds no place and has no grace to come back in");
+        assert_eq!(shares.hosted["sh-1"].occupied(), 0);
         assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Dropped), ("p2".to_owned(), ProposalState::Rejected)]);
         let refused = shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "p1", now, ProposalState::Approved, by("hayden")).unwrap_err();
         assert_eq!(refused.data.kind, ktrlr_proto::ErrorKind::Conflict, "a dropped proposal is a conflict: {refused}");
@@ -1240,6 +1287,198 @@ mod tests {
         assert_eq!(refused.data.kind, ktrlr_proto::ErrorKind::Conflict, "{refused}");
     }
 
+    #[test]
+    fn a_paired_report_for_a_code_the_share_no_longer_holds_changes_nothing() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        let old = ::share::Code::generate(::share::Nameplate(7));
+        let new = ::share::Code::generate(::share::Nameplate(8));
+        shares.hosted.get_mut("sh-1").unwrap().code = Some(new);
+        let paired = |code| Report::Paired { share: "sh-1".into(), code, endpoint: endpoint_id(), name: "Pia".into(), words: ["a".into(), "b".into()] };
+        assert!(shares.apply(paired(old)).is_empty(), "the host made a new code while the old pairing finished");
+        let hosted = &shares.hosted["sh-1"];
+        assert_eq!((hosted.code, hosted.peers.len()), (Some(new), 0));
+
+        assert_eq!(shares.apply(paired(new)), vec!["sh-1".to_owned()]);
+        let hosted = &shares.hosted["sh-1"];
+        assert_eq!((hosted.code, hosted.peers.len()), (None, 1));
+    }
+
+    #[test]
+    fn only_a_share_that_holds_a_code_out_counts_as_waiting_and_an_expired_peer_changes_the_share() {
+        let clock = Arc::new(AtomicU64::new(0));
+        let mut shares = shares_at(&clock);
+        let mut hosted = hosted_of("sh-1", "s-1", Vec::new());
+        hosted.peers.push(peer());
+        shares.hosted.insert("sh-1".into(), hosted);
+        assert_eq!(shares.pending(), 0, "a guest that paired holds no code on the code server");
+
+        shares.hosted.get_mut("sh-1").unwrap().code = Some(::share::Code::generate(::share::Nameplate(7)));
+        assert_eq!(shares.pending(), 1);
+        shares.hosted.get_mut("sh-1").unwrap().code = None;
+
+        clock.store(PEER_WAIT_MS, Ordering::SeqCst);
+        assert_eq!(shares.expire(), vec!["sh-1".to_owned()], "the share is published so a refused invite can be tried again");
+        assert!(shares.hosted["sh-1"].peers.is_empty());
+        assert_eq!(shares.pending(), 0);
+    }
+
+    #[test]
+    fn a_lost_guest_shows_the_grace_it_has_left_and_an_ended_share_shows_neither_it_nor_an_end_in() {
+        let clock = Arc::new(AtomicU64::new(0));
+        let mut shares = shares_at(&clock);
+        let mut hosted = hosted_of("sh-1", "s-1", vec![lost_guest(1, endpoint_id(), ShareGuestState::Allowed, 10_000)]);
+        hosted.ends_at = Some(500_000);
+        shares.hosted.insert("sh-1".into(), hosted);
+
+        clock.store(40_000, Ordering::SeqCst);
+        let view = shares.view("sh-1").unwrap();
+        assert_eq!((view.guests[0].back_within_ms, view.ends_in_ms), (Some(GUEST_GRACE_MS - 30_000), Some(460_000)));
+        clock.store(10_000 + GUEST_GRACE_MS + 5, Ordering::SeqCst);
+        assert_eq!(shares.view("sh-1").unwrap().guests[0].back_within_ms, Some(0), "it never goes below nothing left");
+
+        shares.end("sh-1", ShareEndReason::Stopped);
+        let view = shares.view("sh-1").unwrap();
+        assert_eq!((view.guests[0].back_within_ms, view.ends_in_ms), (None, None));
+    }
+
+    #[test]
+    fn a_resync_tells_the_guest_the_end_of_the_share_again() {
+        let (mut shares, _key, mut queue) = shares_with_a_late_guest();
+        shares.hosted.get_mut("sh-1").unwrap().ends_at = Some(5_000);
+        shares.resync("sh-1", 1, &[], ConversationStatus::Idle);
+        let mut ends = Vec::new();
+        while let Ok(frame) = queue.frames.try_recv() {
+            if let Out::Msg(HostMsg::Ends { ends_at }) = frame {
+                ends.push(ends_at);
+            }
+        }
+        assert_eq!(ends, [5_000]);
+
+        shares.hosted.get_mut("sh-1").unwrap().ends_at = None;
+        shares.resync("sh-1", 1, &[], ConversationStatus::Idle);
+        assert!(!std::iter::from_fn(|| queue.frames.try_recv().ok()).any(|frame| matches!(frame, Out::Msg(HostMsg::Ends { .. }))), "a manual share has no end to say");
+    }
+
+    #[test]
+    fn a_lost_guest_may_return_only_within_its_grace_even_before_the_tick_gives_its_place_up() {
+        let guest = lost_guest(1, endpoint_id(), ShareGuestState::Allowed, 1_000);
+        let ep = guest.endpoint;
+        assert!(guest.can_return(ep, 1_000 + GUEST_GRACE_MS - 1));
+        assert!(!guest.can_return(ep, 1_000 + GUEST_GRACE_MS), "the tick gives it up at exactly this time");
+        assert!(!guest.can_return(ep, 1_000 + GUEST_GRACE_MS + 1));
+
+        let host = Loop::start();
+        let ep = host.guest.id();
+        let clock = Arc::new(AtomicU64::new(1_000 + GUEST_GRACE_MS + 1));
+        let mut shares = shares_at(&clock);
+        shares.engine = Some(host.engine.clone());
+        shares.hosted.insert("sh-1".into(), hosted_of("sh-1", "s-1", vec![lost_guest(1, ep, ShareGuestState::Requesting, 1_000)]));
+        let (link, mut dialed) = host.link();
+        assert!(shares.hello(ep, Some("sh-1"), link, None).is_empty());
+        assert!(host.is_closed(&mut dialed), "a hello after the grace is turned away");
+        assert_eq!(shares.hosted["sh-1"].guests[0].state, ShareGuestState::Lost, "the tick did not run yet");
+    }
+
+    /// A host endpoint on an engine, and one guest endpoint that dials it over loopback.
+    struct Loop {
+        engine: Arc<Engine>,
+        host: ShareEndpoint,
+        guest: ShareEndpoint,
+        addr: ::share::PeerAddr,
+        _reports: mpsc::Receiver<Report>,
+    }
+
+    impl Loop {
+        fn start() -> Loop {
+            let (reports, received) = mpsc::sync_channel(64);
+            let engine = Arc::new(Engine::start(reports, Arc::new(AtomicUsize::new(0))).unwrap());
+            let (host, guest, addr) = engine.runtime.block_on(async {
+                let host = ShareEndpoint::bind(&EndpointConfig::new(None).loopback()).await.unwrap();
+                let guest = ShareEndpoint::bind(&EndpointConfig::new(None).loopback()).await.unwrap();
+                host.allow(guest.id());
+                guest.allow(host.id());
+                let addr = host.addr().await.unwrap();
+                (host, guest, addr)
+            });
+            Loop { engine, host, guest, addr, _reports: received }
+        }
+
+        /// A new connection of the guest: the host's half, after the hello, and the guest's own.
+        fn link(&self) -> (GuestLink, ::share::Link) {
+            self.engine.runtime.block_on(async {
+                let dial = async {
+                    let mut link = self.guest.dial(&self.addr).await.unwrap();
+                    link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await.unwrap();
+                    link
+                };
+                let (accepted, dialed) = tokio::join!(self.host.accept(), dial);
+                let mut link = accepted.unwrap();
+                link.recv::<GuestMsg>().await.unwrap();
+                let (handle, writer, reader) = link.split();
+                (GuestLink { handle, writer, reader }, dialed)
+            })
+        }
+
+        fn is_closed(&self, link: &mut ::share::Link) -> bool {
+            self.engine.runtime.block_on(async { tokio::time::timeout(test_support::PATIENCE, link.recv::<serde_json::Value>()).await }).expect("the host answers or closes").is_err()
+        }
+
+        fn next_frame(&self, link: &mut ::share::Link) -> HostMsg {
+            let frame = self.engine.runtime.block_on(async { tokio::time::timeout(test_support::PATIENCE, link.recv::<serde_json::Value>()).await });
+            HostMsg::from_frame(frame.expect("a frame in time").expect("the link stays open")).unwrap().expect("a known frame")
+        }
+    }
+
+    #[test]
+    fn a_guest_lost_from_two_shares_returns_to_the_one_its_hello_names_and_is_refused_when_it_names_none() {
+        let host = Loop::start();
+        let ep = host.guest.id();
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let mut shares = shares_at(&clock);
+        shares.engine = Some(host.engine.clone());
+        for (id, session) in [("sh-1", "s-1"), ("sh-2", "s-2")] {
+            shares.hosted.insert(id.into(), hosted_of(id, session, vec![lost_guest(1, ep, ShareGuestState::Requesting, 0)]));
+        }
+        let state_of = |shares: &Shares, id: &str| shares.hosted[id].guests[0].state;
+
+        let (link, mut dialed) = host.link();
+        assert!(shares.hello(ep, None, link, None).is_empty(), "two shares hold it and it names neither");
+        assert!(host.is_closed(&mut dialed));
+        assert_eq!((state_of(&shares, "sh-1"), state_of(&shares, "sh-2")), (ShareGuestState::Lost, ShareGuestState::Lost));
+
+        let (link, _dialed) = host.link();
+        assert_eq!(shares.hello(ep, Some("sh-2"), link, None), vec!["sh-2".to_owned()]);
+        assert_eq!((state_of(&shares, "sh-1"), state_of(&shares, "sh-2")), (ShareGuestState::Lost, ShareGuestState::Requesting));
+        assert!(shares.hosted["sh-2"].guests[0].out.is_some() && shares.hosted["sh-1"].guests[0].out.is_none());
+
+        let (link, _dialed) = host.link();
+        assert_eq!(shares.hello(ep, None, link, None), vec!["sh-1".to_owned()], "one share holds it now, so a hello that names none is not ambiguous");
+        assert_eq!(state_of(&shares, "sh-1"), ShareGuestState::Requesting);
+
+        let (link, mut dialed) = host.link();
+        assert!(shares.hello(ep, Some("sh-9"), link, None).is_empty(), "a share the host does not have");
+        assert!(host.is_closed(&mut dialed));
+    }
+
+    #[test]
+    fn an_allowed_guest_that_returns_is_welcomed_with_its_share_and_leaves_the_working_flag_to_the_status_frames() {
+        let host = Loop::start();
+        let ep = host.guest.id();
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let mut shares = shares_at(&clock);
+        shares.engine = Some(host.engine.clone());
+        let mut hosted = hosted_of("sh-1", "s-1", vec![lost_guest(1, ep, ShareGuestState::Allowed, 0)]);
+        hosted.working = true;
+        shares.hosted.insert("sh-1".into(), hosted);
+
+        let (link, mut dialed) = host.link();
+        let conversation = Conversation { host: "hayden".into(), items: Vec::new(), status: ConversationStatus::Idle };
+        assert_eq!(shares.hello(ep, Some("sh-1"), link, Some(conversation)), vec!["sh-1".to_owned()]);
+        assert_eq!(shares.hosted["sh-1"].guests[0].state, ShareGuestState::Allowed);
+        assert!(shares.hosted["sh-1"].working, "the guest gets the status in its snapshot; the other guests learn it from status()");
+        assert!(matches!(host.next_frame(&mut dialed), HostMsg::Welcome { share, you, .. } if share == "sh-1" && you.0 == 1));
+    }
+
     fn heard_proposals(queue: &mut gateway::Queue) -> Vec<String> {
         let mut heard = Vec::new();
         while let Ok(frame) = queue.frames.try_recv() {
@@ -1265,7 +1504,6 @@ mod tests {
             out: Some(out),
             shown_after: Some(200),
             proposals_from,
-            broke: false,
             lost: None,
         });
         hosted.tell_all_to(2);

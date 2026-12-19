@@ -27,8 +27,6 @@ const DETAIL_LINES: f32 = 2.0;
 const DETAIL_LINE: f32 = tokens::text::DETAIL * 1.4;
 const INVITE: &str = "invite";
 const EXTEND: &str = "extend";
-/// A lost guest's countdown before the app has a time for it.
-const LOST_GRACE_WORDS: &str = "2:00";
 
 /// The room the chip keeps for its guests: three tiles and the gaps between them. "Waiting" and one guest take the same room, so the
 /// chip never changes width when a guest comes or goes.
@@ -349,10 +347,10 @@ fn guest_row(share: &str, guest: &Guest, facts: RowFacts, cx: &mut Context<Conve
 /// The words under a guest who is in or lost: the path and what waits, or how long a lost guest has to come back.
 fn detail_words(guest: &Guest, facts: &RowFacts) -> String {
     match (guest.state, facts.lost_left) {
-        (GuestState::Lost, left) => {
-            let left = left.map_or_else(|| LOST_GRACE_WORDS.to_owned(), |left| countdown(left).unwrap_or_else(|| "0:00".to_owned()));
-            format!("lost the connection, back within {left} or removed")
-        }
+        (GuestState::Lost, left) => match left {
+            Some(left) => format!("lost the connection, back within {} or removed", countdown(left).unwrap_or_else(|| "0:00".to_owned())),
+            None => "lost the connection, removed if it does not come back".to_owned(),
+        },
         _ => {
             let waiting = (facts.waiting > 0).then(|| format!("{} {} waiting", facts.waiting, if facts.waiting == 1 { "message" } else { "messages" }));
             guest.path.map(|path| path.words()).into_iter().chain(waiting).collect::<Vec<_>>().join(", ")
@@ -605,7 +603,7 @@ mod tests {
             "sh-rows",
             json!([
                 { "id": 1, "name": "Alex Kim", "state": "allowed", "words": ["a", "b"], "path": path },
-                { "id": 2, "name": "Sam Ortiz", "state": "lost", "words": ["c", "d"], "lost_for_ms": 30_000 },
+                { "id": 2, "name": "Sam Ortiz", "state": "lost", "words": ["c", "d"], "back_within_ms": 90_000 },
                 { "id": 3, "name": "Mia", "state": "requesting", "words": ["e", "f"] },
             ]),
         );

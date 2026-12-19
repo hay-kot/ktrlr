@@ -65,12 +65,12 @@ pub(crate) type Reports = SyncSender<Report>;
 
 /// What a task reports to the daemon thread that applies it.
 pub(crate) enum Report {
-    /// A guest paired with the share's code.
-    Paired { share: String, endpoint: EndpointId, name: String, words: [String; 2] },
+    /// A guest paired with `code`. A report for a code the share no longer holds is ignored: the host made a new one meanwhile.
+    Paired { share: String, code: Code, endpoint: EndpointId, name: String, words: [String; 2] },
     /// The pairing of `code` ended without a guest. `off` says why the code is off; a report for a code the share no longer holds is ignored.
     PairFailed { share: String, code: Code, off: ShareCodeOff, why: String },
-    /// A paired guest connected and sent its hello.
-    Hello { endpoint: EndpointId, link: GuestLink },
+    /// A paired guest connected and sent its hello. `share` is the one a guest that was welcomed before says it belongs to.
+    Hello { endpoint: EndpointId, share: Option<String>, link: GuestLink },
     /// The guest said it leaves.
     Left { share: String, guest: u8 },
     /// The guest proposes a message. The daemon thread keeps it only if the guest is allowed in and under its limits.
@@ -425,9 +425,10 @@ async fn first_frame(mut link: Link, reports: Reports, _guard: Guard) {
     let hello = timeout(HELLO_WAIT, link.recv::<GuestMsg>()).await;
     match hello {
         Ok(Ok(msg @ GuestMsg::Hello { .. })) if msg.validate().is_ok() => {
+            let GuestMsg::Hello { share, .. } = msg else { unreachable!("matched as a hello") };
             let endpoint = link.peer();
             let (handle, writer, reader) = link.split();
-            report(&reports, Report::Hello { endpoint, link: GuestLink { handle, writer, reader } });
+            report(&reports, Report::Hello { endpoint, share, link: GuestLink { handle, writer, reader } });
         }
         _ => link.close("expected a hello"),
     }
@@ -445,7 +446,7 @@ pub(crate) async fn pair_host<C: ::share::MailboxChannel>(endpoint: Arc<ShareEnd
     let out = match paired {
         Ok(paired) => {
             allowed.allow(paired.peer.id());
-            Report::Paired { share, endpoint: paired.peer.id(), name: paired.peer_name.unwrap_or_default(), words: paired.check_words }
+            Report::Paired { share, code, endpoint: paired.peer.id(), name: paired.peer_name.unwrap_or_default(), words: paired.check_words }
         }
         Err((why, off)) => Report::PairFailed { share, code, off, why },
     };
@@ -637,7 +638,7 @@ mod tests {
             let addr = host.addr().await.unwrap();
             let dial = async {
                 let mut link = guest.dial(&addr).await.unwrap();
-                link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION }).await.unwrap();
+                link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await.unwrap();
                 link
             };
             let (accepted, dialed) = tokio::join!(host.accept(), dial);
@@ -791,7 +792,7 @@ mod tests {
 
     #[test]
     fn a_second_hello_or_an_invalid_message_ends_the_link_as_a_violation() {
-        for bad in [GuestMsg::Hello { version: 1 }, GuestMsg::Propose { id: String::new(), text: "x".into() }, GuestMsg::Propose { id: "p".into(), text: "  ".into() }] {
+        for bad in [GuestMsg::Hello { version: 1, share: None }, GuestMsg::Propose { id: String::new(), text: "x".into() }, GuestMsg::Propose { id: "p".into(), text: "  ".into() }] {
             let rt = ShareRuntime::start().unwrap();
             let mut wired = wired(&rt);
             let (_outbox, reports, _drained) = start(&rt, &mut wired, Timing::default());

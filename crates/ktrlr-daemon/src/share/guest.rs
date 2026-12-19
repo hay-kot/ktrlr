@@ -6,7 +6,7 @@
 //! can approve: it sends the hello, a leave, and proposals and withdrawals of its own, and none of them reaches the host's agent unless the
 //! host runs `share.approve`.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -584,14 +584,16 @@ fn publish_changed(state: &mut State, id: &str) {
     }
 }
 
-/// Applies a task's report under the state lock and tells the viewers.
-pub(super) fn apply(state: &mut State, id: &str, event: Event) {
+/// Applies a task's report under the state lock and tells the viewers of a row at once. Answers whether the joined share changed: the
+/// caller publishes it, once for a batch of reports.
+pub(super) fn apply(state: &mut State, id: &str, event: Event) -> bool {
     let now = state.shares.now();
-    let Some(joined) = state.shares.joined.get_mut(id) else { return };
+    let Some(joined) = state.shares.joined.get_mut(id) else { return false };
     let was_over = joined.is_over();
+    let mut changed = false;
     match joined.apply(event, now) {
         Applied::Ignored => {}
-        Applied::Changed => publish_changed(state, id),
+        Applied::Changed => changed = true,
         Applied::Row(row) => state.hub.publish(Topic::Shares, "share.row", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "row": row })),
     }
     let over = state.shares.joined.get(id).is_some_and(Joined::is_over);
@@ -600,6 +602,15 @@ pub(super) fn apply(state: &mut State, id: &str, event: Event) {
         if let Some(reports) = &state.shares.reports {
             let _ = reports.try_send(Report::Check);
         }
+    }
+    changed
+}
+
+/// Tells the viewers of each joined share in `ids` once.
+pub(super) fn publish_joined(state: &mut State, ids: impl IntoIterator<Item = String>) {
+    let mut seen = HashSet::new();
+    for id in ids.into_iter().filter(|id| seen.insert(id.clone())) {
+        publish_changed(state, &id);
     }
 }
 
@@ -919,6 +930,8 @@ struct Progress {
     backoff: Duration,
     path: Option<JoinedPath>,
     welcomed: bool,
+    /// The host's id for this share, from its welcome. A redial says it so the host returns the guest to the right share.
+    share: Option<String>,
     /// When the link that runs now got its welcome, on the share clock.
     link_welcomed_at: Option<u64>,
 }
@@ -957,7 +970,8 @@ async fn dial(endpoint: &ShareEndpoint, host: &PeerAddr, wait: Duration) -> Opti
 /// first dials, for the allow list of its endpoint can be a moment behind its pairing.
 async fn serve(session: &mut Session, endpoint: &ShareEndpoint, host: &PeerAddr) -> Event {
     let timing = session.timing;
-    let mut progress = Progress { paired_at: session.now(), heard: false, lost_at: None, offline_shown: false, backoff: timing.redial_first, path: None, welcomed: false, link_welcomed_at: None };
+    let mut progress =
+        Progress { paired_at: session.now(), heard: false, lost_at: None, offline_shown: false, backoff: timing.redial_first, path: None, welcomed: false, share: None, link_welcomed_at: None };
     loop {
         let dialed = tokio::select! {
             biased;
@@ -1027,7 +1041,7 @@ fn unreadable() -> Event {
 async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Over {
     let timing = session.timing;
     let (handle, mut writer, mut reader) = link.split();
-    let sent = timeout(timing.send_wait, writer.send(&GuestMsg::Hello { version: PROTOCOL_VERSION })).await;
+    let sent = timeout(timing.send_wait, writer.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: progress.share.clone() })).await;
     if !matches!(sent, Ok(Ok(()))) {
         handle.close("no hello");
         return Over::Lost;
@@ -1111,7 +1125,7 @@ fn plausible_end(ends_at: Option<u64>, now: u64) -> Option<u64> {
 /// Answers the event that ends the share, if the message is one.
 async fn on_message(session: &Session, progress: &mut Progress, message: HostMsg) -> Option<Event> {
     match message {
-        HostMsg::Welcome { version, host, agent, ends_at, you } => {
+        HostMsg::Welcome { version, host, agent, ends_at, you, share } => {
             if version > PROTOCOL_VERSION {
                 return Some(Event::Failed("The host uses a newer version of sharing than this ktrlr. Update ktrlr and join again.".to_owned()));
             }
@@ -1120,6 +1134,7 @@ async fn on_message(session: &Session, progress: &mut Progress, message: HostMsg
             }
             let now = session.now();
             progress.welcomed = true;
+            progress.share = Some(share).filter(|share| !share.trim().is_empty() && share.chars().count() <= ::share::wire::MAX_SHARE_ID_CHARS);
             progress.link_welcomed_at = Some(now);
             if progress.offline_shown {
                 progress.offline_shown = false;
@@ -1429,7 +1444,7 @@ mod tests {
     }
 
     fn welcome() -> HostMsg {
-        HostMsg::Welcome { version: PROTOCOL_VERSION, host: "hayden".into(), agent: "claude".into(), ends_at: None, you: GuestId(1) }
+        HostMsg::Welcome { version: PROTOCOL_VERSION, host: "hayden".into(), agent: "claude".into(), ends_at: None, you: GuestId(1), share: "sh-1".into() }
     }
 
     /// Keeps the host's side of a link open until the guest closes it: closing it first could cut the last frames off.
@@ -1441,7 +1456,7 @@ mod tests {
     /// The host's side of a link: the guest's hello, read.
     async fn accepted(host: &ShareEndpoint) -> Link {
         let mut link = host.accept().await.unwrap();
-        assert!(matches!(link.recv::<GuestMsg>().await, Ok(GuestMsg::Hello { version: PROTOCOL_VERSION })));
+        assert!(matches!(link.recv::<GuestMsg>().await, Ok(GuestMsg::Hello { version: PROTOCOL_VERSION, .. })));
         link
     }
 
@@ -1489,7 +1504,7 @@ mod tests {
 
         let rig = Rig::start(true, fast(), |host, _guest| async move {
             let mut link = accepted(&host).await;
-            link.send(&HostMsg::Welcome { version: PROTOCOL_VERSION + 1, host: "h".into(), agent: "claude".into(), ends_at: None, you: GuestId(1) }).await.unwrap();
+            link.send(&HostMsg::Welcome { version: PROTOCOL_VERSION + 1, host: "h".into(), agent: "claude".into(), ends_at: None, you: GuestId(1), share: "sh-1".into() }).await.unwrap();
             until_the_guest_closes(link).await;
         });
         let Event::Failed(text) = rig.event() else { panic!("a failure") };
@@ -1514,6 +1529,31 @@ mod tests {
         assert!(error.contains("Trying again"), "{error}");
         rig.clock.store(T0 + fast().offline_grace_ms + 1, Ordering::SeqCst);
         assert!(matches!(rig.event(), Event::Ended(JoinedEndReason::HostUnreachable)));
+    }
+
+    #[test]
+    fn a_redial_names_the_share_the_host_welcomed_the_guest_to() {
+        let (said, heard) = std::sync::mpsc::channel();
+        let go = Arc::new(tokio::sync::Notify::new());
+        let waiting = go.clone();
+        let rig = Rig::start(true, fast(), |host, _guest| async move {
+            let mut link = host.accept().await.unwrap();
+            let first = link.recv::<GuestMsg>().await;
+            let _ = said.send(first);
+            link.send(&welcome()).await.unwrap();
+            // Closing before the guest read the welcome could cut it off.
+            waiting.notified().await;
+            link.close("gone");
+            let mut again = host.accept().await.unwrap();
+            let _ = said.send(again.recv::<GuestMsg>().await);
+            until_the_guest_closes(again).await;
+        });
+        let first = heard.recv_timeout(test_support::PATIENCE).expect("the guest says hello");
+        assert!(matches!(first, Ok(GuestMsg::Hello { share: None, .. })), "nothing to name before a welcome: {first:?}");
+        assert!(matches!(rig.event(), Event::Welcomed { .. }));
+        go.notify_one();
+        let again = heard.recv_timeout(test_support::PATIENCE).expect("the guest dials again");
+        assert!(matches!(again, Ok(GuestMsg::Hello { share: Some(ref share), .. }) if share == "sh-1"), "{again:?}");
     }
 
     #[test]
@@ -1583,7 +1623,7 @@ mod tests {
     }
 
     fn welcome_with(host: &str, agent: &str, ends_at: Option<u64>, you: u8) -> HostMsg {
-        HostMsg::Welcome { version: PROTOCOL_VERSION, host: host.into(), agent: agent.into(), ends_at, you: GuestId(you) }
+        HostMsg::Welcome { version: PROTOCOL_VERSION, host: host.into(), agent: agent.into(), ends_at, you: GuestId(you), share: "sh-1".into() }
     }
 
     #[test]

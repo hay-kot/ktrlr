@@ -69,7 +69,7 @@ impl Guest {
     /// A guest the host can still act for: its link may be lost for a moment, but it did not leave, was not turned away and did not
     /// break the protocol (a link that broke it is as gone as a removed guest).
     pub(super) fn is_here(&self) -> bool {
-        self.state == ShareGuestState::Allowed || (self.state == ShareGuestState::Lost && !self.broke)
+        self.state == ShareGuestState::Allowed || self.state == ShareGuestState::Lost
     }
 }
 

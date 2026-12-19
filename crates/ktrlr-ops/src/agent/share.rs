@@ -252,10 +252,10 @@ pub struct ShareGuest {
     /// no link (lost, left, denied, removed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<JoinedPath>,
-    /// Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on
-    /// another machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.
+    /// Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer
+    /// counts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lost_for_ms: Option<u64>,
+    pub back_within_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

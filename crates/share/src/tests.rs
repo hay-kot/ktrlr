@@ -43,7 +43,7 @@ async fn serve(host: ShareEndpoint, rows: Vec<Row>) -> (ShareEndpoint, GuestMsg,
     let mut link = host.accept().await.unwrap();
     let hello: GuestMsg = link.recv().await.unwrap();
     hello.validate().unwrap();
-    link.send(&HostMsg::Welcome { version: PROTOCOL_VERSION, host: "Priya".into(), agent: "claude".into(), ends_at: None, you: GuestId(1) }).await.unwrap();
+    link.send(&HostMsg::Welcome { version: PROTOCOL_VERSION, host: "Priya".into(), agent: "claude".into(), ends_at: None, you: GuestId(1), share: "sh-1".into() }).await.unwrap();
     link.send(&HostMsg::Snapshot { rows: rows[..1].to_vec(), status: Status { working: true } }).await.unwrap();
     for row in &rows[1..] {
         link.send(&HostMsg::Row { row: row.clone() }).await.unwrap();
@@ -64,7 +64,7 @@ async fn serve(host: ShareEndpoint, rows: Vec<Row>) -> (ShareEndpoint, GuestMsg,
 /// The guest's half: hello, read the welcome and every row, propose, read the waiting proposal back.
 async fn join(guest: &ShareEndpoint, host: &PeerAddr, expect_rows: usize) -> Vec<Row> {
     let mut link = guest.dial(host).await.unwrap();
-    link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION }).await.unwrap();
+    link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await.unwrap();
     let mut rows = Vec::new();
     while rows.len() < expect_rows {
         let frame = link.recv::<serde_json::Value>().await.unwrap();
@@ -177,7 +177,7 @@ async fn an_endpoint_that_did_not_pair_is_refused_after_its_handshake() {
     assert!(refused.is_some(), "the host must refuse an endpoint it did not pair with");
 
     let mut link = guest.dial(&host_addr).await.unwrap();
-    link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION }).await.unwrap();
+    link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await.unwrap();
     let (host, peer) = accept.await.unwrap();
     assert_eq!(peer, guest.id(), "the paired guest still gets in after the stranger was refused");
     host.close().await;
@@ -254,7 +254,7 @@ async fn a_silent_peer_does_not_hold_up_the_next_one() {
     let _quiet = silent.dial(&host_addr).await.unwrap();
 
     let mut link = guest.dial(&host_addr).await.unwrap();
-    link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION }).await.unwrap();
+    link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await.unwrap();
     let accepted = host.accept().await.unwrap();
     assert_eq!(accepted.peer(), guest.id());
     host.close().await;

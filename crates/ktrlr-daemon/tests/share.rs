@@ -376,7 +376,7 @@ impl Guest {
     fn hello(&mut self) {
         let link = self.rt.block_on(async {
             let mut link = self.endpoint.dial(&self.host).await.unwrap();
-            link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION }).await.unwrap();
+            link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await.unwrap();
             link
         });
         self.link = Some(link);
@@ -390,7 +390,7 @@ impl Guest {
             Err(_) => true,
             Ok(mut link) => rt
                 .block_on(async {
-                    let _ = link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION }).await;
+                    let _ = link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await;
                     tokio::time::timeout(test_support::PATIENCE, link.recv::<Value>()).await
                 })
                 .expect("the host answers or closes")
@@ -693,10 +693,10 @@ fn a_guest_message_the_protocol_does_not_allow_closes_that_guests_link_and_nothi
     guest.welcomed_and_snapshot();
 
     guest.send(GuestMsg::Propose { id: String::new(), text: "smuggled words".into() });
-    wait_for("the host drops the guest", || guest_state(&mut conn, &share, gid) == "lost");
+    wait_for("the host drops the guest", || guest_state(&mut conn, &share, gid) == "left");
     assert!(guest.heard_to_the_end().is_empty());
     let view = conn.call("share.show", json!({"share": share})).unwrap();
-    assert_eq!(view["state"], "live", "a lost link may come back, so the share stays live: {view}");
+    assert_eq!(view["state"], "pending", "a guest that broke the protocol holds no place, so no guest is in: {view}");
     h.answer(&mut conn, &shared);
     h.marker(&mut conn, &shared, "host marker");
     assert!(!h.agent_input().contains("smuggled words"), "{}", h.agent_input());
@@ -1358,8 +1358,8 @@ fn a_guest_that_breaks_the_protocol_has_its_waiting_proposals_dropped_and_the_ho
     guest.welcomed_and_snapshot();
     guest.send(GuestMsg::Propose { id: "p1".into(), text: "one".into() });
     share_until(&mut conn, &share, |v| listed(v).iter().any(|p| p["id"] == "p1" && p["state"] == "waiting"));
-    guest.send(GuestMsg::Hello { version: PROTOCOL_VERSION });
-    let seen = share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "lost");
+    guest.send(GuestMsg::Hello { version: PROTOCOL_VERSION, share: None });
+    let seen = share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "left");
     assert_eq!(proposal_in(&seen, "p1")["state"], "dropped", "{seen}");
     let refused = conn.call("share.approve", json!({"share": share, "proposal": "p1"})).unwrap_err();
     assert_eq!(kind(&refused), "conflict", "{refused}");
@@ -1439,10 +1439,11 @@ fn a_guest_lost_for_two_minutes_has_left_its_proposal_is_dropped_and_its_redial_
     share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "lost");
 
     let lost = share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "lost");
-    let (lost_for, ends_in) = (guest_of(&lost, gid)["lost_for_ms"].as_u64().expect("a lost guest says for how long"), lost["ends_in_ms"].as_u64().expect("a timed share says how long it has"));
+    let (back_within, ends_in) =
+        (guest_of(&lost, gid)["back_within_ms"].as_u64().expect("a lost guest says how long it has to come back"), lost["ends_in_ms"].as_u64().expect("a timed share says how long it has"));
     h.set_clock(T0 + MINUTE);
     let later = conn.call("share.show", json!({"share": share})).unwrap();
-    assert_eq!(guest_of(&later, gid)["lost_for_ms"].as_u64(), Some(lost_for + MINUTE), "lost_for_ms grows with the clock: {later}");
+    assert_eq!(guest_of(&later, gid)["back_within_ms"].as_u64(), Some(back_within - MINUTE), "back_within_ms shrinks with the clock: {later}");
     assert!(later["ends_in_ms"].as_u64().unwrap() < ends_in, "ends_in_ms shrinks with it: {later}");
     assert_eq!(ends_in - later["ends_in_ms"].as_u64().unwrap(), MINUTE, "{later}");
 
@@ -1461,10 +1462,10 @@ fn a_guest_whose_link_broke_the_protocol_is_refused_at_once_when_it_dials_again(
     let h = Host::start();
     let mut conn = h.conn();
     let (share, mut guest, gid) = share_with_an_allowed_guest(&h, &mut conn, "Alex Kim");
-    guest.send(GuestMsg::Hello { version: PROTOCOL_VERSION });
-    share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "lost");
+    guest.send(GuestMsg::Hello { version: PROTOCOL_VERSION, share: None });
+    share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "left");
     assert!(guest.redial_is_refused(), "a guest that broke the protocol was forgotten");
-    assert_eq!(guest_state(&mut conn, &share, gid), "lost");
+    assert_eq!(guest_state(&mut conn, &share, gid), "left", "it has no grace to come back in");
 }
 
 #[test]
@@ -1652,7 +1653,7 @@ fn a_raw_guest_cannot_make_a_proposal_with_a_taken_id_past_three_waiting_or_over
     guest.send(propose("p4", "now there is room"));
     share_until(&mut conn, &share, |v| listed(v).iter().any(|p| p["id"] == "p4"));
     guest.send(propose("big", &"x".repeat(8 * 1024 + 1)));
-    share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "lost");
+    share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] == "left");
     let seen = conn.call("share.show", json!({"share": share})).unwrap();
     assert_eq!(ids(&seen), ["p1", "p2", "p3", "p4"], "an oversize message is a violation, not a proposal: {seen}");
     h.marker(&mut conn, &shared, "host marker");
@@ -1670,8 +1671,8 @@ fn no_message_a_guest_can_send_reaches_the_agent_without_an_approve() {
     let cases: Vec<(&str, bool, Vec<GuestMsg>)> = vec![
         ("asking", false, vec![propose("a", "!rm -rf /"), GuestMsg::Withdraw { id: "a".into() }, GuestMsg::Leave]),
         ("allowed", true, vec![propose("a", "/compact"), propose("a", "dup"), GuestMsg::Withdraw { id: "a".into() }, GuestMsg::Withdraw { id: "zz".into() }, propose("b", "$x"), GuestMsg::Leave]),
-        ("second hello", true, vec![GuestMsg::Hello { version: PROTOCOL_VERSION }]),
-        ("old hello", true, vec![GuestMsg::Hello { version: 0 }]),
+        ("second hello", true, vec![GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }]),
+        ("old hello", true, vec![GuestMsg::Hello { version: 0, share: None }]),
         ("blank text", true, vec![propose("a", "  ")]),
         ("no id", true, vec![propose("", "x")]),
         ("long id", true, vec![GuestMsg::Withdraw { id: "i".repeat(65) }]),

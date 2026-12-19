@@ -72511,21 +72511,21 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
-              "id": {
-                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "lost_for_ms": {
-                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+              "back_within_ms": {
+                "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
                   "integer",
                   "null"
                 ]
+              },
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
@@ -73015,21 +73015,21 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
-              "id": {
-                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "lost_for_ms": {
-                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+              "back_within_ms": {
+                "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
                   "integer",
                   "null"
                 ]
+              },
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
@@ -73503,21 +73503,21 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
-              "id": {
-                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "lost_for_ms": {
-                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+              "back_within_ms": {
+                "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
                   "integer",
                   "null"
                 ]
+              },
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
@@ -73960,21 +73960,21 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
-              "id": {
-                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "lost_for_ms": {
-                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+              "back_within_ms": {
+                "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
                   "integer",
                   "null"
                 ]
+              },
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
@@ -74409,21 +74409,21 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
-              "id": {
-                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "lost_for_ms": {
-                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+              "back_within_ms": {
+                "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
                   "integer",
                   "null"
                 ]
+              },
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
@@ -74858,21 +74858,21 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
-              "id": {
-                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "lost_for_ms": {
-                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+              "back_within_ms": {
+                "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
                   "integer",
                   "null"
                 ]
+              },
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
@@ -78434,21 +78434,21 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
-              "id": {
-                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "lost_for_ms": {
-                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+              "back_within_ms": {
+                "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
                   "integer",
                   "null"
                 ]
+              },
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
@@ -79923,21 +79923,21 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
-              "id": {
-                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "lost_for_ms": {
-                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+              "back_within_ms": {
+                "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
                   "integer",
                   "null"
                 ]
+              },
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
@@ -80380,21 +80380,21 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
-              "id": {
-                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "lost_for_ms": {
-                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+              "back_within_ms": {
+                "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
                   "integer",
                   "null"
                 ]
+              },
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
@@ -80908,21 +80908,21 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
-              "id": {
-                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "lost_for_ms": {
-                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+              "back_within_ms": {
+                "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
                   "integer",
                   "null"
                 ]
+              },
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",
@@ -81357,21 +81357,21 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
-              "id": {
-                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "lost_for_ms": {
-                "description": "Milliseconds the guest's link has been lost, by the clock of the machine that hosts the share when the view was made. A viewer on\nanother machine counts the grace down from this plus the time since the view arrived. Present only while the guest is `lost`.",
+              "back_within_ms": {
+                "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
                   "integer",
                   "null"
                 ]
+              },
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "name": {
                 "description": "The name the guest typed when they joined, as the pairing carried it.",

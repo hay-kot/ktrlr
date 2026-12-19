@@ -310,7 +310,7 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
         guest.shown_after = Some(u64::try_from(crate::now_ms()).unwrap_or(0));
     }
     let rows = items.iter().filter(|item| guest.shows(item)).map(gateway::row_of).collect();
-    out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host, agent: program, ends_at, you: GuestId(guest.id) });
+    out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host, agent: program, ends_at, you: GuestId(guest.id), share: id.clone() });
     out.push_snapshot(rows, Status { working: working(status) });
     guest.state = ShareGuestState::Allowed;
     guest.proposals_from = if history { 0 } else { hosted.next_proposal };

@@ -24,18 +24,6 @@ use test_support::wait_for;
 /// Ops without a two-machine test yet. Routing to another machine is
 /// hc-jtfeobb8; each op leaves this list with the test that proves it.
 const PENDING: &[(&str, &str)] = &[
-    (
-        "share.allow",
-        "needs a guest paired and asking: a guest on the share crate cannot be driven through two daemon processes here; routed like share.show (two_machines_share_show) and covered in crates/ktrlr-daemon/tests/share.rs",
-    ),
-    (
-        "share.deny",
-        "needs a guest paired and asking: a guest on the share crate cannot be driven through two daemon processes here; routed like share.show (two_machines_share_show) and covered in crates/ktrlr-daemon/tests/share.rs",
-    ),
-    (
-        "share.remove",
-        "needs a guest paired and asking: a guest on the share crate cannot be driven through two daemon processes here; routed like share.show (two_machines_share_show) and covered in crates/ktrlr-daemon/tests/share.rs",
-    ),
     ("diff.files", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
     ("diff.context", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
     ("diff.branches", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
@@ -5291,6 +5279,33 @@ fn two_machines_share_extend() {
     assert_eq!((extended["id"].as_str(), extended["ends_at"].as_u64()), (made["id"].as_str(), Some(before + 60 * 60 * 1000)), "{extended}");
     let on_box = c.f.machines.remote.json(&["share", "show", made["id"].as_str().unwrap().strip_prefix("box/").unwrap()]);
     assert_eq!(on_box["ends_at"].as_u64(), Some(before + 60 * 60 * 1000), "the extend ran on box: {on_box}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_allow() {
+    let (c, _server, made) = shared_on_the_remote();
+    let refused = c.f.machines.local.run(&["share", "allow", made["id"].as_str().unwrap(), "9"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && stderr.contains("has no guest 9"), "the remote answered that nobody holds that guest: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_deny() {
+    let (c, _server, made) = shared_on_the_remote();
+    let refused = c.f.machines.local.run(&["share", "deny", made["id"].as_str().unwrap(), "9"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && stderr.contains("has no guest 9"), "the remote answered that nobody holds that guest: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_remove() {
+    let (c, _server, made) = shared_on_the_remote();
+    let refused = c.f.machines.local.run(&["share", "remove", made["id"].as_str().unwrap(), "9"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && stderr.contains("has no guest 9"), "the remote answered that nobody holds that guest: {stderr}");
 }
 
 #[cfg(unix)]

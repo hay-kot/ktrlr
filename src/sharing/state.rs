@@ -78,10 +78,10 @@ pub struct Guest {
     /// Absent while the guest has no link, and when the host's daemon cannot read it.
     #[serde(default)]
     pub path: Option<GuestPath>,
-    /// Milliseconds the link has been lost on the host's clock when the daemon sent this view; present while the guest is lost.
+    /// Milliseconds the guest has left to come back when the daemon sent this view; present while the guest is lost.
     /// `Share::anchored` turns it into `lost_deadline`.
     #[serde(default)]
-    pub lost_for_ms: Option<u64>,
+    pub back_within_ms: Option<u64>,
     /// When the host's grace for this guest runs out on this app's monotonic clock.
     #[serde(skip)]
     pub lost_deadline: Option<Instant>,
@@ -89,9 +89,6 @@ pub struct Guest {
 
 /// How many guests a share holds at once, and so when "Invite another" stops: the daemon refuses a fifth.
 pub const MAX_GUESTS: usize = 4;
-
-/// How long the host keeps a guest whose connection dropped before the guest counts as having left (the daemon's grace).
-pub const LOST_GRACE: Duration = Duration::from_secs(120);
 
 /// The most characters of a guest's name or word that any screen shows. The daemon already cleans names; a long one still must not fill a card.
 pub const NAME_LIMIT: usize = 40;
@@ -206,7 +203,7 @@ impl Share {
         self.code_deadline = self.code_expires_in_ms.map(|ms| arrived + Duration::from_millis(ms));
         self.ends_deadline = self.ends_in_ms.map(|ms| arrived + Duration::from_millis(ms));
         for guest in &mut self.guests {
-            guest.lost_deadline = guest.lost_for_ms.filter(|_| guest.state == GuestState::Lost).map(|lost| arrived + LOST_GRACE.saturating_sub(Duration::from_millis(lost)));
+            guest.lost_deadline = guest.back_within_ms.filter(|_| guest.state == GuestState::Lost).map(|ms| arrived + Duration::from_millis(ms));
         }
         self
     }
@@ -643,7 +640,7 @@ mod tests {
 
     #[test]
     fn initials_come_from_the_first_two_words() {
-        let guest = |name: &str| Guest { id: 1, name: name.into(), state: GuestState::Allowed, words: Vec::new(), path: None, lost_for_ms: None, lost_deadline: None };
+        let guest = |name: &str| Guest { id: 1, name: name.into(), state: GuestState::Allowed, words: Vec::new(), path: None, back_within_ms: None, lost_deadline: None };
         assert_eq!(guest("Alex Kim").initials(), "AK");
         assert_eq!(guest("sam").initials(), "S");
         assert_eq!(guest("   ").initials(), "?");
@@ -658,7 +655,7 @@ mod tests {
             name: "Al\u{202e}ex\u{200b}".into(),
             state: GuestState::Requesting,
             path: None,
-            lost_for_ms: None,
+            back_within_ms: None,
             lost_deadline: None,
             words: vec!["le\u{200d}mon".into(), "\u{202e}orbit".into(), "\u{200b}".into()],
         };
@@ -676,10 +673,10 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_guests_countdown_runs_from_how_long_the_host_says_it_was_lost_and_the_time_since_the_view_arrived() {
-        let lost = |ms: u64| {
+    fn a_lost_guests_countdown_runs_from_how_long_the_host_says_it_has_left_and_the_time_since_the_view_arrived() {
+        let lost = |lost_for_ms: u64| {
             let mut raw = with_guests("sh-1", "live", &[(1, "allowed"), (2, "lost")]);
-            raw["guests"][1]["lost_for_ms"] = json!(ms);
+            raw["guests"][1]["back_within_ms"] = json!(120_000 - lost_for_ms);
             raw
         };
         let mut shares = Shares::default();

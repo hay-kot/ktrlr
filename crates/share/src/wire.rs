@@ -9,6 +9,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// The longest proposal id a guest may choose, in characters.
 pub const MAX_PROPOSAL_ID_CHARS: usize = 64;
+/// The longest share id a guest may name in its hello, in characters.
+pub const MAX_SHARE_ID_CHARS: usize = 64;
 /// The longest proposed message, in bytes of UTF-8.
 pub const MAX_PROPOSAL_BYTES: usize = 8 * 1024;
 
@@ -35,6 +37,10 @@ pub enum GuestMsg {
     /// The guest's first frame. Its name came through the sealed pairing, which is the one the host shows.
     Hello {
         version: u32,
+        /// The share this guest was welcomed to, said again on a redial so a host that holds the same endpoint in more than one share
+        /// puts the guest back in the right one. Absent on the first dial, before any welcome.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        share: Option<String>,
     },
     /// `id` is the guest's own name for the proposal, used to withdraw it.
     Propose {
@@ -55,13 +61,16 @@ pub enum WireError {
     ProposalId,
     #[error("the message is empty or over {MAX_PROPOSAL_BYTES} bytes")]
     Text,
+    #[error("the share id is empty or over {MAX_SHARE_ID_CHARS} characters")]
+    ShareId,
 }
 
 impl GuestMsg {
     pub fn validate(&self) -> Result<(), WireError> {
         let bounded = |s: &str, max: usize| !s.trim().is_empty() && s.chars().count() <= max;
         match self {
-            GuestMsg::Hello { version } if *version != PROTOCOL_VERSION => Err(WireError::Version(*version)),
+            GuestMsg::Hello { version, .. } if *version != PROTOCOL_VERSION => Err(WireError::Version(*version)),
+            GuestMsg::Hello { share: Some(share), .. } if !bounded(share, MAX_SHARE_ID_CHARS) => Err(WireError::ShareId),
             GuestMsg::Propose { id, .. } | GuestMsg::Withdraw { id } if !bounded(id, MAX_PROPOSAL_ID_CHARS) => Err(WireError::ProposalId),
             GuestMsg::Propose { text, .. } if text.trim().is_empty() || text.len() > MAX_PROPOSAL_BYTES => Err(WireError::Text),
             _ => Ok(()),
@@ -80,6 +89,9 @@ pub enum HostMsg {
         agent: String,
         ends_at: Option<u64>,
         you: GuestId,
+        /// The share's id on the host, which the guest says again in the hello of a redial. Empty from a host that does not send it.
+        #[serde(default)]
+        share: String,
     },
     Denied,
     /// The whole transcript the guest may see; `Row` and `Status` updates follow.
@@ -249,8 +261,11 @@ mod tests {
 
     #[test]
     fn a_guest_message_outside_the_limits_fails_validation() {
-        assert_eq!(GuestMsg::Hello { version: PROTOCOL_VERSION }.validate(), Ok(()));
-        assert_eq!(GuestMsg::Hello { version: 2 }.validate(), Err(WireError::Version(2)));
+        assert_eq!(GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }.validate(), Ok(()));
+        assert_eq!(GuestMsg::Hello { version: 2, share: None }.validate(), Err(WireError::Version(2)));
+        assert_eq!(GuestMsg::Hello { version: PROTOCOL_VERSION, share: Some("sh-1".into()) }.validate(), Ok(()));
+        assert_eq!(GuestMsg::Hello { version: PROTOCOL_VERSION, share: Some(" ".into()) }.validate(), Err(WireError::ShareId));
+        assert_eq!(GuestMsg::Hello { version: PROTOCOL_VERSION, share: Some("x".repeat(65)) }.validate(), Err(WireError::ShareId));
         let propose = |id: &str, text: &str| GuestMsg::Propose { id: id.into(), text: text.into() };
         assert_eq!(propose("p1", "hi").validate(), Ok(()));
         assert_eq!(propose("", "hi").validate(), Err(WireError::ProposalId));
@@ -276,6 +291,22 @@ mod tests {
         assert!(serde_json::from_value::<GuestMsg>(json!({"type": "hello", "version": 1, "name": "Alex"})).is_err());
         assert!(serde_json::from_value::<GuestMsg>(json!({"type": "approve", "id": "p1"})).is_err());
         assert!(serde_json::from_value::<GuestMsg>(json!({"type": "propose", "id": "p1", "text": "hi", "shell": true})).is_err());
+    }
+
+    #[test]
+    fn the_share_id_rides_the_welcome_and_a_redial_hello_and_a_first_hello_stays_as_it_was() {
+        let first = serde_json::to_value(GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).unwrap();
+        assert_eq!(first, json!({"type": "hello", "version": PROTOCOL_VERSION}), "a first hello has no share field");
+        let again = GuestMsg::Hello { version: PROTOCOL_VERSION, share: Some("sh-1".into()) };
+        let frame = serde_json::to_value(&again).unwrap();
+        assert_eq!(frame, json!({"type": "hello", "version": PROTOCOL_VERSION, "share": "sh-1"}));
+        assert_eq!(serde_json::from_value::<GuestMsg>(frame).unwrap(), again);
+        assert_eq!(serde_json::from_value::<GuestMsg>(first).unwrap(), GuestMsg::Hello { version: PROTOCOL_VERSION, share: None });
+
+        let welcome = HostMsg::Welcome { version: PROTOCOL_VERSION, host: "h".into(), agent: "claude".into(), ends_at: None, you: GuestId(2), share: "sh-1".into() };
+        assert_eq!(HostMsg::from_frame(serde_json::to_value(&welcome).unwrap()).unwrap(), Some(welcome));
+        let old = json!({"type": "welcome", "version": PROTOCOL_VERSION, "host": "h", "agent": "claude", "ends_at": null, "you": 2});
+        assert!(matches!(HostMsg::from_frame(old).unwrap(), Some(HostMsg::Welcome { share, .. }) if share.is_empty()), "a host that sends no share still decodes");
     }
 
     #[test]
