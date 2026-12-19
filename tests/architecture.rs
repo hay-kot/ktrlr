@@ -734,7 +734,7 @@ const TIMED_WAITS: &[(&str, usize, usize)] = &[
     ("crates/ktrlr-daemon/src/platform/mod.rs", 1, 1),
     ("crates/ktrlr-daemon/src/platform/unix.rs", 1, 0),
     ("crates/ktrlr-daemon/tests/cloud.rs", 1, 0),
-    ("crates/ktrlr-daemon/tests/sessions.rs", 14, 0),
+    ("crates/ktrlr-daemon/tests/sessions.rs", 12, 0),
     ("crates/ktrlr-shell/src/engine/quickjs/sandbox.rs", 1, 0),
     ("crates/ktrlr-shell/src/engine/quickjs/standard/connect.rs", 1, 5),
     ("crates/ktrlr-shell/src/engine/quickjs/thread_cpu.rs", 1, 0),

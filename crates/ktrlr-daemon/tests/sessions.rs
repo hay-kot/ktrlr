@@ -7641,6 +7641,13 @@ fn inbox_count(conn: &mut Conn, inbox: &str) -> usize {
     conn.call("inbox_item.list", json!({"inbox": inbox})).map_or(0, |listed| listed["items"].as_array().unwrap().len())
 }
 
+/// When each source node of `workflow` last settled a poll, in node order. The poller sets it under the lock that applies
+/// the poll's items, so a change means the items are in.
+fn source_polls(conn: &mut Conn, workflow: &str) -> Vec<Value> {
+    let rows = sources(conn).as_array().unwrap().clone();
+    rows.into_iter().filter(|row| row["workflow"] == workflow && matches!(row["kind"].as_str(), Some("exec" | "github"))).map(|row| row["last_poll_at"].clone()).collect()
+}
+
 fn gh_polls(h: &Harness) -> usize {
     std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).map_or(0, |log| log.matches("api -i graphql").count())
 }
@@ -8370,13 +8377,14 @@ fn a_copy_or_a_move_that_takes_over_finds_the_same_exec_and_github_items() {
         got.1.sort();
         assert_eq!(got, (vec!["Build 1".to_owned(), "Build 2".to_owned()], vec!["Add inbox".to_owned(), "Fix poll".to_owned()]), "{step}: one item per key in each inbox");
     };
-    // Waits for a poll of each source after a swap: the exec command runs, and `gh` searches.
-    let poll_both = |conn: &mut Conn| {
-        let searched = gh_polls(&h);
+    // Waits until the running workflow settled a poll of each source after a swap. The exec command and the search ending
+    // are not enough: the poller applies their answers after that.
+    let poll_both = |conn: &mut Conn, workflow: &str| {
+        let before = source_polls(conn, workflow);
+        assert_eq!(before.len(), 2, "{workflow} lists its two sources");
         refresh_exec(&h, conn, &builds);
         conn.call("workflow.refresh", json!({"inbox": prs})).unwrap();
-        wait_until("a search", || gh_polls(&h) > searched);
-        std::thread::sleep(Duration::from_millis(300));
+        wait_until("both sources to settle a poll", || source_polls(conn, workflow).iter().zip(&before).all(|(now, was)| now != was));
     };
 
     conn.call("plugin.new", json!({"name": "lab"})).unwrap();
@@ -8384,7 +8392,7 @@ fn a_copy_or_a_move_that_takes_over_finds_the_same_exec_and_github_items() {
     wait_until("the copy to load", || job_row_maybe(&mut conn, "workflow:lab:feeds").is_some());
     conn.call("plugin_job.set", json!({"job": "workflow:personal:feeds", "on": false})).unwrap();
     conn.call("plugin_job.set", json!({"job": "workflow:lab:feeds", "on": true})).unwrap();
-    poll_both(&mut conn);
+    poll_both(&mut conn, "lab:feeds");
     once(&mut conn, "the copy took over");
 
     // A new key reaches the same items whichever workflow runs it.
@@ -8394,7 +8402,7 @@ fn a_copy_or_a_move_that_takes_over_finds_the_same_exec_and_github_items() {
     set_listing(&h, r#"[{"id": "b1", "title": "Build 1"}, {"id": "b2", "title": "Build 2"}]"#);
     conn.call("plugin_job.set", json!({"job": "workflow:lab:feeds", "on": false})).unwrap();
     conn.call("plugin_job.set", json!({"job": "workflow:personal:feeds", "on": true})).unwrap();
-    poll_both(&mut conn);
+    poll_both(&mut conn, "personal:feeds");
     once(&mut conn, "the original took back over");
 
     // A move: the same workflow file, moved with its state into a plugin whose inboxes are its own.
@@ -8406,11 +8414,11 @@ fn a_copy_or_a_move_that_takes_over_finds_the_same_exec_and_github_items() {
     conn.call("plugin.new", json!({"name": "pantry"})).unwrap();
     conn.call("plugin.move", json!({"kind": "workflow", "piece": "personal:more", "to": "pantry"})).unwrap();
     wait_until("the moved workflow to load", || job_row_maybe(&mut conn, "workflow:pantry:more").is_some());
-    let searched = gh_polls(&h);
+    let before = source_polls(&mut conn, "pantry:more");
+    assert_eq!(before.len(), 2, "the moved workflow lists its two sources");
     refresh_exec(&h, &mut conn, &more_builds);
     conn.call("workflow.refresh", json!({"inbox": more_prs})).unwrap();
-    wait_until("a search", || gh_polls(&h) > searched);
-    std::thread::sleep(Duration::from_millis(300));
+    wait_until("both moved sources to settle a poll", || source_polls(&mut conn, "pantry:more").iter().zip(&before).all(|(now, was)| now != was));
     let mut got = (item_titles(&mut conn, &more_builds), item_titles(&mut conn, &more_prs));
     got.0.sort();
     got.1.sort();
