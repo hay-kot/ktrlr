@@ -56,10 +56,20 @@ impl Conn {
 
     #[track_caller]
     pub fn read(&mut self) -> Value {
+        match self.try_read() {
+            Ok(line) => line,
+            Err(error) => panic!("no line to read (the read timeout is {TIMEOUT:?}): {error}"),
+        }
+    }
+
+    /// The next line, or why none came: past the read timeout, macOS and Linux say WouldBlock and Windows TimedOut.
+    /// The read already waited the whole timeout, so a caller fails on the error rather than reading again.
+    fn try_read(&mut self) -> std::io::Result<Value> {
         let mut line = String::new();
-        let n = self.reader.read_line(&mut line).expect("a line before the read timeout");
-        assert!(n > 0, "the connection closed");
-        serde_json::from_str(&line).unwrap()
+        if self.reader.read_line(&mut line)? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(serde_json::from_str(&line).unwrap())
     }
 
     pub fn at_eof(&mut self) -> bool {
@@ -73,8 +83,12 @@ impl Conn {
         self.next_id += 1;
         let id = self.next_id;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let asked = Instant::now();
         loop {
-            let mut reply = self.read();
+            let mut reply = match self.try_read() {
+                Ok(reply) => reply,
+                Err(error) => panic!("no reply to {method} after {:?}: {error}", asked.elapsed()),
+            };
             if reply["id"] != json!(id) {
                 continue;
             }
