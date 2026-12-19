@@ -121,6 +121,15 @@ pub(crate) fn share_row(machine: &str, row: &mut Value) {
     }
     qualify_field(machine, row, "id");
     qualify_field(machine, row, "session");
+    if let Some(Value::Array(decisions)) = row.get_mut("decisions") {
+        for decision in decisions {
+            if let Some(slot) = decision.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+            qualify_field(machine, decision, "share");
+            qualify_field(machine, decision, "session");
+        }
+    }
 }
 
 pub(crate) fn tag_row(machine: &str, row: &mut Value) {
@@ -1514,6 +1523,20 @@ mod tests {
         let mut root = json!({"machine": "local", "project": null, "paths": ["*"]});
         event_data("box", "drive.changed", &mut root);
         assert_eq!(root, json!({"machine": "box", "project": null, "paths": ["*"]}));
+    }
+
+    #[test]
+    fn a_share_shows_every_decision_on_its_machine() {
+        let mut answer = json!({"id": "sh-1", "machine": "local", "session": "s-1", "decisions": [
+            {"machine": "local", "share": "sh-1", "session": "s-1", "proposal": "p1"},
+            {"machine": "local", "share": "sh-1", "session": "s-1", "proposal": "p2"},
+        ]});
+        reply("box", "share.show", &mut answer);
+        assert_eq!(answer["id"], "box/sh-1");
+        for decision in answer["decisions"].as_array().unwrap() {
+            assert_eq!((decision["machine"].as_str(), decision["share"].as_str(), decision["session"].as_str()), (Some("box"), Some("box/sh-1"), Some("box/s-1")), "{decision}");
+        }
+        assert_eq!(answer["decisions"][1]["proposal"], "p2", "a proposal id is the share's own and stays bare");
     }
 
     #[test]

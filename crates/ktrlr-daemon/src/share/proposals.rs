@@ -237,7 +237,7 @@ impl Hosted {
     }
 
     /// The log row for proposal `id`, which `decide_checked` has just settled. It holds the digest and the length of the text, never the text.
-    pub(super) fn decision_row(&self, id: &str, on_behalf_of: Option<&ShareDecider>) -> Option<sessions::share_decisions::ShareDecisionRow> {
+    pub(super) fn decision_row(&self, id: &str, on_behalf_of: Option<&str>) -> Option<sessions::share_decisions::ShareDecisionRow> {
         let view = &self.proposals.iter().find(|p| p.view.id == id)?.view;
         let by = view.decided_by.as_ref()?;
         Some(sessions::share_decisions::ShareDecisionRow {
@@ -254,7 +254,7 @@ impl Hosted {
             decision: state_word(view.state).to_owned(),
             decided_kind: by.kind.word().to_owned(),
             decided_by: by.name.clone(),
-            on_behalf_of: on_behalf_of.map(|agent| agent.name.trim().to_owned()),
+            on_behalf_of: on_behalf_of.map(str::to_owned),
             decided_at: view.decided_at.unwrap_or_default(),
             item: None,
         })

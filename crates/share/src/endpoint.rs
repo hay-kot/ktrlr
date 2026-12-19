@@ -2,7 +2,7 @@
 //! lookup and no relay unless the daemon's config names one, so it never contacts n0's servers.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -279,16 +279,48 @@ fn is_public_host(host: &str) -> bool {
 fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => is_public_v4(ip),
-        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
-            Some(mapped) => is_public_v4(mapped),
-            None => !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || ip.segments()[0] & 0xfe00 == 0xfc00 || ip.segments()[0] & 0xffc0 == 0xfe80),
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
+            Some(embedded) => is_public_v4(embedded),
+            None => is_public_v6(ip),
         },
     }
 }
 
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    let s = ip.segments();
+    let nat64 = s[..6] == [0x64, 0xff9b, 0, 0, 0, 0];
+    let six_to_four = s[0] == 0x2002;
+    let site_local = s[0] & 0xffc0 == 0xfec0;
+    let documentation = s[0] == 0x2001 && s[1] == 0x0db8;
+    !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || s[0] & 0xfe00 == 0xfc00 || s[0] & 0xffc0 == 0xfe80 || nat64 || six_to_four || site_local || documentation)
+}
+
 fn is_public_v4(ip: Ipv4Addr) -> bool {
     let carrier_grade_nat = ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64;
-    !(ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast() || ip.is_documentation() || ip.is_multicast() || ip.octets()[0] == 0 || carrier_grade_nat)
+    let [a, b, c, _] = ip.octets();
+    let protocol_assignments = [a, b, c] == [192, 0, 0];
+    let benchmarking = a == 198 && b & 0xfe == 18;
+    let reserved = a >= 240;
+    !(ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_multicast()
+        || a == 0
+        || carrier_grade_nat
+        || protocol_assignments
+        || benchmarking
+        || reserved)
+}
+
+/// An address that names no single peer: unspecified, multicast or the IPv4 broadcast address.
+fn is_not_a_peer_address(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast(),
+        IpAddr::V6(ip) => ip.is_unspecified() || ip.is_multicast(),
+    }
 }
 
 fn is_loopback_or_link_local(addr: &SocketAddr) -> bool {
@@ -305,7 +337,7 @@ fn is_loopback_or_link_local(addr: &SocketAddr) -> bool {
 pub(crate) fn dialable(addr: &EndpointAddr, local: bool) -> EndpointAddr {
     let relay_ok = |relay: &RelayUrl| local || (relay.scheme() == "https" && is_public_host(host_of(relay)));
     let direct = addr.addrs.iter().filter_map(|a| match a {
-        TransportAddr::Ip(ip) if local || !is_loopback_or_link_local(ip) => Some(a.clone()),
+        TransportAddr::Ip(ip) if local || !is_loopback_or_link_local(ip) && !is_not_a_peer_address(ip.ip()) => Some(a.clone()),
         _ => None,
     });
     let relays = addr.addrs.iter().filter(|a| matches!(a, TransportAddr::Relay(relay) if relay_ok(relay))).cloned();
@@ -342,14 +374,15 @@ async fn accept_loop(endpoint: Endpoint, accepted: mpsc::Sender<Link>) {
                     return Err(LinkError::Closed);
                 };
                 let link = Link::accepted(conn.clone()).await?;
-                Ok((link, conn, slot))
+                Ok((link, conn.weak_handle(), slot))
             })
             .await;
             pending.fetch_sub(1, Ordering::SeqCst);
             drop(ip_slot);
             match opened {
                 Ok(Ok((link, conn, slot))) => {
-                    // The slot lives as long as the connection, so a peer cannot hold more than its share of them.
+                    // The slot lives as long as the connection, so a peer cannot hold more than its share of them. The task holds a
+                    // weak handle: a strong one would keep the connection open after the host dropped its link, and the slot with it.
                     tokio::spawn(async move {
                         conn.closed().await;
                         drop(slot);
@@ -396,10 +429,21 @@ mod slot_tests {
             "https://intranet",
             "https://printer.local",
             "https://[::ffff:127.0.0.1]",
+            "https://[::127.0.0.1]",
+            "https://[::10.0.0.1]",
+            "https://[64:ff9b::7f00:1]",
+            "https://[2002:7f00:1::1]",
+            "https://[fec0::1]",
+            "https://[2001:db8::1]",
+            "https://192.0.0.8",
+            "https://198.18.0.1",
+            "https://198.19.255.1",
+            "https://240.0.0.1",
+            "https://255.255.255.254",
         ] {
             assert!(dialable(&addr_with([relay(bad)]), false).addrs.is_empty(), "{bad}");
         }
-        for good in ["https://relay.example.com", "https://8.8.8.8:8443", "https://[2606:4700::1111]"] {
+        for good in ["https://relay.example.com", "https://8.8.8.8:8443", "https://[2606:4700::1111]", "https://198.20.0.1", "https://192.0.1.1"] {
             assert_eq!(dialable(&addr_with([relay(good)]), false).relay_urls().count(), 1, "{good}");
         }
     }
@@ -418,6 +462,14 @@ mod slot_tests {
         let kept = dialable(&addr_with(addrs), false);
         assert_eq!(kept.ip_addrs().count(), MAX_DIRECT_ADDRS);
         assert!(kept.ip_addrs().all(|a| !is_loopback_or_link_local(a)));
+    }
+
+    #[test]
+    fn unspecified_multicast_and_broadcast_direct_addresses_go() {
+        let addrs = [ip("0.0.0.0:1"), ip("[::]:1"), ip("224.0.0.1:1"), ip("[ff02::1]:1"), ip("255.255.255.255:1"), ip("[::ffff:0.0.0.0]:1"), ip("192.168.0.2:1")];
+        let kept = dialable(&addr_with(addrs.clone()), false);
+        assert_eq!(kept.ip_addrs().map(|a| a.to_string()).collect::<Vec<_>>(), ["192.168.0.2:1"]);
+        assert_eq!(dialable(&addr_with(addrs), true).ip_addrs().count(), 7);
     }
 
     #[test]

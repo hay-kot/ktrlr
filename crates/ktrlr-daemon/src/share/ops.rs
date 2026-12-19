@@ -313,7 +313,7 @@ fn decision_view(row: sessions::share_decisions::ShareDecisionRow) -> ShareDecis
 
 /// Writes the decision just made on proposal `proposal` to the sessions store. A failed write is logged and does not undo the decision: the
 /// proposal is approved in memory already, and a refused approval would leave the host unable to act on a guest's words.
-fn log_decision(state: &mut State, id: &str, proposal: &str, on_behalf_of: Option<&ShareDecider>) {
+fn log_decision(state: &mut State, id: &str, proposal: &str, on_behalf_of: Option<&str>) {
     let Some(row) = state.shares.hosted.get(id).and_then(|hosted| hosted.decision_row(proposal, on_behalf_of)) else { return };
     if let Err(e) = state.sessions.record_share_decision(&row) {
         tracing::warn!("cannot log the decision on proposal {proposal} of share {id}: {e}");
@@ -468,21 +468,32 @@ fn agent_label(state: &State, author: &::memories::Author) -> String {
 /// Who a call from `caller` is, as `memory.approve` records an approver: an agent session that proved itself by its label, a call that named
 /// no session as a person, and a call that named a session without its token as unverified. A session another machine relayed is an agent.
 ///
-/// `on_behalf_of` is for the app, which forwards an agent's call: a caller that is no verified session may name the agent it acts for and is
-/// then recorded as that agent. It only ever turns a person into an agent: a verified session is recorded as itself, whatever it names.
-fn decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDecider>) -> ShareDecider {
+/// `on_behalf_of` is for the app, which forwards an agent's call: a caller that names no session may name the agent it acts for and is
+/// then recorded as that agent. It only ever turns a person into an agent: a verified or relayed session is recorded as itself, whatever it
+/// names, and a caller that names a session without proof stays unverified.
+///
+/// The second answer is the name for the log's `on_behalf_of` column: the one the call gave, when it was used or when an unverified caller
+/// gave it (so the log shows the claim). A verified or relayed session and a person log none.
+fn decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDecider>) -> (ShareDecider, Option<String>) {
     let author = crate::memories::caller_author(state, caller);
     let relayed = caller.is_some_and(|caller| caller.foreign_machine.is_some());
     if author.kind != ::memories::AuthorKind::Human || relayed {
-        return ShareDecider { kind: ShareDeciderKind::Agent, name: agent_label(state, &author) };
+        return (ShareDecider { kind: ShareDeciderKind::Agent, name: agent_label(state, &author) }, None);
     }
-    if let Some(agent) = on_behalf_of.filter(|by| by.kind == ShareDeciderKind::Agent && !by.name.trim().is_empty()) {
-        return ShareDecider { kind: ShareDeciderKind::Agent, name: agent.name.trim().to_owned() };
-    }
+    let named = on_behalf_of.filter(|by| by.kind == ShareDeciderKind::Agent).and_then(|by| clean_decider_name(&by.name));
     if names_a_session_without_proof(caller) {
-        return ShareDecider { kind: ShareDeciderKind::Unverified, name: crate::memories::label(&author) };
+        return (ShareDecider { kind: ShareDeciderKind::Unverified, name: crate::memories::label(&author) }, named);
     }
-    ShareDecider { kind: ShareDeciderKind::Person, name: if author.user.is_empty() { crate::memories::label(&author) } else { author.user } }
+    if let Some(name) = named {
+        return (ShareDecider { kind: ShareDeciderKind::Agent, name: name.clone() }, Some(name));
+    }
+    (ShareDecider { kind: ShareDeciderKind::Person, name: if author.user.is_empty() { crate::memories::label(&author) } else { author.user } }, None)
+}
+
+/// A name a call gives for the agent it acts for, as the log may keep it: cut to the guest-name limit, and none when it holds nothing or
+/// characters that restyle the line it is shown on.
+fn clean_decider_name(name: &str) -> Option<String> {
+    ::share::wire::clean_name(&name.trim().chars().take(::share::wire::MAX_NAME_CHARS).collect::<String>())
 }
 
 /// `share.approve`: the one path from a guest's words to the host's agent.
@@ -494,23 +505,23 @@ fn decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDe
 /// approved whatever happens: an error may come after the agent got the message, and sending it again would put it there twice.
 fn approve(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareProposalRef) -> Result<ShareView, RpcError> {
     let id = own_id(&input.share).to_owned();
-    let (session, agent) = {
+    let (session, agent, conversation) = {
         let state = inner.state();
         let hosted = state.shares.hosted.get(&id).ok_or_else(|| not_found(&id))?;
         hosted.approvable(&id, &input.proposal, input.digest.as_deref())?;
-        (hosted.session.clone(), hosted.agent.clone())
+        (hosted.session.clone(), hosted.agent.clone(), hosted.conversation.clone())
     };
     crate::conversation::can_take_message(inner, &session, &agent)?;
     let text = {
         let mut state = inner.state();
-        let by = decider(&state, caller, input.on_behalf_of.as_ref());
+        let (by, on_behalf_of) = decider(&state, caller, input.on_behalf_of.as_ref());
         let now = state.shares.now();
         let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
         let text = hosted.decide_checked(&id, &input.proposal, input.digest.as_deref(), now, ProposalState::Approved, by)?;
-        log_decision(&mut state, &id, &input.proposal, input.on_behalf_of.as_ref());
+        log_decision(&mut state, &id, &input.proposal, on_behalf_of.as_deref());
         text
     };
-    let sent = crate::conversation::send_approved(inner, &session, &agent, &text);
+    let sent = crate::conversation::send_approved(inner, &session, &agent, conversation.as_deref(), &text);
     let mut state = inner.state();
     let finished = match state.shares.hosted.get_mut(&id) {
         Some(hosted) => hosted.finish_approval(&input.proposal, sent),
@@ -531,11 +542,11 @@ fn approve(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareProposalRef
 fn reject(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareProposalRef) -> Result<ShareView, RpcError> {
     let id = own_id(&input.share).to_owned();
     let mut state = inner.state();
-    let by = decider(&state, caller, input.on_behalf_of.as_ref());
+    let (by, on_behalf_of) = decider(&state, caller, input.on_behalf_of.as_ref());
     let now = state.shares.now();
     let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
     hosted.decide_checked(&id, &input.proposal, input.digest.as_deref(), now, ProposalState::Rejected, by)?;
-    log_decision(&mut state, &id, &input.proposal, input.on_behalf_of.as_ref());
+    log_decision(&mut state, &id, &input.proposal, on_behalf_of.as_deref());
     changed(&mut state, vec![id.clone()]);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }
@@ -561,6 +572,42 @@ mod tests {
         assert!(!names_a_session_without_proof(Some(&Caller { verified: true, ..free.clone() })), "a token proves it");
         assert!(!names_a_session_without_proof(None), "the app and a shell outside any session name nothing");
         assert!(!names_a_session_without_proof(Some(&Caller { foreign_machine: Some("box".into()), ..free })), "a relayed call is the hub's claim: it is recorded as an agent");
+    }
+
+    fn who(caller: Option<&Caller>, on_behalf_of: Option<ShareDecider>) -> (ShareDecider, Option<String>) {
+        let state = State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());
+        decider(&state, caller, on_behalf_of.as_ref())
+    }
+
+    fn agent_named(name: &str) -> Option<ShareDecider> {
+        Some(ShareDecider { kind: ShareDeciderKind::Agent, name: name.into() })
+    }
+
+    #[test]
+    fn on_behalf_of_is_logged_only_for_the_name_it_gave_or_a_claim_that_stays_unverified() {
+        let (by, logged) = who(None, agent_named(" claude "));
+        assert_eq!((by.kind, by.name.as_str(), logged.as_deref()), (ShareDeciderKind::Agent, "claude", Some("claude")), "the app forwards an agent's call");
+
+        let claimant = Caller::free("s-1");
+        let (by, logged) = who(Some(&claimant), agent_named("claude"));
+        assert_eq!((by.kind, logged.as_deref()), (ShareDeciderKind::Unverified, Some("claude")), "a session id with no token stays unverified and the name is only a note");
+
+        let verified = Caller { verified: true, ..Caller::free("s-1") };
+        let (by, logged) = who(Some(&verified), agent_named("somebody-else"));
+        assert_eq!((by.kind, logged), (ShareDeciderKind::Agent, None), "a verified session is itself, so the name was not used");
+
+        let (by, logged) = who(None, Some(ShareDecider { kind: ShareDeciderKind::Person, name: "hayden".into() }));
+        assert_eq!((by.kind, logged), (ShareDeciderKind::Person, None));
+        let (by, logged) = who(None, agent_named("   "));
+        assert_eq!((by.kind, logged), (ShareDeciderKind::Person, None));
+    }
+
+    #[test]
+    fn a_name_for_on_behalf_of_is_cut_and_one_that_restyles_its_line_is_dropped() {
+        let long = "a".repeat(200);
+        assert_eq!(clean_decider_name(&long).map(|name| name.chars().count()), Some(::share::wire::MAX_NAME_CHARS));
+        assert_eq!(clean_decider_name("claude\u{202e}"), None);
+        assert_eq!(clean_decider_name("two\nlines"), None);
     }
 
     #[test]

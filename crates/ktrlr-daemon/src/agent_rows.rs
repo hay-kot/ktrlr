@@ -80,8 +80,9 @@ pub(crate) fn new_row(session: &str, name: &str, command: &str, identity: Option
 pub(crate) fn put(inner: &Arc<Inner>, session: &str, row: &AgentRecord) -> Result<(), RpcError> {
     let mut state = inner.state();
     let record = state.sessions.get(session).map_err(store_error)?;
+    let before = state.sessions.agent(session, &row.name).ok().and_then(|agent| agent.conversation);
     state.sessions.upsert_agent(row).map_err(store_error)?;
-    crate::share::conversation_moved(&mut state, session, &row.name, row.conversation.as_deref());
+    crate::share::conversation_moved(&mut state, session, &row.name, before.as_deref(), row.conversation.as_deref());
     crate::agent_sessions::publish(&mut state, &record, "session.updated");
     Ok(())
 }
@@ -91,13 +92,14 @@ pub(crate) fn change(inner: &Arc<Inner>, session: &str, name: &str, change: impl
     let mut state = inner.state();
     let mut record = state.sessions.get(session).map_err(store_error)?;
     let mut agent = state.sessions.agent(session, name).map_err(store_error)?;
+    let before = agent.conversation.clone();
     change(&mut agent);
     let now = Timestamp::now();
     agent.active_at = now;
     record.updated_at = now;
     state.sessions.upsert_agent(&agent).map_err(store_error)?;
     state.sessions.save(&record).map_err(store_error)?;
-    crate::share::conversation_moved(&mut state, session, name, agent.conversation.as_deref());
+    crate::share::conversation_moved(&mut state, session, name, before.as_deref(), agent.conversation.as_deref());
     crate::agent_sessions::publish(&mut state, &record, "session.updated");
     Ok(agent)
 }
@@ -259,6 +261,8 @@ pub(crate) fn adopt_live(state: &mut State, session: &Session, live: &[Terminal]
             continue;
         }
         tracing::info!(session = %session.id, agent = %name, "an agent terminal runs with no running row: it is an agent of the session now");
+        let before = known.iter().find(|row| row.name == next.name).and_then(|row| row.conversation.clone());
+        crate::share::conversation_moved(state, &session.id, &next.name, before.as_deref(), next.conversation.as_deref());
         known.retain(|row| row.name != next.name);
         known.push(next);
         changed = true;

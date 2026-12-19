@@ -914,15 +914,35 @@ pub(crate) fn conversation_closed(state: &mut State, key: Option<&ConvKey>) {
     changed(state, ids);
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ConversationStep<'a> {
+    Keep,
+    Adopt(&'a str),
+    End,
+}
+
+/// What a share that holds `held` does when its slot goes from `before` to `now`. A share made before the agent reported a conversation
+/// adopts the first id only when this write sets it (the slot held none before). Any later change, or an id that arrived through a
+/// write the share did not see, could be a move to another conversation, so the share ends instead of adopting it.
+fn conversation_step<'a>(held: Option<&str>, before: Option<&str>, now: Option<&'a str>) -> ConversationStep<'a> {
+    match (held, now) {
+        (None, Some(id)) if before.is_none() => ConversationStep::Adopt(id),
+        (None, Some(_)) => ConversationStep::End,
+        (Some(held), now) if now != Some(held) => ConversationStep::End,
+        _ => ConversationStep::Keep,
+    }
+}
+
 /// The row of agent `agent` of `session` now holds conversation `now`. A share that had no id yet takes it; a share whose conversation
 /// the slot left ends, since the slot is not the conversation (`/new`, `/clear` and a `/resume` in a terminal change it in place).
-pub(crate) fn conversation_moved(state: &mut State, session: &str, agent: &str, now: Option<&str>) {
+/// `before` is what the slot held until this write.
+pub(crate) fn conversation_moved(state: &mut State, session: &str, agent: &str, before: Option<&str>, now: Option<&str>) {
     let mut left = Vec::new();
     for hosted in state.shares.hosted.values_mut().filter(|h| h.ended.is_none() && h.session == session && h.agent == agent) {
-        match (&hosted.conversation, now) {
-            (None, Some(id)) => hosted.conversation = Some(id.to_owned()),
-            (Some(held), now) if now != Some(held.as_str()) => left.push(hosted.id.clone()),
-            _ => {}
+        match conversation_step(hosted.conversation.as_deref(), before, now) {
+            ConversationStep::Adopt(id) => hosted.conversation = Some(id.to_owned()),
+            ConversationStep::End => left.push(hosted.id.clone()),
+            ConversationStep::Keep => {}
         }
     }
     let ids: Vec<String> = left.iter().flat_map(|id| state.shares.end(id, ShareEndReason::ConversationClosed)).collect();
@@ -1767,6 +1787,31 @@ mod tests {
         }
         assert_eq!(other_saw, want_other, "another guest hears how each ended, with no words for the ones never sent");
         assert_eq!(author_saw, want_author, "the author keeps its own words");
+    }
+
+    #[test]
+    fn a_step_of_the_conversation_adopts_the_first_id_only_when_the_slot_had_none_before() {
+        use ConversationStep::*;
+        assert_eq!(conversation_step(None, None, Some("a")), Adopt("a"));
+        assert_eq!(conversation_step(None, Some("a"), Some("b")), End, "an id the share never saw, then a move");
+        assert_eq!(conversation_step(None, Some("a"), Some("a")), End, "the share missed the write that set it");
+        assert_eq!(conversation_step(None, None, None), Keep);
+        assert_eq!(conversation_step(Some("a"), Some("a"), Some("a")), Keep);
+        assert_eq!(conversation_step(Some("a"), Some("a"), Some("b")), End);
+        assert_eq!(conversation_step(Some("a"), Some("a"), None), End);
+    }
+
+    #[test]
+    fn the_guest_refuses_the_text_and_ids_the_host_would_drop_it_for() {
+        for text in ["", "\u{200b}", "\u{3164}", "\u{2800}\u{ffa0}", " \u{202e}\n"] {
+            assert!(guest::check_text(text).is_err(), "{text:?}");
+        }
+        assert!(guest::check_text("hi").is_ok());
+        assert!(guest::check_text(&"x".repeat(::share::wire::MAX_PROPOSAL_BYTES + 1)).is_err());
+        for id in ["", "a b", "p/1", "p\u{202e}", "é", &"a".repeat(65)] {
+            assert!(guest::check_proposal_id(id).is_err(), "{id:?}");
+        }
+        assert!(guest::check_proposal_id("pr-A_9").is_ok());
     }
 
     #[test]

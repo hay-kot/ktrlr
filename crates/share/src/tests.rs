@@ -248,7 +248,7 @@ async fn an_allowed_peer_cannot_hold_more_than_a_few_connections() {
     host.allow(guest.id());
     guest.allow(host.id());
     let host_addr = host.addr().await.unwrap();
-    // Both sides keep their links: a dropped link closes its connection and gives its slot back.
+    // Both sides keep their links: a dropped link closes its connection and gives its slot back (next test).
     let mut dialed = Vec::new();
     let mut held = Vec::new();
     for _ in 0..4 {
@@ -263,6 +263,38 @@ async fn an_allowed_peer_cannot_hold_more_than_a_few_connections() {
     let read = tokio::time::timeout(std::time::Duration::from_secs(60), extra.recv::<serde_json::Value>()).await; // timing: a hang must fail the test, not stall the run
     assert!(matches!(read, Ok(Err(_))), "the fifth connection must be closed");
 
+    host.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_link_the_host_drops_gives_its_slot_back() {
+    let host = loopback().await;
+    let guest = loopback().await;
+    host.allow(guest.id());
+    guest.allow(host.id());
+    let host_addr = host.addr().await.unwrap();
+    let mut dialed = Vec::new();
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        let mut link = guest.dial(&host_addr).await.unwrap();
+        link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await.unwrap();
+        held.push(host.accept().await.unwrap());
+        dialed.push(link);
+    }
+    held.clear();
+    // The slot comes back a moment after the close, so a try that the host still refuses is tried again.
+    let attempts = async {
+        loop {
+            let mut next = guest.dial(&host_addr).await.unwrap();
+            let _ = next.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await;
+            tokio::select! {
+                accepted = host.accept() => break accepted.unwrap(),
+                _ = next.recv::<serde_json::Value>() => {}
+            }
+        }
+    };
+    let accepted = tokio::time::timeout(std::time::Duration::from_secs(60), attempts).await; // timing: a hang must fail the test, not stall the run
+    assert!(accepted.is_ok(), "a forgotten link must free its slot");
     host.close().await;
 }
 

@@ -1961,12 +1961,24 @@ fn replaces_an_approved_message(inner: &Arc<Inner>, session: &str, agent: Option
 /// `conversation.shell`, it carries no author and no note, and the agent is not left a way to read a word of it as a command
 /// (`plain_for_agent`, `Attachments::verbatim`). This is the one place a guest's words reach an agent.
 /// Answers the id of the user row the message became, or none when it was queued behind a running turn: its row appears when the turn ends.
-pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, text: &str) -> Result<Option<String>, RpcError> {
+///
+/// `conversation` is the one the share is about. The approval ran off the state lock, so the slot may have moved to another conversation
+/// since (`/new`, `/resume`); the text then does not go there. A move between this check and the send is not caught.
+pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, conversation: Option<&str>, text: &str) -> Result<Option<String>, RpcError> {
+    let held = inner.state().sessions.agent(session, agent).ok().and_then(|row| row.conversation);
+    if slot_moved_on(conversation, held.as_deref()) {
+        return Err(RpcError::new(ErrorKind::Conflict, "the agent's conversation changed since the share began, so the message was not sent"));
+    }
     let input = ConversationSendIn { session: session.to_owned(), terminal: Some(agent.to_owned()), agent: None, text: plain_for_agent(text), attachments: Vec::new(), start: false, replaces: None };
     if queue::hold_until_turn_ends(inner, &input, true)?.is_some() {
         return Ok(None);
     }
     send_item(inner, input, true).map(|(_, item)| Some(item))
+}
+
+/// Whether a slot that holds `held` no longer holds the conversation `expected`. No expected conversation means the share never learned one.
+fn slot_moved_on(expected: Option<&str>, held: Option<&str>) -> bool {
+    expected.is_some_and(|expected| held != Some(expected))
 }
 
 /// Whether a message to `agent` of `session` has somewhere to go: the conversation is shown and its session runs. `share.approve` asks
@@ -3518,6 +3530,14 @@ pub fn conversation_handlers(router: &mut Router) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slot_that_moved_to_another_conversation_takes_no_approved_message() {
+        assert!(!slot_moved_on(None, Some("c-2")), "a share that never learned a conversation has nothing to compare");
+        assert!(!slot_moved_on(Some("c-1"), Some("c-1")));
+        assert!(slot_moved_on(Some("c-1"), Some("c-2")));
+        assert!(slot_moved_on(Some("c-1"), None));
+    }
 
     #[test]
     fn every_approved_message_gets_the_character_in_front_whatever_it_starts_with_and_only_one() {

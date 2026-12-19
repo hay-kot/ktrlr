@@ -695,13 +695,27 @@ fn conflict(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Conflict, message)
 }
 
+/// The host drops a guest that sends a blank or oversize message, so the guest refuses it first, by the host's own rule.
+pub(super) fn check_text(text: &str) -> Result<(), RpcError> {
+    if ::share::wire::is_blank(text) || text.len() > MAX_PROPOSAL_BYTES {
+        return Err(invalid(format!("the message is empty or over {MAX_PROPOSAL_BYTES} bytes")));
+    }
+    Ok(())
+}
+
+/// A proposal id the host would treat as a protocol break is no id of this guest's.
+pub(super) fn check_proposal_id(id: &str) -> Result<(), RpcError> {
+    if !::share::wire::valid_proposal_id(id) {
+        return Err(invalid("a proposal id has 1 to 64 characters of A-Z, a-z, 0-9, _ and -"));
+    }
+    Ok(())
+}
+
 /// `share.propose`: sends one message to the host, who alone can approve it. The proposal shows in the share as waiting at once, which
 /// is also how the limit of three counts it. It is sent under the state lock, so the host's answer cannot be applied before it is there.
 pub(super) fn propose(inner: &Arc<Inner>, input: ShareProposeIn) -> Result<JoinedView, RpcError> {
     let id = own_id(&input.joined).to_owned();
-    if input.text.trim().is_empty() || input.text.len() > MAX_PROPOSAL_BYTES {
-        return Err(invalid(format!("the message is empty or over {MAX_PROPOSAL_BYTES} bytes")));
-    }
+    check_text(&input.text)?;
     let mut state = inner.state();
     let now = state.shares.now();
     let joined = state.shares.joined.get_mut(&id).ok_or_else(|| not_found(&id))?;
@@ -723,6 +737,7 @@ pub(super) fn propose(inner: &Arc<Inner>, input: ShareProposeIn) -> Result<Joine
 /// `share.withdraw`: tells the host that one of this guest's own waiting proposals is taken back. It shows withdrawn when the host says so.
 pub(super) fn withdraw(inner: &Arc<Inner>, input: JoinedProposalRef) -> Result<JoinedView, RpcError> {
     let id = own_id(&input.joined).to_owned();
+    check_proposal_id(&input.proposal)?;
     let state = inner.state();
     let joined = state.shares.joined.get(&id).ok_or_else(|| not_found(&id))?;
     let Some(mine) = joined.proposals.iter().find(|p| p.mine && p.id == input.proposal) else {
@@ -1780,6 +1795,16 @@ mod tests {
         gate.notify_one();
         let next = rig.event();
         assert!(matches!(next, Event::Offline { .. }), "a host that was back for longer than the grace is not unreachable: {next:?}");
+    }
+
+    #[test]
+    fn a_link_that_closed_before_it_was_stable_keeps_the_redial_backoff() {
+        let timing = GuestTiming { stable_ms: 1_000, redial_first: ms(5), ..fast() };
+        let mut progress = Progress { paired_at: 0, heard: true, lost_at: Some(1), offline_shown: true, backoff: ms(80), path: None, welcomed: true, share: None, link_welcomed_at: Some(100) };
+        progress.settle(100 + timing.stable_ms - 1, &timing);
+        assert_eq!((progress.backoff, progress.lost_at), (ms(80), Some(1)), "an accept-then-close host does not shorten the wait");
+        progress.settle(100 + timing.stable_ms, &timing);
+        assert_eq!((progress.backoff, progress.lost_at), (timing.redial_first, None));
     }
 
     fn wire_proposal(id: &str, author: u8, text: &str, state: WireState) -> Proposal {
