@@ -646,8 +646,9 @@ pub(crate) fn start(inner: &Arc<Inner>) {
 
 fn apply(inner: &Arc<Inner>, report: Report) {
     let mut state = inner.state();
-    if let Report::Guest { joined, event } = report {
+    if let Report::Guest { joined, event, flight } = report {
         guest::apply(&mut state, &joined, event);
+        drop(flight);
         return;
     }
     if let Report::Resync { share, guest } = report {

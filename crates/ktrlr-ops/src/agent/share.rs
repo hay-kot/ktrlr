@@ -555,7 +555,7 @@ pub struct JoinedView {
     pub rows: Vec<Item>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct ShareJoinIn {
     /// The code the host gave, `7-amber-kelp`, or its join link, `ktrlr://join#7-amber-kelp`.
     #[arg(index = 1)]
@@ -568,6 +568,13 @@ pub struct ShareJoinIn {
     #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
+}
+
+/// The code lets whoever holds it into the host's share, so a log line or a panic message must not carry it.
+impl std::fmt::Debug for ShareJoinIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShareJoinIn").field("code", &"<redacted>").field("name", &self.name).field("machine", &self.machine).finish()
+    }
 }
 
 impl Validate for ShareJoinIn {
@@ -679,6 +686,14 @@ mod tests {
         for bad in ["ws://relay.example.com/codes", "ws://127.0.0.1:80@evil.com/codes", "wss://me@relay.example.com", "https://relay.example.com", "ftp://x", "relay.example.com"] {
             assert!(check_code_server_url(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_join_request_does_not_print_its_code() {
+        let input = ShareJoinIn { code: "7-amber-kelp".into(), name: Some("Alex".into()), machine: "local".into() };
+        let shown = format!("{input:?} {input:#?}");
+        assert!(!shown.contains("amber") && !shown.contains("7-"), "{shown}");
+        assert!(shown.contains("Alex") && shown.contains("redacted"), "{shown}");
     }
 
     #[test]

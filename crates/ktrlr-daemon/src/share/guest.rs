@@ -6,8 +6,9 @@
 //! leave, and nothing it could send reaches the host's agent.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ::share::wire::{EndReason, GuestMsg, HostMsg, PROTOCOL_VERSION, Row, RowKind, RowToolStatus};
@@ -21,7 +22,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::gateway::{Allowlist, Guard, Report, Reports};
+use super::gateway::{Allowlist, Budget, Guard, Report, Reports};
 use super::ops::{endpoint_config, own_id};
 use super::{Engine, ShareClock, Shares};
 use crate::{Inner, State, lock};
@@ -48,6 +49,17 @@ const BIND_WAIT: Duration = Duration::from_secs(30);
 /// The longest a name the host sent (its user, its agent) is shown.
 const MAX_SHOWN_CHARS: usize = 128;
 
+/// What decoded rows may weigh together while they wait for the daemon thread, per joined share. One frame can go over it, since a
+/// frame is at most 1 MiB; the task waits for the daemon to catch up before it reports more.
+const MAX_IN_FLIGHT: usize = 4 * 1024 * 1024;
+
+/// Frames read but not yet handled, per link. Small on purpose: each can carry a megabyte and decodes to several.
+const READ_AHEAD: usize = 4;
+
+/// The furthest ahead a host's `ends_at` may lie: a host that sends more means nothing by it. The host's clock is not this one, so
+/// the check is loose.
+const MAX_ENDS_AHEAD_MS: u64 = 366 * 24 * 60 * 60 * 1000;
+
 const WRONG_CODE: &str = "That code didn't work, and it is now off. Ask for a new one.";
 
 /// The waits and the redial schedule of a guest. Tests shorten them.
@@ -68,6 +80,12 @@ pub(crate) struct GuestTiming {
     /// How long the guest waits for the host to close after it said it leaves.
     pub leave_linger: Duration,
     pub path_every: Duration,
+    /// How long a link that got a welcome must stay up before the grace for a lost link starts over, on the share clock. A host
+    /// that accepts, sends a frame and closes again must not keep the share alive.
+    pub stable_ms: u64,
+    /// Frames the host may send in a burst, and the wait that earns one back. A host that sends more loses its link.
+    pub frame_burst: u32,
+    pub frame_refill: Duration,
 }
 
 impl Default for GuestTiming {
@@ -82,6 +100,9 @@ impl Default for GuestTiming {
             offline_grace_ms: 2 * 60 * 1000,
             leave_linger: Duration::from_secs(3),
             path_every: Duration::from_secs(5),
+            stable_ms: 30_000,
+            frame_burst: 400,
+            frame_refill: Duration::from_millis(2),
         }
     }
 }
@@ -105,10 +126,10 @@ pub(crate) enum Event {
         you: u8,
     },
     Snapshot {
-        rows: Vec<Row>,
+        rows: Vec<Held>,
         working: bool,
     },
-    Row(Box<Row>),
+    Row(Box<Held>),
     Working(bool),
     Path(JoinedPath),
     /// The link dropped and is tried again.
@@ -178,9 +199,18 @@ fn weight(item: &Item) -> usize {
     128 + item.id.len() + item.text.len() + item.parent.as_ref().map_or(0, String::len) + tool + event
 }
 
-struct Held {
-    item: Item,
+/// A row as the app draws it, with what it weighs. Made on the task, so the daemon thread under the state lock only inserts it.
+#[derive(Debug)]
+pub(crate) struct Held {
+    item: Arc<Item>,
     weight: usize,
+}
+
+impl Held {
+    pub(super) fn of(row: Row) -> Held {
+        let item = item_of(row);
+        Held { weight: weight(&item), item: Arc::new(item) }
+    }
 }
 
 /// The rows of one joined share, oldest first, capped by count and by weight.
@@ -191,46 +221,51 @@ pub(super) struct Transcript {
 }
 
 impl Transcript {
-    fn replace(&mut self, rows: Vec<Row>) {
+    fn replace(&mut self, rows: Vec<Held>) {
         self.rows.clear();
         self.bytes = 0;
-        for row in rows {
-            self.push(item_of(row));
+        for held in rows {
+            self.push(held);
         }
     }
 
-    fn push(&mut self, item: Item) {
-        let weight = weight(&item);
-        self.bytes += weight;
-        self.rows.push_back(Held { item, weight });
+    fn push(&mut self, held: Held) {
+        self.bytes += held.weight;
+        self.rows.push_back(held);
         self.evict();
     }
 
-    /// A row with a known id replaces that row where it stands; a new one goes last. Answers the item as it is held.
-    fn upsert(&mut self, row: Row) -> Item {
-        let item = item_of(row);
-        match self.rows.iter().rposition(|held| held.item.id == item.id) {
+    /// A row with a known id replaces that row where it stands; a new one goes last. Answers the item as it is held, or none when
+    /// the caps dropped it at once: a row that is not held must not be published.
+    fn upsert(&mut self, held: Held) -> Option<Arc<Item>> {
+        let item = held.item.clone();
+        match self.rows.iter().rposition(|old| old.item.id == item.id) {
             Some(at) => {
-                let weight = weight(&item);
-                self.bytes = self.bytes - self.rows[at].weight + weight;
-                self.rows[at] = Held { item: item.clone(), weight };
-                self.evict();
+                self.bytes = self.bytes - self.rows[at].weight + held.weight;
+                self.rows[at] = held;
+                (self.evict() <= at).then_some(item)
             }
-            None => self.push(item.clone()),
+            None => {
+                self.push(held);
+                Some(item)
+            }
         }
-        item
     }
 
-    /// The oldest rows go until the rest fit. The newest row always stays, whatever it weighs.
-    fn evict(&mut self) {
+    /// The oldest rows go until the rest fit. The newest row always stays, whatever it weighs. Answers how many went.
+    fn evict(&mut self) -> usize {
+        let mut gone = 0;
         while self.rows.len() > MAX_ROWS || (self.bytes > MAX_BYTES && self.rows.len() > 1) {
             if let Some(old) = self.rows.pop_front() {
                 self.bytes -= old.weight;
+                gone += 1;
             }
         }
+        gone
     }
 
-    pub(super) fn items(&self) -> Vec<Item> {
+    /// The rows by reference, so a reader can leave the state lock before it copies them.
+    pub(super) fn items(&self) -> Vec<Arc<Item>> {
         self.rows.iter().map(|held| held.item.clone()).collect()
     }
 }
@@ -254,14 +289,19 @@ pub(super) struct Joined {
     transcript: Transcript,
     task: Option<Task>,
     commands: mpsc::UnboundedSender<Command>,
+    /// How the task ended, if it did: a leave that races the end of the task keeps the real reason.
+    finale: Finale,
 }
+
+/// The last event of a task, kept where the daemon side can read it before the report has been applied.
+pub(super) type Finale = Arc<Mutex<Option<Event>>>;
 
 /// What an event did to a joined share.
 #[derive(Debug, PartialEq)]
 pub(super) enum Applied {
     Ignored,
     Changed,
-    Row(Box<Item>),
+    Row(Arc<Item>),
 }
 
 fn shown(text: String) -> String {
@@ -269,7 +309,7 @@ fn shown(text: String) -> String {
 }
 
 impl Joined {
-    pub(super) fn new(id: String, name: String, created_at: u64, task: Option<Task>, commands: mpsc::UnboundedSender<Command>) -> Joined {
+    pub(super) fn new(id: String, name: String, created_at: u64, task: Option<Task>, commands: mpsc::UnboundedSender<Command>, finale: Finale) -> Joined {
         Joined {
             id,
             name,
@@ -289,6 +329,7 @@ impl Joined {
             transcript: Transcript::default(),
             task,
             commands,
+            finale,
         }
     }
 
@@ -296,7 +337,7 @@ impl Joined {
         matches!(self.state, JoinedState::Ended | JoinedState::Failed)
     }
 
-    pub(super) fn view(&self, with_rows: bool) -> JoinedView {
+    pub(super) fn view(&self) -> JoinedView {
         JoinedView {
             id: self.id.clone(),
             machine: sessions::LOCAL_MACHINE.to_owned(),
@@ -313,8 +354,13 @@ impl Joined {
             error: self.error.clone(),
             ended: self.ended.clone(),
             created_at: self.created_at,
-            rows: if with_rows { self.transcript.items() } else { Vec::new() },
+            rows: Vec::new(),
         }
+    }
+
+    /// What ends this share when the person leaves: how the task ended, if it already did, else the leave.
+    fn leave_event(&self) -> Event {
+        self.finale.lock().ok().and_then(|mut finale| finale.take()).unwrap_or(Event::Ended(JoinedEndReason::Left))
     }
 
     /// Applies what the task reported. A joined share that is over takes nothing more; rows, status and a snapshot count only once the
@@ -349,7 +395,7 @@ impl Joined {
                 if !self.welcomed {
                     return Applied::Ignored;
                 }
-                return Applied::Row(Box::new(self.transcript.upsert(*row)));
+                return self.transcript.upsert(*row).map_or(Applied::Ignored, Applied::Row);
             }
             Event::Working(working) => {
                 if !self.welcomed || self.working == working {
@@ -407,11 +453,11 @@ impl Shares {
     pub(super) fn joined_views(&self) -> Vec<JoinedView> {
         let mut all: Vec<&Joined> = self.joined.values().collect();
         all.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
-        all.into_iter().map(|joined| joined.view(false)).collect()
+        all.into_iter().map(Joined::view).collect()
     }
 
-    pub(super) fn joined_view(&self, id: &str, with_rows: bool) -> Option<JoinedView> {
-        self.joined.get(id).map(|joined| joined.view(with_rows))
+    pub(super) fn joined_view(&self, id: &str) -> Option<JoinedView> {
+        self.joined.get(id).map(Joined::view)
     }
 
     /// Joined shares that are not over: the ones that need the engine.
@@ -437,7 +483,7 @@ impl Shares {
 }
 
 fn publish_changed(state: &mut State, id: &str) {
-    if let Some(view) = state.shares.joined_view(id, false) {
+    if let Some(view) = state.shares.joined_view(id) {
         state.hub.publish(Topic::Shares, "share.joined.changed", json!({ "machine": sessions::LOCAL_MACHINE, "joined": view }));
     }
 }
@@ -486,12 +532,25 @@ pub(super) fn join(inner: &Arc<Inner>, input: ShareJoinIn) -> Result<JoinedView,
     let guard = engine.guard_for_task().ok_or_else(|| RpcError::new(ErrorKind::Unavailable, "sharing is closing"))?;
     let id = ktrlr_kernel::random_id("sj-");
     let (commands_tx, commands) = mpsc::unbounded_channel();
-    let session = Session { joined: id.clone(), reports: engine.reports.clone(), clock: state.shares.clock(), timing: engine.guest_timing, commands, _guard: guard };
+    let session = Session::new(id.clone(), engine.reports.clone(), state.shares.clock(), engine.guest_timing, commands, guard);
+    let finale = session.finale.clone();
     let task = engine.runtime.spawn(run(Run { session, engine: engine.clone(), code, name: name.clone(), code_server: settings.code_server, config }));
     let created_at = state.shares.now();
-    state.shares.joined.insert(id.clone(), Joined::new(id.clone(), name, created_at, Some(task), commands_tx));
+    state.shares.joined.insert(id.clone(), Joined::new(id.clone(), name, created_at, Some(task), commands_tx, finale));
     publish_changed(&mut state, &id);
-    state.shares.joined_view(&id, false).ok_or_else(|| not_found(&id))
+    state.shares.joined_view(&id).ok_or_else(|| not_found(&id))
+}
+
+/// `share.joined`: the share with its rows. The state lock is held for the references only; the rows are copied and serialized after.
+pub(super) fn joined_with_rows(inner: &Arc<Inner>, joined: &str) -> Result<JoinedView, RpcError> {
+    let id = own_id(joined);
+    let (mut view, rows) = {
+        let state = inner.state();
+        let held = state.shares.joined.get(id).ok_or_else(|| not_found(id))?;
+        (held.view(), held.transcript.items())
+    };
+    view.rows = rows.iter().map(|item| Item::clone(item)).collect();
+    Ok(view)
 }
 
 /// `share.leave`: a joined share that is over is forgotten; one that is not says goodbye to the host first.
@@ -501,7 +560,7 @@ pub(super) fn leave(inner: &Arc<Inner>, input: JoinedRef) -> Result<JoinedView, 
         let mut state = inner.state();
         let Some(joined) = state.shares.joined.get_mut(&id) else { return Err(not_found(&id)) };
         if joined.is_over() {
-            let view = joined.view(false);
+            let view = joined.view();
             state.shares.joined.remove(&id);
             return Ok(view);
         }
@@ -509,7 +568,7 @@ pub(super) fn leave(inner: &Arc<Inner>, input: JoinedRef) -> Result<JoinedView, 
         let has_link = joined.state != JoinedState::Pairing && joined.commands.send(Command::Leave(done)).is_ok();
         if !has_link {
             end_here(&mut state, &id);
-            return state.shares.joined_view(&id, false).ok_or_else(|| not_found(&id));
+            return state.shares.joined_view(&id).ok_or_else(|| not_found(&id));
         }
         waiting
     };
@@ -517,16 +576,17 @@ pub(super) fn leave(inner: &Arc<Inner>, input: JoinedRef) -> Result<JoinedView, 
     let _ = done.recv_timeout(LEAVE_WAIT);
     let mut state = inner.state();
     end_here(&mut state, &id);
-    state.shares.joined_view(&id, false).ok_or_else(|| not_found(&id))
+    state.shares.joined_view(&id).ok_or_else(|| not_found(&id))
 }
 
-/// Ends a joined share as left from the daemon's side, if it is not over already.
+/// Ends a joined share from the daemon's side, if it is not over already: as left, unless the task had already ended it another way.
 fn end_here(state: &mut State, id: &str) {
     if let Some(joined) = state.shares.joined.get_mut(id)
         && !joined.is_over()
     {
         joined.abort();
-        apply(state, id, Event::Ended(JoinedEndReason::Left));
+        let event = joined.leave_event();
+        apply(state, id, event);
     }
 }
 
@@ -538,17 +598,66 @@ struct Session {
     timing: GuestTiming,
     commands: mpsc::UnboundedReceiver<Command>,
     _guard: Guard,
+    in_flight: Arc<AtomicUsize>,
+    finale: Finale,
+}
+
+/// What a reported event weighs on its way to the daemon thread. It gives the weight back when the report is applied or dropped.
+#[derive(Debug)]
+pub(crate) struct Flight {
+    counter: Arc<AtomicUsize>,
+    bytes: usize,
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(self.bytes, Ordering::SeqCst);
+    }
+}
+
+impl Event {
+    fn weight(&self) -> usize {
+        match self {
+            Event::Snapshot { rows, .. } => rows.iter().map(|held| held.weight).sum(),
+            Event::Row(held) => held.weight,
+            _ => 0,
+        }
+    }
 }
 
 impl Session {
+    fn new(joined: String, reports: Reports, clock: ShareClock, timing: GuestTiming, commands: mpsc::UnboundedReceiver<Command>, guard: Guard) -> Session {
+        Session { joined, reports, clock, timing, commands, _guard: guard, in_flight: Arc::default(), finale: Finale::default() }
+    }
+
     fn now(&self) -> u64 {
         (self.clock)()
+    }
+
+    /// Reports the event that ends the task. It is also kept where `share.leave` can read it: a leave that arrives while the report
+    /// waits in the queue must not turn the real reason into "left".
+    async fn conclude(&self, event: Event) {
+        let kept = match &event {
+            Event::Ended(reason) => Some(Event::Ended(*reason)),
+            Event::Failed(error) => Some(Event::Failed(error.clone())),
+            _ => None,
+        };
+        if let (Some(kept), Ok(mut finale)) = (kept, self.finale.lock()) {
+            *finale = Some(kept);
+        }
+        self.emit(event).await;
     }
 
     /// Hands an event to the daemon thread, in order. A full channel makes the task wait, which slows the host's frames down to what
     /// the daemon applies; nothing queues without bound and no runtime thread blocks.
     async fn emit(&self, event: Event) {
-        let mut report = Report::Guest { joined: self.joined.clone(), event };
+        let bytes = event.weight();
+        while bytes > 0 && self.in_flight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        self.in_flight.fetch_add(bytes, Ordering::SeqCst);
+        let flight = Flight { counter: self.in_flight.clone(), bytes };
+        let mut report = Report::Guest { joined: self.joined.clone(), event, flight };
         loop {
             match self.reports.try_send(report) {
                 Ok(()) | Err(TrySendError::Disconnected(_)) => return,
@@ -594,7 +703,7 @@ async fn run(run: Run) {
     let paired = match pair(&session, &engine, &config, &code, &name, &code_server).await {
         Ok(paired) => paired,
         Err(failed) => {
-            session.emit(failed).await;
+            session.conclude(failed).await;
             return;
         }
     };
@@ -603,7 +712,7 @@ async fn run(run: Run) {
     let _allowance = Allowance::new(paired.allowlist, paired.host.id());
     session.emit(Event::Paired { words: paired.words }).await;
     let end = serve(&mut session, &paired.endpoint, &paired.host).await;
-    session.emit(end).await;
+    session.conclude(end).await;
 }
 
 struct Paired {
@@ -667,6 +776,19 @@ struct Progress {
     backoff: Duration,
     path: Option<JoinedPath>,
     welcomed: bool,
+    /// When the link that runs now got its welcome, on the share clock.
+    link_welcomed_at: Option<u64>,
+}
+
+impl Progress {
+    /// A link that got a welcome and stayed up for `stable_ms` was the host coming back: the grace for a lost link starts over. Any
+    /// other frame proves little, since a host can accept, send one and close, again and again.
+    fn settle(&mut self, now: u64, timing: &GuestTiming) {
+        if self.link_welcomed_at.is_some_and(|at| now >= at.saturating_add(timing.stable_ms)) {
+            self.lost_at = None;
+            self.backoff = timing.redial_first;
+        }
+    }
 }
 
 fn leaving(command: Option<Command>) -> Event {
@@ -684,7 +806,7 @@ async fn dial(endpoint: &ShareEndpoint, host: &PeerAddr, wait: Duration) -> Opti
 /// first dials, for the allow list of its endpoint can be a moment behind its pairing.
 async fn serve(session: &mut Session, endpoint: &ShareEndpoint, host: &PeerAddr) -> Event {
     let timing = session.timing;
-    let mut progress = Progress { paired_at: session.now(), heard: false, lost_at: None, offline_shown: false, backoff: timing.redial_first, path: None, welcomed: false };
+    let mut progress = Progress { paired_at: session.now(), heard: false, lost_at: None, offline_shown: false, backoff: timing.redial_first, path: None, welcomed: false, link_welcomed_at: None };
     loop {
         let dialed = tokio::select! {
             biased;
@@ -750,7 +872,9 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
         handle.close("no hello");
         return Over::Lost;
     }
-    let (tx, mut frames) = mpsc::channel(32);
+    progress.link_welcomed_at = None;
+    let mut budget = Budget::with(timing.frame_burst, timing.frame_refill);
+    let (tx, mut frames) = mpsc::channel(READ_AHEAD);
     let _reader = Reader(tokio::spawn(async move {
         loop {
             let frame = reader.recv::<Value>().await;
@@ -771,11 +895,14 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
                     Some(Err(_)) => break Over::Event(unreadable()),
                     Some(Ok(value)) => value,
                 };
+                if !budget.take() {
+                    break Over::Event(Event::Failed("The host sent far too many messages at once, so the link was closed.".to_owned()));
+                }
                 match HostMsg::from_frame(value) {
                     Err(_) => break Over::Event(unreadable()),
                     Ok(None) => {}
                     Ok(Some(message)) => {
-                        heard(session, progress).await;
+                        progress.heard = true;
                         if let Some(event) = on_message(session, progress, message).await {
                             break Over::Event(event);
                         }
@@ -789,6 +916,7 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
                 break Over::Event(leaving(command));
             }
             _ = path_tick.tick() => {
+                progress.settle(session.now(), &timing);
                 let now = handle.path().map(|path| JoinedPath { direct: path.direct, rtt_ms: u64::try_from(path.rtt.as_millis()).unwrap_or(u64::MAX) });
                 if path_differs(progress.path, now) {
                     progress.path = now;
@@ -800,22 +928,12 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
         }
     };
     handle.close("done");
+    progress.settle(session.now(), &timing);
     // A link that stayed up as long as the door's window was not turned away, whatever the host sent on it.
     if matches!(end, Over::Lost) && session.now() >= started + timing.connect_window_ms {
         progress.heard = true;
     }
     end
-}
-
-/// A frame came: the host is there.
-async fn heard(session: &Session, progress: &mut Progress) {
-    progress.heard = true;
-    progress.lost_at = None;
-    progress.backoff = session.timing.redial_first;
-    if progress.offline_shown {
-        progress.offline_shown = false;
-        session.emit(Event::Back).await;
-    }
 }
 
 /// Answers the event that ends the share, if the message is one.
@@ -825,13 +943,26 @@ async fn on_message(session: &Session, progress: &mut Progress, message: HostMsg
             if version > PROTOCOL_VERSION {
                 return Some(Event::Failed("The host uses a newer version of sharing than this ktrlr. Update ktrlr and join again.".to_owned()));
             }
+            if !(1..=4).contains(&you.0) {
+                return Some(unreadable());
+            }
+            let now = session.now();
             progress.welcomed = true;
+            progress.link_welcomed_at = Some(now);
+            if progress.offline_shown {
+                progress.offline_shown = false;
+                session.emit(Event::Back).await;
+            }
+            let host = ::share::wire::clean_name(&host).unwrap_or_else(|| "the host".to_owned());
+            let agent = ::share::wire::clean_name(&agent).unwrap_or_else(|| "the agent".to_owned());
+            // The end time is the host's clock; one that is past or years away says nothing a guest could show.
+            let ends_at = ends_at.filter(|&at| at > now && at <= now.saturating_add(MAX_ENDS_AHEAD_MS));
             session.emit(Event::Welcomed { host, agent, ends_at, you: you.0 }).await;
         }
         HostMsg::Denied => return Some(Event::Ended(JoinedEndReason::Denied)),
         HostMsg::Ended { reason, .. } => return Some(Event::Ended(ended_reason(reason))),
-        HostMsg::Snapshot { rows, status } if progress.welcomed => session.emit(Event::Snapshot { rows, working: status.working }).await,
-        HostMsg::Row { row } if progress.welcomed => session.emit(Event::Row(Box::new(row))).await,
+        HostMsg::Snapshot { rows, status } if progress.welcomed => session.emit(Event::Snapshot { rows: rows.into_iter().map(Held::of).collect(), working: status.working }).await,
+        HostMsg::Row { row } if progress.welcomed => session.emit(Event::Row(Box::new(Held::of(row)))).await,
         HostMsg::Status { status } if progress.welcomed => session.emit(Event::Working(status.working)).await,
         HostMsg::Snapshot { .. } | HostMsg::Row { .. } | HostMsg::Status { .. } | HostMsg::Guests { .. } | HostMsg::Proposal { .. } => {}
     }
@@ -854,7 +985,7 @@ mod tests {
 
     fn joined() -> Joined {
         let (commands, _unused) = mpsc::unbounded_channel();
-        Joined::new("sj-1".into(), "Alex".into(), 1, None, commands)
+        Joined::new("sj-1".into(), "Alex".into(), 1, None, commands, Finale::default())
     }
 
     fn welcomed() -> Joined {
@@ -864,8 +995,16 @@ mod tests {
         joined
     }
 
+    fn rowev(id: &str, text: &str) -> Event {
+        Event::Row(Box::new(Held::of(row(id, text))))
+    }
+
+    fn snap(rows: Vec<Row>, working: bool) -> Event {
+        Event::Snapshot { rows: rows.into_iter().map(Held::of).collect(), working }
+    }
+
     fn ids(joined: &Joined) -> Vec<String> {
-        joined.transcript.items().into_iter().map(|item| item.id).collect()
+        joined.transcript.items().into_iter().map(|item| item.id.clone()).collect()
     }
 
     #[test]
@@ -921,11 +1060,11 @@ mod tests {
     #[test]
     fn a_row_with_a_known_id_replaces_that_row_in_place_and_a_new_one_goes_last() {
         let mut joined = welcomed();
-        joined.apply(Event::Snapshot { rows: vec![row("a", "1"), row("b", "2"), row("c", "3")], working: false }, 4);
-        let Applied::Row(updated) = joined.apply(Event::Row(Box::new(row("b", "2 more"))), 5) else { panic!("a row") };
+        joined.apply(snap(vec![row("a", "1"), row("b", "2"), row("c", "3")], false), 4);
+        let Applied::Row(updated) = joined.apply(rowev("b", "2 more"), 5) else { panic!("a row") };
         assert_eq!((updated.id.as_str(), updated.text.as_str()), ("b", "2 more"));
         assert_eq!(ids(&joined), ["a", "b", "c"], "the row kept its place");
-        joined.apply(Event::Row(Box::new(row("d", "4"))), 6);
+        joined.apply(rowev("d", "4"), 6);
         assert_eq!(ids(&joined), ["a", "b", "c", "d"]);
         assert_eq!(joined.transcript.items()[1].text, "2 more");
     }
@@ -933,62 +1072,62 @@ mod tests {
     #[test]
     fn a_snapshot_replaces_every_row_and_bumps_the_revision_and_the_rows_after_it_continue_it() {
         let mut joined = welcomed();
-        assert_eq!(joined.view(false).revision, 0);
-        joined.apply(Event::Snapshot { rows: vec![row("a", "1"), row("b", "2")], working: true }, 4);
-        assert_eq!((joined.view(false).revision, joined.view(false).working), (1, true));
-        joined.apply(Event::Row(Box::new(row("c", "3"))), 5);
+        assert_eq!(joined.view().revision, 0);
+        joined.apply(snap(vec![row("a", "1"), row("b", "2")], true), 4);
+        assert_eq!((joined.view().revision, joined.view().working), (1, true));
+        joined.apply(rowev("c", "3"), 5);
         // The host sends the rest of a long transcript as row frames after the snapshot that carries the first part.
-        joined.apply(Event::Snapshot { rows: vec![row("x", "new")], working: false }, 6);
+        joined.apply(snap(vec![row("x", "new")], false), 6);
         assert_eq!(ids(&joined), ["x"], "the old rows are gone");
-        assert_eq!((joined.view(false).revision, joined.view(false).working), (2, false));
-        joined.apply(Event::Row(Box::new(row("y", "rest"))), 7);
+        assert_eq!((joined.view().revision, joined.view().working), (2, false));
+        joined.apply(rowev("y", "rest"), 7);
         assert_eq!(ids(&joined), ["x", "y"]);
-        assert_eq!(joined.view(true).rows.len(), 2);
-        assert!(joined.view(false).rows.is_empty(), "a list carries no rows");
+        assert_eq!(joined.transcript.items().len(), 2);
+        assert!(joined.view().rows.is_empty(), "a list carries no rows");
     }
 
     #[test]
     fn rows_and_status_before_the_welcome_change_nothing() {
         let mut joined = joined();
         joined.apply(Event::Paired { words: ["a".into(), "b".into()] }, 2);
-        assert_eq!(joined.apply(Event::Snapshot { rows: vec![row("a", "1")], working: true }, 3), Applied::Ignored);
-        assert_eq!(joined.apply(Event::Row(Box::new(row("b", "2"))), 3), Applied::Ignored);
+        assert_eq!(joined.apply(snap(vec![row("a", "1")], true), 3), Applied::Ignored);
+        assert_eq!(joined.apply(rowev("b", "2"), 3), Applied::Ignored);
         assert_eq!(joined.apply(Event::Working(true), 3), Applied::Ignored);
-        let view = joined.view(true);
-        assert_eq!((view.state, view.revision, view.rows.len(), view.working), (JoinedState::Waiting, 0, 0, false));
+        let view = joined.view();
+        assert_eq!((view.state, view.revision, joined.transcript.items().len(), view.working), (JoinedState::Waiting, 0, 0, false));
     }
 
     #[test]
     fn a_joined_share_walks_pairing_waiting_live_offline_and_ended_and_takes_nothing_after_the_end() {
         let mut joined = joined();
-        assert_eq!(joined.view(false).state, JoinedState::Pairing);
+        assert_eq!(joined.view().state, JoinedState::Pairing);
         joined.apply(Event::Paired { words: ["amber".into(), "kelp".into()] }, 2);
-        let view = joined.view(false);
+        let view = joined.view();
         assert_eq!((view.state, view.words), (JoinedState::Waiting, Some(["amber".to_owned(), "kelp".to_owned()])));
         joined.apply(Event::Welcomed { host: "hayden".into(), agent: "claude".into(), ends_at: Some(9), you: 2 }, 3);
-        let view = joined.view(false);
+        let view = joined.view();
         assert_eq!((view.state, view.host.as_deref(), view.agent.as_deref(), view.you, view.ends_at), (JoinedState::Live, Some("hayden"), Some("claude"), Some(2), Some(9)));
         joined.apply(Event::Offline { error: "gone".into() }, 4);
-        assert_eq!((joined.view(false).state, joined.view(false).error.as_deref()), (JoinedState::Offline, Some("gone")));
+        assert_eq!((joined.view().state, joined.view().error.as_deref()), (JoinedState::Offline, Some("gone")));
         joined.apply(Event::Back, 5);
-        assert_eq!((joined.view(false).state, joined.view(false).error), (JoinedState::Live, None));
+        assert_eq!((joined.view().state, joined.view().error), (JoinedState::Live, None));
         assert_eq!(joined.apply(Event::Ended(JoinedEndReason::Stopped), 6), Applied::Changed);
-        let view = joined.view(false);
+        let view = joined.view();
         assert_eq!((view.state, view.ended), (JoinedState::Ended, Some(JoinedEnded { reason: JoinedEndReason::Stopped, at: 6 })));
         assert_eq!(joined.apply(Event::Offline { error: "late".into() }, 7), Applied::Ignored);
-        assert_eq!(joined.apply(Event::Row(Box::new(row("a", "late"))), 7), Applied::Ignored);
-        assert_eq!(joined.view(false).state, JoinedState::Ended);
+        assert_eq!(joined.apply(rowev("a", "late"), 7), Applied::Ignored);
+        assert_eq!(joined.view().state, JoinedState::Ended);
     }
 
     #[test]
     fn a_failed_share_says_why_and_a_host_cannot_make_the_names_it_sends_long() {
         let mut joined = joined();
         joined.apply(Event::Failed(WRONG_CODE.into()), 2);
-        let view = joined.view(false);
+        let view = joined.view();
         assert_eq!((view.state, view.error.as_deref(), view.ended), (JoinedState::Failed, Some(WRONG_CODE), None));
         let mut long = self::joined();
         long.apply(Event::Welcomed { host: "h".repeat(100_000), agent: "a".repeat(100_000), ends_at: None, you: 1 }, 2);
-        let view = long.view(false);
+        let view = long.view();
         assert_eq!((view.host.unwrap().len(), view.agent.unwrap().len()), (MAX_SHOWN_CHARS, MAX_SHOWN_CHARS));
     }
 
@@ -996,22 +1135,22 @@ mod tests {
     fn a_host_that_sends_too_many_rows_or_too_much_text_loses_its_oldest_rows_and_not_the_guests_memory() {
         let mut joined = welcomed();
         let many = MAX_ROWS + 10;
-        joined.apply(Event::Snapshot { rows: (0..many).map(|n| row(&format!("r{n}"), "x")).collect(), working: false }, 4);
+        joined.apply(snap((0..many).map(|n| row(&format!("r{n}"), "x")).collect(), false), 4);
         let held = ids(&joined);
         assert_eq!((held.len(), held[0].as_str(), held.last().map(String::as_str)), (MAX_ROWS, "r10", Some(format!("r{}", many - 1).as_str())));
 
         let mut heavy = welcomed();
         let big = "x".repeat(1024 * 1024 - 1024);
         for n in 0..(MAX_BYTES / big.len() + 8) {
-            heavy.apply(Event::Row(Box::new(row(&format!("big{n}"), &big))), 4);
+            heavy.apply(rowev(&format!("big{n}"), &big), 4);
         }
         assert!(heavy.transcript.bytes <= MAX_BYTES, "{}", heavy.transcript.bytes);
         let held = ids(&heavy);
         assert!(held.len() < MAX_BYTES / big.len() + 8 && held.last().unwrap().starts_with("big"), "the newest rows stay: {}", held.len());
         // An update that makes a row heavier counts too.
         let mut update = welcomed();
-        update.apply(Event::Row(Box::new(row("a", "small"))), 4);
-        update.apply(Event::Row(Box::new(row("a", &big))), 5);
+        update.apply(rowev("a", "small"), 4);
+        update.apply(rowev("a", &big), 5);
         assert!(update.transcript.bytes > big.len() && update.transcript.items().len() == 1);
     }
 
@@ -1049,6 +1188,7 @@ mod tests {
         clock: Arc<AtomicU64>,
         reports: Receiver<Report>,
         commands: mpsc::UnboundedSender<Command>,
+        finale: Finale,
     }
 
     impl Rig {
@@ -1077,15 +1217,16 @@ mod tests {
             // The first reading is the moment of pairing: a test that moves the clock after it cannot move it before.
             let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
             let session_clock: ShareClock = Arc::new(move || if first.swap(false, Ordering::SeqCst) { T0 } else { ticking.load(Ordering::SeqCst) });
-            let mut session = Session { joined: "sj-1".into(), reports: reports_tx, clock: session_clock, timing, commands: commands_rx, _guard: guard };
+            let mut session = Session::new("sj-1".into(), reports_tx, session_clock, timing, commands_rx, guard);
+            let finale = session.finale.clone();
             let (scripted_host, scripted_guest) = (host.clone(), guest.clone());
             rt.spawn(async move { script(scripted_host, scripted_guest).await });
             let (dialer, target) = (guest.clone(), addr.clone());
             rt.spawn(async move {
                 let end = serve(&mut session, &dialer, &target).await;
-                session.emit(end).await;
+                session.conclude(end).await;
             });
-            Rig { rt, host, guest, addr, clock, reports, commands }
+            Rig { rt, host, guest, addr, clock, reports, commands, finale }
         }
 
         /// The next event the guest reports, but for the path it measures at its own pace.
@@ -1138,10 +1279,11 @@ mod tests {
             until_the_guest_closes(link).await;
         });
         assert!(matches!(rig.event(), Event::Welcomed { ref host, ref agent, you: 1, .. } if host == "hayden" && agent == "claude"));
-        assert!(matches!(rig.event(), Event::Snapshot { ref rows, working: false } if rows.len() == 1 && rows[0].id == "a"));
-        assert!(matches!(rig.event(), Event::Row(ref r) if r.id == "b"));
+        assert!(matches!(rig.event(), Event::Snapshot { ref rows, working: false } if rows.len() == 1 && rows[0].item.id == "a"));
+        assert!(matches!(rig.event(), Event::Row(ref r) if r.item.id == "b"));
         assert!(matches!(rig.event(), Event::Working(true)));
         assert!(matches!(rig.event(), Event::Ended(JoinedEndReason::Stopped)));
+        assert!(matches!(*rig.finale.lock().unwrap(), Some(Event::Ended(JoinedEndReason::Stopped))), "the end is kept where a leave can read it");
     }
 
     #[test]
@@ -1215,5 +1357,170 @@ mod tests {
         assert!(matches!(rig.event(), Event::Ended(JoinedEndReason::Left)));
         signalled.recv_timeout(test_support::PATIENCE).expect("the guest signals once the link is closed");
         let _ = (&rig.rt, &rig.host, &rig.guest, &rig.addr);
+    }
+
+    #[test]
+    fn an_update_the_caps_drop_at_once_is_not_published() {
+        let half = "x".repeat(MAX_BYTES / 2 + 1);
+        let mut joined = welcomed();
+        assert!(matches!(joined.apply(rowev("a", "small"), 4), Applied::Row(_)));
+        assert!(matches!(joined.apply(rowev("b", &half), 5), Applied::Row(_)));
+        assert_eq!(joined.apply(rowev("a", &half), 6), Applied::Ignored, "the update pushed its own row out");
+        assert_eq!(ids(&joined), ["b"]);
+    }
+
+    #[test]
+    fn the_rows_are_handed_out_by_reference_so_a_reader_copies_them_after_the_lock() {
+        let mut joined = welcomed();
+        joined.apply(rowev("a", "1"), 4);
+        let items = joined.transcript.items();
+        assert!(Arc::ptr_eq(&items[0], &joined.transcript.rows[0].item));
+    }
+
+    #[test]
+    fn a_leave_that_races_the_end_of_the_task_keeps_the_real_reason() {
+        let mut joined = welcomed();
+        *joined.finale.lock().unwrap() = Some(Event::Ended(JoinedEndReason::HostShutdown));
+        let event = joined.leave_event();
+        joined.apply(event, 9);
+        assert_eq!(joined.view().ended.map(|ended| ended.reason), Some(JoinedEndReason::HostShutdown));
+
+        let mut plain = welcomed();
+        let event = plain.leave_event();
+        plain.apply(event, 9);
+        assert_eq!(plain.view().ended.map(|ended| ended.reason), Some(JoinedEndReason::Left));
+    }
+
+    /// The first thing the guest reports after the host sent `message` as its first frame.
+    fn first_event(message: HostMsg) -> Event {
+        let rig = Rig::start(true, fast(), move |host, _guest| async move {
+            let mut link = accepted(&host).await;
+            link.send(&message).await.unwrap();
+            until_the_guest_closes(link).await;
+        });
+        rig.event()
+    }
+
+    fn welcome_with(host: &str, agent: &str, ends_at: Option<u64>, you: u8) -> HostMsg {
+        HostMsg::Welcome { version: PROTOCOL_VERSION, host: host.into(), agent: agent.into(), ends_at, you: GuestId(you) }
+    }
+
+    #[test]
+    fn the_names_and_the_end_time_a_host_sends_are_cleaned_before_they_are_shown() {
+        let hour = T0 + 3_600_000;
+        let Event::Welcomed { host, agent, ends_at, you } = first_event(welcome_with("evil\u{202E}name", &"x".repeat(65), Some(hour), 2)) else { panic!("a welcome") };
+        assert_eq!((host.as_str(), agent.as_str(), ends_at, you), ("the host", "the agent", Some(hour), 2));
+
+        let Event::Welcomed { host, agent, .. } = first_event(welcome_with("  Hayden  ", "claude\u{1b}[31m", None, 1)) else { panic!("a welcome") };
+        assert_eq!((host.as_str(), agent.as_str()), ("Hayden", "the agent"));
+
+        for odd in [T0 - 1, T0, T0 + MAX_ENDS_AHEAD_MS + 1, u64::MAX] {
+            let Event::Welcomed { ends_at, .. } = first_event(welcome_with("h", "claude", Some(odd), 1)) else { panic!("a welcome") };
+            assert_eq!(ends_at, None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_welcome_with_a_guest_number_outside_one_to_four_fails_the_share() {
+        for you in [0, 5, 255] {
+            let Event::Failed(text) = first_event(welcome_with("h", "claude", None, you)) else { panic!("a failure for {you}") };
+            assert!(text.contains("can't read"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_host_that_floods_frames_past_the_budget_loses_the_link_and_the_share_fails() {
+        let timing = GuestTiming { frame_burst: 20, frame_refill: Duration::from_secs(3600), ..fast() };
+        let rig = Rig::start(true, timing, |host, _guest| async move {
+            let mut link = accepted(&host).await;
+            link.send(&welcome()).await.unwrap();
+            for n in 0..200 {
+                if link.send(&HostMsg::Row { row: row(&format!("r{n}"), "x") }).await.is_err() {
+                    break;
+                }
+            }
+            until_the_guest_closes(link).await;
+        });
+        let mut rows = 0;
+        let text = loop {
+            match rig.event() {
+                Event::Welcomed { .. } => {}
+                Event::Row(_) => rows += 1,
+                Event::Failed(text) => break text,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(text.contains("too many"), "{text}");
+        assert!(rows < 20, "{rows} rows got through a budget of 20 frames");
+    }
+
+    #[test]
+    fn rows_waiting_for_the_daemon_hold_the_task_back_once_they_weigh_over_the_budget() {
+        let rt = ShareRuntime::start().unwrap();
+        let (reports_tx, reports) = std::sync::mpsc::sync_channel(1024);
+        let (guard, _drained) = mpsc::channel(1);
+        let (_commands, commands_rx) = mpsc::unbounded_channel();
+        let session = Session::new("sj-1".into(), reports_tx, Arc::new(|| T0), fast(), commands_rx, guard);
+        let in_flight = session.in_flight.clone();
+        let heavy = Event::Row(Box::new(Held::of(row("a", &"x".repeat(MAX_IN_FLIGHT)))));
+        let weight = heavy.weight();
+        rt.spawn(async move {
+            session.emit(heavy).await;
+            session.emit(rowev("b", "x")).await;
+        });
+        let first = reports.recv().unwrap();
+        assert_eq!(in_flight.load(Ordering::SeqCst), weight);
+        // timing: the second row must not arrive while the first still weighs on the budget
+        assert!(reports.recv_timeout(ms(150)).is_err(), "the task reported over the budget");
+        drop(first);
+        let Ok(Report::Guest { event: Event::Row(second), .. }) = reports.recv_timeout(test_support::PATIENCE) else { panic!("the second row, once the first was applied") };
+        assert_eq!(second.item.id, "b");
+    }
+
+    fn flapping_host(gate: Arc<tokio::sync::Notify>) -> impl FnOnce(Arc<ShareEndpoint>, Arc<ShareEndpoint>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + 'static {
+        move |host, _guest| {
+            Box::pin(async move {
+                loop {
+                    let mut link = accepted(&host).await;
+                    link.send(&welcome()).await.unwrap();
+                    gate.notified().await;
+                    link.close("flap");
+                }
+            })
+        }
+    }
+
+    fn next_welcome(rig: &Rig) {
+        while !matches!(rig.event(), Event::Welcomed { .. }) {}
+    }
+
+    #[test]
+    fn a_host_that_welcomes_and_closes_again_and_again_still_ends_the_share_after_the_grace() {
+        let timing = GuestTiming { stable_ms: 10 * fast().offline_grace_ms, ..fast() };
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let rig = Rig::start(true, timing, flapping_host(gate.clone()));
+        next_welcome(&rig);
+        gate.notify_one();
+        assert!(matches!(rig.event(), Event::Offline { .. }));
+        // The host answers the second dial with a welcome and closes again; the grace still counts from the first loss.
+        next_welcome(&rig);
+        rig.clock.store(T0 + timing.offline_grace_ms + 1, Ordering::SeqCst);
+        gate.notify_one();
+        assert!(matches!(rig.event(), Event::Ended(JoinedEndReason::HostUnreachable)));
+    }
+
+    #[test]
+    fn a_link_that_got_a_welcome_and_stayed_up_starts_the_grace_over() {
+        let timing = GuestTiming { stable_ms: 1_000, ..fast() };
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let rig = Rig::start(true, timing, flapping_host(gate.clone()));
+        next_welcome(&rig);
+        gate.notify_one();
+        assert!(matches!(rig.event(), Event::Offline { .. }));
+        next_welcome(&rig);
+        rig.clock.store(T0 + 2 * timing.offline_grace_ms, Ordering::SeqCst);
+        gate.notify_one();
+        let next = rig.event();
+        assert!(matches!(next, Event::Offline { .. }), "a host that was back for longer than the grace is not unreachable: {next:?}");
     }
 }

@@ -69,13 +69,7 @@ pub fn share_handlers(router: &mut Router) {
     router.bind_free::<ShareCreate>(|inner, _, input| create(inner, input));
     router.bind::<ShareList>(|ctx, _| Ok(ShareListOut { shares: ctx.state.shares.views(), joined: ctx.state.shares.joined_views(), machines: Vec::new() }));
     router.bind_free::<ShareJoin>(|inner, _, input| guest::join(inner, input));
-    router.bind::<ShareJoined>(|ctx, input| {
-        let id = own_id(&input.joined);
-        ctx.state
-            .shares
-            .joined_view(id, true)
-            .ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("no joined share {id}")).hint("ktrl share list shows them; a daemon restart forgets every joined share"))
-    });
+    router.bind_free::<ShareJoined>(|inner, _, input| guest::joined_with_rows(inner, &input.joined));
     router.bind_free::<ShareLeave>(|inner, _, input| guest::leave(inner, input));
     router.bind::<ShareShow>(|ctx, input| show(ctx.state, &input));
     router.bind::<ShareAllow>(|ctx, input| allow(ctx.state, &input));

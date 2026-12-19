@@ -76,7 +76,7 @@ pub(crate) enum Report {
     /// The guest's writer dropped its backlog: it needs a fresh snapshot.
     Resync { share: String, guest: u8 },
     /// A joined share's task reports: the guest side, applied by `guest::apply`.
-    Guest { joined: String, event: super::guest::Event },
+    Guest { joined: String, event: super::guest::Event, flight: super::guest::Flight },
     /// Something ended: look whether the engine is still needed.
     Check,
 }
@@ -304,7 +304,7 @@ async fn write_loop(mut writer: LinkWriter, handle: LinkHandle, mut queue: Queue
 }
 
 /// How many messages a guest may send: a burst, then one more each `refill`.
-struct Budget {
+pub(super) struct Budget {
     tokens: f64,
     burst: f64,
     refill: Duration,
@@ -313,10 +313,14 @@ struct Budget {
 
 impl Budget {
     fn new(timing: Timing) -> Budget {
-        Budget { tokens: f64::from(timing.burst), burst: f64::from(timing.burst), refill: timing.refill, at: Instant::now() }
+        Budget::with(timing.burst, timing.refill)
     }
 
-    fn take(&mut self) -> bool {
+    pub(super) fn with(burst: u32, refill: Duration) -> Budget {
+        Budget { tokens: f64::from(burst), burst: f64::from(burst), refill, at: Instant::now() }
+    }
+
+    pub(super) fn take(&mut self) -> bool {
         let now = Instant::now();
         self.tokens = (self.tokens + now.duration_since(self.at).as_secs_f64() / self.refill.as_secs_f64().max(f64::MIN_POSITIVE)).min(self.burst);
         self.at = now;
