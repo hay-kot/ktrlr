@@ -809,13 +809,13 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd(
         "share.approve",
-        &[req("share"), req("proposal")],
-        "Approve a guest's waiting message: the agent gets exactly that text, as a plain message and never a command or a shell line. share is the share's id with its machine (`box/sh-1a2b3c4d`), proposal the id `ktrl share show` lists. A guest who left cannot be approved. Sharing is off by default and not usable yet.",
+        &[req("share"), req("proposal"), opt("digest")],
+        "Approve a guest's waiting message: the agent gets exactly that text, as a plain message and never a command or a shell line. share is the share's id with its machine (`box/sh-1a2b3c4d`), proposal the id `ktrl share show` lists. A guest who left cannot be approved. digest (optional) is the proposal's SHA-256 from `ktrl share show`: when the text is no longer the text it names, nothing is sent. Sharing is off by default and not usable yet.",
     ),
     cmd(
         "share.reject",
-        &[req("share"), req("proposal")],
-        "Reject a guest's waiting message: the agent never sees it and the guest is told. Same ids as share.approve. Sharing is off by default and not usable yet.",
+        &[req("share"), req("proposal"), opt("digest")],
+        "Reject a guest's waiting message: the agent never sees it and the guest is told. Same ids and optional digest as share.approve. Sharing is off by default and not usable yet.",
     ),
     cmd(
         "share.propose",

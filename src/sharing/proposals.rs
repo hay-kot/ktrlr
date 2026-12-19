@@ -1,10 +1,9 @@
 //! Messages guests propose, as the host's card and the guest's row show them. The daemons hold the proposals and decide who may send
 //! what: this file only turns what they report into rows, so the screens never hold a rule of their own.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use serde::Deserialize;
-use serde_json::Value;
 
 use super::state::{Share, shown_name};
 
@@ -59,17 +58,34 @@ pub struct Proposal {
     pub decided_by: Option<Decider>,
     #[serde(default)]
     pub decided_at: Option<u64>,
+    /// SHA-256 of the exact text, as the daemon computed it. A decision sends it back so it is for the text the host read.
+    #[serde(default)]
+    pub digest: Option<String>,
+    /// The id of the conversation row an approved proposal became. Absent while the message waits behind a running turn.
+    #[serde(default)]
+    pub item: Option<String>,
 }
 
 impl Proposal {
-    /// A guest's own name for a proposal is unique only among that guest's, so the screens key it with the guest.
+    /// The proposal's name in selectors and tests: the guest and its own id.
     pub fn key(&self) -> String {
         format!("{}:{}", self.guest, self.id)
+    }
+
+    /// The key the screens keep their own state under (busy, dismissed): the share or joined share that holds the proposal, then the
+    /// proposal's id, which is unique in its share. The same id in two shares is two proposals.
+    pub fn qualified(&self, owner: &str) -> String {
+        qualified_key(owner, &self.id)
     }
 
     pub fn author(&self) -> String {
         shown_name(&self.author_name)
     }
+}
+
+/// The key of proposal `id` of share `owner`, as `Proposal::qualified` makes it.
+pub fn qualified_key(owner: &str, id: &str) -> String {
+    format!("{owner}#{id}")
 }
 
 /// How many of the guest's own proposals wait.
@@ -82,54 +98,63 @@ pub fn waiting_limit_tip(host: &str) -> String {
     format!("Three messages are waiting for {host}")
 }
 
-/// A text as the host must read it: exactly what the agent will get. A control or invisible character (a zero-width space, a bidi
-/// override) would hide or reorder words, so each one shows as its code point.
+/// Whether the host's card must write `c` out: it draws nothing, or turns or hides the words around it, or is a space that looks like
+/// another. Only an ordinary space and the line break stay as they are.
+fn hides(c: char) -> bool {
+    c.is_control()
+        || super::state::is_invisible(c)
+        || (c.is_whitespace() && c != ' ' && c != '\n')
+        || matches!(c,
+            '\u{034F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180D}' | '\u{2800}' | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}' | '\u{FFA0}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// A text as the host must read it: exactly what the agent will get. Each character that draws nothing or looks like another is
+/// written as its code point, and blank lines that could push the words out of the box (at the start, at the end, or more than two in
+/// a row) become one visible line that counts them.
 pub fn revealed(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+    let mut written = String::with_capacity(text.len());
     for c in text.chars() {
-        if c == '\n' || c == '\t' || !(c.is_control() || super::state::is_invisible(c)) {
-            out.push(c);
+        if c != '\n' && hides(c) {
+            written.push_str(&format!("\\u{{{:04X}}}", c as u32));
         } else {
-            out.push_str(&format!("\\u{{{:04X}}}", c as u32));
+            written.push(c);
         }
     }
-    out
+    mark_blank_lines(&written)
 }
 
-/// A transcript row's text and a proposal's, compared the way an approved message comes back: the daemon puts a zero-width space in
-/// front of a leading `/` or `!`, and a row is trimmed.
-fn same_words(row: &str, proposed: &str) -> bool {
-    let plain = |text: &str| text.trim_start_matches('\u{200B}').trim().to_owned();
-    plain(row) == plain(proposed)
-}
-
-/// How many of the person's own rows in a conversation say `text`.
-pub fn user_rows_with(items: &[Value], text: &str) -> usize {
-    items.iter().filter(|item| item["kind"] == "user" && item["text"].as_str().is_some_and(|row| same_words(row, text))).count()
-}
-
-/// Which approved proposals have their real row yet. A message that waited turns into an ordinary row of the transcript once its
-/// approval sends it; until the row arrives the proposal stays where it was, drawn as that row, so nothing flashes or jumps. The
-/// count of rows with the same words when the proposal was first seen waiting is the mark: one more means the row came.
-#[derive(Debug, Default)]
-pub struct Handoffs {
-    seen_waiting: HashMap<String, usize>,
-}
-
-impl Handoffs {
-    /// Notes each proposal that waits and was not seen before, and forgets those the daemon no longer lists.
-    pub fn observe(&mut self, proposals: &[Proposal], rows_with: impl Fn(&str) -> usize) {
-        for proposal in proposals.iter().filter(|p| p.state == ProposalState::Waiting) {
-            self.seen_waiting.entry(proposal.key()).or_insert_with(|| rows_with(&proposal.text));
+fn mark_blank_lines(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let blank = |line: &str| line.trim_matches(' ').is_empty();
+    let mut out: Vec<String> = Vec::new();
+    let mut at = 0;
+    while at < lines.len() {
+        if !blank(lines[at]) {
+            out.push(lines[at].to_owned());
+            at += 1;
+            continue;
         }
-        self.seen_waiting.retain(|key, _| proposals.iter().any(|p| p.key() == *key));
+        let start = at;
+        while at < lines.len() && blank(lines[at]) {
+            at += 1;
+        }
+        let (leading, trailing) = (start == 0, at == lines.len());
+        // The piece after a last line break is no line of its own.
+        let run = if trailing && !leading { at - start - 1 } else { at - start };
+        if run == 0 {
+            continue;
+        }
+        if leading || trailing || run > 2 {
+            out.push(format!("[{run} blank {}]", if run == 1 { "line" } else { "lines" }));
+        } else {
+            out.extend(lines[start..at].iter().map(|line| (*line).to_owned()));
+        }
     }
-
-    /// Whether the transcript has the row of an approved proposal. One that was never seen waiting counts as arrived: there is nothing
-    /// to hand off from.
-    pub fn arrived(&self, proposal: &Proposal, rows_with: usize) -> bool {
-        self.seen_waiting.get(&proposal.key()).is_none_or(|before| rows_with > *before)
-    }
+    out.join("\n")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,7 +183,10 @@ impl GuestLook {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GuestRow {
+    /// The qualified key: the screen's own state is kept under it.
     pub key: String,
+    /// The guest and the proposal's id, for selectors.
+    pub tag: String,
     pub id: String,
     /// The author's name, on another guest's row only.
     pub author: Option<String>,
@@ -167,23 +195,30 @@ pub struct GuestRow {
     pub look: GuestLook,
 }
 
-/// The rows a guest draws at the end of the transcript, oldest first. `over` is a share that ended; `dismissed` holds the keys of
-/// rejected rows the guest hid (Dismiss and Edit are the app's own state).
-pub fn guest_rows(proposals: &[Proposal], over: bool, dismissed: &HashSet<String>, handoffs: &Handoffs, rows_with: impl Fn(&str) -> usize) -> Vec<GuestRow> {
+/// Whether an approved proposal still needs its stand-in: its message is in the conversation once a row has the id the daemon gave
+/// as `item`. Until then the stand-in stays, so nothing flashes or jumps; a message that waits behind a running turn has no id yet.
+fn needs_stand_in(proposal: &Proposal, has_row: &impl Fn(&str) -> bool) -> bool {
+    !proposal.item.as_deref().is_some_and(has_row)
+}
+
+/// The rows a guest draws at the end of the transcript, oldest first. `owner` is the joined share's id, `over` says the share ended
+/// (what waited was never sent, and a stand-in whose row never came is not kept), `dismissed` holds the qualified keys of rejected rows the
+/// guest hid, and `has_row` says whether the conversation has a row with an id.
+pub fn guest_rows(owner: &str, proposals: &[Proposal], over: bool, dismissed: &HashSet<String>, has_row: impl Fn(&str) -> bool) -> Vec<GuestRow> {
     proposals
         .iter()
-        .filter(|p| !dismissed.contains(&p.key()))
+        .filter(|p| !dismissed.contains(&p.qualified(owner)))
         .filter_map(|p| {
             let look = match p.state {
                 ProposalState::Waiting if over => GuestLook::NotSent,
                 ProposalState::Waiting => GuestLook::Waiting,
                 ProposalState::Dropped => GuestLook::NotSent,
-                ProposalState::Approved if handoffs.arrived(p, rows_with(&p.text)) => return None,
+                ProposalState::Approved if over || !needs_stand_in(p, &has_row) => return None,
                 ProposalState::Approved => GuestLook::Sent,
                 ProposalState::Rejected if p.mine => GuestLook::Rejected,
                 _ => return None,
             };
-            Some(GuestRow { key: p.key(), id: p.id.clone(), author: (!p.mine).then(|| p.author()), mine: p.mine, text: p.text.clone(), look })
+            Some(GuestRow { key: p.qualified(owner), tag: p.key(), id: p.id.clone(), author: (!p.mine).then(|| p.author()), mine: p.mine, text: p.text.clone(), look })
         })
         .collect()
 }
@@ -193,19 +228,28 @@ pub enum CardLook {
     Waiting,
     /// Approved and not in the transcript yet: the text as it went out, drawn as the row it is about to become.
     Sent,
-    /// The guest left or was removed: the card stays, faded, and can only be dismissed.
+    /// The guest left, was turned away or removed, or broke the protocol: the card stays, faded, and can only be dismissed.
     Gone,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
+    /// The qualified key: the screen's own state is kept under it.
     pub key: String,
+    /// The guest and the proposal's id, for selectors.
+    pub tag: String,
     pub id: String,
+    /// The qualified id of the share that holds the proposal.
+    pub share: String,
     pub guest: u8,
     pub author: String,
     pub text: String,
+    /// The digest of `text`: the card sends this one, the one of the text it drew, and never asks for a fresh one at click time.
+    pub digest: Option<String>,
     pub at: u64,
     pub look: CardLook,
+    /// The card left while the pointer was over the cards: it keeps its place, faded and inert, until the pointer leaves.
+    pub ghost: bool,
 }
 
 impl Card {
@@ -218,25 +262,60 @@ impl Card {
     }
 }
 
-/// The host's cards for one share, in the order the proposals came. `left_waiting` says whether a withdrawn proposal was withdrawn
-/// because its guest left (the daemon withdraws a leaver's proposals the way a guest withdraws its own).
-pub fn host_cards(share: &Share, left_waiting: impl Fn(&str) -> bool, dismissed: &HashSet<String>, handoffs: &Handoffs, rows_with: impl Fn(&str) -> usize) -> Vec<Card> {
+/// The host's cards for one share, in the order the proposals came. A proposal of a guest who is gone shows as `Gone` while it waits
+/// and once the daemon dropped it (the daemon drops a leaver's proposals, and withdrawn is only a guest taking its own back).
+pub fn host_cards(share: &Share, dismissed: &HashSet<String>, has_row: impl Fn(&str) -> bool) -> Vec<Card> {
+    if share.is_over() {
+        return Vec::new();
+    }
+    let owner = share.qualified_id();
     share
         .proposals
         .iter()
-        .filter(|p| !dismissed.contains(&p.key()))
+        .filter(|p| !dismissed.contains(&p.qualified(&owner)))
         .filter_map(|p| {
             let gone = share.guest(p.guest).is_some_and(|g| g.state.is_gone());
             let look = match p.state {
                 ProposalState::Waiting if gone => CardLook::Gone,
                 ProposalState::Waiting => CardLook::Waiting,
-                ProposalState::Withdrawn if left_waiting(&p.key()) => CardLook::Gone,
-                ProposalState::Approved if !handoffs.arrived(p, rows_with(&p.text)) => CardLook::Sent,
+                ProposalState::Dropped if gone || share.guest(p.guest).is_some_and(|g| g.state == super::state::GuestState::Lost) => CardLook::Gone,
+                ProposalState::Approved if needs_stand_in(p, &has_row) => CardLook::Sent,
                 _ => return None,
             };
-            Some(Card { key: p.key(), id: p.id.clone(), guest: p.guest, author: p.author(), text: p.text.clone(), at: p.at, look })
+            Some(Card {
+                key: p.qualified(&owner),
+                tag: p.key(),
+                id: p.id.clone(),
+                share: owner.clone(),
+                guest: p.guest,
+                author: p.author(),
+                text: p.text.clone(),
+                digest: p.digest.clone(),
+                at: p.at,
+                look,
+                ghost: false,
+            })
         })
         .collect()
+}
+
+/// The cards to draw while the pointer may be over them. A card that left (answered, taken back, dropped) keeps its place as a
+/// faded, inert copy of itself until the pointer leaves, so the card under the pointer never moves and a click never lands on another
+/// card. With the pointer away the cards are `fresh`. `held` is what was drawn the last time.
+pub fn holding(fresh: Vec<Card>, held: &[Card], hovering: bool) -> Vec<Card> {
+    if !hovering {
+        return fresh;
+    }
+    let mut out = Vec::new();
+    for old in held {
+        match fresh.iter().find(|card| card.key == old.key) {
+            Some(now) if now.look != CardLook::Sent || old.look == CardLook::Sent => out.push(now.clone()),
+            _ if old.look == CardLook::Sent => {}
+            _ => out.push(Card { ghost: true, ..old.clone() }),
+        }
+    }
+    out.extend(fresh.into_iter().filter(|card| !held.iter().any(|old| old.key == card.key)));
+    out
 }
 
 #[cfg(test)]
@@ -253,8 +332,13 @@ mod tests {
         serde_json::from_value(json!({ "id": id, "author": 2, "author_name": "Me", "text": text, "at": 5, "state": state, "mine": true })).unwrap()
     }
 
-    fn none(_: &str) -> usize {
-        0
+    fn with_item(mut proposal: Proposal, item: &str) -> Proposal {
+        proposal.item = Some(item.to_owned());
+        proposal
+    }
+
+    fn no_row(_: &str) -> bool {
+        false
     }
 
     #[test]
@@ -263,18 +347,21 @@ mod tests {
         assert_eq!(GuestLook::Rejected.words("Priya").as_deref(), Some("Priya didn't send this"));
         assert_eq!(GuestLook::NotSent.words("Priya").as_deref(), Some("Not sent"));
         assert_eq!(GuestLook::Sent.words("Priya"), None, "a sent row is an ordinary message: nothing under it");
-        let card = |look| Card { key: "1:a".into(), id: "a".into(), guest: 1, author: "Alex Kim".into(), text: String::new(), at: 0, look };
+        let card =
+            |look| Card { key: "s#a".into(), tag: "1:a".into(), id: "a".into(), share: "s".into(), guest: 1, author: "Alex Kim".into(), text: String::new(), digest: None, at: 0, look, ghost: false };
         assert_eq!(card(CardLook::Waiting).title(), "Alex Kim wants to send");
         assert_eq!(card(CardLook::Gone).title(), "Alex Kim left before this was sent");
     }
 
     #[test]
-    fn both_shapes_parse_and_a_proposal_is_keyed_with_its_guest() {
+    fn both_shapes_parse_and_a_proposal_is_keyed_with_its_share() {
         let host = proposal("p1", 3, "waiting", "hi");
-        let guest: Proposal = serde_json::from_value(json!({ "id": "p1", "author": 3, "author_name": "Alex", "text": "hi", "at": 1, "state": "waiting", "mine": false })).unwrap();
+        let guest: Proposal = serde_json::from_value(json!({ "id": "p1", "author": 3, "author_name": "Alex", "text": "hi", "at": 1, "state": "waiting", "mine": false, "item": "u7" })).unwrap();
         assert_eq!((host.guest, guest.guest), (3, 3));
+        assert_eq!(guest.item.as_deref(), Some("u7"));
         assert_eq!(host.key(), "3:p1");
-        assert_ne!(proposal("p1", 4, "waiting", "hi").key(), host.key(), "two guests may both call theirs p1");
+        assert_ne!(host.qualified("local/sh-1"), host.qualified("local/sh-2"), "the same id in two shares is two proposals");
+        assert_eq!(host.qualified("local/sh-1"), qualified_key("local/sh-1", "p1"));
         let unknown: Proposal = serde_json::from_value(json!({ "id": "p1", "guest": 1, "state": "somethingnew" })).unwrap();
         assert_eq!(unknown.state, ProposalState::Unknown);
     }
@@ -288,75 +375,169 @@ mod tests {
 
     #[test]
     fn the_host_sees_each_hidden_character_as_its_code_point() {
-        assert_eq!(revealed("run \u{200B}/clear\nnext\tline"), "run \\u{200B}/clear\nnext\tline");
+        assert_eq!(revealed("run \u{200B}/clear\nnext"), "run \\u{200B}/clear\nnext");
         assert_eq!(revealed("a\u{202E}b\u{7}c"), "a\\u{202E}b\\u{0007}c");
         assert_eq!(revealed("plain \u{e9} text"), "plain \u{e9} text");
+        assert_eq!(revealed("a\tb"), "a\\u{0009}b", "a tab is not an ordinary space");
     }
 
     #[test]
-    fn an_approved_rows_words_match_with_the_daemons_zero_width_prefix() {
-        let items = [json!({ "kind": "user", "text": "\u{200B}/clear" }), json!({ "kind": "assistant", "text": "/clear" }), json!({ "kind": "user", "text": " hello " })];
-        assert_eq!(user_rows_with(&items, "/clear"), 1, "the prefix and only the person's rows count");
-        assert_eq!(user_rows_with(&items, "hello"), 1);
+    fn nothing_that_draws_nothing_or_looks_like_a_space_stays_hidden_on_the_card() {
+        for c in [
+            '\u{2028}',
+            '\u{2029}',
+            '\u{FEFF}',
+            '\u{3164}',
+            '\u{2800}',
+            '\u{00A0}',
+            '\u{034F}',
+            '\u{115F}',
+            '\u{1160}',
+            '\u{FFA0}',
+            '\u{17B4}',
+            '\u{17B5}',
+            '\u{FE00}',
+            '\u{FE0F}',
+            '\u{E0100}',
+            '\u{E01EF}',
+            '\u{2000}',
+            '\u{200A}',
+            '\u{202F}',
+            '\u{205F}',
+            '\u{3000}',
+            '\u{1680}',
+            '\u{200B}',
+            '\u{202E}',
+            '\u{2066}',
+            '\u{00AD}',
+        ] {
+            let shown = revealed(&format!("a{c}b"));
+            assert_eq!(shown, format!("a\\u{{{:04X}}}b", c as u32), "U+{:04X}", c as u32);
+        }
+        assert_eq!(revealed("a b\nc"), "a b\nc", "an ordinary space and a line break stay");
     }
 
     #[test]
-    fn an_approved_proposal_stays_until_one_more_row_with_its_words_arrives() {
-        let mut handoffs = Handoffs::default();
-        let waiting = [mine("a", "waiting", "same words")];
-        handoffs.observe(&waiting, |_| 2);
-        let approved = [mine("a", "approved", "same words")];
-        assert!(!handoffs.arrived(&approved[0], 2), "the transcript's older row with the same words is not it");
-        assert!(handoffs.arrived(&approved[0], 3));
-        let unseen = mine("b", "approved", "x");
-        assert!(handoffs.arrived(&unseen, 0), "one never seen waiting has nothing to hand off from");
-        handoffs.observe(&[], |_| 0);
-        assert!(handoffs.arrived(&approved[0], 0), "and a proposal the daemon dropped is forgotten");
+    fn blank_lines_that_could_push_the_words_out_of_the_box_are_marked() {
+        let forty = format!("{}hello", "\n".repeat(40));
+        assert_eq!(revealed(&forty), "[40 blank lines]\nhello", "the words start on the second line, not below the fold");
+        assert_eq!(revealed("hello\n\n\n\n"), "hello\n[3 blank lines]");
+        assert_eq!(revealed("a\n\n\n\nb"), "a\n[3 blank lines]\nb", "more than two in a row");
+        assert_eq!(revealed("a\n\nb"), "a\n\nb", "one or two stay as they are");
+        assert_eq!(revealed("a\n\n\nb"), "a\n\n\nb");
+        assert_eq!(revealed("\nhi"), "[1 blank line]\nhi");
+        assert_eq!(revealed("hi\n"), "hi", "a last line break is no blank line");
+        assert_eq!(revealed("   \nhi"), "[1 blank line]\nhi", "a line of spaces is blank");
+    }
+
+    #[test]
+    fn an_approved_proposal_stays_until_a_row_with_the_id_it_became_exists() {
+        let rows = |ids: &'static [&'static str]| move |id: &str| ids.contains(&id);
+        let approved = with_item(mine("a", "approved", "same words"), "u9");
+        let queued = mine("b", "approved", "waits behind a turn");
+        let look = |p: &Proposal, over: bool, has: &dyn Fn(&str) -> bool| guest_rows("local/sj-1", std::slice::from_ref(p), over, &HashSet::new(), has).first().map(|r| r.look);
+        assert_eq!(look(&approved, false, &rows(&["u1", "u2"])), Some(GuestLook::Sent), "an older row with the same words is not it");
+        assert_eq!(look(&approved, false, &rows(&["u9"])), None, "its own row came");
+        assert_eq!(look(&queued, false, &rows(&["u9"])), Some(GuestLook::Sent), "no id yet: the stand-in stays");
+        assert_eq!(look(&approved, true, &no_row), None, "a stand-in whose row never came goes with the share");
+        assert_eq!(look(&queued, true, &no_row), None);
     }
 
     #[test]
     fn a_guest_sees_each_state_as_its_own_row_and_the_rest_go() {
-        let mut handoffs = Handoffs::default();
         let all = [
             mine("w", "waiting", "one"),
             proposal("o", 3, "waiting", "two"),
             mine("r", "rejected", "three"),
             proposal("x", 3, "rejected", "someone else's no"),
             mine("g", "withdrawn", "four"),
-            mine("s", "approved", "five"),
+            with_item(mine("s", "approved", "five"), "u5"),
             mine("n", "dropped", "six"),
         ];
-        handoffs.observe(&[mine("s", "waiting", "five")], none);
-        handoffs.seen_waiting.insert(all[5].key(), 0);
-        let rows = guest_rows(&all, false, &HashSet::new(), &handoffs, none);
+        let rows = guest_rows("local/sj-1", &all, false, &HashSet::new(), no_row);
         let looks: Vec<(&str, GuestLook)> = rows.iter().map(|r| (r.id.as_str(), r.look)).collect();
         assert_eq!(looks, [("w", GuestLook::Waiting), ("o", GuestLook::Waiting), ("r", GuestLook::Rejected), ("s", GuestLook::Sent), ("n", GuestLook::NotSent)]);
         assert_eq!(rows[0].author, None, "a guest's own row has no name");
         assert_eq!(rows[1].author.as_deref(), Some("Alex Kim"), "another guest's row names its author");
-        let over = guest_rows(&all, true, &HashSet::new(), &handoffs, none);
+        let over = guest_rows("local/sj-1", &all, true, &HashSet::new(), no_row);
         assert!(over.iter().filter(|r| r.look == GuestLook::NotSent).count() == 3, "what waited when the share ended is not sent");
-        let hidden: HashSet<String> = [all[2].key()].into();
-        assert!(guest_rows(&all, false, &hidden, &handoffs, none).iter().all(|r| r.id != "r"), "a dismissed row stays hidden");
+        let hidden: HashSet<String> = [all[2].qualified("local/sj-1")].into();
+        assert!(guest_rows("local/sj-1", &all, false, &hidden, no_row).iter().all(|r| r.id != "r"), "a dismissed row stays hidden");
+        assert!(guest_rows("local/sj-2", &all, false, &hidden, no_row).iter().any(|r| r.id == "r"), "another share's key does not hide it");
+    }
+
+    fn share_with(first: &str, third: &str, proposals: serde_json::Value) -> Share {
+        serde_json::from_value(json!({
+            "id": "sh-1", "machine": "local", "session": "s", "agent": "claude", "state": "live",
+            "guests": [{ "id": 1, "name": "Alex", "state": first }, { "id": 2, "name": "Sam", "state": "allowed" }, { "id": 3, "name": "Jo", "state": third }],
+            "proposals": proposals
+        }))
+        .unwrap()
     }
 
     #[test]
-    fn a_host_card_goes_gone_when_its_guest_left_and_a_guests_own_withdraw_removes_it() {
-        let share: Share = serde_json::from_value(json!({
-            "id": "sh-1", "machine": "local", "session": "s", "agent": "claude", "state": "live",
-            "guests": [{ "id": 1, "name": "Alex", "state": "left" }, { "id": 2, "name": "Sam", "state": "allowed" }, { "id": 3, "name": "Jo", "state": "lost" }],
-            "proposals": [
-                { "id": "a", "guest": 1, "author_name": "Alex", "text": "left", "at": 1, "state": "withdrawn" },
+    fn a_host_card_goes_gone_for_a_dropped_proposal_of_a_guest_who_is_gone_and_a_guests_own_withdraw_removes_it() {
+        let share = share_with(
+            "left",
+            "lost",
+            json!([
+                { "id": "a", "guest": 1, "author_name": "Alex", "text": "left", "at": 1, "state": "dropped" },
                 { "id": "b", "guest": 2, "author_name": "Sam", "text": "took it back", "at": 2, "state": "withdrawn" },
                 { "id": "c", "guest": 3, "author_name": "Jo", "text": "lost the link", "at": 3, "state": "waiting" },
                 { "id": "d", "guest": 2, "author_name": "Sam", "text": "no", "at": 4, "state": "rejected" },
-            ]
-        }))
-        .unwrap();
-        let handoffs = Handoffs::default();
-        let cards = host_cards(&share, |key| key == "1:a", &HashSet::new(), &handoffs, none);
+                { "id": "e", "guest": 2, "author_name": "Sam", "text": "refused on arrival", "at": 5, "state": "dropped" },
+            ]),
+        );
+        let cards = host_cards(&share, &HashSet::new(), no_row);
         let looks: Vec<(&str, CardLook)> = cards.iter().map(|c| (c.id.as_str(), c.look)).collect();
-        assert_eq!(looks, [("a", CardLook::Gone), ("c", CardLook::Waiting)], "a lost link keeps its card live, a withdraw and a reject remove theirs");
-        let dismissed: HashSet<String> = ["1:a".to_owned()].into();
-        assert_eq!(host_cards(&share, |key| key == "1:a", &dismissed, &handoffs, none).len(), 1);
+        assert_eq!(looks, [("a", CardLook::Gone), ("c", CardLook::Waiting)], "a lost link keeps its card live; withdrawn, rejected and a refused one leave");
+        assert_eq!(cards[0].share, "local/sh-1");
+        let dismissed: HashSet<String> = ["local/sh-1#a".to_owned()].into();
+        assert_eq!(host_cards(&share, &dismissed, no_row).len(), 1);
+        let dropped_by_a_break = share_with("allowed", "lost", json!([{ "id": "z", "guest": 3, "author_name": "Jo", "text": "x", "at": 1, "state": "dropped" }]));
+        assert_eq!(host_cards(&dropped_by_a_break, &HashSet::new(), no_row).first().map(|c| c.look), Some(CardLook::Gone), "a guest who broke the protocol is gone");
+    }
+
+    #[test]
+    fn a_sent_card_goes_when_the_row_with_its_id_exists_and_with_the_share() {
+        let share = share_with(
+            "allowed",
+            "allowed",
+            json!([{ "id": "a", "guest": 1, "text": "x", "at": 1, "state": "approved", "item": "u9" }, { "id": "b", "guest": 1, "text": "y", "at": 2, "state": "approved" }]),
+        );
+        let ids = |cards: Vec<Card>| cards.into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(host_cards(&share, &HashSet::new(), no_row)), ["a", "b"]);
+        assert_eq!(ids(host_cards(&share, &HashSet::new(), |id| id == "u9")), ["b"], "the row with the id of a replaces it; b has no id yet");
+        let mut ended = share.clone();
+        ended.state = serde_json::from_value(json!("ended")).unwrap();
+        assert!(host_cards(&ended, &HashSet::new(), no_row).is_empty(), "a stand-in never outlives its share");
+    }
+
+    #[test]
+    fn a_card_that_leaves_under_the_pointer_keeps_its_place_as_an_inert_copy_until_the_pointer_leaves() {
+        let card = |id: &str, look| Card {
+            key: format!("s#{id}"),
+            tag: format!("1:{id}"),
+            id: id.into(),
+            share: "s".into(),
+            guest: 1,
+            author: "A".into(),
+            text: id.into(),
+            digest: None,
+            at: 0,
+            look,
+            ghost: false,
+        };
+        let held = vec![card("a", CardLook::Waiting), card("b", CardLook::Waiting), card("c", CardLook::Waiting)];
+        let fresh = vec![card("b", CardLook::Waiting), card("c", CardLook::Waiting), card("d", CardLook::Waiting)];
+        let off = holding(fresh.clone(), &held, false);
+        assert_eq!(off.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["b", "c", "d"], "with the pointer away the slot collapses");
+        let on = holding(fresh.clone(), &held, true);
+        assert_eq!(on.iter().map(|c| (c.id.as_str(), c.ghost)).collect::<Vec<_>>(), [("a", true), ("b", false), ("c", false), ("d", false)], "a stays as a copy, d comes last");
+        let again = holding(fresh.clone(), &on, true);
+        assert_eq!(again, on, "holding is stable");
+        let sent = vec![card("b", CardLook::Sent), card("c", CardLook::Waiting)];
+        let answered = holding(sent, &held[1..], true);
+        assert!(answered[0].ghost && answered[0].look == CardLook::Waiting, "an approved card holds its place as the card it was, not as the smaller stand-in");
     }
 }

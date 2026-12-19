@@ -651,6 +651,9 @@ const NO_INBOX_ITEM: &str = "no inbox item: name one with item, or select one in
 
 const ERROR_TOAST_TIME: Duration = Duration::from_millis(8000);
 
+/// What the host reads when the text of a proposal changed after the card was drawn and the daemon refused the digest it sent.
+const STALE_PROPOSAL: &str = "This message changed. Read it again.";
+
 /// One overlay id per error text, so a repeat finds the toast already up.
 fn error_toast_id(title: &str, body: &str) -> String {
     use std::hash::{Hash, Hasher};
@@ -2499,9 +2502,13 @@ impl AppWindow {
                         this.run(if *allow { "share.allow" } else { "share.deny" }, json!({ "share": share, "guest": guest }), window, cx)
                     }
                     crate::conversation_view::ConversationViewEvent::StopShare { share } => this.ask_to_stop_share(share, window, cx),
-                    crate::conversation_view::ConversationViewEvent::AnswerProposal { share, proposal, approve } => {
+                    crate::conversation_view::ConversationViewEvent::AnswerProposal { share, proposal, digest, approve } => {
                         let op = if *approve { "share.approve" } else { "share.reject" };
-                        this.proposal_call(op, json!({ "share": share, "proposal": proposal }), window, cx)
+                        let mut params = json!({ "share": share, "proposal": proposal });
+                        if let Some(digest) = digest {
+                            params["digest"] = json!(digest);
+                        }
+                        this.proposal_call(op, params, window, cx)
                     }
                     crate::conversation_view::ConversationViewEvent::WithdrawProposal { .. } | crate::conversation_view::ConversationViewEvent::EditProposal { .. } => {}
                     crate::conversation_view::ConversationViewEvent::OpenTurnDiff { target, path } => {
@@ -9168,7 +9175,8 @@ impl AppWindow {
             let result = cx.background_executor().spawn(async move { calls.lifecycle(&call, sent) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Err(e) = &result {
-                    this.open_error_toast(title, &e.message, window, cx);
+                    let stale = params.get("digest").is_some() && e.kind() == ktrlr_proto::ErrorKind::Conflict && e.message.contains("digest");
+                    this.open_error_toast(title, if stale { STALE_PROPOSAL } else { &e.message }, window, cx);
                 }
                 this.proposal_call_done(&op, &params, result.is_ok(), window, cx);
             });
@@ -9179,9 +9187,9 @@ impl AppWindow {
     /// Tells the views that asked how the call ended, so their buttons and the guest's box work again.
     fn proposal_call_done(&mut self, op: &str, params: &Value, ok: bool, window: &mut Window, cx: &mut Context<Self>) {
         let proposal = params["proposal"].as_str().unwrap_or_default();
-        if !ok && !proposal.is_empty() {
+        if let (false, Some(share), false) = (ok, params["share"].as_str(), proposal.is_empty()) {
             for (view, _) in self.conversation_views.values() {
-                view.update(cx, |view, cx| view.proposal_call_failed(proposal, cx));
+                view.update(cx, |view, cx| view.proposal_call_failed(share, proposal, cx));
             }
         }
         let joined = params["joined"].as_str().unwrap_or_default();
@@ -10867,7 +10875,16 @@ impl AppWindow {
             }
             "share.approve" | "share.reject" => {
                 let (Some(share), Some(proposal)) = (Self::owned(a, "share"), Self::owned(a, "proposal")) else { return self.fail(format!("{name} needs share and proposal")) };
-                self.proposal_call(name, json!({ "share": share, "proposal": proposal }), window, cx);
+                let mut params = json!({ "share": share, "proposal": proposal });
+                if let Some(digest) = Self::owned(a, "digest") {
+                    params["digest"] = json!(digest);
+                }
+                // A call that is not a person's is an agent's or a script's. The daemon sees this app as a person, so the app says who
+                // asked; the control call names no session, so the name is the command's own.
+                if !person {
+                    params["on_behalf_of"] = json!({ "kind": "agent", "name": "ktrlr do" });
+                }
+                self.proposal_call(name, params, window, cx);
                 return;
             }
             "share.propose" => {
@@ -20452,6 +20469,36 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(fake.calls.lock().unwrap().last().cloned(), Some((op.to_string(), args.clone())), "{op} sends its ids with their machines as given, and a text as written");
         }
+        for (op, args) in &cases[..2] {
+            view.update_in(cx, |this, window, cx| {
+                this.run_as(op, args.clone(), false, window, cx);
+            });
+            cx.run_until_parked();
+            let mut expected = args.clone();
+            expected["on_behalf_of"] = json!({ "kind": "agent", "name": "ktrlr do" });
+            assert_eq!(fake.calls.lock().unwrap().last().cloned(), Some((op.to_string(), expected)), "{op} from a do call without person says it is an agent's call");
+            view.update_in(cx, |this, window, cx| {
+                this.run_as(op, args.clone(), true, window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(fake.calls.lock().unwrap().last().cloned(), Some((op.to_string(), args.clone())), "{op} from a person's do call names no one");
+        }
+        for (op, _) in &cases[..2] {
+            let with_digest = json!({ "share": "box/sh-1", "proposal": "p1", "digest": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" });
+            view.update_in(cx, |this, window, cx| {
+                this.run_as(op, with_digest.clone(), true, window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(fake.calls.lock().unwrap().last().cloned(), Some((op.to_string(), with_digest.clone())), "{op} passes a digest given in args through");
+        }
+        let calls_so_far = fake.calls.lock().unwrap().len();
+        *fake.fail.lock().unwrap() = Some(ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Conflict, "the text of proposal p1 is not the text that digest names".to_owned()));
+        view.update_in(cx, |this, window, cx| this.run("share.approve", json!({ "share": "box/sh-1", "proposal": "p1", "digest": "00" }), window, cx));
+        cx.run_until_parked();
+        let stale = super::error_toast_id("Couldn't send the message to the agent", "This message changed. Read it again.");
+        assert!(view.update(cx, |this, _| this.overlays.iter().any(|o| o.id == stale)), "a stale digest says the message changed");
+        *fake.fail.lock().unwrap() = None;
+        let calls_so_far = calls_so_far + 1;
         let before = toasts(&view, cx);
         *fake.fail.lock().unwrap() = Some(ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Conflict, "the guest is gone".to_owned()));
         view.update_in(cx, |this, window, cx| this.run("share.approve", cases[0].1.clone(), window, cx));
@@ -20459,7 +20506,7 @@ mod tests {
         assert_eq!(toasts(&view, cx), before + 1, "a failed approve raises one toast");
         view.update_in(cx, |this, window, cx| this.run("share.approve", json!({ "share": "box/sh-1" }), window, cx));
         cx.run_until_parked();
-        assert_eq!(fake.calls.lock().unwrap().len(), cases.len() + 1, "a call without its proposal is refused before it goes out");
+        assert_eq!(fake.calls.lock().unwrap().len(), calls_so_far + 1, "a call without its proposal is refused before it goes out");
     }
 
     #[test]

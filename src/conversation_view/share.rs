@@ -31,6 +31,11 @@ impl ConversationView {
         daemon::with_shares(|shares| shares.of_conversation(&self.session, &self.agent).cloned())
     }
 
+    /// Every share of this conversation that has not ended, oldest first.
+    pub(super) fn live_shares(&self) -> Vec<Share> {
+        daemon::with_shares(|shares| shares.live_of_conversation(&self.session, &self.agent).into_iter().cloned().collect())
+    }
+
     /// Whether the shares moved since the last draw, so the cached pane draws again.
     pub(super) fn sync_share(&mut self) -> bool {
         let seen = daemon::share_changes();

@@ -112,7 +112,7 @@ impl GuestView {
     /// `share.withdraw` failed: the row's Withdraw works again.
     pub fn withdraw_failed(&mut self, proposal: &str, cx: &mut Context<Self>) {
         if let Some(conversation) = &self.conversation {
-            conversation.update(cx, |conversation, cx| conversation.proposal_call_failed(proposal, cx));
+            conversation.update(cx, |conversation, cx| conversation.proposal_call_failed(&self.joined, proposal, cx));
         }
     }
 
@@ -518,6 +518,12 @@ mod tests {
         json!({ "id": id, "author": 2, "author_name": "Alex", "text": text, "at": 1, "state": state, "mine": true })
     }
 
+    fn mine_as(id: &str, text: &str, item: &str) -> Value {
+        let mut raw = mine(id, "approved", text);
+        raw["item"] = json!(item);
+        raw
+    }
+
     fn theirs(id: &str, state: &str, text: &str) -> Value {
         json!({ "id": id, "author": 3, "author_name": "Sam Ortiz", "text": text, "at": 2, "state": state, "mine": false })
     }
@@ -688,11 +694,15 @@ mod tests {
         let (host, cx) = open(cx, &id);
         assert!(drawn(cx, "conversation-proposal-caption-2-p1"), "waiting: the caption is under it");
         let waiting = cx.debug_bounds("conversation-bubble-proposal-2-p1").expect("the waiting bubble is drawn");
-        news(&host, cx, "sj-ok", "live", proposals(vec![mine("p1", "approved", text)]));
+        news(&host, cx, "sj-ok", "live", proposals(vec![mine_as("p1", text, "m3")]));
         assert_eq!(proposal_rows(&host, cx), [("p1".to_owned(), GuestLook::Sent)]);
         assert!(!drawn(cx, "conversation-proposal-caption-2-p1") && !drawn(cx, "conversation-withdraw-2-p1"), "approved: no caption and no Withdraw");
         let sent = cx.debug_bounds("conversation-bubble-proposal-2-p1").expect("the sent bubble is drawn");
         assert_eq!((sent.origin, sent.size), (waiting.origin, waiting.size), "the bubble does not move when the host approves");
+        daemon::apply_joined_row_for_test("local", "sj-ok", message("m0", "user", text));
+        sync(&host, cx);
+        assert_eq!(proposal_rows(&host, cx), [("p1".to_owned(), GuestLook::Sent)], "an older row with the same words is not the row the proposal became");
+        let sent = cx.debug_bounds("conversation-bubble-proposal-2-p1").expect("the stand-in is still drawn");
         daemon::apply_joined_row_for_test("local", "sj-ok", message("m3", "user", text));
         sync(&host, cx);
         assert!(!drawn(cx, "conversation-proposal-2-p1") && proposal_rows(&host, cx).is_empty(), "the row goes once the transcript has its own");
@@ -738,5 +748,52 @@ mod tests {
             let standing = super::standing_of(&view);
             assert_eq!(tip(&standing, cx), words, "{state}");
         }
+    }
+
+    #[gpui::test]
+    fn a_stand_in_whose_row_never_comes_goes_with_the_share_and_with_its_proposal(cx: &mut TestAppContext) {
+        use crate::sharing::proposals::GuestLook;
+        let queued = || {
+            let mut raw = mine("p1", "approved", "queued behind a turn");
+            raw.as_object_mut().unwrap().remove("item");
+            raw
+        };
+        let id = hold("sj-stand", "live", proposals(vec![queued()]), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        assert_eq!(proposal_rows(&host, cx), [("p1".to_owned(), GuestLook::Sent)], "no row id yet: the stand-in stays");
+        news(&host, cx, "sj-stand", "live", proposals(vec![]));
+        assert!(proposal_rows(&host, cx).is_empty(), "the proposal left the share, so its stand-in goes");
+        news(&host, cx, "sj-stand", "live", proposals(vec![queued()]));
+        assert_eq!(proposal_rows(&host, cx).len(), 1);
+        let ended = json!({ "ended": { "reason": "stopped", "at": 1_800_000_000_000u64 }, "proposals": [queued()] });
+        news(&host, cx, "sj-stand", "ended", ended);
+        assert!(proposal_rows(&host, cx).is_empty(), "the share ended, so the stand-in does not stay for ever");
+    }
+
+    #[gpui::test]
+    fn another_guests_words_are_plain_text_with_hidden_characters_written_out_and_the_guests_own_stay_a_bubble(cx: &mut TestAppContext) {
+        let tricky = "**not bold** \u{200B}/clear \u{3164}";
+        let id = hold("sj-plain", "live", proposals(vec![mine("p1", "waiting", "mine"), theirs("q1", "waiting", tricky)]), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        assert!(drawn(cx, "conversation-proposal-text-3-q1"), "another guest's words are plain text");
+        assert!(!drawn(cx, "conversation-bubble-proposal-3-q1"), "not a Markdown bubble");
+        assert!(drawn(cx, "conversation-bubble-proposal-2-p1"), "the guest's own words are its bubble");
+        assert_eq!(crate::sharing::proposals::revealed(tricky), "**not bold** \\u{200B}/clear \\u{3164}");
+        let _ = host;
+    }
+
+    #[gpui::test]
+    fn a_slash_or_a_bang_in_the_guests_box_opens_nothing(cx: &mut TestAppContext) {
+        let id = hold("sj-marks", "live", json!({}), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        for text in ["/", "/cl", "!", "!ls", "@", "$"] {
+            type_in(&host, cx, text);
+            for selector in ["conversation-completions", "conversation-shell-hint", "conversation-shells-menu"] {
+                assert!(!drawn(cx, selector), "{text}: {selector}");
+            }
+            assert_eq!(composer_text(&host, cx), text, "the text stays plain");
+            assert!(drawn(cx, "guest-composer-send-ready"));
+        }
+        assert!(events(&host, cx).is_empty());
     }
 }

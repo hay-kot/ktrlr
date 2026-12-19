@@ -6,8 +6,6 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::proposals::{Proposal, ProposalState};
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShareState {
@@ -214,10 +212,6 @@ pub struct Shares {
     /// The guests who are asking and already raised a toast, so a repeat of the same request is not a second toast. A guest who
     /// stopped asking leaves it, and so does every guest of a share that ended or left the list: it never outgrows the open requests.
     announced: BTreeSet<(String, u8)>,
-    /// The proposals that were waiting when their guest left or was removed, as (share, proposal key): the host's card for one stays,
-    /// faded. The daemon marks such a proposal withdrawn, the same word as a guest taking its own back, so only the change from
-    /// waiting in the same view that shows the guest gone tells them apart.
-    left_waiting: BTreeSet<(String, String)>,
     requests: Vec<JoinRequest>,
     /// False until `share.list` answers once.
     pub loaded: bool,
@@ -231,7 +225,6 @@ impl Shares {
         let Ok(share) = serde_json::from_value::<Share>(view.clone()) else { return };
         let share = share.anchored(Instant::now());
         self.note_requests(&share);
-        self.note_proposals(&share);
         self.items.insert(share.qualified_id(), share);
         self.changes += 1;
     }
@@ -248,11 +241,9 @@ impl Shares {
         for share in shares {
             let share = share.anchored(arrived);
             self.note_requests(&share);
-            self.note_proposals(&share);
             self.items.insert(share.qualified_id(), share);
         }
         self.announced.retain(|(id, _)| self.items.contains_key(id));
-        self.left_waiting.retain(|(id, _)| self.items.contains_key(id));
         self.loaded = true;
         self.changes += 1;
     }
@@ -268,20 +259,6 @@ impl Shares {
         }
     }
 
-    fn note_proposals(&mut self, share: &Share) {
-        let id = share.qualified_id();
-        let was_waiting = |key: &str| self.items.get(&id).is_some_and(|old| old.proposals.iter().any(|p| p.key() == key && p.state == ProposalState::Waiting));
-        let left: Vec<String> =
-            share.proposals.iter().filter(|p| p.state == ProposalState::Withdrawn && share.guest(p.guest).is_some_and(|g| g.state.is_gone()) && was_waiting(&p.key())).map(Proposal::key).collect();
-        self.left_waiting.retain(|(owner, key)| *owner != id || share.proposals.iter().any(|p| p.key() == *key));
-        self.left_waiting.extend(left.into_iter().map(|key| (id.clone(), key)));
-    }
-
-    /// Whether a proposal was withdrawn because its guest left, so the host's card for it stays.
-    pub fn left_with_waiting(&self, share: &str, proposal_key: &str) -> bool {
-        self.left_waiting.contains(&(share.to_owned(), proposal_key.to_owned()))
-    }
-
     /// The requests that came since the last call, oldest first.
     pub fn take_requests(&mut self) -> Vec<JoinRequest> {
         std::mem::take(&mut self.requests)
@@ -294,6 +271,13 @@ impl Shares {
     /// The share of one conversation that has not ended, the newest if there are several.
     pub fn of_conversation(&self, session: &str, agent: &str) -> Option<&Share> {
         self.items.values().filter(|s| !s.is_over() && s.session == session && s.agent == agent).max_by_key(|s| s.created_at)
+    }
+
+    /// Every share of one conversation that has not ended, oldest first: a conversation may be shared more than once at a time.
+    pub fn live_of_conversation(&self, session: &str, agent: &str) -> Vec<&Share> {
+        let mut live: Vec<&Share> = self.items.values().filter(|s| !s.is_over() && s.session == session && s.agent == agent).collect();
+        live.sort_by_key(|s| s.created_at);
+        live
     }
 
     /// Whether a guest of a share still waits for an answer.
@@ -423,25 +407,18 @@ mod tests {
     }
 
     #[test]
-    fn a_proposal_withdrawn_as_its_guest_left_is_told_apart_from_one_the_guest_took_back() {
+    fn every_live_share_of_a_conversation_is_listed_oldest_first() {
         let mut shares = Shares::default();
-        let with = |first: &str, a: &str, b: &str| {
-            let guests = json!([{ "id": 1, "name": "Alex", "state": first }, { "id": 2, "name": "Sam", "state": "allowed" }]);
-            let mut raw = view("sh-1", "local", "s-1", guests);
-            raw["proposals"] = json!([{ "id": "a", "guest": 1, "text": "x", "state": a }, { "id": "b", "guest": 2, "text": "y", "state": b }]);
-            raw
-        };
-        shares.apply(&with("allowed", "waiting", "waiting"));
-        shares.apply(&with("left", "withdrawn", "withdrawn"));
-        assert!(shares.left_with_waiting("local/sh-1", "1:a"), "it waited, then its guest left: the card stays");
-        assert!(!shares.left_with_waiting("local/sh-1", "2:b"), "Sam is still in: that was Sam's own Withdraw");
-        shares.apply(&with("left", "withdrawn", "withdrawn"));
-        assert!(shares.left_with_waiting("local/sh-1", "1:a"), "the daemon repeating the view keeps it");
-        let mut fresh = Shares::default();
-        fresh.apply(&with("left", "withdrawn", "withdrawn"));
-        assert!(!fresh.left_with_waiting("local/sh-1", "1:a"), "an app that never saw it waiting has no card to keep");
+        let mut newer = view("sh-2", "local", "s-1", json!([]));
+        newer["created_at"] = json!(20);
+        let mut ended = view("sh-3", "local", "s-1", json!([]));
+        ended["state"] = json!("ended");
+        shares.apply(&newer);
         shares.apply(&view("sh-1", "local", "s-1", json!([])));
-        assert!(!shares.left_with_waiting("local/sh-1", "1:a"), "a proposal the daemon trimmed leaves nothing behind");
+        shares.apply(&ended);
+        shares.apply(&view("sh-4", "local", "s-2", json!([])));
+        let ids: Vec<&str> = shares.live_of_conversation("s-1", "claude").iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["sh-1", "sh-2"]);
     }
 
     #[test]

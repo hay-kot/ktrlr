@@ -70,6 +70,8 @@ pub enum ConversationViewEvent {
     AnswerProposal {
         share: String,
         proposal: String,
+        /// The digest of the text the card showed.
+        digest: Option<String>,
         approve: bool,
     },
     /// Withdraw on a guest's own waiting row: `share.withdraw`.

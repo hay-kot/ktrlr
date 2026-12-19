@@ -4,7 +4,7 @@
 //! them and never move the composer. The conversation never answers a proposal itself: it asks the window, which runs the
 //! `share.*` op, and the daemon's news changes the rows.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -13,12 +13,16 @@ use super::{ConversationView, ConversationViewEvent, bubble_segments, capped_to,
 use crate::daemon;
 use crate::settings::{color as c, z};
 use crate::sharing::joined::JoinedState;
-use crate::sharing::proposals::{Card, CardLook, GuestLook, GuestRow, Handoffs, Proposal, ProposalState, guest_rows, host_cards, revealed, user_rows_with};
+use crate::sharing::proposals::{Card, CardLook, GuestLook, GuestRow, Proposal, ProposalState, guest_rows, holding, host_cards, qualified_key, revealed};
 use crate::sharing::state::initials_of;
 use crate::ui::{self, Button, ButtonKind, sidebar_icons, tokens};
 
 /// A card's text is this tall at most, in design px, before it scrolls.
 const CARD_TEXT_CAP: f32 = 160.0;
+/// The height the card keeps for its overflow line, drawn or not, so the line's coming never moves what is below it.
+const MORE_SLOT: f32 = 16.0;
+/// What the overflow line says: the card's box measured taller content than it shows.
+const MORE_BELOW: &str = "More below, scroll to read";
 /// The room of each of the card's answers. Reject and Dismiss, and Approve with or without its border when it fades, end at the same edge,
 /// so a click aimed at one never lands beside the other.
 const ANSWER_SLOT: f32 = 84.0;
@@ -26,11 +30,18 @@ const ANSWER_SLOT: f32 = 84.0;
 /// What the conversation keeps of the proposals beside what the daemons hold.
 #[derive(Default)]
 pub(super) struct Proposals {
-    /// Rows the guest hid with Edit or Dismiss, and cards the host dismissed after the guest left: the app's own state.
+    /// Rows the guest hid with Edit or Dismiss, and cards the host dismissed after the guest left: the app's own state, by qualified key
+    /// (the share's id and the proposal's).
     dismissed: HashSet<String>,
-    /// Proposals with a call on the way: their buttons wait so a second click is not a second call.
+    /// Proposals with a call on the way, by qualified key: their buttons wait so a second click is not a second call.
     busy: HashSet<String>,
-    handoffs: Handoffs,
+    /// The cards drawn last, which a card that leaves while the pointer is over the cards is held in place from.
+    shown: Vec<Card>,
+    /// Whether the pointer is over the host's cards.
+    hovering: bool,
+    /// Whether each card's box measured content below its edge when the card was last drawn, by qualified key. A change asks for one more
+    /// frame, because the box is measured as it is drawn and the line that says so can only follow.
+    measured: std::cell::RefCell<std::collections::HashMap<String, bool>>,
     /// What the tail drew last, so a change remeasures the row that holds it.
     drawn: String,
 }
@@ -38,7 +49,7 @@ pub(super) struct Proposals {
 #[derive(Debug)]
 enum Tail {
     Guest { host: String, offline: bool, rows: Vec<GuestRow> },
-    Host { share: String, cards: Vec<Card> },
+    Host { cards: Vec<Card> },
 }
 
 impl ConversationView {
@@ -48,34 +59,51 @@ impl ConversationView {
         self.session.strip_prefix("joined:").map(str::to_owned)
     }
 
-    fn rows_saying(&self, text: &str) -> usize {
-        daemon::with_conversation(&self.session, &self.agent, |c| c.map_or(0, |c| user_rows_with(&c.items, text)))
+    fn has_row(&self, id: &str) -> bool {
+        daemon::with_conversation(&self.session, &self.agent, |c| c.is_some_and(|c| c.items.iter().rev().any(|item| item["id"] == id)))
     }
 
-    fn held_proposals(&self) -> Vec<Proposal> {
+    /// Every proposal this view holds, with the id of the share or joined share that holds it.
+    fn held_proposals(&self) -> Vec<(String, Proposal)> {
         if let Some(id) = self.joined_share() {
-            return daemon::with_joined(|joined| joined.get(&id).map(|view| view.proposals.clone())).unwrap_or_default();
+            let held = daemon::with_joined(|joined| joined.get(&id).map(|view| view.proposals.clone())).unwrap_or_default();
+            return held.into_iter().map(|p| (id.clone(), p)).collect();
         }
         if self.guest.is_some() {
             return Vec::new();
         }
-        self.live_share().map(|share| share.proposals).unwrap_or_default()
+        self.live_shares()
+            .into_iter()
+            .flat_map(|share| {
+                let owner = share.qualified_id();
+                share.proposals.into_iter().map(move |p| (owner.clone(), p))
+            })
+            .collect()
+    }
+
+    /// The cards of every live share of this conversation, as the daemon says them.
+    fn fresh_cards(&self) -> Vec<Card> {
+        self.live_shares().iter().flat_map(|share| host_cards(share, &self.proposals.dismissed, |id| self.has_row(id))).collect()
+    }
+
+    /// The cards to draw: the fresh ones, with a card that left kept in place while the pointer is over the cards.
+    fn hosted_cards(&self) -> Vec<Card> {
+        // A card the host dismissed is not held: Dismiss is the host's own answer, and nothing waits under the pointer for it.
+        let held: Vec<Card> = self.proposals.shown.iter().filter(|card| !self.proposals.dismissed.contains(&card.key)).cloned().collect();
+        holding(self.fresh_cards(), &held, self.proposals.hovering)
     }
 
     fn tail(&self) -> Option<Tail> {
         if let Some(id) = self.joined_share() {
             let view = daemon::with_joined(|joined| joined.get(&id).cloned())?;
-            let rows = guest_rows(&view.proposals, view.is_over(), &self.proposals.dismissed, &self.proposals.handoffs, |text| self.rows_saying(text));
+            let rows = guest_rows(&id, &view.proposals, view.is_over(), &self.proposals.dismissed, |row| self.has_row(row));
             return (!rows.is_empty()).then(|| Tail::Guest { host: view.host_name(), offline: view.state == JoinedState::Offline, rows });
         }
         if self.guest.is_some() {
             return None;
         }
-        let share = self.live_share()?;
-        let id = share.qualified_id();
-        let left = |key: &str| daemon::with_shares(|shares| shares.left_with_waiting(&id, key));
-        let cards = host_cards(&share, left, &self.proposals.dismissed, &self.proposals.handoffs, |text| self.rows_saying(text));
-        (!cards.is_empty()).then_some(Tail::Host { share: id, cards })
+        let cards = self.hosted_cards();
+        (!cards.is_empty()).then_some(Tail::Host { cards })
     }
 
     /// Whether the tail draws any proposal: the feed has something to draw even when the conversation has no rows.
@@ -87,11 +115,15 @@ impl ConversationView {
     /// changed. Whether it did.
     pub(super) fn sync_proposals(&mut self) -> bool {
         let held = self.held_proposals();
-        let counts: HashMap<String, usize> = held.iter().filter(|p| p.state == ProposalState::Waiting).map(|p| (p.text.clone(), self.rows_saying(&p.text))).collect();
-        self.proposals.handoffs.observe(&held, |text| counts.get(text).copied().unwrap_or(0));
-        let live = |key: &String| held.iter().any(|p| p.key() == *key);
-        self.proposals.dismissed.retain(live);
-        self.proposals.busy.retain(|key| held.iter().any(|p| p.key() == *key && p.state == ProposalState::Waiting));
+        let known: HashSet<String> = held.iter().map(|(owner, p)| p.qualified(owner)).collect();
+        let waiting: HashSet<String> = held.iter().filter(|(_, p)| p.state == ProposalState::Waiting).map(|(owner, p)| p.qualified(owner)).collect();
+        self.proposals.dismissed.retain(|key| known.contains(key));
+        self.proposals.busy.retain(|key| waiting.contains(key));
+        self.proposals.measured.borrow_mut().retain(|key, _| known.contains(key));
+        self.proposals.shown = self.hosted_cards();
+        if self.proposals.shown.is_empty() {
+            self.proposals.hovering = false;
+        }
         let drawn = format!("{:?}", self.tail());
         if drawn == self.proposals.drawn {
             return false;
@@ -105,6 +137,7 @@ impl ConversationView {
     /// The proposals' rows for the feed's last row, or none.
     pub(super) fn proposal_tail(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tail = self.tail()?;
+        let hosted = matches!(tail, Tail::Host { .. });
         let mut before = daemon::with_conversation(&self.session, &self.agent, |c| c.and_then(|c| c.items.last().and_then(|item| item["kind"].as_str().map(str::to_owned))));
         let mut rows = Vec::new();
         let top = |before: &mut Option<String>| {
@@ -118,13 +151,29 @@ impl ConversationView {
                     rows.push(self.guest_row(row, &host, offline, top(&mut before), window, cx));
                 }
             }
-            Tail::Host { share, cards } => {
+            Tail::Host { cards } => {
                 for card in &cards {
-                    rows.push(self.host_card(card, &share, top(&mut before), window, cx));
+                    rows.push(self.host_card(card, top(&mut before), window, cx));
                 }
             }
         }
-        Some(div().id("conversation-proposals").debug_selector(|| "conversation-proposals".into()).flex().flex_col().children(rows).into_any_element())
+        Some(
+            div()
+                .id("conversation-proposals")
+                .debug_selector(|| "conversation-proposals".into())
+                .flex()
+                .flex_col()
+                .when(hosted, |d| {
+                    d.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if std::mem::replace(&mut this.proposals.hovering, *hovered) != *hovered {
+                            this.sync_proposals();
+                            cx.notify();
+                        }
+                    }))
+                })
+                .children(rows)
+                .into_any_element(),
+        )
     }
 
     /// The bubble of the person's own messages, which a sent proposal turns into where it stands.
@@ -136,12 +185,26 @@ impl ConversationView {
         self.bubble(&format!("proposal-{}", slug(key)), segments, window, cx).into_any_element()
     }
 
+    /// Another guest's waiting words: plain text through the host's reveal pass, never Markdown, so a link or a hidden character in
+    /// them is read as written.
+    fn plain_proposal(&self, slug: &str, text: &str) -> AnyElement {
+        let selector = format!("conversation-proposal-text-{slug}");
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .max_w(relative(0.8))
+            .text_size(z(tokens::text::BODY))
+            .text_color(c("foreground"))
+            .child(revealed(text))
+            .into_any_element()
+    }
+
     fn guest_row(&self, row: &GuestRow, host: &str, offline: bool, top: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let slug = slug(&row.key);
+        let slug = slug(&row.tag);
         let sent = row.look == GuestLook::Sent;
         let selector = format!("conversation-proposal-{slug}");
         let author = row.author.clone().filter(|_| !sent).map(|name| div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(name));
-        let bubble = self.proposal_bubble(&row.key, &row.text, window, cx);
+        let bubble = if row.mine || sent { self.proposal_bubble(&row.tag, &row.text, window, cx) } else { self.plain_proposal(&slug, &row.text) };
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
@@ -202,11 +265,11 @@ impl ConversationView {
     }
 
     /// The host's card for one proposal, drawn like a tool's permission card: who wrote it, the whole text, Reject and Approve.
-    fn host_card(&self, card: &Card, share: &str, top: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let slug = slug(&card.key);
+    fn host_card(&self, card: &Card, top: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let slug = slug(&card.tag);
         if card.look == CardLook::Sent {
             let selector = format!("conversation-proposal-{slug}");
-            let bubble = self.proposal_bubble(&card.key, &card.text, window, cx);
+            let bubble = self.proposal_bubble(&card.tag, &card.text, window, cx);
             return div()
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector.clone())
@@ -216,7 +279,8 @@ impl ConversationView {
                 .into_any_element();
         }
         let gone = card.look == CardLook::Gone;
-        let busy = self.proposals.busy.contains(&card.key);
+        let faded = gone || card.ghost;
+        let busy = self.proposals.busy.contains(&card.key) || card.ghost;
         let title = card.title();
         let header = div()
             .flex()
@@ -227,24 +291,33 @@ impl ConversationView {
             .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(ui::time::clock_ms(card.at as i64)));
         // Plain text, never Markdown or a bubble: the host reads exactly what the agent would get, and a control or invisible
         // character shows as its code point.
-        let text = capped_to(
-            CARD_TEXT_CAP,
-            &format!("proposal-{slug}"),
-            &self.scroll(&format!("proposal-{slug}")),
-            div().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(revealed(&card.text)),
-        );
-        let (share_id, proposal) = (share.to_owned(), card.id.clone());
-        let (reject_share, reject_proposal, reject_key) = (share_id.clone(), proposal.clone(), card.key.clone());
+        let shown = revealed(&card.text);
+        let scroll_key = format!("proposal-{slug}");
+        let scroll = self.scroll(&scroll_key);
+        let text = capped_to(CARD_TEXT_CAP, &scroll_key, &scroll, div().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(shown));
+        // What the box measured on its last draw, not an estimate from the text: a narrow pane or wide characters wrap to more lines.
+        let overflows = scroll.max_offset().y > px(0.0);
+        if self.proposals.measured.borrow_mut().insert(card.key.clone(), overflows) != Some(overflows) {
+            window.request_animation_frame();
+        }
+        let more = div().h(z(MORE_SLOT)).flex_none().when(overflows, |d| {
+            let selector = format!("conversation-card-more-{slug}");
+            d.child(div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(MORE_BELOW))
+        });
+        let (share_id, proposal) = (card.share.clone(), card.id.clone());
+        let digest = card.digest.clone();
+        let (reject_share, reject_proposal, reject_key, reject_digest) = (share_id.clone(), proposal.clone(), card.key.clone(), digest.clone());
         let dismiss_key = card.key.clone();
         let second = if gone {
             Button::new(SharedString::from(format!("conversation-card-dismiss-{slug}")), "Dismiss", ButtonKind::Secondary)
                 .compact()
+                .disabled(card.ghost)
                 .on_click(cx.listener(move |this, _, _, cx| this.dismiss_proposal(&dismiss_key, cx)))
         } else {
             Button::new(SharedString::from(format!("conversation-card-reject-{slug}")), "Reject", ButtonKind::Secondary)
                 .compact()
                 .disabled(busy)
-                .on_click(cx.listener(move |this, _, _, cx| this.answer_proposal(&reject_share, &reject_key, &reject_proposal, false, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.answer_proposal(&reject_share, &reject_key, &reject_proposal, reject_digest.clone(), false, cx)))
         };
         let approve_key = card.key.clone();
         let approve_tip = if gone { format!("{} left, so this can't be sent", card.author) } else { format!("Send this to {}", crate::programs::name(&self.agent)) };
@@ -252,7 +325,7 @@ impl ConversationView {
             .compact()
             .disabled(busy || gone)
             .tip(approve_tip)
-            .on_click(cx.listener(move |this, _, _, cx| this.answer_proposal(&share_id, &approve_key, &proposal, true, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.answer_proposal(&share_id, &approve_key, &proposal, digest.clone(), true, cx)));
         let selector = format!("conversation-card-{slug}");
         div()
             .id(SharedString::from(selector.clone()))
@@ -270,9 +343,10 @@ impl ConversationView {
                     .border_color(c("panel_border"))
                     .bg(c("raised"))
                     .shadow(vec![BoxShadow { color: c("shadow"), offset: point(px(0.0), px(2.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }])
-                    .when(gone, |d| d.opacity(tokens::fade::INACTIVE))
+                    .when(faded, |d| d.opacity(tokens::fade::INACTIVE))
                     .child(header)
                     .child(text)
+                    .child(more)
                     .child(
                         div()
                             .flex()
@@ -293,17 +367,18 @@ impl ConversationView {
         }
     }
 
-    fn answer_proposal(&mut self, share: &str, key: &str, id: &str, approve: bool, cx: &mut Context<Self>) {
+    /// `digest` is the one of the text the card drew, so the answer is for the text the host read.
+    fn answer_proposal(&mut self, share: &str, key: &str, id: &str, digest: Option<String>, approve: bool, cx: &mut Context<Self>) {
         if self.proposals.busy.insert(key.to_owned()) {
-            cx.emit(ConversationViewEvent::AnswerProposal { share: share.to_owned(), proposal: id.to_owned(), approve });
+            cx.emit(ConversationViewEvent::AnswerProposal { share: share.to_owned(), proposal: id.to_owned(), digest, approve });
             cx.notify();
         }
     }
 
-    /// The call for proposal `id` failed: its buttons work again.
-    pub fn proposal_call_failed(&mut self, id: &str, cx: &mut Context<Self>) {
-        let ends = format!(":{id}");
-        self.proposals.busy.retain(|key| !key.ends_with(&ends));
+    /// The call for proposal `id` of share `owner` (a share's or a joined share's qualified id) failed: that card's buttons work again, and
+    /// no other card's.
+    pub fn proposal_call_failed(&mut self, owner: &str, id: &str, cx: &mut Context<Self>) {
+        self.proposals.busy.remove(&qualified_key(owner, id));
         cx.notify();
     }
 
@@ -329,9 +404,17 @@ impl ConversationView {
     }
 
     #[cfg(test)]
+    pub(crate) fn ghost_cards(&self) -> Vec<String> {
+        match self.tail() {
+            Some(Tail::Host { cards }) => cards.into_iter().filter(|card| card.ghost).map(|card| card.id).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn proposal_cards(&self) -> Vec<(String, CardLook)> {
         match self.tail() {
-            Some(Tail::Host { cards, .. }) => cards.into_iter().map(|card| (card.id, card.look)).collect(),
+            Some(Tail::Host { cards }) => cards.into_iter().map(|card| (card.id, card.look)).collect(),
             _ => Vec::new(),
         }
     }
@@ -385,7 +468,18 @@ mod tests {
     }
 
     fn approved(id: &str, text: &str) -> Value {
-        json!([{ "id": id, "guest": 1, "author_name": "Alex Kim", "text": text, "at": 1, "state": "approved", "decided_by": { "kind": "person", "name": "Hayden" }, "decided_at": 2 }])
+        json!([{ "id": id, "guest": 1, "author_name": "Alex Kim", "text": text, "at": 1, "state": "approved", "item": "u2", "decided_by": { "kind": "person", "name": "Hayden" }, "decided_at": 2 }])
+    }
+
+    fn second_share(guests: Value, proposals: Value) -> Value {
+        let mut raw = share("card-multi", guests, proposals);
+        raw["id"] = json!("sh-card-multi2");
+        raw["created_at"] = json!(2);
+        raw
+    }
+
+    fn queued_proposal(id: &str, text: &str) -> Value {
+        json!({ "id": id, "guest": 1, "author_name": "Alex Kim", "text": text, "at": 1, "state": "approved" })
     }
 
     fn arr(items: Vec<Value>) -> Value {
@@ -400,8 +494,9 @@ mod tests {
         let (host, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| ConversationView::from_props(&props, window, cx));
             let events = cx.subscribe(&view, |this: &mut Host, _, event: &ConversationViewEvent, _| {
-                if let ConversationViewEvent::AnswerProposal { share, proposal, approve } = event {
-                    this.asked.push(format!("{} {share} {proposal}", if *approve { "approve" } else { "reject" }));
+                if let ConversationViewEvent::AnswerProposal { share, proposal, digest, approve } = event {
+                    let digest = digest.as_ref().map(|d| format!(" {d}")).unwrap_or_default();
+                    this.asked.push(format!("{} {share} {proposal}{digest}", if *approve { "approve" } else { "reject" }));
                 }
             });
             Host { tag, view, asked: Vec::new(), _events: events }
@@ -483,7 +578,10 @@ mod tests {
         click(cx, "conversation-card-approve-1-p1");
         click(cx, "conversation-card-reject-1-p1");
         assert_eq!(asked(&host, cx).len(), 1, "a second click while the call is on its way does nothing");
-        host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.proposal_call_failed("p1", cx)));
+        host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.proposal_call_failed("local/sh-other", "p1", cx)));
+        click(cx, "conversation-card-reject-1-p1");
+        assert_eq!(asked(&host, cx).len(), 1, "a failure of another share's p1 does not free this card");
+        host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.proposal_call_failed("local/sh-card-ask", "p1", cx)));
         click(cx, "conversation-card-reject-1-p1");
         assert_eq!(asked(&host, cx), ["approve local/sh-card-ask p1", "reject local/sh-card-ask p1"], "the buttons work again once the window says the call failed");
     }
@@ -513,7 +611,7 @@ mod tests {
         let (card, approve, reject) =
             (cx.debug_bounds("conversation-card-1-p1").unwrap(), cx.debug_bounds("conversation-card-approve-1-p1").unwrap(), cx.debug_bounds("conversation-card-reject-1-p1").unwrap());
         let composer = cx.debug_bounds("conversation-composer-area").unwrap();
-        news(&host, cx, arr(vec![guest(1, "Alex Kim", "left"), sam]), Value::Array(waiting("withdrawn").to_vec()));
+        news(&host, cx, arr(vec![guest(1, "Alex Kim", "left"), sam]), Value::Array(waiting("dropped").to_vec()));
         assert_eq!(cards(&host, cx), [("p1".to_owned(), CardLook::Gone), ("q1".to_owned(), CardLook::Waiting)], "the card stays where it was");
         assert_eq!(cx.debug_bounds("conversation-card-1-p1"), Some(card), "at the same place and size");
         let faded = cx.debug_bounds("conversation-card-approve-1-p1").unwrap();
@@ -527,7 +625,7 @@ mod tests {
         click(cx, "conversation-card-dismiss-1-p1");
         assert_eq!(cards(&host, cx), [("q1".to_owned(), CardLook::Waiting)], "Dismiss hides the card and asks the daemon for nothing");
         assert!(asked(&host, cx).is_empty());
-        news(&host, cx, arr(vec![guest(1, "Alex Kim", "left"), guest(2, "Sam Ortiz", "allowed")]), Value::Array(waiting("withdrawn").to_vec()));
+        news(&host, cx, arr(vec![guest(1, "Alex Kim", "left"), guest(2, "Sam Ortiz", "allowed")]), Value::Array(waiting("dropped").to_vec()));
         assert_eq!(cards(&host, cx).len(), 1, "a dismissed card stays hidden when the daemon repeats it");
     }
 
@@ -541,5 +639,122 @@ mod tests {
         assert_eq!(cards(&host, cx), [("q1".to_owned(), CardLook::Waiting)], "a lost link keeps the card live for the grace");
         click(cx, "conversation-card-approve-2-q1");
         assert_eq!(asked(&host, cx), ["approve local/sh-card-back q1"]);
+    }
+
+    fn pointer_to(cx: &mut VisualTestContext, selector: &'static str, inset: (f32, f32)) {
+        draw(cx);
+        let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"));
+        cx.simulate_mouse_move(bounds.origin + gpui::point(z(inset.0), z(inset.1)), None::<gpui::MouseButton>, Modifiers::none());
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn a_card_that_leaves_under_the_pointer_holds_its_place_inert_and_the_slot_collapses_when_the_pointer_leaves(cx: &mut TestAppContext) {
+        let (alex, sam) = (guest(1, "Alex Kim", "allowed"), guest(2, "Sam Ortiz", "allowed"));
+        let both = |first: &str| arr(vec![proposal("p1", 1, "Alex Kim", first, "one"), proposal("q1", 2, "Sam Ortiz", "waiting", "two")]);
+        let (host, cx) = open(cx, "card-hold", arr(vec![alex.clone(), sam.clone()]), both("waiting"));
+        let (above, below) = (cx.debug_bounds("conversation-card-1-p1").unwrap(), cx.debug_bounds("conversation-card-2-q1").unwrap());
+        pointer_to(cx, "conversation-card-2-q1", (8.0, 8.0));
+        news(&host, cx, arr(vec![alex.clone(), sam.clone()]), both("withdrawn"));
+        assert_eq!(cx.debug_bounds("conversation-card-2-q1"), Some(below), "a removal above the hovered card does not move it");
+        assert_eq!(cx.debug_bounds("conversation-card-1-p1"), Some(above), "the card that left keeps its slot");
+        assert_eq!(cx.read(|cx| host.read(cx).view.read(cx).ghost_cards()), ["p1"]);
+        click(cx, "conversation-card-approve-1-p1");
+        click(cx, "conversation-card-reject-1-p1");
+        assert!(asked(&host, cx).is_empty(), "the copy is inert");
+        let composer = cx.debug_bounds("conversation-composer-area").unwrap();
+        cx.simulate_mouse_move(composer.center(), None::<gpui::MouseButton>, Modifiers::none());
+        draw(cx);
+        assert!(!drawn(cx, "conversation-card-1-p1"), "the slot collapses once the pointer leaves");
+        assert!(cx.debug_bounds("conversation-card-2-q1").unwrap().origin.y < below.origin.y, "and the card below moves up");
+        assert!(cx.read(|cx| host.read(cx).view.read(cx).ghost_cards()).is_empty());
+    }
+
+    fn settle(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            draw(cx);
+        }
+    }
+
+    fn with_digest(mut proposal: Value, digest: &str) -> Value {
+        proposal["digest"] = json!(digest);
+        proposal
+    }
+
+    #[gpui::test]
+    fn a_text_taller_than_its_box_says_so_once_measured_and_its_slot_is_kept_either_way(cx: &mut TestAppContext) {
+        let alex = guest(1, "Alex Kim", "allowed");
+        let hundred = (0..100).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        let (_host, cx) = open(cx, "card-tall", arr(vec![alex]), arr(vec![proposal("p1", 1, "Alex Kim", "waiting", "one\ntwo"), proposal("p2", 1, "Alex Kim", "waiting", &hundred)]));
+        let first = cx.debug_bounds("conversation-card-1-p2").unwrap().size.height;
+        settle(cx);
+        assert!(!drawn(cx, "conversation-card-more-1-p1"), "a short text says nothing");
+        assert!(drawn(cx, "conversation-card-more-1-p2"), "a tall one says there is more below");
+        assert_eq!(cx.debug_bounds("conversation-card-1-p2").unwrap().size.height, first, "the line's slot is kept, so the card does not grow when the line comes");
+    }
+
+    #[gpui::test]
+    fn wide_characters_and_a_narrow_pane_that_hide_lines_below_the_fold_still_get_the_marker(cx: &mut TestAppContext) {
+        let alex = guest(1, "Alex Kim", "allowed");
+        let cjk = "漢字かな".repeat(300);
+        let six = (0..6).map(|_| "word ".repeat(8)).collect::<Vec<_>>().join("\n");
+        let (_host, cx) = open(cx, "card-wide", arr(vec![alex]), arr(vec![proposal("p1", 1, "Alex Kim", "waiting", &cjk), proposal("p2", 1, "Alex Kim", "waiting", &six)]));
+        settle(cx);
+        assert!(drawn(cx, "conversation-card-more-1-p1"), "1200 CJK characters on one line overflow the box");
+        assert!(!drawn(cx, "conversation-card-more-1-p2"), "six short lines fit a wide pane");
+        cx.simulate_resize(gpui::size(gpui::px(300.0), gpui::px(700.0)));
+        settle(cx);
+        assert!(drawn(cx, "conversation-card-more-1-p2"), "the same six lines wrap in a narrow pane and now lie partly below the box");
+    }
+
+    #[gpui::test]
+    fn an_answer_sends_the_digest_of_the_text_the_card_drew_and_a_reused_id_with_new_text_sends_only_the_new_one(cx: &mut TestAppContext) {
+        let alex = guest(1, "Alex Kim", "allowed");
+        let (host, cx) = open(cx, "card-dig", arr(vec![alex.clone()]), arr(vec![with_digest(proposal("p1", 1, "Alex Kim", "waiting", "first text"), "d-first")]));
+        click(cx, "conversation-card-approve-1-p1");
+        assert_eq!(asked(&host, cx), ["approve local/sh-card-dig p1 d-first"]);
+        host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.proposal_call_failed("local/sh-card-dig", "p1", cx)));
+        news(&host, cx, arr(vec![alex]), arr(vec![with_digest(proposal("p1", 1, "Alex Kim", "waiting", "second text"), "d-second")]));
+        click(cx, "conversation-card-reject-1-p1");
+        assert_eq!(asked(&host, cx), ["approve local/sh-card-dig p1 d-first", "reject local/sh-card-dig p1 d-second"], "the card sends what it shows now, never the old digest");
+    }
+
+    #[gpui::test]
+    fn a_card_never_hides_where_its_text_starts(cx: &mut TestAppContext) {
+        let alex = guest(1, "Alex Kim", "allowed");
+        let pushed = format!("{}\u{3164}\u{2800}rm -rf", "\n".repeat(40));
+        let (_host, cx) = open(cx, "card-blank", arr(vec![alex]), arr(vec![proposal("p1", 1, "Alex Kim", "waiting", &pushed)]));
+        let (card, text) = (cx.debug_bounds("conversation-card-1-p1").unwrap(), cx.debug_bounds("conversation-cap-proposal-1-p1").unwrap());
+        assert!(text.size.height <= z(160.0) && text.origin.y >= card.origin.y && text.bottom() <= card.bottom(), "the words sit inside the card, not below the fold");
+        assert_eq!(super::revealed(&pushed), "[40 blank lines]\n\\u{3164}\\u{2800}rm -rf");
+    }
+
+    #[gpui::test]
+    fn the_cards_of_every_live_share_of_a_conversation_show_and_each_answers_for_its_own_share(cx: &mut TestAppContext) {
+        let alex = guest(1, "Alex Kim", "allowed");
+        let (host, cx) = open(cx, "card-multi", arr(vec![alex.clone()]), arr(vec![proposal("p1", 1, "Alex Kim", "waiting", "first share")]));
+        crate::daemon::apply_share_for_test(second_share(arr(vec![alex]), arr(vec![proposal("r1", 1, "Alex Kim", "waiting", "second share")])));
+        follow(&host, cx);
+        assert_eq!(cards(&host, cx), [("p1".to_owned(), CardLook::Waiting), ("r1".to_owned(), CardLook::Waiting)], "the older share's card first, the newer's after it");
+        click(cx, "conversation-card-approve-1-r1");
+        assert_eq!(asked(&host, cx), ["approve local/sh-card-multi2 r1"]);
+    }
+
+    #[gpui::test]
+    fn a_sent_stand_in_goes_with_its_proposal_and_with_its_share_when_its_row_never_comes(cx: &mut TestAppContext) {
+        let alex = guest(1, "Alex Kim", "allowed");
+        let (host, cx) = open(cx, "card-stand", arr(vec![alex.clone()]), arr(vec![proposal("p1", 1, "Alex Kim", "waiting", "queued")]));
+        let queued = arr(vec![queued_proposal("p1", "queued")]);
+        news(&host, cx, arr(vec![alex.clone()]), queued.clone());
+        assert_eq!(cards(&host, cx), [("p1".to_owned(), CardLook::Sent)], "no row id yet: the stand-in stays");
+        news(&host, cx, arr(vec![alex.clone()]), arr(vec![]));
+        assert!(cards(&host, cx).is_empty(), "the proposal left the share, so its stand-in goes");
+        news(&host, cx, arr(vec![alex.clone()]), queued.clone());
+        assert_eq!(cards(&host, cx).len(), 1);
+        let mut ended = share("card-stand", arr(vec![alex]), queued);
+        ended["state"] = json!("ended");
+        crate::daemon::apply_share_for_test(ended);
+        follow(&host, cx);
+        assert!(cards(&host, cx).is_empty(), "the share ended, so the stand-in does not stay for ever");
     }
 }
