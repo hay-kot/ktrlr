@@ -1965,15 +1965,22 @@ fn replaces_an_approved_message(inner: &Arc<Inner>, session: &str, agent: Option
 /// `conversation` is the one the share is about. The approval ran off the state lock, so the slot may have moved to another conversation
 /// since (`/new`, `/resume`); the text then does not go there. A move between this check and the send is not caught.
 pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, conversation: Option<&str>, text: &str) -> Result<Option<String>, RpcError> {
-    let held = inner.state().sessions.agent(session, agent).ok().and_then(|row| row.conversation);
-    if slot_moved_on(conversation, held.as_deref()) {
-        return Err(RpcError::new(ErrorKind::Conflict, "the agent's conversation changed since the share began, so the message was not sent"));
-    }
+    still_holds(&inner.state(), session, agent, conversation)?;
     let input = ConversationSendIn { session: session.to_owned(), terminal: Some(agent.to_owned()), agent: None, text: plain_for_agent(text), attachments: Vec::new(), start: false, replaces: None };
     if queue::hold_until_turn_ends(inner, &input, true)?.is_some() {
         return Ok(None);
     }
     send_item(inner, input, true).map(|(_, item)| Some(item))
+}
+
+/// Refuses when the slot of `agent` in `session` no longer holds the conversation a share began on. `share.approve` asks under the
+/// lock before it marks a proposal approved, so a moved slot leaves the proposal waiting; `send_approved` asks again for a move in between.
+pub(crate) fn still_holds(state: &State, session: &str, agent: &str, conversation: Option<&str>) -> Result<(), RpcError> {
+    let held = state.sessions.agent(session, agent).ok().and_then(|row| row.conversation);
+    if slot_moved_on(conversation, held.as_deref()) {
+        return Err(RpcError::new(ErrorKind::Conflict, "the agent's conversation changed since the share began, so the message was not sent"));
+    }
+    Ok(())
 }
 
 /// Whether a slot that holds `held` no longer holds the conversation `expected`. No expected conversation means the share never learned one.

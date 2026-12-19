@@ -515,6 +515,7 @@ fn approve(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareProposalRef
     let text = {
         let mut state = inner.state();
         let (by, on_behalf_of) = decider(&state, caller, input.on_behalf_of.as_ref());
+        crate::conversation::still_holds(&state, &session, &agent, conversation.as_deref())?;
         let now = state.shares.now();
         let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
         let text = hosted.decide_checked(&id, &input.proposal, input.digest.as_deref(), now, ProposalState::Approved, by)?;

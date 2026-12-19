@@ -2032,7 +2032,7 @@ mod tests {
             let allowed: &[&str] = match name {
                 "gateway.rs" | "guest.rs" | "proposals.rs" => &[],
                 "mod.rs" => &["ConvKey", "items_and_status"],
-                _ => &["ConvKey", "items_and_status", "show", "send_approved", "can_take_message"],
+                _ => &["ConvKey", "items_and_status", "show", "send_approved", "can_take_message", "still_holds"],
             };
             let uses = conversation_uses(source);
             let strangers: Vec<&String> = uses.iter().filter(|used| !allowed.contains(&used.as_str())).collect();
