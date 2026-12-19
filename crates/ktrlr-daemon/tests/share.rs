@@ -1917,6 +1917,94 @@ fn a_guest_daemon_learns_the_new_end_of_its_share() {
 }
 
 #[test]
+fn four_guests_share_one_conversation_one_message_reaches_the_agent_once_and_the_host_removes_and_extends_and_invites_again() {
+    let mut p = joined_pair("Ann");
+    let (ann_id, live) = p.live("Ann");
+    assert_eq!(ann_id, 1);
+    let has_prompt = |rows: &[Value]| rows.iter().any(|r| r["kind"] == "user" && r["text"] == "make a file");
+    assert!(has_prompt(live["rows"].as_array().unwrap()), "{live}");
+
+    let mut raw = Vec::new();
+    for name in ["Bo", "Cy", "Dan"] {
+        let invited = p.hconn.call("share.invite", json!({"share": p.share})).unwrap();
+        let (mut guest, id) = p.host.join(&mut p.hconn, &invited, name);
+        p.hconn.call("share.allow", json!({"share": p.share, "guest": id})).unwrap();
+        let rows = guest.welcomed_and_snapshot();
+        assert!(rows.iter().any(|r| r.kind == RowKind::User && r.text == "make a file"), "{name} read the conversation: {rows:?}");
+        raw.push((guest, id));
+    }
+    assert_eq!(raw.iter().map(|(_, id)| *id).collect::<Vec<_>>(), [2, 3, 4]);
+    let full = p.hconn.call("share.invite", json!({"share": p.share})).unwrap_err();
+    assert_eq!(kind(&full), "conflict", "four guests are in: {full}");
+
+    let text = "please add tests";
+    let proposal = p.propose(text);
+    p.host_sees(&proposal, "waiting");
+    p.approve(&proposal).unwrap();
+    p.guest_sees(&proposal, "approved");
+    p.agent_has_read_only(&["\u{200B}please add tests"]);
+
+    let (bo, bo_id) = &mut raw[0];
+    let bo_id = *bo_id;
+    bo.drop_link();
+    share_until(&mut p.hconn, &p.share, |v| guest_of(v, bo_id)["state"] == "lost");
+    p.host.set_clock(T0 + MINUTE);
+    bo.hello();
+    let back = bo.heard_until(|m| matches!(m, HostMsg::Snapshot { .. }));
+    assert!(matches!(&back[0], HostMsg::Welcome { you, .. } if you.0 == bo_id), "{back:?}");
+    let seen = share_until(&mut p.hconn, &p.share, |v| guest_of(v, bo_id)["state"] == "allowed");
+    assert_eq!(seen["guests"].as_array().unwrap().len(), 4, "the same guest came back: {seen}");
+
+    let extended = p.hconn.call("share.extend", json!({"share": p.share})).unwrap();
+    assert_eq!(extended["ends_at"], T0 + 2 * HOUR, "{extended}");
+    joined_until(&mut p.gconn, &p.joined, |v| v["ends_at"] == json!(T0 + 2 * HOUR));
+    for (guest, _) in &mut raw {
+        let heard = guest.heard_until(|m| matches!(m, HostMsg::Ends { .. }));
+        assert!(matches!(heard.last(), Some(HostMsg::Ends { ends_at }) if *ends_at == T0 + 2 * HOUR), "{heard:?}");
+    }
+
+    let (cy, cy_id) = &mut raw[1];
+    p.hconn.call("share.remove", json!({"share": p.share, "guest": *cy_id})).unwrap();
+    let heard = cy.heard_to_the_end();
+    assert!(matches!(heard.last(), Some(HostMsg::Ended { reason: EndReason::Removed, .. })), "{heard:?}");
+    assert!(cy.redial_is_refused(), "a removed guest is not taken back");
+
+    p.hconn.call("share.remove", json!({"share": p.share, "guest": ann_id})).unwrap();
+    let ended = joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "ended");
+    assert_eq!(ended["ended"]["reason"], "removed", "{ended}");
+
+    let invited = p.hconn.call("share.invite", json!({"share": p.share})).unwrap();
+    let (_eve, eve_id) = p.host.join(&mut p.hconn, &invited, "Eve");
+    assert_eq!(eve_id, 5, "an id of this share is never used again");
+}
+
+#[test]
+fn a_guest_daemon_whose_link_the_host_dropped_shows_offline_dials_again_by_itself_and_is_taken_back() {
+    let mut p = joined_pair("Alex Kim");
+    let (gid, _) = p.live("Alex Kim");
+    let id = p.propose("please add tests");
+    p.host_sees(&id, "waiting");
+    let mut events = p.guest.conn();
+    events.call("events.subscribe", json!({"topics": ["shares"]})).unwrap();
+
+    assert!(p.host.daemon.drop_share_guest_link(bare(&p.share), gid), "the guest had a link");
+    let state_of = |name: &'static str| move |kind: &str, data: &Value| kind == "share.joined.changed" && data["joined"]["state"] == name;
+    let offline = events.event_matching(state_of("offline"));
+    assert!(offline["joined"]["error"].is_string(), "{offline}");
+    events.event_matching(state_of("live"));
+
+    let seen = share_until(&mut p.hconn, &p.share, |v| guest_of(v, gid)["state"] == "allowed");
+    assert_eq!(seen["guests"].as_array().unwrap().len(), 1, "the same guest came back, not a new one: {seen}");
+    assert_eq!(proposal_in(&seen, &id)["state"], "waiting", "{seen}");
+    let back = joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "live");
+    assert_eq!(proposal_in(&back, &id)["state"], "waiting", "{back}");
+
+    p.approve(&id).unwrap();
+    p.guest_sees(&id, "approved");
+    p.agent_has_read_only(&["\u{200B}please add tests"]);
+}
+
+#[test]
 fn a_wrong_word_turns_the_code_off_for_a_reason_that_the_dialog_can_tell_and_invite_makes_a_new_one() {
     let host = Host::start();
     let mut hconn = host.conn();

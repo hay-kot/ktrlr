@@ -447,6 +447,12 @@ impl Shares {
         self.engine.is_some()
     }
 
+    /// Closes the live link of one guest, with no goodbye. Whether the guest had a link to close.
+    pub(crate) fn drop_guest_link(&self, share: &str, guest: u8) -> bool {
+        let out = self.hosted.get(share).and_then(|h| h.guests.iter().find(|g| g.id == guest)).and_then(|g| g.out.as_ref());
+        out.inspect(|out| out.drop_link("the test drops the link")).is_some()
+    }
+
     fn active(&self) -> impl Iterator<Item = &Hosted> {
         self.hosted.values().filter(|h| h.ended.is_none())
     }

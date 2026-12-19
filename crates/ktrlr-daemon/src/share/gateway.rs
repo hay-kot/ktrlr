@@ -228,6 +228,13 @@ impl Outbox {
         Some(JoinedPath { direct: path.direct, rtt_ms: u64::try_from(path.rtt.as_millis()).unwrap_or(u64::MAX) })
     }
 
+    /// Closes the connection with no goodbye, as a lost network does. The share keeps the guest, which can dial in again.
+    pub(crate) fn drop_link(&self, why: &str) {
+        if let Some(link) = &self.link {
+            link.close(why);
+        }
+    }
+
     /// Sends `last` ahead of whatever is queued, then closes the connection. Nothing more goes out after it.
     pub(crate) fn finish(&mut self, last: Option<HostMsg>) {
         if let Some(sender) = self.last.take() {

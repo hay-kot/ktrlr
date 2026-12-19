@@ -679,6 +679,12 @@ impl Daemon {
         self.inner.state().shares.engine_open()
     }
 
+    /// Closes the live link of one guest of a hosted share from the host side, with no goodbye, as a lost network does. The host sees the
+    /// guest as lost and not broken, so the guest can dial in again. Returns whether the guest had a link. `share` is the share's bare id.
+    pub fn drop_share_guest_link(&self, share: &str, guest: u8) -> bool {
+        self.inner.state().shares.drop_guest_link(share, guest)
+    }
+
     /// Runs the memory use retention as of `now`, as its thread does each day. Returns how many rows it removed.
     pub fn prune_memory_uses(&self, now: &jiff::ZonedDateTime) -> usize {
         memories::prune_uses(&self.inner, now)
