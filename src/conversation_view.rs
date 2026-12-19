@@ -1957,6 +1957,7 @@ impl ConversationView {
                     .gap(z(space::STACK))
                     .when(!images.is_empty(), |d| d.child(self.thumbnails(&id, &images, cx)))
                     .when(!segments.is_empty(), |d| d.child(self.bubble(&id, segments, window, cx)))
+                    .children(self.approval_caption(&id))
                     .children(item.get("not_sent").filter(|n| n.is_object()).map(|not_sent| self.not_sent_row(&id, not_sent, cx)))
                     .into_any_element()
             }

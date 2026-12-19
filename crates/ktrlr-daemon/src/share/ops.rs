@@ -8,9 +8,9 @@ use ::share::wire::{EndReason, GuestId, HostMsg, PROTOCOL_VERSION, Status};
 use ::share::{Code, EndpointConfig, Mailbox, MailboxChannel, Nameplate, RelayUrl, ShareEndpoint, Task, WsChannel, WsMailbox};
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::share::{
-    ProposalState, ShareAllow, ShareApprove, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDeny, ShareExtend, ShareGuestIn, ShareGuestState, ShareInvite, ShareJoin, ShareJoined,
-    ShareLeave, ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove, ShareSettings, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareView,
-    ShareWithdraw,
+    ProposalState, ShareAllow, ShareApprove, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDecision, ShareDeny, ShareExtend, ShareGuestIn, ShareGuestState, ShareInvite, ShareJoin,
+    ShareJoined, ShareLeave, ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState,
+    ShareStop, ShareView, ShareWithdraw,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -23,43 +23,34 @@ use crate::conversation::ConvKey;
 use crate::{Caller, Inner, Router, State, lock};
 
 fn out(share: &ShareConfig) -> ShareSettingsOut {
-    ShareSettingsOut { machine: LOCAL.to_owned(), enabled: share.enabled, relay: share.relay.clone(), code_server: share.code_server.clone(), name: share.name.clone() }
+    ShareSettingsOut { machine: LOCAL.to_owned(), enabled: share.enabled, relay: share.relay.clone(), code_server: share.code_server.clone(), name: share.name.clone(), relay_only: share.relay_only }
 }
 
-/// The section to write: what is set now, with the given fields replaced. A field that is still the default and not given
-/// stays out of the file, so a later change of the default reaches it.
-fn section(now: &ShareConfig, next: &ShareConfig, given: [bool; 4]) -> serde_json::Value {
-    let default = ShareConfig::default();
-    let mut section = Map::new();
-    if given[0] || now.enabled != default.enabled {
-        section.insert("enabled".into(), json!(next.enabled));
+/// The fields the call sets, trimmed. Only these go to the file: a field left alone keeps what the file has, also when another call
+/// writes it at the same time, and a field that is still the default stays out so a later change of the default reaches it.
+fn given_fields(input: &ShareSettingsIn) -> Map<String, serde_json::Value> {
+    let mut fields = Map::new();
+    if let Some(enabled) = input.enabled {
+        fields.insert("enabled".into(), json!(enabled));
     }
-    if given[1] || now.relay != default.relay {
-        section.insert("relay".into(), json!(next.relay));
+    for (key, value) in [("relay", &input.relay), ("code_server", &input.code_server), ("name", &input.name)] {
+        if let Some(value) = value {
+            fields.insert(key.into(), json!(value.trim()));
+        }
     }
-    if given[2] || now.code_server != default.code_server {
-        section.insert("code_server".into(), json!(next.code_server));
+    if let Some(relay_only) = input.relay_only {
+        fields.insert("relay_only".into(), json!(relay_only));
     }
-    if given[3] || now.name != default.name {
-        section.insert("name".into(), json!(next.name));
-    }
-    section.into()
+    fields
 }
 
 pub fn share_handlers(router: &mut Router) {
     router.bind_free::<ShareSettings>(|inner, _, input| {
-        let now = lock(&inner.config).share.clone();
-        let given = [input.enabled.is_some(), input.relay.is_some(), input.code_server.is_some(), input.name.is_some()];
-        if !given.contains(&true) {
-            return Ok(out(&now));
+        let fields = given_fields(&input);
+        if fields.is_empty() {
+            return Ok(out(&lock(&inner.config).share));
         }
-        let next = ShareConfig {
-            enabled: input.enabled.unwrap_or(now.enabled),
-            relay: input.relay.map_or(now.relay.clone(), |r| r.trim().to_owned()),
-            code_server: input.code_server.map_or(now.code_server.clone(), |c| c.trim().to_owned()),
-            name: input.name.map_or(now.name.clone(), |n| n.trim().to_owned()),
-        };
-        let config = config::write_key(&inner.options.paths.config_home, "share", &section(&now, &next, given), |c| {
+        let config = config::merge_fields(&inner.options.paths.config_home, "share", fields, |c| {
             *lock(&inner.config) = c.clone();
         })
         .map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
@@ -104,7 +95,10 @@ pub(super) fn endpoint_config(inner: &Inner, share: &ShareConfig) -> Result<Endp
         return Ok(EndpointConfig::new(None).loopback());
     }
     let relay: RelayUrl = share.relay.parse().map_err(|e| RpcError::new(ErrorKind::Invalid, format!("share.relay {:?} is not a URL: {e}", share.relay)))?;
-    Ok(EndpointConfig::new(Some(relay)))
+    let config = EndpointConfig::new(Some(relay));
+    #[cfg(feature = "test-utils")]
+    let config = if inner.options.share_insecure_relay_tls { config.insecure_relay_tls() } else { config };
+    Ok(if share.relay_only { config.relay_only() } else { config })
 }
 
 /// A code asked of the code server, with the endpoint it pairs through.
@@ -213,6 +207,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             proposals: Vec::new(),
             next_proposal: 0,
             used_ids: std::collections::HashMap::new(),
+            returns: std::collections::HashMap::new(),
         },
     );
     publish_all(&mut state, [id.clone()]);
@@ -278,9 +273,51 @@ fn refuse_too_many_pending_among(state: &State, own: usize) -> Result<(), RpcErr
     Ok(())
 }
 
+/// The newest decisions `share.show` lists.
+const SHOWN_DECISIONS: usize = 200;
+
 fn show(state: &State, input: &ShareRef) -> Result<ShareView, RpcError> {
     let id = own_id(&input.share);
-    state.shares.view(id).ok_or_else(|| not_found(id))
+    let mut view = state.shares.view(id).ok_or_else(|| not_found(id))?;
+    view.decisions = state.sessions.share_decisions(LOCAL, Some(id), None, SHOWN_DECISIONS).unwrap_or_default().into_iter().map(decision_view).collect();
+    Ok(view)
+}
+
+fn decider_kind(word: &str) -> ShareDeciderKind {
+    match word {
+        "agent" => ShareDeciderKind::Agent,
+        "unverified" => ShareDeciderKind::Unverified,
+        _ => ShareDeciderKind::Person,
+    }
+}
+
+fn decision_view(row: sessions::share_decisions::ShareDecisionRow) -> ShareDecision {
+    ShareDecision {
+        machine: row.machine,
+        share: row.share,
+        session: row.session,
+        agent: row.agent,
+        conversation: row.conversation,
+        guest: row.guest,
+        guest_name: row.guest_name,
+        proposal: row.proposal,
+        digest: row.digest,
+        text_len: row.text_len,
+        decision: if row.decision == "approved" { ProposalState::Approved } else { ProposalState::Rejected },
+        decided_by: ShareDecider { kind: decider_kind(&row.decided_kind), name: row.decided_by },
+        on_behalf_of: row.on_behalf_of,
+        decided_at: row.decided_at,
+        item: row.item,
+    }
+}
+
+/// Writes the decision just made on proposal `proposal` to the sessions store. A failed write is logged and does not undo the decision: the
+/// proposal is approved in memory already, and a refused approval would leave the host unable to act on a guest's words.
+fn log_decision(state: &mut State, id: &str, proposal: &str, on_behalf_of: Option<&ShareDecider>) {
+    let Some(row) = state.shares.hosted.get(id).and_then(|hosted| hosted.decision_row(proposal, on_behalf_of)) else { return };
+    if let Err(e) = state.sessions.record_share_decision(&row) {
+        tracing::warn!("cannot log the decision on proposal {proposal} of share {id}: {e}");
+    }
 }
 
 fn conflict(message: impl Into<String>) -> RpcError {
@@ -408,22 +445,44 @@ fn extend(state: &mut State, input: &ShareRef) -> Result<ShareView, RpcError> {
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }
 
-/// Who a call from `caller` is, as `memory.approve` records an approver: the person at a terminal or the app by name, an agent session by its
-/// label, and a session another machine relayed as an agent too.
+/// Whether a call named a session of this machine without proving it. `KTRLR_SESSION` without a valid `KTRLR_TOKEN` is a claim and nothing more.
+/// A call that named no session (the app, a shell outside any session) is not one: it has nothing to prove. A relayed call is not one either:
+/// this daemon has no way to read whether the hub that sent it checked the token.
+fn names_a_session_without_proof(caller: Option<&Caller>) -> bool {
+    caller.is_some_and(|caller| !caller.verified && caller.foreign_machine.is_none())
+}
+
+/// What an agent is called on a card: its program and the session it runs in, `claude in Fix login (s-1a2b3c)`.
+fn agent_label(state: &State, author: &::memories::Author) -> String {
+    let place = match state.sessions.get(&author.session) {
+        Ok(session) if !session.name.trim().is_empty() => format!("{} ({})", session.name.trim(), session.id),
+        _ => author.session.clone(),
+    };
+    match (author.agent.is_empty(), place.is_empty()) {
+        (true, _) => crate::memories::label(author),
+        (false, true) => author.agent.clone(),
+        (false, false) => format!("{} in {place}", author.agent),
+    }
+}
+
+/// Who a call from `caller` is, as `memory.approve` records an approver: an agent session that proved itself by its label, a call that named
+/// no session as a person, and a call that named a session without its token as unverified. A session another machine relayed is an agent.
 ///
 /// `on_behalf_of` is for the app, which forwards an agent's call: a caller that is no verified session may name the agent it acts for and is
 /// then recorded as that agent. It only ever turns a person into an agent: a verified session is recorded as itself, whatever it names.
 fn decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDecider>) -> ShareDecider {
     let author = crate::memories::caller_author(state, caller);
     let relayed = caller.is_some_and(|caller| caller.foreign_machine.is_some());
-    if author.kind == ::memories::AuthorKind::Human && !relayed {
-        if let Some(agent) = on_behalf_of.filter(|by| by.kind == ShareDeciderKind::Agent && !by.name.trim().is_empty()) {
-            return ShareDecider { kind: ShareDeciderKind::Agent, name: agent.name.trim().to_owned() };
-        }
-        ShareDecider { kind: ShareDeciderKind::Person, name: if author.user.is_empty() { crate::memories::label(&author) } else { author.user } }
-    } else {
-        ShareDecider { kind: ShareDeciderKind::Agent, name: crate::memories::label(&author) }
+    if author.kind != ::memories::AuthorKind::Human || relayed {
+        return ShareDecider { kind: ShareDeciderKind::Agent, name: agent_label(state, &author) };
     }
+    if let Some(agent) = on_behalf_of.filter(|by| by.kind == ShareDeciderKind::Agent && !by.name.trim().is_empty()) {
+        return ShareDecider { kind: ShareDeciderKind::Agent, name: agent.name.trim().to_owned() };
+    }
+    if names_a_session_without_proof(caller) {
+        return ShareDecider { kind: ShareDeciderKind::Unverified, name: crate::memories::label(&author) };
+    }
+    ShareDecider { kind: ShareDeciderKind::Person, name: if author.user.is_empty() { crate::memories::label(&author) } else { author.user } }
 }
 
 /// `share.approve`: the one path from a guest's words to the host's agent.
@@ -447,7 +506,9 @@ fn approve(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareProposalRef
         let by = decider(&state, caller, input.on_behalf_of.as_ref());
         let now = state.shares.now();
         let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
-        hosted.decide_checked(&id, &input.proposal, input.digest.as_deref(), now, ProposalState::Approved, by)?
+        let text = hosted.decide_checked(&id, &input.proposal, input.digest.as_deref(), now, ProposalState::Approved, by)?;
+        log_decision(&mut state, &id, &input.proposal, input.on_behalf_of.as_ref());
+        text
     };
     let sent = crate::conversation::send_approved(inner, &session, &agent, &text);
     let mut state = inner.state();
@@ -455,6 +516,12 @@ fn approve(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareProposalRef
         Some(hosted) => hosted.finish_approval(&input.proposal, sent),
         None => sent.map(|_| ()),
     };
+    let item = state.shares.hosted.get(&id).and_then(|hosted| hosted.item_of(&input.proposal));
+    if let Some(item) = item
+        && let Err(e) = state.sessions.set_share_decision_item(LOCAL, &id, &input.proposal, &item)
+    {
+        tracing::warn!("cannot log the row proposal {} became: {e}", input.proposal);
+    }
     changed(&mut state, vec![id.clone()]);
     finished?;
     state.shares.view(&id).ok_or_else(|| not_found(&id))
@@ -468,6 +535,7 @@ fn reject(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareProposalRef)
     let now = state.shares.now();
     let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
     hosted.decide_checked(&id, &input.proposal, input.digest.as_deref(), now, ProposalState::Rejected, by)?;
+    log_decision(&mut state, &id, &input.proposal, input.on_behalf_of.as_ref());
     changed(&mut state, vec![id.clone()]);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }
@@ -480,4 +548,42 @@ fn stop(state: &mut State, input: &ShareRef) -> Result<ShareView, RpcError> {
     let ids = state.shares.end(&id, ShareEndReason::Stopped);
     changed(state, ids);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_call_that_names_a_local_session_without_its_token_is_unverified() {
+        let free = Caller::free("s-1");
+        assert!(names_a_session_without_proof(Some(&free)), "a session id with no token is a claim");
+        assert!(!names_a_session_without_proof(Some(&Caller { verified: true, ..free.clone() })), "a token proves it");
+        assert!(!names_a_session_without_proof(None), "the app and a shell outside any session name nothing");
+        assert!(!names_a_session_without_proof(Some(&Caller { foreign_machine: Some("box".into()), ..free })), "a relayed call is the hub's claim: it is recorded as an agent");
+    }
+
+    #[test]
+    fn a_decision_row_reads_back_as_the_decision_the_host_made() {
+        let row = sessions::share_decisions::ShareDecisionRow {
+            machine: "local".into(),
+            share: "sh-1".into(),
+            session: "s-1".into(),
+            agent: "claude".into(),
+            conversation: None,
+            guest: 2,
+            guest_name: "Alex Kim".into(),
+            proposal: "p1".into(),
+            digest: "d".into(),
+            text_len: 4,
+            decision: "rejected".into(),
+            decided_kind: "unverified".into(),
+            decided_by: "s-9".into(),
+            on_behalf_of: None,
+            decided_at: 7,
+            item: None,
+        };
+        let view = decision_view(row);
+        assert_eq!((view.decision, view.decided_by.kind, view.decided_by.name.as_str()), (ProposalState::Rejected, ShareDeciderKind::Unverified, "s-9"));
+    }
 }

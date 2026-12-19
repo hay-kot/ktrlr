@@ -13,7 +13,7 @@ use super::{ConversationView, ConversationViewEvent, bubble_segments, capped_to,
 use crate::daemon;
 use crate::settings::{color as c, z};
 use crate::sharing::joined::JoinedState;
-use crate::sharing::proposals::{Card, CardLook, GuestLook, GuestRow, Proposal, ProposalState, guest_rows, holding, host_cards, qualified_key, revealed};
+use crate::sharing::proposals::{Card, CardLook, GuestLook, GuestRow, Proposal, ProposalState, guest_rows, holding, host_cards, qualified_key, revealed_pieces, with_shell_note};
 use crate::sharing::state::initials_of;
 use crate::ui::{self, Button, ButtonKind, sidebar_icons, tokens};
 
@@ -21,6 +21,8 @@ use crate::ui::{self, Button, ButtonKind, sidebar_icons, tokens};
 const CARD_TEXT_CAP: f32 = 160.0;
 /// The height the card keeps for its overflow line, drawn or not, so the line's coming never moves what is below it.
 const MORE_SLOT: f32 = 16.0;
+/// The line a waiting card keeps for the shell note, empty or not, so the note appearing never moves the buttons.
+const SHELL_SLOT: f32 = 16.0;
 /// What the overflow line says: the card's box measured taller content than it shows.
 const MORE_BELOW: &str = "More below, scroll to read";
 /// The room of each of the card's answers. Reject and Dismiss, and Approve with or without its border when it fades, end at the same edge,
@@ -44,6 +46,8 @@ pub(super) struct Proposals {
     measured: std::cell::RefCell<std::collections::HashMap<String, bool>>,
     /// What the tail drew last, so a change remeasures the row that holds it.
     drawn: String,
+    /// The captions the transcript rows drew last, by item id: a row grows by a line when its caption comes, so it is measured again.
+    captions: Vec<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -83,7 +87,31 @@ impl ConversationView {
 
     /// The cards of every live share of this conversation, as the daemon says them.
     fn fresh_cards(&self) -> Vec<Card> {
-        self.live_shares().iter().flat_map(|share| host_cards(share, &self.proposals.dismissed, |id| self.has_row(id))).collect()
+        let cards = self.live_shares().iter().flat_map(|share| host_cards(share, &self.proposals.dismissed, |id| self.has_row(id))).collect();
+        let waiting = daemon::with_conversation(&self.session, &self.agent, |c| c.and_then(|c| c.view.get("shell_waiting").and_then(serde_json::Value::as_u64))).unwrap_or(0);
+        with_shell_note(cards, waiting)
+    }
+
+    /// Who approved each transcript row that came from a guest's proposal, as words, by the row's id. The daemon keeps the last decided
+    /// proposals of a live share; an older row has no caption.
+    fn approval_captions(&self) -> Vec<(String, String)> {
+        let mut captions: Vec<(String, String)> = daemon::with_shares(|shares| {
+            shares
+                .live_of_conversation(&self.session, &self.agent)
+                .into_iter()
+                .flat_map(|share| share.proposals.iter())
+                .filter(|p| p.state == ProposalState::Approved)
+                .filter_map(|p| Some((p.item.clone()?, p.decision_words()?)))
+                .collect()
+        });
+        captions.sort();
+        captions
+    }
+
+    /// The caption under a user row that came from an approved proposal.
+    pub(super) fn approval_caption(&self, item: &str) -> Option<AnyElement> {
+        let words = self.proposals.captions.iter().find(|(id, _)| id == item)?.1.clone();
+        Some(approval_line(&format!("conversation-approval-{}", slug(item)), words))
     }
 
     /// The cards to draw: the fresh ones, with a card that left kept in place while the pointer is over the cards.
@@ -124,9 +152,21 @@ impl ConversationView {
         if self.proposals.shown.is_empty() {
             self.proposals.hovering = false;
         }
+        let captions = self.approval_captions();
+        let captioned_moved = captions != self.proposals.captions;
+        if captioned_moved {
+            let was = std::mem::replace(&mut self.proposals.captions, captions);
+            let moved: HashSet<&str> = was.iter().chain(&self.proposals.captions).filter(|pair| !was.contains(pair) || !self.proposals.captions.contains(pair)).map(|(id, _)| id.as_str()).collect();
+            let rows: Vec<usize> = daemon::with_conversation(&self.session, &self.agent, |c| {
+                c.map(|c| c.items.iter().enumerate().filter(|(_, item)| item["id"].as_str().is_some_and(|id| moved.contains(id))).map(|(ix, _)| ix).collect()).unwrap_or_default()
+            });
+            for ix in rows {
+                self.list.remeasure_items(ix..ix + 1);
+            }
+        }
         let drawn = format!("{:?}", self.tail());
         if drawn == self.proposals.drawn {
-            return false;
+            return captioned_moved;
         }
         self.proposals.drawn = drawn;
         let tail = self.seen_items.len();
@@ -195,7 +235,7 @@ impl ConversationView {
             .max_w(relative(0.8))
             .text_size(z(tokens::text::BODY))
             .text_color(c("foreground"))
-            .child(revealed(text))
+            .child(marked_text(text))
             .into_any_element()
     }
 
@@ -275,7 +315,16 @@ impl ConversationView {
                 .debug_selector(move || selector.clone())
                 .px(self.lane_padding())
                 .pt(z(top))
-                .child(div().w_full().flex().flex_col().items_end().child(bubble))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .gap(z(space::STACK))
+                        .child(bubble)
+                        .children(card.decided.clone().map(|words| approval_line(&format!("conversation-card-approval-{slug}"), words))),
+                )
                 .into_any_element();
         }
         let gone = card.look == CardLook::Gone;
@@ -291,7 +340,7 @@ impl ConversationView {
             .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(ui::time::clock_ms(card.at as i64)));
         // Plain text, never Markdown or a bubble: the host reads exactly what the agent would get, and a control or invisible
         // character shows as its code point.
-        let shown = revealed(&card.text);
+        let shown = marked_text(&card.text);
         let scroll_key = format!("proposal-{slug}");
         let scroll = self.scroll(&scroll_key);
         let text = capped_to(CARD_TEXT_CAP, &scroll_key, &scroll, div().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(shown));
@@ -303,6 +352,14 @@ impl ConversationView {
         let more = div().h(z(MORE_SLOT)).flex_none().when(overflows, |d| {
             let selector = format!("conversation-card-more-{slug}");
             d.child(div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(MORE_BELOW))
+        });
+        let notes = card.notes.iter().enumerate().map(|(n, note)| {
+            let selector = format!("conversation-card-note-{slug}-{n}");
+            div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("warning")).child(note.clone())
+        });
+        let shell_slot = div().h(z(SHELL_SLOT)).flex_none().truncate().when_some(card.shell.clone(), |d, note| {
+            let selector = format!("conversation-card-shell-{slug}");
+            d.child(div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("warning")).child(note))
         });
         let (share_id, proposal) = (card.share.clone(), card.id.clone());
         let digest = card.digest.clone();
@@ -350,6 +407,8 @@ impl ConversationView {
                     .child(header)
                     .child(text)
                     .child(more)
+                    .children(notes)
+                    .child(shell_slot)
                     .child(
                         div()
                             .flex()
@@ -425,6 +484,27 @@ impl ConversationView {
             _ => Vec::new(),
         }
     }
+}
+
+/// The words under an approved message: who approved it. Metadata beside the message, never part of what was sent.
+fn approval_line(selector: &str, words: String) -> AnyElement {
+    let selector = selector.to_owned();
+    div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(words).into_any_element()
+}
+
+/// A proposal's words with the card's own markings (a hidden character written as its code point, a count of blank lines) in the accent
+/// colour, so the guest's own typed `\u{200B}` does not look like a real one.
+fn marked_text(text: &str) -> StyledText {
+    let mut whole = String::new();
+    let mut marks = Vec::new();
+    for piece in revealed_pieces(text) {
+        let start = whole.len();
+        whole.push_str(&piece.text);
+        if piece.shown {
+            marks.push((start..whole.len(), HighlightStyle { color: Some(c("accent")), ..HighlightStyle::default() }));
+        }
+    }
+    StyledText::new(whole).with_highlights(marks)
 }
 
 /// A key as a selector or id part: no colon.
@@ -734,7 +814,7 @@ mod tests {
         let (_host, cx) = open(cx, "card-blank", arr(vec![alex]), arr(vec![proposal("p1", 1, "Alex Kim", "waiting", &pushed)]));
         let (card, text) = (cx.debug_bounds("conversation-card-1-p1").unwrap(), cx.debug_bounds("conversation-cap-proposal-1-p1").unwrap());
         assert!(text.size.height <= z(160.0) && text.origin.y >= card.origin.y && text.bottom() <= card.bottom(), "the words sit inside the card, not below the fold");
-        assert_eq!(super::revealed(&pushed), "[40 blank lines]\n\\u{3164}\\u{2800}rm -rf");
+        assert_eq!(crate::sharing::proposals::revealed(&pushed), "[40 blank lines]\n\\u{3164}\\u{2800}rm -rf");
     }
 
     #[gpui::test]

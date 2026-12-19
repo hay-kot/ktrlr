@@ -194,6 +194,11 @@ impl Host {
     }
 
     fn start_on(sharing: bool, stub: &str, code_server: Option<String>) -> Host {
+        Self::start_over(sharing, stub, code_server, None)
+    }
+
+    /// A daemon that reaches the other one through the code server at `code_server` and, with `relay`, only through that relay.
+    fn start_over(sharing: bool, stub: &str, code_server: Option<String>, relay: Option<String>) -> Host {
         let world = World::start();
         let code_server = code_server.unwrap_or_else(|| world.code_server.clone());
         let dir = common::socket_tempdir("kh");
@@ -204,7 +209,7 @@ impl Host {
         std::fs::write(paths.config_home.join("workspaces/cv/agent-workspace.yaml"), "version: 7\nname: Cv\n").unwrap();
         executable(&paths.config_home.join("bin/claude"), stub);
         executable(&paths.config_home.join("bin/pi"), "#!/bin/sh\nwhile IFS= read -r line; do :; done\n");
-        write_config(&paths, &code_server, sharing);
+        write_config_over(&paths, &code_server, sharing, relay.as_deref());
 
         let fake = Arc::new(Fake::default());
         let clock = Arc::new(AtomicU64::new(T0));
@@ -217,7 +222,8 @@ impl Host {
         options.curl_program = paths.data_home.join("fake-curl");
         options.tea_config = paths.data_home.join("tea.yml");
         options.file_events = false;
-        options.share_loopback = true;
+        options.share_loopback = relay.is_none();
+        options.share_insecure_relay_tls = relay.is_some();
         let ticking = Arc::clone(&clock);
         options.share_clock = Some(Arc::new(move || ticking.load(Ordering::SeqCst)));
         let daemon = Daemon::open(options).unwrap();
@@ -302,10 +308,19 @@ impl Drop for Host {
 }
 
 fn write_config(paths: &Paths, code_server: &str, sharing: bool) {
+    write_config_over(paths, code_server, sharing, None);
+}
+
+fn write_config_over(paths: &Paths, code_server: &str, sharing: bool, relay: Option<&str>) {
     // The Drive watch publishes at times of its own; a root whose parent is missing keeps it quiet.
     let unwatched = paths.run_dir.join("no-such-parent/drive");
     let agents = json!({"default": "claude", "profiles": {"claude": {"command": paths.config_home.join("bin/claude")}, "pi": {"command": paths.config_home.join("bin/pi")}}, "open_in": {"claude": "conversation"}});
-    let config = json!({"drive": {"root": unwatched}, "agents": agents, "share": {"enabled": sharing, "code_server": code_server}});
+    let mut share = json!({"enabled": sharing, "code_server": code_server});
+    if let Some(relay) = relay {
+        share["relay"] = json!(relay);
+        share["relay_only"] = json!(true);
+    }
+    let config = json!({"drive": {"root": unwatched}, "agents": agents, "share": share});
     std::fs::write(paths.config_home.join("daemon.json"), config.to_string()).unwrap();
 }
 
@@ -936,8 +951,8 @@ impl Pair {
 
 fn wrong_words(code: &str) -> String {
     let parts: Vec<&str> = code.split('-').collect();
-    let (first, second) = if parts[1] == "zinc" || parts[2] == "zinc" { ("acid", "acorn") } else { ("zinc", "zenith") };
-    format!("{}-{first}-{second}", parts[0])
+    let [first, second, third] = if parts[1..=3].contains(&"zinc") { ["acid", "acorn", "adobe"] } else { ["zinc", "zenith", "acid"] };
+    format!("{}-{first}-{second}-{third}", parts[0])
 }
 
 #[test]
@@ -1036,7 +1051,7 @@ fn a_wrong_code_fails_the_joined_share_in_plain_words_and_the_host_turns_its_cod
 
     let again = gconn.call("share.join", json!({"code": created["code"], "name": "Alex"})).unwrap();
     let gone = joined_until(&mut gconn, again["id"].as_str().unwrap(), |v| v["state"] == "failed");
-    assert!(gone["error"].as_str().unwrap().contains("doesn't exist or has run out"), "a code that was used is gone: {gone}");
+    assert!(gone["error"].as_str().unwrap().contains("not valid, has run out or was already used"), "a code that was used is gone: {gone}");
 }
 
 #[test]
@@ -1044,13 +1059,13 @@ fn a_code_nobody_made_and_a_code_server_that_does_not_answer_fail_with_their_own
     let host = Host::start();
     let guest = Host::start_joining(&host);
     let mut gconn = guest.conn();
-    let unknown = gconn.call("share.join", json!({"code": "424242-zinc-zenith", "name": "Alex"})).unwrap();
+    let unknown = gconn.call("share.join", json!({"code": "424242-zinc-zenith-amber", "name": "Alex"})).unwrap();
     let failed = joined_until(&mut gconn, unknown["id"].as_str().unwrap(), |v| v["state"] == "failed");
-    assert_eq!(failed["error"], "That code doesn't exist or has run out. Ask for a new one.", "{failed}");
+    assert_eq!(failed["error"], "That code is not valid, has run out or was already used. Ask for a new one.", "{failed}");
 
     // Nothing listens on port 1: the code server cannot be reached. The setting applies to the next join with no restart.
     gconn.call("share.settings", json!({"code_server": "ws://127.0.0.1:1/codes"})).unwrap();
-    let silent = gconn.call("share.join", json!({"code": "7-zinc-zenith", "name": "Alex"})).unwrap();
+    let silent = gconn.call("share.join", json!({"code": "7-zinc-zenith-amber", "name": "Alex"})).unwrap();
     let failed = joined_until(&mut gconn, silent["id"].as_str().unwrap(), |v| v["state"] == "failed");
     assert!(failed["error"].as_str().unwrap().starts_with("Couldn't reach the code server"), "{failed}");
     let listed = gconn.call("share.list", json!({})).unwrap();
@@ -1069,10 +1084,10 @@ fn a_join_with_a_bad_code_or_name_is_refused_before_anything_starts_and_the_name
         json!({"code": "nonsense", "name": "Alex"}),
         json!({"code": "7-amber", "name": "Alex"}),
         json!({"code": "", "name": "Alex"}),
-        json!({"code": "7-amber-kelp"}),
-        json!({"code": "7-amber-kelp", "name": "Alex\nWords: lemon-orbit"}),
-        json!({"code": "7-amber-kelp", "name": "\u{202E}xelA"}),
-        json!({"code": "7-amber-kelp", "name": "a".repeat(65)}),
+        json!({"code": "7-amber-kelp-lemon"}),
+        json!({"code": "7-amber-kelp-lemon", "name": "Alex\nWords: lemon-orbit"}),
+        json!({"code": "7-amber-kelp-lemon", "name": "\u{202E}xelA"}),
+        json!({"code": "7-amber-kelp-lemon", "name": "a".repeat(65)}),
     ] {
         assert_eq!(kind(&gconn.call("share.join", bad.clone()).unwrap_err()), "invalid", "{bad}");
     }
@@ -1234,6 +1249,8 @@ fn an_approved_message_that_looks_like_a_shell_line_or_a_command_arrives_as_plai
         let id = p.propose(text);
         p.host_sees(&id, "waiting");
         p.approve(&id).unwrap();
+        // The guest's daemon counts a proposal as waiting until it hears the answer, and three may wait at once.
+        p.guest_sees(&id, "approved");
     }
     test_support::wait_for("the agent reads all of them", || p.host.agent_messages().len() == texts.len());
     let plain = |text: &str| format!("\u{200B}{text}");
@@ -1357,7 +1374,9 @@ fn the_host_s_decision_records_who_made_it_a_person_or_an_agent_session() {
     agent.call("hello", json!({"caller": env[0], "token": env[1]})).unwrap();
     let by_agent = agent.call("share.reject", json!({"share": p.share, "proposal": second})).unwrap();
     let agent_decision = &proposal_in(&by_agent, &second)["decided_by"];
-    assert_eq!((agent_decision["kind"].as_str(), agent_decision["name"].as_str()), (Some("agent"), Some(p.shared.as_str())), "an agent session is recorded by its session: {by_agent}");
+    let label = agent_decision["name"].as_str().unwrap();
+    assert_eq!(agent_decision["kind"], "agent", "{by_agent}");
+    assert!(label.starts_with("claude in ") && label.contains(&p.shared), "an agent session is recorded by its program and session: {label}");
     let shown = p.hconn.call("share.show", json!({"share": p.share})).unwrap();
     assert_eq!(proposal_in(&shown, &first)["decided_by"], *person, "the first decision stays as it was: {shown}");
 }
@@ -1508,10 +1527,36 @@ fn an_app_client_can_record_an_agent_as_the_decider_and_nobody_can_turn_an_agent
     session.call("hello", json!({"caller": env[0], "token": env[1]})).unwrap();
     let by_session = session.call("share.reject", json!({"share": p.share, "proposal": ids[1], "on_behalf_of": {"kind": "agent", "name": "somebody-else"}})).unwrap();
     let decided = &proposal_in(&by_session, &ids[1])["decided_by"];
-    assert_eq!((decided["kind"].as_str(), decided["name"].as_str()), (Some("agent"), Some(p.shared.as_str())), "a verified session is recorded as itself: {by_session}");
+    assert_eq!(decided["kind"], "agent", "{by_session}");
+    assert!(decided["name"].as_str().unwrap().contains(&p.shared), "a verified session is recorded as itself: {by_session}");
 
     let by_hand = p.hconn.call("share.reject", json!({"share": p.share, "proposal": ids[2]})).unwrap();
     assert_eq!(proposal_in(&by_hand, &ids[2])["decided_by"]["kind"], "person", "without the field the app's own call is a person's: {by_hand}");
+}
+
+#[test]
+fn every_decision_is_logged_and_a_caller_that_names_a_session_without_its_token_is_unverified() {
+    let mut p = joined_pair_with("Alex Kim", &stub_that_shows_its_env());
+    p.live("Alex Kim");
+    let (first, second) = (p.propose("one"), p.propose("two"));
+    p.host_sees(&second, "waiting");
+
+    let mut claimant = Conn::connect(&p.host.paths.socket);
+    claimant.call("hello", json!({"caller": p.shared})).unwrap();
+    let by_claimant = claimant.call("share.reject", json!({"share": p.share, "proposal": first})).unwrap();
+    assert_eq!(proposal_in(&by_claimant, &first)["decided_by"]["kind"], "unverified", "a session id with no token is a claim: {by_claimant}");
+    assert_eq!(proposal_in(&by_claimant, &first)["from_guest"], true, "guest text is marked as such: {by_claimant}");
+    let by_app = p.hconn.call("share.reject", json!({"share": p.share, "proposal": second})).unwrap();
+    assert_eq!(proposal_in(&by_app, &second)["decided_by"]["kind"], "person", "{by_app}");
+
+    let shown = p.hconn.call("share.show", json!({"share": p.share})).unwrap();
+    let logged = shown["decisions"].as_array().unwrap_or_else(|| panic!("no decisions in {shown}"));
+    let kinds: Vec<&str> = logged.iter().map(|d| d["decided_by"]["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["person", "unverified"], "newest first: {shown}");
+    let entry = &logged[1];
+    assert_eq!((entry["proposal"].as_str(), entry["decision"].as_str(), entry["guest_name"].as_str()), (Some(first.as_str()), Some("rejected"), Some("Alex Kim")), "{shown}");
+    assert_eq!((entry["text_len"].as_u64(), entry["digest"].as_str().map(str::len), entry["machine"].as_str()), (Some(3), Some(64), Some("local")), "{shown}");
+    assert!(logged.iter().all(|d| d.get("text").is_none()), "the log keeps no proposal text: {shown}");
 }
 
 /// An ACP agent that has no steer: its turn n lasts until the file `$0.go<n>` exists, and it writes each prompt it reads to `$0.prompts`.
@@ -2126,4 +2171,104 @@ fn a_burst_of_proposals_from_four_guests_publishes_no_more_than_one_event_each()
         }
     }
     assert!(changes <= 13, "twelve proposals and the stop made {changes} events");
+}
+
+// ---- over Cloud's code server and a relay ---------------------------------------------------
+
+/// A Cloud server in this process, whose `/codes` route is the code server, and a relay on this machine. Both run on one runtime.
+struct Cloud {
+    server: Option<ktrlr_cloud_server::Server>,
+    relay: String,
+    _relay_server: Box<dyn std::any::Any>,
+    _data: tempfile::TempDir,
+    /// Last, so the servers above stop while it still runs.
+    rt: tokio::runtime::Runtime,
+}
+
+impl Cloud {
+    fn start() -> Cloud {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(data.path().join("cloud.json"), r#"{"listen": "127.0.0.1:0", "policies": [{"name": "team", "matches": ["*@example.com"]}]}"#).unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let server = rt.block_on(ktrlr_cloud_server::Server::start(data.path(), None)).unwrap();
+        let (relay, relay_server) = rt.block_on(share::run_test_relay());
+        Cloud { server: Some(server), relay: relay.to_string(), _relay_server: relay_server, _data: data, rt }
+    }
+
+    fn code_server(&self) -> String {
+        format!("ws://{}/codes", self.server.as_ref().unwrap().local_addr())
+    }
+}
+
+impl Drop for Cloud {
+    fn drop(&mut self) {
+        if let Some(server) = self.server.take() {
+            self.rt.block_on(server.stop());
+        }
+    }
+}
+
+const BURST_ROWS: usize = 1000;
+
+/// A claude that says "ready" to a first message and, to one that says burst, writes `BURST_ROWS` assistant rows as fast as it can.
+fn stub_that_streams_a_burst() -> String {
+    format!(
+        r#"#!/bin/sh
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"stub"}}'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.in"
+  case "$line" in
+    *'"content":"burst"'*'"type":"user"'*)
+      i=0
+      while [ $i -lt {BURST_ROWS} ]; do
+        printf '{{"type":"assistant","message":{{"id":"b%s","content":[{{"type":"text","text":"row %s"}}]}}}}\n' "$i" "$i"
+        i=$((i+1))
+      done
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"burst done"}}' ;;
+    *'"type":"user"'*)
+      printf '%s\n' '{{"type":"assistant","message":{{"id":"m1","content":[{{"type":"text","text":"ready"}}]}}}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ready"}}' ;;
+  esac
+done
+"#
+    )
+}
+
+#[test]
+fn a_guest_reads_a_fast_stream_proposes_and_the_host_approves_through_cloud_codes_and_a_relay() {
+    let cloud = Cloud::start();
+    let stub = stub_that_streams_a_burst();
+    let host = Host::start_over(true, &stub, Some(cloud.code_server()), Some(cloud.relay.clone()));
+    let mut hconn = host.conn();
+    let created = hconn.call("session.create", json!({"name": "Burst", "workspace": "local/workspace/personal:cv", "prompt": "hello"})).unwrap();
+    let shared = bare(created["id"].as_str().unwrap()).to_owned();
+    conversation_until(&mut hconn, &shared, |v| v["items"].as_array().unwrap().iter().any(|i| i["text"] == "ready"));
+
+    let guest = Host::start_over(false, &stub, Some(cloud.code_server()), Some(cloud.relay.clone()));
+    let mut gconn = guest.conn();
+    let made = hconn.call("share.create", json!({"session": shared})).unwrap();
+    let share = made["id"].as_str().unwrap().to_owned();
+    let joined = gconn.call("share.join", json!({"code": made["code"], "name": "Alex Kim"})).unwrap();
+    let id = joined["id"].as_str().unwrap().to_owned();
+    let (gid, _) = host.asking(&mut hconn, &share, "Alex Kim");
+    hconn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
+    joined_until(&mut gconn, &id, |v| v["state"] == "live" && v["rows"].as_array().unwrap().iter().any(|r| r["text"] == "ready"));
+
+    let started = std::time::Instant::now();
+    hconn.call("conversation.send", json!({"session": shared, "text": "burst"})).unwrap();
+    let last = format!("row {}", BURST_ROWS - 1);
+    let shown = joined_until(&mut gconn, &id, |v| v["state"] == "failed" || v["rows"].as_array().unwrap().iter().any(|r| r["text"] == last.as_str()));
+    let took = started.elapsed();
+    assert_eq!(shown["state"], "live", "the guest kept its link through a fast stream: {}", shown["error"]);
+    let got: BTreeSet<&str> = shown["rows"].as_array().unwrap().iter().filter_map(|r| r["text"].as_str()).filter(|t| t.starts_with("row ")).collect();
+    let all: BTreeSet<String> = (0..BURST_ROWS).map(|i| format!("row {i}")).collect();
+    assert_eq!(got.len(), BURST_ROWS, "every row of the burst reached the guest: missing {:?}", all.iter().filter(|r| !got.contains(r.as_str())).take(5).collect::<Vec<_>>());
+    eprintln!("{BURST_ROWS} rows reached the guest in {took:?}: {:.0} rows/s", BURST_ROWS as f64 / took.as_secs_f64());
+
+    let proposed = gconn.call("share.propose", json!({"joined": id, "text": "please add tests"})).unwrap();
+    let proposal = listed(&proposed).iter().rfind(|p| p["mine"] == true).unwrap()["id"].as_str().unwrap().to_owned();
+    share_until(&mut hconn, &share, |v| listed(v).iter().any(|p| p["id"] == proposal.as_str() && p["state"] == "waiting"));
+    hconn.call("share.approve", json!({"share": share, "proposal": proposal})).unwrap();
+    test_support::wait_for("the agent reads the approved text", || host.agent_messages().contains(&"\u{200B}please add tests".to_owned()));
+    joined_until(&mut gconn, &id, |v| listed(v).iter().any(|p| p["id"] == proposal.as_str() && p["state"] == "approved"));
 }

@@ -373,7 +373,7 @@ fn detail_line(guest: &Guest, facts: &RowFacts) -> impl IntoElement {
         .child(words)
 }
 
-/// The words a guest who asks reads out, for the host to compare with the toast's.
+/// The line under a guest who asks: that they used the code, and the words that show the link is up.
 fn check_words(guest: &Guest) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("conversation-share-words-{}", guest.id)))
@@ -541,7 +541,11 @@ mod tests {
         assert!(cx.debug_bounds("conversation-share-allow-2").is_none(), "a guest who is in has none");
         assert!(cx.debug_bounds("conversation-share-words-1").is_some(), "the check words are in the row, as in the toast");
         let guest = host.read_with(cx, |_, _| crate::daemon::with_shares(|shares| shares.get("local/sh-ask").and_then(|s| s.guest(1).cloned())).expect("the guest is known"));
-        assert_eq!((guest.shown_name().as_str(), guest.words_line().as_str(), guest.initials().as_str()), ("Mia Lind", "Words: amber-tiger", "ML"), "the row draws the cleaned name and words");
+        assert_eq!(
+            (guest.shown_name().as_str(), guest.words_line().as_str(), guest.initials().as_str()),
+            ("Mia Lind", "Connected with the code. Words: amber-tiger", "ML"),
+            "the row draws the cleaned name and words"
+        );
 
         click(cx, "conversation-share-allow-1");
         click(cx, "conversation-share-deny-1");

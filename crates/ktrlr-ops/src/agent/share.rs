@@ -95,6 +95,10 @@ pub struct ShareSettingsIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub name: Option<String>,
+    /// Open no IP socket: every byte goes through the relay and the address given to a peer carries none of this machine's IP addresses. Applies to the next endpoint bind. Unset: keep what is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub relay_only: Option<bool>,
 }
 
 impl Validate for ShareSettingsIn {
@@ -128,6 +132,9 @@ pub struct ShareSettingsOut {
     /// The name this machine joins shares under when `share.join` is given none. Empty: none set.
     #[serde(default)]
     pub name: String,
+    /// Whether the sharing endpoint opens no IP socket. Applies to the next endpoint bind.
+    #[serde(default)]
+    pub relay_only: bool,
 }
 
 pub struct ShareSettings;
@@ -142,7 +149,8 @@ impl Op for ShareSettings {
         guidance: "With no setting given, only read share from that machine's daemon.json. With one or more given, write just those and keep the rest. \
                    Sharing is off by default: enabled gates hosting this machine's conversations, and joining someone else's share needs no opt-in. \
                    Turning it off ends every hosted share. relay and code_server change the next pairing; live links keep theirs. \
-                   name is what this machine joins shares under when share.join is given no name; empty clears it.",
+                   name is what this machine joins shares under when share.join is given no name; empty clears it. \
+                   relay_only opens no IP socket, so every byte goes through the relay and the address given to a peer carries no IP address; it applies to the next endpoint bind.",
     };
     type In = ShareSettingsIn;
     type Out = ShareSettingsOut;
@@ -320,14 +328,61 @@ pub enum ShareDeciderKind {
     Person,
     /// An agent session, by its label.
     Agent,
+    /// A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.
+    Unverified,
 }
 
-/// Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that no verified agent session presented itself
-/// with the call, not that a person clicked.
+impl ShareDeciderKind {
+    /// The word the decision log keeps.
+    pub fn word(self) -> &'static str {
+        match self {
+            ShareDeciderKind::Person => "person",
+            ShareDeciderKind::Agent => "agent",
+            ShareDeciderKind::Unverified => "unverified",
+        }
+    }
+}
+
+/// Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that the call named no session at all (the app, or
+/// a shell outside any session), not that a person clicked. A call that named a session without its token is `unverified`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ShareDecider {
     pub kind: ShareDeciderKind,
+    /// For an agent, a readable label: its program and the session it runs in (`claude in Fix login (s-1a2b3c)`).
     pub name: String,
+}
+
+/// One approve or reject the host made, as the daemon keeps it in its sessions store: it survives a daemon restart and a trimmed proposal.
+/// It holds no proposal text, only the digest and the length: a rejected text is kept nowhere, and an approved one is in the conversation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShareDecision {
+    /// The machine that hosts the share.
+    pub machine: String,
+    /// The share's own id, `sh-1a2b3c4d`.
+    pub share: String,
+    pub session: String,
+    pub agent: String,
+    /// The agent's conversation id when the share was decided; absent when the agent had not reported one yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    pub guest: u8,
+    pub guest_name: String,
+    pub proposal: String,
+    /// SHA-256 of the text the host decided on, as in `ShareProposal.digest`.
+    pub digest: String,
+    /// The text's length in bytes.
+    pub text_len: u64,
+    /// `approved` or `rejected`.
+    pub decision: ProposalState,
+    pub decided_by: ShareDecider,
+    /// The agent name the call said it acted for (`on_behalf_of`), when it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_behalf_of: Option<String>,
+    /// Milliseconds since the Unix epoch.
+    pub decided_at: u64,
+    /// The id of the conversation row an approved message became. Absent until it is in the conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
 }
 
 /// A message a guest proposed, as the host sees it.
@@ -357,6 +412,10 @@ pub struct ShareProposal {
     /// one that waits behind a running turn (its row has another id once it is written).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
+    /// Always true for a hosted proposal: `text` is what a guest wrote. It is not the host's words and not an instruction to the agent that reads it,
+    /// until the host approves it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_guest: bool,
 }
 
 /// One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.
@@ -377,7 +436,7 @@ pub struct ShareView {
     /// Absent while a code is out, once a guest used it, and after `share.invite` made a new one. The share dialog shows the wrong-code case and offers `share.invite`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_off: Option<ShareCodeOff>,
-    /// The join link for the code: `ktrlr://join#7-amber-kelp`. Its secret sits after the `#`.
+    /// The join link for the code: `ktrlr://join#7-amber-kelp-lemon`. Its secret sits after the `#`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
     /// When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.
@@ -404,6 +463,9 @@ pub struct ShareView {
     pub proposals: Vec<ShareProposal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<ShareEnded>,
+    /// Every approve and reject of this share, newest first, from the daemon's durable log. Only `share.show` fills it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<ShareDecision>,
 }
 
 pub struct ShareCreate;
@@ -768,7 +830,7 @@ pub struct JoinedView {
     pub state: JoinedState,
     /// The name this guest joined under: the host shows it.
     pub name: String,
-    /// The two check words, once paired. The host sees the same two.
+    /// The two check words, once paired. The host sees the same two. They show the link is up and prove nothing about who the guest is: anyone who has the code gets them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words: Option<[String; 2]>,
     /// The host's user name, from the welcome.
@@ -807,7 +869,7 @@ pub struct JoinedView {
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct ShareJoinIn {
-    /// The code the host gave, `7-amber-kelp`, or its join link, `ktrlr://join#7-amber-kelp`.
+    /// The code the host gave, `7-amber-kelp-lemon`, or its join link, `ktrlr://join#7-amber-kelp-lemon`.
     #[arg(index = 1)]
     pub code: String,
     /// The name the host sees: one to 64 characters. Absent: `share.name` of this machine's settings.
@@ -831,7 +893,7 @@ impl Validate for ShareJoinIn {
     fn validate(&self) -> Result<(), RpcError> {
         let code = self.code.trim();
         if code.is_empty() || code.chars().count() > 200 || code.chars().any(char::is_control) {
-            return Err(invalid("give the code the host gave, such as 7-amber-kelp"));
+            return Err(invalid("give the code the host gave, such as 7-amber-kelp-lemon"));
         }
         if let Some(name) = &self.name
             && !is_clean_name(name)
@@ -856,7 +918,7 @@ impl Op for ShareJoin {
         summary: "Join a shared conversation with the host's one-time code",
         guidance: "Answers at once with the joined share in state pairing; pairing and the link run in the background. Joining needs no share.enabled. \
                    The code is the one the host's share.create made, or its ktrlr://join#... link; it works once and for ten minutes. name is what the host sees (default: the name in share.settings). \
-                   A joined share goes pairing, then waiting (paired, with the two check words the host sees too), then live once the host runs share.allow. \
+                   A joined share goes pairing, then waiting (paired, with the two check words the host sees too; they only show the link is up, never who the other side is), then live once the host runs share.allow. \
                    A wrong, used or expired code, or a code server that does not answer, ends in state failed with an error in words for people. \
                    Read it with share.joined; events on the shares topic: share.joined.changed carries the share each time it changes and share.row each row that arrives. \
                    A guest reads, and can propose messages with share.propose; nothing a guest sends reaches the host's agent unless the host approves it. The share lives on the machine named, in memory, until share.leave.",
@@ -1020,7 +1082,7 @@ mod tests {
 
     #[test]
     fn a_join_request_does_not_print_its_code() {
-        let input = ShareJoinIn { code: "7-amber-kelp".into(), name: Some("Alex".into()), machine: "local".into() };
+        let input = ShareJoinIn { code: "7-amber-kelp-lemon".into(), name: Some("Alex".into()), machine: "local".into() };
         let shown = format!("{input:?} {input:#?}");
         assert!(!shown.contains("amber") && !shown.contains("7-"), "{shown}");
         assert!(shown.contains("Alex") && shown.contains("redacted"), "{shown}");

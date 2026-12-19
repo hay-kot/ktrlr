@@ -310,6 +310,19 @@ CREATE INDEX conversation_inbox_by_agent ON conversation_inbox (session, agent, 
     "
 ALTER TABLE conversation_inbox ADD COLUMN verbatim INTEGER NOT NULL DEFAULT 0;
 ",
+    // The host's decisions on a guest's proposals (`share.approve`, `share.reject`). Shares live in memory, so this is the only record of who decided
+    // after a restart. It keeps the digest and the length of the text, not the text. A row outlives its session on purpose: it is an audit trail.
+    "
+CREATE TABLE share_decisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  machine TEXT NOT NULL, share TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL, conversation TEXT,
+  guest INTEGER NOT NULL, guest_name TEXT NOT NULL, proposal TEXT NOT NULL, digest TEXT NOT NULL, text_len INTEGER NOT NULL,
+  decision TEXT NOT NULL CHECK (decision IN ('approved','rejected')),
+  decided_kind TEXT NOT NULL, decided_by TEXT NOT NULL, on_behalf_of TEXT,
+  decided_at INTEGER NOT NULL, item TEXT,
+  UNIQUE (machine, share, proposal));
+CREATE INDEX share_decisions_by_session ON share_decisions (machine, session, id);
+",
 ];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.

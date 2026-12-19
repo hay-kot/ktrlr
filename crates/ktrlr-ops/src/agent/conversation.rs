@@ -499,9 +499,17 @@ pub struct ConversationView {
     /// The prompts queued for the agent (`conversation.queue`), in the order they go out; empty when none waits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<QueuedMessage>,
+    /// How many finished `!command` runs of the host go to the agent in front of the next plain message, which includes a guest's approved one.
+    /// Zero when none waits.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shell_waiting: u32,
     /// What `conversation.send` does while a turn runs, as the agent's protocol allows: absent until the agent's process is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steer: Option<Steer>,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 /// How a message sent during a turn reaches the agent.

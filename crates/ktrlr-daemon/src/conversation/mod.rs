@@ -486,6 +486,11 @@ impl Conversation {
         self.approved_items.contains(id) || self.not_sent.iter().any(|item| item.id == id && item.not_sent.as_ref().is_some_and(|unsent| unsent.text.starts_with(KEEP_PLAIN)))
     }
 
+    /// How many finished `!command` runs go in front of the next plain message, which `send_item` takes for an approved guest message too.
+    fn shell_waiting(&self) -> u32 {
+        u32::try_from(self.pending_shell.len()).unwrap_or(u32::MAX)
+    }
+
     fn end_turn(&mut self) {
         self.turn_started_at = None;
         self.activity = None;
@@ -1127,6 +1132,7 @@ fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord,
         context: conversation.and_then(|c| ContextUse::of(c.context_used?, c.context_window?)),
         commands: conversation.map(|c| with_terminal_commands(c.commands.clone(), c.agent)).unwrap_or_default(),
         queue: queue::waiting(state, key),
+        shell_waiting: conversation.map_or(0, Conversation::shell_waiting),
         steer: conversation.and_then(|c| c.driver.as_ref()).map(|d| d.steer()),
         turns: conversation.map(|c| c.turns.done.clone()).unwrap_or_default(),
     }
@@ -3536,6 +3542,18 @@ mod tests {
             assert!(plain.starts_with(KEEP_PLAIN), "so no agent finds a command character first");
         }
         assert_eq!(plain_for_agent("\u{200B}/already"), "\u{200B}/already", "a message sent again keeps one character, not two");
+    }
+
+    #[test]
+    fn the_view_counts_the_shell_runs_that_go_in_front_of_the_next_message() {
+        let run = |command: &str| shell::Run { command: command.into(), stdout: String::new(), stderr: String::new(), code: Some(0), stopped: false };
+        let mut conversation = Conversation::default();
+        assert_eq!(conversation.shell_waiting(), 0);
+        conversation.pending_shell.push(run("ls"));
+        conversation.pending_shell.push(run("pwd"));
+        assert_eq!(conversation.shell_waiting(), 2);
+        conversation.pending_shell.clear();
+        assert_eq!(conversation.shell_waiting(), 0, "a send takes them");
     }
 
     #[test]

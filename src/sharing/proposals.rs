@@ -81,6 +81,11 @@ impl Proposal {
     pub fn author(&self) -> String {
         shown_name(&self.author_name)
     }
+
+    /// Who answered it, in words; none while it waits.
+    pub fn decision_words(&self) -> Option<String> {
+        decision_words(self.state, self.decided_by.as_ref()?)
+    }
 }
 
 /// The key of proposal `id` of share `owner`, as `Proposal::qualified` makes it.
@@ -109,37 +114,93 @@ fn hides(c: char) -> bool {
             | '\u{FE00}'..='\u{FE0F}' | '\u{FFA0}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
-/// A text as the host must read it: exactly what the agent will get. Each character that draws nothing or looks like another is
-/// written as its code point, and blank lines that could push the words out of the box (at the start, at the end, or more than two in
-/// a row) become one visible line that counts them.
-pub fn revealed(text: &str) -> String {
-    let mut written = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c != '\n' && hides(c) {
-            written.push_str(&format!("\\u{{{:04X}}}", c as u32));
-        } else {
-            written.push(c);
-        }
-    }
-    mark_blank_lines(&written)
+/// A stretch of the card's text and how the card draws it. `shown` pieces are the card's own words about the text (a hidden character as its
+/// code point, a count of blank lines), not the guest's: they get their own style, so a guest who typed `\u{200B}` or `[40 blank lines]` itself
+/// does not look like a real one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub text: String,
+    pub shown: bool,
 }
 
-fn mark_blank_lines(text: &str) -> String {
-    if text.is_empty() {
-        return String::new();
+fn typed(text: impl Into<String>) -> Piece {
+    Piece { text: text.into(), shown: false }
+}
+
+fn shown(text: impl Into<String>) -> Piece {
+    Piece { text: text.into(), shown: true }
+}
+
+fn written_lines(text: &str) -> Vec<Vec<Piece>> {
+    let mut lines: Vec<Vec<Piece>> = vec![Vec::new()];
+    for c in text.chars() {
+        if c == '\n' {
+            lines.push(Vec::new());
+            continue;
+        }
+        let line = lines.last_mut().expect("there is always a line");
+        if hides(c) {
+            line.push(shown(format!("\\u{{{:04X}}}", c as u32)));
+        } else if let Some(last) = line.last_mut()
+            && !last.shown
+        {
+            last.text.push(c);
+        } else {
+            line.push(typed(c));
+        }
     }
-    let lines: Vec<&str> = text.split('\n').collect();
-    let blank = |line: &str| line.trim_matches(' ').is_empty();
-    let mut out: Vec<String> = Vec::new();
+    lines
+}
+
+/// A text as the host must read it: exactly what the agent will get. Each character that draws nothing or looks like another is
+/// written as its code point, and blank lines that could push the words out of the box (at the start, at the end, or more than two in
+/// a row) become one visible line that counts them. The pieces say which words are the card's own.
+pub fn revealed_pieces(text: &str) -> Vec<Piece> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<Piece> = Vec::new();
+    for (at, line) in mark_blank_lines(written_lines(text)).into_iter().enumerate() {
+        if at > 0 {
+            if let Some(last) = out.last_mut()
+                && !last.shown
+            {
+                last.text.push('\n');
+            } else {
+                out.push(typed("\n"));
+            }
+        }
+        for piece in line {
+            if !piece.shown
+                && let Some(last) = out.last_mut()
+                && !last.shown
+            {
+                last.text.push_str(&piece.text);
+            } else {
+                out.push(piece);
+            }
+        }
+    }
+    out
+}
+
+/// `revealed_pieces` as one string.
+pub fn revealed(text: &str) -> String {
+    revealed_pieces(text).into_iter().map(|piece| piece.text).collect()
+}
+
+fn mark_blank_lines(lines: Vec<Vec<Piece>>) -> Vec<Vec<Piece>> {
+    let blank = |line: &[Piece]| line.iter().all(|piece| !piece.shown && piece.text.trim_matches(' ').is_empty());
+    let mut out: Vec<Vec<Piece>> = Vec::new();
     let mut at = 0;
     while at < lines.len() {
-        if !blank(lines[at]) {
-            out.push(lines[at].to_owned());
+        if !blank(&lines[at]) {
+            out.push(lines[at].clone());
             at += 1;
             continue;
         }
         let start = at;
-        while at < lines.len() && blank(lines[at]) {
+        while at < lines.len() && blank(&lines[at]) {
             at += 1;
         }
         let (leading, trailing) = (start == 0, at == lines.len());
@@ -149,12 +210,147 @@ fn mark_blank_lines(text: &str) -> String {
             continue;
         }
         if leading || trailing || run > 2 {
-            out.push(format!("[{run} blank {}]", if run == 1 { "line" } else { "lines" }));
+            out.push(vec![shown(format!("[{run} blank {}]", if run == 1 { "line" } else { "lines" }))]);
         } else {
-            out.extend(lines[start..at].iter().map(|line| (*line).to_owned()));
+            out.extend(lines[start..at].iter().cloned());
         }
     }
-    out.join("\n")
+    out
+}
+
+/// How many of a kind of word a note names before it says "and more".
+const NOTED_WORDS: usize = 3;
+/// The longest word a note quotes, in characters.
+const NOTED_WORD_LEN: usize = 32;
+
+fn words_in_note(words: &[String]) -> String {
+    let quoted: Vec<String> = words
+        .iter()
+        .take(NOTED_WORDS)
+        .map(|word| {
+            let cut: String = word.chars().take(NOTED_WORD_LEN).collect();
+            revealed(&if cut.len() < word.len() { format!("{cut}...") } else { cut })
+        })
+        .collect();
+    let more = if words.len() > NOTED_WORDS { " and more" } else { "" };
+    format!("{}{more}", quoted.join(", "))
+}
+
+/// The words of `text` that start with `lead` and have a character after it that `starts` accepts. A word that holds `lead` after another character
+/// (an address like `a@b.c`) is not one. Quotes and brackets in front and punctuation behind are not part of the word.
+fn words_led_by(text: &str, lead: char, starts: impl Fn(char) -> bool) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for word in text.split(char::is_whitespace) {
+        let word = word.trim_start_matches(['(', '[', '{', '"', '\'', '`', '<']);
+        let Some(rest) = word.strip_prefix(lead) else { continue };
+        if !rest.chars().next().is_some_and(&starts) {
+            continue;
+        }
+        let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '`', '>']);
+        if !found.iter().any(|seen| seen == word) {
+            found.push(word.to_owned());
+        }
+    }
+    found
+}
+
+/// Words that start with `@` and a path-like character: an agent may read one as a file reference and put the file's content in the message.
+pub fn at_references(text: &str) -> Vec<String> {
+    words_led_by(text, '@', |c| c.is_alphanumeric() || matches!(c, '.' | '_' | '~' | '/' | '-'))
+}
+
+/// Words that start with `$` and a letter or an underscore: an agent may read one as a skill call or a variable.
+pub fn dollar_words(text: &str) -> Vec<String> {
+    words_led_by(text, '$', |c| c.is_alphabetic() || c == '_')
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Alphabet {
+    Latin,
+    Cyrillic,
+    Greek,
+}
+
+fn alphabet_of(c: char) -> Option<Alphabet> {
+    match c {
+        'a'..='z' | 'A'..='Z' | '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}' => Some(Alphabet::Latin),
+        '\u{0400}'..='\u{052F}' => Some(Alphabet::Cyrillic),
+        '\u{0370}'..='\u{03FF}' | '\u{1F00}'..='\u{1FFF}' => Some(Alphabet::Greek),
+        _ => None,
+    }
+}
+
+/// Words that mix Latin letters with Cyrillic or Greek ones: `paypal` written with a Cyrillic `a` looks like the Latin word and is another.
+pub fn mixed_alphabet_words(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for word in text.split(|c: char| !c.is_alphabetic()).filter(|word| !word.is_empty()) {
+        let alphabets: Vec<Alphabet> = word.chars().filter_map(alphabet_of).collect();
+        let mixed = alphabets.contains(&Alphabet::Latin) && alphabets.iter().any(|a| *a != Alphabet::Latin);
+        if mixed && !found.iter().any(|seen| seen == word) {
+            found.push(word.to_owned());
+        }
+    }
+    found
+}
+
+/// What the host's card warns about in a text, one line each: words an agent may read as more than words, and look-alike letters.
+pub fn text_notes(text: &str) -> Vec<String> {
+    let mut notes = Vec::new();
+    let files = at_references(text);
+    if !files.is_empty() {
+        notes.push(format!("The agent may read {} as a file reference.", words_in_note(&files)));
+    }
+    let dollars = dollar_words(text);
+    if !dollars.is_empty() {
+        notes.push(format!("The agent may read {} as a skill or a variable.", words_in_note(&dollars)));
+    }
+    let mixed = mixed_alphabet_words(text);
+    if !mixed.is_empty() {
+        notes.push(format!("{} mixes alphabets in one word and may look like another word.", words_in_note(&mixed)));
+    }
+    notes
+}
+
+/// The line for a host who has finished shell commands waiting: the daemon puts their output in front of the next plain message, and an
+/// approved message is one. It is one short line because the card keeps a one-line slot for it.
+pub fn shell_note(waiting: u64) -> Option<String> {
+    match waiting {
+        0 => None,
+        1 => Some("Your last shell command's output goes to the agent first.".to_owned()),
+        n => Some(format!("Your last {n} shell commands' output goes to the agent first.")),
+    }
+}
+
+/// `cards` with `shell_note` as the shell line of the ones that still wait for an answer.
+pub fn with_shell_note(cards: Vec<Card>, waiting: u64) -> Vec<Card> {
+    let Some(note) = shell_note(waiting) else { return cards };
+    cards
+        .into_iter()
+        .map(|mut card| {
+            if card.look == CardLook::Waiting {
+                card.shell = Some(note.clone());
+            }
+            card
+        })
+        .collect()
+}
+
+/// Who answered, in words for a card or a transcript row: the kind is said, so an agent's answer never reads as a person's.
+pub fn decision_words(state: ProposalState, by: &Decider) -> Option<String> {
+    let verb = match state {
+        ProposalState::Approved => "Approved",
+        ProposalState::Rejected => "Rejected",
+        _ => return None,
+    };
+    let name = by.name.trim();
+    Some(match (by.kind.as_str(), name.is_empty()) {
+        ("agent", true) => format!("{verb} by an agent"),
+        ("agent", false) => format!("{verb} by agent {name}"),
+        ("unverified", true) => format!("{verb} by an unverified caller"),
+        ("unverified", false) => format!("{verb} by {name} (unverified caller)"),
+        (_, true) => format!("{verb} by a person"),
+        (_, false) => format!("{verb} by {name}"),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,6 +446,13 @@ pub struct Card {
     pub look: CardLook,
     /// The card left while the pointer was over the cards: it keeps its place, faded and inert, until the pointer leaves.
     pub ghost: bool,
+    /// What the card warns about in the text and in what goes along with it, one line each.
+    pub notes: Vec<String>,
+    /// The shell output that goes to the agent ahead of this message. Kept apart from `notes` because it comes and goes while the card
+    /// waits, so the card draws it in a slot it always reserves.
+    pub shell: Option<String>,
+    /// Who approved it, for the card of an approved message that is not in the transcript yet.
+    pub decided: Option<String>,
 }
 
 impl Card {
@@ -294,6 +497,9 @@ pub fn host_cards(share: &Share, dismissed: &HashSet<String>, has_row: impl Fn(&
                 at: p.at,
                 look,
                 ghost: false,
+                notes: text_notes(&p.text),
+                shell: None,
+                decided: p.decision_words(),
             })
         })
         .collect()
@@ -347,8 +553,22 @@ mod tests {
         assert_eq!(GuestLook::Rejected.words("Priya").as_deref(), Some("Priya didn't send this"));
         assert_eq!(GuestLook::NotSent.words("Priya").as_deref(), Some("Not sent"));
         assert_eq!(GuestLook::Sent.words("Priya"), None, "a sent row is an ordinary message: nothing under it");
-        let card =
-            |look| Card { key: "s#a".into(), tag: "1:a".into(), id: "a".into(), share: "s".into(), guest: 1, author: "Alex Kim".into(), text: String::new(), digest: None, at: 0, look, ghost: false };
+        let card = |look| Card {
+            key: "s#a".into(),
+            tag: "1:a".into(),
+            id: "a".into(),
+            share: "s".into(),
+            guest: 1,
+            author: "Alex Kim".into(),
+            text: String::new(),
+            digest: None,
+            at: 0,
+            look,
+            ghost: false,
+            notes: Vec::new(),
+            shell: None,
+            decided: None,
+        };
         assert_eq!(card(CardLook::Waiting).title(), "Alex Kim wants to send");
         assert_eq!(card(CardLook::Gone).title(), "Alex Kim left before this was sent");
     }
@@ -428,6 +648,101 @@ mod tests {
         assert_eq!(revealed("\nhi"), "[1 blank line]\nhi");
         assert_eq!(revealed("hi\n"), "hi", "a last line break is no blank line");
         assert_eq!(revealed("   \nhi"), "[1 blank line]\nhi", "a line of spaces is blank");
+    }
+
+    #[test]
+    fn a_typed_escape_and_a_real_hidden_character_are_told_apart_by_their_piece() {
+        assert_eq!(revealed_pieces("a\u{200B}b"), vec![typed("a"), shown("\\u{200B}"), typed("b")]);
+        assert_eq!(revealed_pieces("a\\u{200B}b"), vec![typed("a\\u{200B}b")], "the guest typed the backslash form: it is the guest's text");
+        assert_eq!(revealed("a\\u{200B}b"), "a\\u{200B}b");
+        assert_eq!(revealed_pieces("[40 blank lines]\nx"), vec![typed("[40 blank lines]\nx")], "a typed count is the guest's");
+        assert_eq!(revealed_pieces(&format!("{}x", "\n".repeat(40))), vec![shown("[40 blank lines]"), typed("\nx")], "a real count is the card's");
+        assert_eq!(revealed_pieces(""), Vec::<Piece>::new());
+        let joined: String = revealed_pieces("run \u{200B}/clear\nnext\ta").iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(joined, revealed("run \u{200B}/clear\nnext\ta"));
+    }
+
+    #[test]
+    fn a_word_that_starts_with_at_or_dollar_is_flagged_and_an_address_is_not() {
+        assert_eq!(at_references("read @src/main.rs, then (@docs/a.md) and @~/notes."), ["@src/main.rs", "@docs/a.md", "@~/notes"]);
+        assert!(at_references("mail alex@example.com or an @ alone or @!").is_empty());
+        assert_eq!(at_references("@a @a"), ["@a"], "once");
+        assert_eq!(dollar_words("run $deploy now, or $HOME/x and \"$_x\""), ["$deploy", "$HOME/x", "$_x"]);
+        assert!(dollar_words("it costs $5 and $ alone and ${x} and $(ls)").is_empty());
+        let notes = text_notes("read @a.txt and $deploy");
+        assert_eq!(notes.len(), 2);
+        assert!(notes[0].contains("@a.txt") && notes[0].contains("file reference"), "{notes:?}");
+        assert!(notes[1].contains("$deploy"), "{notes:?}");
+        assert!(text_notes("a plain message").is_empty());
+        let many = text_notes("@a @b @c @d");
+        assert!(many[0].contains("@a, @b, @c and more") && !many[0].contains("@d"), "{many:?}");
+    }
+
+    #[test]
+    fn a_word_that_mixes_latin_with_cyrillic_or_greek_is_flagged() {
+        assert_eq!(mixed_alphabet_words("log in at p\u{0430}ypal now"), ["p\u{0430}ypal"]);
+        assert_eq!(mixed_alphabet_words("h\u{03B5}llo and \u{043F}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442} and caf\u{e9}"), ["h\u{03B5}llo"], "pure Cyrillic and accented Latin are fine");
+        assert!(mixed_alphabet_words("plain words, \u{3b1}\u{3b2}\u{3b3} and 42").is_empty());
+        let notes = text_notes("p\u{0430}ypal");
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("mixes alphabets"), "{notes:?}");
+    }
+
+    #[test]
+    fn the_card_says_who_answered_and_names_an_agent_as_one() {
+        let by = |kind: &str, name: &str| Decider { kind: kind.into(), name: name.into() };
+        assert_eq!(decision_words(ProposalState::Approved, &by("person", "hayden")).as_deref(), Some("Approved by hayden"));
+        assert_eq!(decision_words(ProposalState::Approved, &by("agent", "claude in Fix login (s-1)")).as_deref(), Some("Approved by agent claude in Fix login (s-1)"));
+        assert_eq!(decision_words(ProposalState::Rejected, &by("unverified", "s-9")).as_deref(), Some("Rejected by s-9 (unverified caller)"));
+        assert_eq!(decision_words(ProposalState::Approved, &by("agent", " ")).as_deref(), Some("Approved by an agent"));
+        assert_eq!(decision_words(ProposalState::Waiting, &by("person", "x")), None);
+        let approved: Proposal = serde_json::from_value(json!({ "id": "p", "guest": 1, "state": "approved", "decided_by": { "kind": "agent", "name": "claude in X (s-1)" } })).unwrap();
+        assert_eq!(approved.decision_words().as_deref(), Some("Approved by agent claude in X (s-1)"));
+        assert_eq!(proposal("q", 1, "waiting", "hi").decision_words(), None);
+    }
+
+    #[test]
+    fn waiting_shell_output_is_noted_on_the_cards_that_wait_only() {
+        assert_eq!(shell_note(0), None);
+        assert!(shell_note(1).unwrap().contains("last shell command"));
+        assert!(shell_note(3).unwrap().contains("last 3 shell commands"));
+        assert!(shell_note(3).unwrap().len() < 80, "the card shows it on one line");
+        let card = |look| Card {
+            key: "s#a".into(),
+            tag: "1:a".into(),
+            id: "a".into(),
+            share: "s".into(),
+            guest: 1,
+            author: "A".into(),
+            text: String::new(),
+            digest: None,
+            at: 0,
+            look,
+            ghost: false,
+            notes: vec!["x".into()],
+            shell: None,
+            decided: None,
+        };
+        let cards = with_shell_note(vec![card(CardLook::Waiting), card(CardLook::Sent), card(CardLook::Gone)], 2);
+        assert_eq!(cards.iter().map(|c| c.shell.is_some()).collect::<Vec<_>>(), [true, false, false]);
+        assert!(cards.iter().all(|c| c.notes.len() == 1), "the text's own notes stay as they were");
+        assert_eq!(with_shell_note(vec![card(CardLook::Waiting)], 0)[0].shell, None);
+    }
+
+    #[test]
+    fn a_host_card_carries_the_notes_for_its_text_and_who_approved_it() {
+        let share = share_with(
+            "allowed",
+            "allowed",
+            json!([
+                { "id": "a", "guest": 1, "author_name": "Alex", "text": "read @a.txt", "at": 5, "state": "waiting" },
+                { "id": "b", "guest": 1, "author_name": "Alex", "text": "fine", "at": 6, "state": "approved", "decided_by": { "kind": "agent", "name": "claude in X (s-1)" } },
+            ]),
+        );
+        let cards = host_cards(&share, &HashSet::new(), no_row);
+        assert_eq!(cards.len(), 2);
+        assert!(cards[0].notes[0].contains("@a.txt"), "{:?}", cards[0].notes);
+        assert_eq!((cards[1].look, cards[1].decided.as_deref()), (CardLook::Sent, Some("Approved by agent claude in X (s-1)")));
     }
 
     #[test]
@@ -527,6 +842,9 @@ mod tests {
             at: 0,
             look,
             ghost: false,
+            notes: Vec::new(),
+            shell: None,
+            decided: None,
         };
         let held = vec![card("a", CardLook::Waiting), card("b", CardLook::Waiting), card("c", CardLook::Waiting)];
         let fresh = vec![card("b", CardLook::Waiting), card("c", CardLook::Waiting), card("d", CardLook::Waiting)];
