@@ -9,7 +9,7 @@ use gpui::*;
 use crate::conversation_view::{ConversationView, space};
 use crate::daemon;
 use crate::settings::{color as c, z};
-use crate::sharing::joined::{JoinedState, JoinedView, conversation_session};
+use crate::sharing::joined::{CONVERSATION_AGENT, JoinedState, JoinedView, conversation_session};
 use crate::ui::{self, Button, ButtonKind, shell, tokens};
 
 /// The pane's `view` id.
@@ -27,7 +27,7 @@ impl EventEmitter<GuestViewEvent> for GuestView {}
 
 pub struct GuestView {
     joined: String,
-    conversation: Option<(String, Entity<ConversationView>)>,
+    conversation: Option<Entity<ConversationView>>,
     /// A Leave is on its way: its button waits so a second click is not a second call.
     leaving: bool,
     _watch: Task<()>,
@@ -48,25 +48,29 @@ impl GuestView {
         daemon::with_joined(|joined| joined.get(&self.joined).cloned())
     }
 
-    /// The share moved: the conversation view exists once the welcome named the agent, and its host name follows the share.
+    /// The share moved: its conversation view follows the host's name. The rows are held under the share's id alone, so the agent's
+    /// name arriving later does not change which rows the view reads.
     pub(crate) fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.current() else {
             cx.notify();
             return;
         };
-        let agent = view.agent_name();
-        if self.conversation.as_ref().is_none_or(|(held, _)| *held != agent) {
-            let session = conversation_session(&self.joined);
-            let host = view.host_name();
-            let conversation = cx.new(|cx| ConversationView::guest(&session, &agent, &host, window, cx));
-            self.conversation = Some((agent, conversation));
-        } else if let Some((_, conversation)) = &self.conversation {
-            let host = view.host_name();
+        let host = view.host_name();
+        if let Some(conversation) = &self.conversation {
             conversation.update(cx, |conversation, cx| conversation.set_host(&host, cx));
+        } else {
+            let session = conversation_session(&self.joined);
+            self.conversation = Some(cx.new(|cx| ConversationView::guest(&session, CONVERSATION_AGENT, &host, window, cx)));
         }
         if view.is_over() || self.leaving && view.state != JoinedState::Live {
             self.leaving = false;
         }
+        cx.notify();
+    }
+
+    /// `share.leave` failed: Leave works again.
+    pub fn leave_failed(&mut self, cx: &mut Context<Self>) {
+        self.leaving = false;
         cx.notify();
     }
 
@@ -143,17 +147,17 @@ impl GuestView {
                 .id("guest-ended")
                 .debug_selector(|| "guest-ended".into())
                 .flex()
-                .flex_col()
                 .flex_none()
-                .gap(z(space::TIGHT))
+                .items_center()
+                .gap(z(space::ROW))
+                .h(z(shell::FOOTER))
                 .px(z(shell::BAR_PAD))
-                .py(z(space::ROW))
                 .border_t_1()
                 .border_color(c("border"))
                 .text_size(z(tokens::text::DETAIL))
                 .text_color(c("muted"))
-                .child(format!("This share has ended. {why}"))
-                .child(div().text_color(c("dim")).child("This is the last you saw; it is not saved."))
+                .child(div().flex_1().min_w_0().truncate().child(format!("This share has ended. {why}")))
+                .child(div().flex_none().text_color(c("dim")).child("This is the last you saw; it is not saved."))
                 .into_any_element();
         }
         if view.state == JoinedState::Offline {
@@ -187,6 +191,9 @@ impl Render for GuestView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div().id("guest-view").size_full().flex().flex_col().bg(c("surface"));
         let Some(view) = self.current() else {
+            if !daemon::with_joined(|joined| joined.listed) {
+                return div().id("guest-loading").debug_selector(|| "guest-loading".into()).size_full().bg(c("surface"));
+            }
             let close = Button::new("guest-gone-close", "Close", ButtonKind::Secondary).on_click(cx.listener(|this, _, _, cx| this.close(cx)));
             return root
                 .child(ui::empty_state("This shared conversation is closed", Some("A share does not survive a restart, and nothing of it is saved.".into())))
@@ -194,13 +201,8 @@ impl Render for GuestView {
         };
         let over = view.is_over();
         let dimmed = over || view.state == JoinedState::Offline;
-        let transcript = div()
-            .id("guest-transcript")
-            .debug_selector(|| "guest-transcript".into())
-            .flex_1()
-            .min_h_0()
-            .when(dimmed, |d| d.opacity(tokens::fade::INACTIVE))
-            .children(self.conversation.as_ref().map(|(_, conversation)| conversation.clone()));
+        let transcript =
+            div().id("guest-transcript").debug_selector(|| "guest-transcript".into()).flex_1().min_h_0().when(dimmed, |d| d.opacity(tokens::fade::INACTIVE)).children(self.conversation.clone());
         root.child(self.bar(&view, over, cx)).child(transcript).child(self.footer(&view))
     }
 }
@@ -251,6 +253,12 @@ mod tests {
         qualified
     }
 
+    fn hold_raw(id: &str, mut reply: Value, rows: Vec<Value>) {
+        reply["rows"] = Value::Array(rows);
+        daemon::apply_joined_for_test("local", reply.clone());
+        daemon::hold_joined_for_test(&format!("local/{id}"), reply);
+    }
+
     fn open<'a>(cx: &'a mut TestAppContext, joined: &str) -> (Entity<Host>, &'a mut VisualTestContext) {
         cx.update(gpui_base::init);
         let joined = joined.to_owned();
@@ -289,9 +297,9 @@ mod tests {
         cx.debug_bounds(selector).is_some()
     }
 
-    fn items(id: &str, agent: &str) -> Vec<String> {
+    fn items(id: &str) -> Vec<String> {
         let session = crate::sharing::joined::conversation_session(id);
-        daemon::with_conversation(&session, agent, |c| c.map(|c| c.items.iter().filter_map(|i| i["id"].as_str().map(str::to_owned)).collect()).unwrap_or_default())
+        daemon::with_conversation(&session, crate::sharing::joined::CONVERSATION_AGENT, |c| c.map(|c| c.items.iter().filter_map(|i| i["id"].as_str().map(str::to_owned)).collect()).unwrap_or_default())
     }
 
     #[gpui::test]
@@ -304,7 +312,7 @@ mod tests {
         for selector in ["guest-close", "guest-ended", "guest-offline", "guest-state", "conversation-composer-area", "conversation-live-stop"] {
             assert!(!drawn(cx, selector), "{selector} is not drawn on a live share");
         }
-        assert_eq!(items("local/sj-live", "claude"), ["m1", "m2"]);
+        assert_eq!(items("local/sj-live"), ["m1", "m2"]);
     }
 
     #[gpui::test]
@@ -323,23 +331,23 @@ mod tests {
         let (host, cx) = open(cx, &id);
         daemon::apply_joined_row_for_test("local", "sj-rows", message("m2", "assistant", "hello"));
         sync(&host, cx);
-        assert_eq!(items("local/sj-rows", "claude"), ["m1", "m2"], "share.row puts the row in the tab");
+        assert_eq!(items("local/sj-rows"), ["m1", "m2"], "share.row puts the row in the tab");
         daemon::apply_joined_row_for_test("local", "sj-rows", message("m2", "assistant", "hello there"));
-        assert_eq!(items("local/sj-rows", "claude"), ["m1", "m2"], "a row with a known id replaces it where it stands");
+        assert_eq!(items("local/sj-rows"), ["m1", "m2"], "a row with a known id replaces it where it stands");
         hold("sj-rows", "live", json!({ "revision": 2 }), vec![message("n1", "user", "after the snapshot")]);
         sync(&host, cx);
-        assert_eq!(items("local/sj-rows", "claude"), ["n1"], "a new revision read again replaces every row");
+        assert_eq!(items("local/sj-rows"), ["n1"], "a new revision read again replaces every row");
     }
 
     #[test]
     fn a_row_that_comes_before_the_read_answers_goes_on_top_of_it() {
         daemon::apply_joined_for_test("local", view("sj-early", "live", json!({})));
         daemon::apply_joined_row_for_test("local", "sj-early", message("late", "assistant", "came during the read"));
-        assert!(items("local/sj-early", "claude").is_empty(), "nothing is held before the read answers");
+        assert!(items("local/sj-early").is_empty(), "nothing is held before the read answers");
         let mut reply = view("sj-early", "live", json!({}));
         reply["rows"] = json!([message("first", "user", "hi")]);
         daemon::hold_joined_for_test("local/sj-early", reply);
-        assert_eq!(items("local/sj-early", "claude"), ["first", "late"]);
+        assert_eq!(items("local/sj-early"), ["first", "late"]);
     }
 
     #[gpui::test]
@@ -366,16 +374,70 @@ mod tests {
         assert!(drawn(cx, "guest-ended") && drawn(cx, "guest-state"));
         assert!(drawn(cx, "guest-close") && !drawn(cx, "guest-leave"), "Leave becomes Close");
         assert!(!drawn(cx, "guest-info"));
-        assert_eq!(items("local/sj-end", "claude"), ["m1", "t1"], "the transcript stays as it was last seen");
+        assert_eq!(items("local/sj-end"), ["m1", "t1"], "the transcript stays as it was last seen");
         click(cx, "guest-close");
         assert_eq!(events(&host, cx), [GuestViewEvent::Close("local/sj-end".to_owned())]);
     }
 
     #[gpui::test]
     fn a_tab_whose_share_is_gone_says_so_and_offers_close(cx: &mut TestAppContext) {
+        daemon::mark_joined_listed_for_test();
         let (host, cx) = open(cx, "local/sj-nothing");
         assert!(!drawn(cx, "guest-bar"));
         click(cx, "guest-gone-close");
         assert_eq!(events(&host, cx), [GuestViewEvent::Close("local/sj-nothing".to_owned())]);
+    }
+
+    #[gpui::test]
+    fn leave_works_again_once_the_window_says_it_failed(cx: &mut TestAppContext) {
+        let id = hold("sj-fail", "live", json!({}), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        click(cx, "guest-leave");
+        let view = cx.read(|cx| host.read(cx).view.clone());
+        cx.update(|_, cx| view.update(cx, |view, cx| view.leave_failed(cx)));
+        click(cx, "guest-leave");
+        assert_eq!(events(&host, cx).len(), 2, "the second Leave is a call again");
+    }
+
+    #[gpui::test]
+    fn the_ended_line_is_as_tall_as_the_info_line_and_nothing_moves(cx: &mut TestAppContext) {
+        let id = hold("sj-tall", "live", json!({}), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        let (info, transcript) = (cx.debug_bounds("guest-info").unwrap(), cx.debug_bounds("guest-transcript").unwrap());
+        daemon::apply_joined_for_test("local", view("sj-tall", "ended", json!({ "ended": { "reason": "stopped", "at": 1_800_000_000_000u64 } })));
+        sync(&host, cx);
+        let ended = cx.debug_bounds("guest-ended").unwrap();
+        assert_eq!((ended.size.height, ended.origin.y), (info.size.height, info.origin.y), "the same slot, the same height");
+        assert_eq!(cx.debug_bounds("guest-transcript"), Some(transcript), "the transcript does not move");
+    }
+
+    #[test]
+    fn the_rows_stay_under_the_share_when_the_agents_name_arrives_and_forget_removes_them_all() {
+        let session = crate::sharing::joined::conversation_session("local/sj-key");
+        let held = |agent: &str| daemon::with_conversation(&session, agent, |c| c.is_some());
+        let mut early = view("sj-key", "live", json!({}));
+        early.as_object_mut().unwrap().remove("agent");
+        hold_raw("sj-key", early, vec![message("a", "user", "before the welcome")]);
+        hold("sj-key", "live", json!({ "revision": 2 }), vec![message("b", "user", "after it")]);
+        assert_eq!(items("local/sj-key"), ["b"]);
+        assert!(!held("agent") && !held("claude"), "no copy under a name that changes");
+        daemon::forget_joined("local/sj-key");
+        assert!(!held(crate::sharing::joined::CONVERSATION_AGENT), "forget removes the rows");
+        assert!(daemon::with_joined(|j| j.get("local/sj-key").is_none()));
+    }
+
+    #[gpui::test]
+    fn every_card_that_asks_is_faded_and_inert_for_a_guest(cx: &mut TestAppContext) {
+        let plan = json!({ "id": "plan", "kind": "tool", "tool": { "name": "ExitPlanMode", "input": { "plan": "1. Add the table" }, "output": "", "status": "asking", "request": "r-plan" } });
+        let question = json!({ "id": "ask", "kind": "tool", "tool": { "name": "AskUserQuestion", "output": "", "status": "asking", "request": "r-ask",
+            "input": { "questions": [{ "question": "Which one?", "header": "Pick", "options": [{ "label": "a", "description": "A" }, { "label": "b", "description": "B" }] }] } } });
+        let with_request = json!({ "id": "run", "kind": "tool", "tool": { "name": "Bash", "input": { "command": "ls" }, "output": "", "status": "asking", "request": "r-run" } });
+        let id = hold("sj-cards", "live", json!({}), vec![plan, question, with_request, asking("bare")]);
+        let (host, cx) = open(cx, &id);
+        for selector in ["conversation-guest-asks-plan", "conversation-guest-asks-ask", "conversation-guest-asks-run", "conversation-guest-asks-bare"] {
+            assert!(drawn(cx, selector), "{selector} is faded and inert");
+        }
+        let built = cx.read(|cx| host.read(cx).view.read(cx).conversation.as_ref().map(|c| c.read(cx).answer_cards()));
+        assert_eq!(built, Some(0), "no answer card exists for a guest to type into");
     }
 }

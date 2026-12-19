@@ -71,7 +71,19 @@ pub fn is_invisible(c: char) -> bool {
 
 /// Text a guest chose, as every screen draws it: no control or invisible characters, at most `NAME_LIMIT` characters, trimmed.
 pub fn clean_text(raw: &str) -> String {
-    let clean: String = raw.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(NAME_LIMIT).collect();
+    cleaned(raw, NAME_LIMIT)
+}
+
+/// The most characters of an error's words that a screen shows.
+pub const MESSAGE_LIMIT: usize = 300;
+
+/// `clean_text` for an error's words, which are longer than a name: the host and the transport write them.
+pub fn clean_message(raw: &str) -> String {
+    cleaned(raw, MESSAGE_LIMIT)
+}
+
+fn cleaned(raw: &str, limit: usize) -> String {
+    let clean: String = raw.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(limit).collect();
     clean.trim().to_owned()
 }
 

@@ -2446,15 +2446,20 @@ fn request_joined_read(id: String) {
 /// Reads the rows of a joined share with `share.joined` when its revision moved. Its own connection keeps a slow read from holding up `call`.
 fn joined_loop() {
     while let Ok(id) = JOINED_READ.1.recv_blocking() {
+        let stamp = shared().joined.stamp(&id);
         let read = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()).and_then(|mut client| client.call("share.joined", json!({ "joined": id })));
         match read {
             Ok(mut reply) => {
                 own_ids(&mut reply);
-                change(|s| s.hold_joined(&id, reply));
+                change(|s| s.hold_joined(&id, reply, stamp));
             }
             Err(e) => tracing::info!("share.joined: {}", e.message),
         }
     }
+}
+
+fn joined_key(id: &str) -> ConversationKey {
+    conversation_key(&crate::sharing::joined::conversation_session(id), crate::sharing::joined::CONVERSATION_AGENT)
 }
 
 /// What the conversation view holds as the head of a joined conversation: the agent, and a live line while the host's agent works.
@@ -2482,8 +2487,7 @@ impl Shared {
         if view.machine.is_empty() {
             view.machine = machine.to_owned();
         }
-        let key = conversation_key(&crate::sharing::joined::conversation_session(&view.qualified_id()), &view.agent_name());
-        if let Some(conversation) = self.conversations.get_mut(&key) {
+        if let Some(conversation) = self.conversations.get_mut(&joined_key(&view.qualified_id())) {
             conversation.set_view(joined_head(&view));
         }
     }
@@ -2491,17 +2495,15 @@ impl Shared {
     fn apply_joined_row(&mut self, data: &Value) {
         let machine = data["machine"].as_str().unwrap_or("local");
         let Some(id) = data["joined"].as_str().map(|id| crate::sharing::state::qualify(machine, id)) else { return };
-        let Some(view) = self.joined.get(&id).cloned() else { return };
         if self.joined.row(&id, &data["row"]) == crate::sharing::joined::RowAction::Apply {
-            let key = conversation_key(&crate::sharing::joined::conversation_session(&id), &view.agent_name());
-            if let Some(conversation) = self.conversations.get_mut(&key) {
+            if let Some(conversation) = self.conversations.get_mut(&joined_key(&id)) {
                 conversation.put(data["row"].clone());
             }
         }
     }
 
     /// The answer of `share.joined`: its rows become the conversation, and rows that came during the read go on top of it.
-    fn hold_joined(&mut self, id: &str, mut reply: Value) {
+    fn hold_joined(&mut self, id: &str, mut reply: Value, stamp: Option<u64>) {
         let Some(rows) = reply.get_mut("rows").map(Value::take) else { return };
         let Ok(mut view) = serde_json::from_value::<crate::sharing::JoinedView>(reply.clone()) else { return };
         if view.machine.is_empty() {
@@ -2513,9 +2515,9 @@ impl Shared {
         for row in self.joined.rows_held(id, view.revision) {
             conversation.put(row);
         }
-        self.conversations.insert(conversation_key(&crate::sharing::joined::conversation_session(id), &view.agent_name()), conversation);
+        self.conversations.insert(joined_key(id), conversation);
         self.conversation_heads += 1;
-        self.joined.apply(&view.machine.clone(), &reply);
+        self.joined.apply_read(id, stamp, &reply);
     }
 }
 
@@ -2532,9 +2534,8 @@ pub fn with_joined<T>(f: impl FnOnce(&crate::sharing::Joined) -> T) -> T {
 /// The app is done with a joined share the daemon forgot or ended: its rows and its entry go.
 pub fn forget_joined(id: &str) {
     change(|s| {
-        if let Some(view) = s.joined.get(id).cloned() {
-            s.conversations.remove(&conversation_key(&crate::sharing::joined::conversation_session(id), &view.agent_name()));
-        }
+        let session = crate::sharing::joined::conversation_session(id);
+        s.conversations.retain(|(held, _), _| *held != session);
         s.joined.forget(id);
     });
 }
@@ -2548,8 +2549,14 @@ pub fn apply_joined_for_test(machine: &str, view: Value) {
 }
 
 #[cfg(test)]
+pub fn mark_joined_listed_for_test() {
+    change(|s| s.joined.listed = true);
+}
+
+#[cfg(test)]
 pub fn hold_joined_for_test(id: &str, reply: Value) {
-    change(|s| s.hold_joined(id, reply));
+    let stamp = shared().joined.stamp(id);
+    change(|s| s.hold_joined(id, reply, stamp));
 }
 
 #[cfg(test)]

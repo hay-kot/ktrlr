@@ -2794,7 +2794,7 @@ when the feature is on again; only closing a tab removes it.
   the link. It follows the join in place and, once the host lets the guest in, closes into the guest tab: a `shared-conversation` tab next to the sessions, with no sidebar row.
   The tab shows the host's rows read only, with no composer, and a tool card that asks keeps its Allow and Decline faded ("Only <host> can answer."). A lost link shows
   "Couldn't connect to <host>" in a strip at the bottom; an ended share stays dimmed with its reason, and Leave becomes Close. `share.leave {joined}` leaves a joined share
-  (`joined` carries its machine, `local/sj-1a2b3c4d`) or, on one that ended, forgets it and closes its tab. Closing the tab leaves the share. Sharing is off by default and not usable yet.
+  (`joined` carries its machine, `local/sj-1a2b3c4d`) or, on one that ended, forgets it. Closing the tab leaves the share; a tab that goes some other way (a layout reapply) comes back while the share is live. Sharing is off by default and not usable yet.
 - Each page's sidebar is its own: drag its edge to resize it, Cmd+B
   (Ctrl+Shift+B) hides it, and right-click the sidebar button (or
   `layout.flip {"id": "sidebar"}`) to move it to the other side. Each page

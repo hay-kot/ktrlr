@@ -155,6 +155,18 @@ struct Entry {
     rows_revision: Option<u64>,
     /// Rows that came while the read was on its way: they apply on top of its answer.
     pending: Vec<Value>,
+    /// Counts the events and lists that moved the view. A read that started before the latest one is stale.
+    stamp: u64,
+}
+
+impl Entry {
+    /// Ended and failed are final: a view that says the share is live again came late and is dropped.
+    fn take(&mut self, view: JoinedView) {
+        if self.view.is_over() && !view.is_over() {
+            return;
+        }
+        self.view = view;
+    }
 }
 
 /// The most rows kept while a read is on its way.
@@ -173,7 +185,13 @@ pub struct Joined {
     items: BTreeMap<String, Entry>,
     /// How many times a joined share changed.
     pub changes: u64,
+    /// `share.list` answered at least once. Until then a missing share may only not have been listed yet.
+    pub listed: bool,
 }
+
+/// The agent name a joined share's rows are held under. It is fixed: the host's agent name arrives later (at Welcome) and a key that
+/// follows it would leave the rows of the first one behind.
+pub const CONVERSATION_AGENT: &str = "joined";
 
 /// The session id the conversation view holds a joined share's rows under. It names no real session, and its `:` keeps it from naming a machine.
 pub fn conversation_session(qualified_id: &str) -> String {
@@ -188,17 +206,40 @@ impl Joined {
             view.machine = machine.to_owned();
         }
         let id = view.qualified_id();
-        let entry = self.items.entry(id.clone()).or_insert_with(|| Entry { view: view.clone(), rows_revision: None, pending: Vec::new() });
+        let entry = self.items.entry(id.clone()).or_insert_with(|| Entry { view: view.clone(), rows_revision: None, pending: Vec::new(), stamp: 0 });
+        entry.stamp += 1;
         let wanted = view.revision > 0 && entry.rows_revision != Some(view.revision) && view.state != JoinedState::Failed;
-        entry.view = view;
+        entry.take(view);
         self.changes += 1;
         wanted.then_some(id)
+    }
+
+    /// The stamp a read of `id` starts with.
+    pub fn stamp(&self, id: &str) -> Option<u64> {
+        self.items.get(id).map(|entry| entry.stamp)
+    }
+
+    /// The view of a `share.joined` answer, for a read that started at `stamp`. An event or a list that came since is newer than the
+    /// answer, so the answer's view is dropped.
+    pub fn apply_read(&mut self, id: &str, stamp: Option<u64>, view: &Value) {
+        let Some(entry) = self.items.get_mut(id) else { return };
+        if stamp.is_some_and(|stamp| stamp != entry.stamp) {
+            return;
+        }
+        let Ok(mut view) = serde_json::from_value::<JoinedView>(view.clone()) else { return };
+        if view.machine.is_empty() {
+            view.machine = entry.view.machine.clone();
+        }
+        entry.take(view);
+        self.changes += 1;
     }
 
     /// Takes `share.list`'s `joined`: the views replace what the app held, and the ones the daemon no longer has go. Answers the ids to read.
     pub fn replace(&mut self, listed: &Value) -> Vec<String> {
         let views: Vec<Value> = listed["joined"].as_array().cloned().unwrap_or_default();
-        let machines: Vec<String> = views.iter().filter_map(|v| v["machine"].as_str().map(str::to_owned)).collect();
+        let mut answered: Vec<String> = listed["machines"].as_array().into_iter().flatten().filter(|m| m["state"] == "connected").filter_map(|m| m["name"].as_str().map(str::to_owned)).collect();
+        answered.push("local".to_owned());
+        answered.extend(views.iter().filter_map(|v| v["machine"].as_str().map(str::to_owned)));
         let mut kept = Vec::new();
         let mut read = Vec::new();
         for view in &views {
@@ -210,9 +251,20 @@ impl Joined {
                 kept.push(qualify(if parsed.machine.is_empty() { machine } else { &parsed.machine }, &parsed.id));
             }
         }
-        let answered = |machine: &str| machines.iter().any(|m| m == machine) || machine == "local";
-        self.items.retain(|id, entry| kept.contains(id) || !answered(&entry.view.machine));
+        self.items.retain(|id, entry| kept.contains(id) || !answered.contains(&entry.view.machine));
+        self.listed = true;
+        self.changes += 1;
         read
+    }
+
+    /// Whether the app holds this share.
+    pub fn knows(&self, id: &str) -> bool {
+        self.items.contains_key(id)
+    }
+
+    /// The shares that are live or reconnecting, by qualified id.
+    pub fn open_ids(&self) -> Vec<String> {
+        self.items.iter().filter(|(_, e)| matches!(e.view.state, JoinedState::Live | JoinedState::Offline)).map(|(id, _)| id.clone()).collect()
     }
 
     /// A view the app has not heard of yet (the answer of `share.join`), unless an event brought a newer one first.
@@ -294,6 +346,40 @@ mod tests {
         assert_eq!(read, ["local/sj-3"]);
         assert!(joined.get("local/sj-1").is_none(), "this computer answered without it");
         assert!(joined.get("box/sj-2").is_some(), "box did not answer");
+    }
+
+    #[test]
+    fn a_remote_machine_that_answered_without_the_share_drops_it_and_one_that_did_not_keeps_it() {
+        let mut joined = Joined::default();
+        joined.apply("box", &json!({ "id": "sj-2", "machine": "box", "state": "live", "name": "A" }));
+        joined.replace(&json!({ "joined": [], "machines": [{ "name": "box", "state": "connecting" }] }));
+        assert!(joined.get("box/sj-2").is_some(), "box is not connected: its answer is missing, not empty");
+        joined.replace(&json!({ "joined": [], "machines": [{ "name": "box", "state": "connected" }] }));
+        assert!(joined.get("box/sj-2").is_none(), "box answered without it");
+    }
+
+    #[test]
+    fn a_read_that_started_before_a_newer_event_does_not_write_its_state() {
+        let mut joined = Joined::default();
+        joined.apply("local", &view("sj-1", "live", 1));
+        let stamp = joined.stamp("local/sj-1");
+        joined.apply("local", &json!({ "id": "sj-1", "machine": "local", "state": "ended", "revision": 2, "ended": { "reason": "stopped", "at": 5 } }));
+        joined.apply_read("local/sj-1", stamp, &view("sj-1", "live", 1));
+        assert_eq!(joined.get("local/sj-1").unwrap().state, JoinedState::Ended, "the stale answer does not write live over ended");
+        let fresh = joined.stamp("local/sj-1");
+        joined.apply_read("local/sj-1", fresh, &json!({ "id": "sj-1", "machine": "local", "state": "ended", "revision": 3 }));
+        assert_eq!(joined.get("local/sj-1").unwrap().revision, 3, "a read nothing overtook applies");
+    }
+
+    #[test]
+    fn ended_and_failed_are_final() {
+        let mut joined = Joined::default();
+        joined.apply("local", &view("sj-1", "failed", 0));
+        joined.apply("local", &view("sj-1", "live", 1));
+        assert_eq!(joined.get("local/sj-1").unwrap().state, JoinedState::Failed);
+        joined.apply("local", &view("sj-2", "ended", 1));
+        joined.apply("local", &view("sj-2", "offline", 2));
+        assert_eq!(joined.get("local/sj-2").unwrap().state, JoinedState::Ended);
     }
 
     #[test]

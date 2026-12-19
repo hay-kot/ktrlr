@@ -83,7 +83,7 @@ changed"). `machine:box` in the sidebar filter narrows the tree to one machine.
 new-session dialog has a Machine select: one whose link is down is faded with the
 reason and cannot be picked, and picking one lists that machine's own repositories
 and agents. The + on a repo heading under a machine opens the dialog on that machine
-and repo. A create that fails shows the daemon's message in the dialog. `share.join.open` (`code`, `machine` optional) opens the Join dialog; a live share opens as its own read-only tab, and `share.leave` (`joined`) leaves it or closes an ended one. Sharing is off by default and not usable yet.
+and repo. A create that fails shows the daemon's message in the dialog. `share.join.open` (`code`, `machine` optional) opens the Join dialog; a live share opens as its own read-only tab, and `share.leave` (`joined`) leaves it or forgets an ended one. Sharing is off by default and not usable yet.
 
 Chats (the `chats` feature, on by default) are sessions that talk to an agent in an
 agent workspace folder, with no checkout. They live in Code: the Chats section of its

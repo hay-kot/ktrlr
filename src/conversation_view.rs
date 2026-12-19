@@ -1013,6 +1013,12 @@ impl ConversationView {
     }
 
     /// The read-only conversation of a joined share: `session` is `joined::conversation_session`, `host` the name that answers its questions.
+    /// How many answer cards (a question or a plan note) the view built. A guest's has none: it can answer nothing.
+    #[cfg(test)]
+    pub fn answer_cards(&self) -> usize {
+        self.questions.len() + self.plan_notes.len()
+    }
+
     pub fn guest(session: &str, agent: &str, host: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut view = Self::from_props(&json!({ "session": session, "agent": agent, "guest": true }), window, cx);
         view.guest = Some(host.to_owned());
@@ -2552,34 +2558,44 @@ impl ConversationView {
             }))
             .child(div().flex_none().min_w(z(sidebar_icons::ROW_ICON)).child(mark));
         let asking = (status == "asking").then(|| tool["request"].as_str().map(str::to_owned)).flatten();
-        let guest_asks = self.guest.clone().filter(|_| status == "asking" && asking.is_none() && plan_of(tool).is_none() && from_agent_tool(tool).is_empty());
-        if let Some(host) = guest_asks {
+        let plan = plan_of(tool);
+        let questions = from_agent_tool(tool);
+        if let Some(host) = self.guest.clone().filter(|_| status == "asking") {
+            let (decline, allow) = match (plan.is_some(), questions.is_empty()) {
+                (true, _) => ("Keep planning", "Approve"),
+                (_, false) => ("Decline", "Answer"),
+                _ => ("Decline", "Allow"),
+            };
+            let card = if let Some(plan) = plan {
+                self.plan_card(id, plan, None, tool, window, cx)
+            } else if !questions.is_empty() {
+                self.question_card(id, questions, None, tool, cx)
+            } else {
+                header.into_any_element()
+            };
+            let selector = format!("conversation-guest-asks-{id}");
             return div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector.clone())
                 .flex()
                 .flex_col()
                 .gap(z(space::TIGHT))
-                .child(header)
+                .opacity(tokens::fade::DISABLED)
+                .child(card)
                 .child(
                     div()
-                        .id(SharedString::from(format!("conversation-guest-asks-{id}")))
-                        .debug_selector({
-                            let id = id.to_owned();
-                            move || format!("conversation-guest-asks-{id}")
-                        })
                         .flex()
                         .items_center()
                         .gap(z(space::ROW))
-                        .opacity(tokens::fade::DISABLED)
                         .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("Only {} can answer.", crate::sharing::state::clean_text(&host))))
-                        .child(Button::new(SharedString::from(format!("conversation-decline-{id}")), "Decline", ButtonKind::Secondary).compact().disabled(true))
-                        .child(Button::new(SharedString::from(format!("conversation-allow-{id}")), "Allow", ButtonKind::Primary).compact().disabled(true)),
+                        .child(Button::new(SharedString::from(format!("conversation-decline-{id}")), decline, ButtonKind::Secondary).compact().disabled(true))
+                        .child(Button::new(SharedString::from(format!("conversation-allow-{id}")), allow, ButtonKind::Primary).compact().disabled(true)),
                 )
                 .into_any_element();
         }
-        if let Some(plan) = plan_of(tool) {
+        if let Some(plan) = plan {
             return self.plan_card(id, plan, asking, tool, window, cx);
         }
-        let questions = from_agent_tool(tool);
         if !questions.is_empty() {
             return self.question_card(id, questions, asking, tool, cx);
         }

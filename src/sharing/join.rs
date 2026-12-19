@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::InputState;
 use serde_json::{Value, json};
@@ -13,7 +14,7 @@ use serde_json::{Value, json};
 use crate::new_session::Failure;
 use crate::settings::{color as c, z};
 use crate::sharing::joined::{JoinedState, JoinedView};
-use crate::sharing::state::clean_text;
+use crate::sharing::state::{clean_message, clean_text};
 use crate::ui::form::{error_band, form_field, text_field};
 use crate::ui::{self, Button, ButtonKind, Dialog, Icon, Select, SelectEvent, sidebar_icons, tokens};
 
@@ -108,6 +109,8 @@ pub struct JoinDialog {
     step: Step,
     /// A call is on its way: the primary says so and takes no click.
     working: Option<&'static str>,
+    /// Cancel came while `share.join` was on its way: its answer leaves the share it made.
+    abandoned: bool,
     failure: Option<Failure>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -125,7 +128,7 @@ impl JoinDialog {
         let linked = backend.machines();
         let weak = cx.entity().downgrade();
         let mut subscriptions = vec![
-            cx.subscribe_in(&machines, window, |this, _, SelectEvent::Change(item), _, cx| this.pick_machine(item.value.to_string(), cx)),
+            cx.subscribe_in(&machines, window, |this, _, SelectEvent::Change(item), window, cx| this.pick_machine(item.value.to_string(), window, cx)),
             cx.intercept_keystrokes(move |event, window, cx| {
                 if weak.update(cx, |this, cx| this.key(&event.keystroke, window, cx)).unwrap_or(false) {
                     cx.stop_propagation();
@@ -154,6 +157,7 @@ impl JoinDialog {
             prefilled: String::new(),
             step: Step::Form,
             working: None,
+            abandoned: false,
             failure: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -179,11 +183,6 @@ impl JoinDialog {
     }
 
     #[cfg(test)]
-    pub fn type_code(&mut self, code: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.code.update(cx, |s, cx| s.set_value(code.to_owned(), window, cx));
-    }
-
-    #[cfg(test)]
     pub fn type_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.name.update(cx, |s, cx| s.set_value(name.to_owned(), window, cx));
     }
@@ -192,9 +191,12 @@ impl JoinDialog {
         self.linked.iter().any(|m| m["temporary"] != true && m["name"].as_str().is_some_and(|n| !n.is_empty()))
     }
 
-    fn pick_machine(&mut self, machine: String, cx: &mut Context<Self>) {
+    /// Each machine keeps its own guest name, so the field reloads from the chosen one. A name the person typed stays, and Join saves it
+    /// to the chosen machine.
+    fn pick_machine(&mut self, machine: String, window: &mut Window, cx: &mut Context<Self>) {
         if machine != self.machine {
             self.machine = machine;
+            self.load_name(window, cx);
             cx.notify();
         }
     }
@@ -203,9 +205,13 @@ impl JoinDialog {
     fn load_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (backend, machine) = (self.backend.clone(), self.machine.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let answer = cx.background_executor().spawn(async move { backend.name(&machine) }).await;
+            let asked = machine.clone();
+            let answer = cx.background_executor().spawn(async move { backend.name(&asked) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let Ok(name) = answer else { return };
+                if this.machine != machine {
+                    return;
+                }
                 let typed = this.name.read(cx).value().to_string();
                 if typed.is_empty() || typed == this.prefilled {
                     this.name.update(cx, |s, cx| s.set_value(name.clone(), window, cx));
@@ -234,10 +240,11 @@ impl JoinDialog {
         }
     }
 
-    /// Esc, the scrim, the X and Cancel. They do nothing while `share.join` is on its way. While the share pairs or waits they leave it.
+    /// Esc, the scrim, the X and Cancel close the dialog at once. A share that pairs or waits is left. While `share.join` is still on its
+    /// way there is no share to leave yet: its answer leaves it.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         if self.working.is_some() {
-            return;
+            self.abandoned = true;
         }
         if let Step::Joining(id) = &self.step {
             self.leave_in_background(id.clone(), cx);
@@ -246,8 +253,7 @@ impl JoinDialog {
     }
 
     fn leave_in_background(&self, id: String, cx: &mut Context<Self>) {
-        let backend = self.backend.clone();
-        cx.background_executor().spawn(async move { backend.leave(&id) }).detach();
+        leave_in_background(self.backend.clone(), id, cx.background_executor());
     }
 
     fn primary(&mut self, cx: &mut Context<Self>) {
@@ -262,13 +268,14 @@ impl JoinDialog {
         }
         let code = self.code.read(cx).value().trim().to_owned();
         let name = self.name.read(cx).value().trim().to_owned();
-        if code.is_empty() {
+        if join_hint(&code, &name).is_some() {
             return;
         }
         self.working = Some("Joining...");
         self.failure = None;
         let (backend, machine) = (self.backend.clone(), self.machine.clone());
-        let save = !name.is_empty() && name != self.prefilled;
+        let leaving_backend = backend.clone();
+        let save = name != self.prefilled;
         cx.spawn(async move |this, cx| {
             let saved_name = name.clone();
             let answer = cx
@@ -280,18 +287,29 @@ impl JoinDialog {
                     backend.join(&code, &saved_name, &machine)
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let (backend, executor) = (leaving_backend, cx.background_executor().clone());
+            let orphan = answer.as_ref().ok().map(JoinedView::qualified_id);
+            let applied = this.update(cx, |this, cx| {
                 this.working = None;
+                if this.abandoned {
+                    return false;
+                }
                 match answer {
                     Ok(view) => {
                         this.prefilled = name;
                         this.step = Step::Joining(view.qualified_id());
                         this.follow(cx);
                     }
-                    Err(failure) => this.failure = Some(failure),
+                    Err(failure) => this.failure = Some(clean(failure)),
                 }
                 cx.notify();
+                true
             });
+            if !applied.unwrap_or(false)
+                && let Some(id) = orphan
+            {
+                leave_in_background(backend, id, &executor);
+            }
         })
         .detach();
         cx.notify();
@@ -310,7 +328,7 @@ impl JoinDialog {
                     .filter(|e| !e.trim().is_empty())
                     .or_else(|| view.ended_words(|_| String::new()).map(|words| format!("{}.", words.trim_end())))
                     .unwrap_or_else(|| "The share did not start.".to_owned());
-                self.failure = Some(Failure { message, hint: String::new(), op_id: None });
+                self.failure = Some(clean(Failure { message, hint: String::new(), op_id: None }));
                 self.step = Step::Form;
                 self.leave_in_background(id, cx);
             }
@@ -377,6 +395,32 @@ impl JoinDialog {
     }
 }
 
+/// Why Join cannot act yet, or none when it can. It is the tooltip of the faded button.
+fn join_hint(code: &str, name: &str) -> Option<&'static str> {
+    match (code.is_empty(), name.is_empty()) {
+        (true, true) => Some("Enter the code and your name to join"),
+        (true, false) => Some("Enter the code to join"),
+        (false, true) => Some("Enter your name to join"),
+        (false, false) => None,
+    }
+}
+
+/// A failure's words as the dialog shows them: the host and the transport write them, so control characters and look-alikes go.
+fn clean(failure: Failure) -> Failure {
+    Failure { message: clean_message(&failure.message), hint: clean_message(&failure.hint), op_id: failure.op_id }
+}
+
+/// `share.leave` for a share nobody holds a dialog for. A failure goes to the log with the share's id and never the code.
+fn leave_in_background(backend: Arc<dyn Backend>, id: String, executor: &BackgroundExecutor) {
+    executor
+        .spawn(async move {
+            if let Err(failure) = backend.leave(&id) {
+                tracing::warn!("share.leave of {id} after the join dialog: {}", clean_message(&failure.message));
+            }
+        })
+        .detach();
+}
+
 fn note(words: impl Into<SharedString>) -> AnyElement {
     div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(words.into()).into_any_element()
 }
@@ -437,9 +481,14 @@ impl Render for JoinDialog {
             (None, true) => "Join".to_owned(),
             (None, false) => "Waiting...".to_owned(),
         };
-        let can_join = in_form && self.working.is_none() && !self.code.read(cx).value().trim().is_empty();
-        let primary = Button::new("join-primary", primary_label, ButtonKind::Primary).kbd("\u{21b5}").disabled(!can_join).on_click(cx.listener(|this, _, _, cx| this.primary(cx)));
-        let cancel = Button::new("join-cancel", "Cancel", ButtonKind::Secondary).disabled(self.working.is_some()).on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
+        let hint = join_hint(self.code.read(cx).value().trim(), self.name.read(cx).value().trim());
+        let can_join = in_form && self.working.is_none() && hint.is_none();
+        let primary = Button::new("join-primary", primary_label, ButtonKind::Primary)
+            .kbd("\u{21b5}")
+            .disabled(!can_join)
+            .when_some(hint.filter(|_| in_form && self.working.is_none()), |button, hint| button.tip(hint))
+            .on_click(cx.listener(|this, _, _, cx| this.primary(cx)));
+        let cancel = Button::new("join-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
         let dialog = body.into_iter().fold(dialog, Dialog::child).error(band).actions(cancel, primary).on_dismiss(dismiss);
         div().id("join-dialog").absolute().inset_0().track_focus(&self.focus).child(dialog)
     }
@@ -717,5 +766,61 @@ mod tests {
         linked.machines = vec![json!({ "name": "box", "link": "connected" })];
         let (host, cx) = open(cx, &linked, None);
         assert!(cx.read(|cx| host.read(cx).dialog.read(cx).many_machines()));
+    }
+
+    #[gpui::test]
+    fn join_stays_faded_until_the_code_and_the_name_are_filled_and_says_why(cx: &mut TestAppContext) {
+        assert_eq!(super::join_hint("", ""), Some("Enter the code and your name to join"));
+        assert_eq!(super::join_hint("", "Alex"), Some("Enter the code to join"));
+        assert_eq!(super::join_hint("7-amber-kelp", ""), Some("Enter your name to join"));
+        assert_eq!(super::join_hint("7-amber-kelp", "Alex"), None);
+
+        let mut fake = Fake::new();
+        fake.name = "";
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp"));
+        click(cx, "join-primary");
+        assert_eq!(fake.calls(), ["name local"], "no name: a click on the faded Join calls nothing");
+        assert_eq!(step(&host, cx), Step::Form);
+        type_name(&host, cx, "Alex");
+        click(cx, "join-primary");
+        assert_eq!(step(&host, cx), Step::Joining("local/sj-1".to_owned()), "with both, Join works");
+    }
+
+    #[gpui::test]
+    fn cancel_while_the_join_is_on_its_way_closes_and_the_answer_leaves_the_share(cx: &mut TestAppContext) {
+        let fake = Fake::new();
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp"));
+        let dialog = dialog(&host, cx);
+        dialog.update(cx, |dialog, cx| {
+            dialog.join(cx);
+            dialog.cancel(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(events(&host, cx), [JoinDialogEvent::Close], "Esc and Cancel close the dialog at once");
+        assert_eq!(fake.calls().last().map(String::as_str), Some("leave local/sj-1"), "the share the join made is left");
+        assert_eq!(step(&host, cx), Step::Form, "the abandoned answer opens nothing");
+    }
+
+    #[gpui::test]
+    fn the_name_reloads_for_the_chosen_machine_and_a_typed_name_is_saved_to_it(cx: &mut TestAppContext) {
+        let fake = Fake::new();
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp"));
+        let dialog = dialog(&host, cx);
+        cx.update(|window, cx| dialog.update(cx, |dialog, cx| dialog.pick_machine("box".to_owned(), window, cx)));
+        cx.run_until_parked();
+        assert_eq!(fake.calls(), ["name local", "name box"], "the chosen machine's name is asked");
+        type_name(&host, cx, "Alex Kim");
+        click(cx, "join-primary");
+        assert_eq!(&fake.calls()[2..], ["save_name box Alex Kim", "join 7-amber-kelp|Alex Kim|box"], "a changed name is saved to the machine that joins");
+    }
+
+    #[gpui::test]
+    fn the_words_of_a_failure_are_cleaned_before_they_show(cx: &mut TestAppContext) {
+        let fake = Fake::new();
+        *fake.join_error.lock().unwrap() = Some(Failure { message: "no\u{202e}route\u{7}\n".into(), hint: "try\u{200b} again".into(), op_id: None });
+        let (host, cx) = open(cx, &fake, Some("x"));
+        click(cx, "join-primary");
+        let shown = cx.read(|cx| host.read(cx).dialog.read(cx).failure().map(|f| (f.message.clone(), f.hint.clone())));
+        assert_eq!(shown, Some(("noroute".to_owned(), "try again".to_owned())));
     }
 }
