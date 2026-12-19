@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.334] - 2026-12-19
+
 ### Platforms
 
 #### Fixes
