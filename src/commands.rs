@@ -839,6 +839,12 @@ pub const COMMANDS: &[Command] = &[
         &[req("share")],
         "Add one hour to a share that ends by itself. A share the host stops by hand has nothing to extend. Same id as share.invite. Sharing is off by default and not usable yet.",
     ),
+    cmd(
+        "share.popover.open",
+        &[],
+        "Open the page bar's Share popover: every share this app hosts on any machine with its guests and Stop, the shares it joined with Leave, Share this pane, Join with a code and Stop all. It closes when it is open. Sharing is off by default and not usable yet.",
+    ),
+    cmd("share.stop_all", &[], "End every share this app hosts, on every machine. The Share popover asks first; this command does not. Sharing is off by default and not usable yet."),
     cmd("machine.menu", &[], "Open the machine picker: All machines, this computer or one machine, with each machine's link state."),
     cmd("machine.toggle", &[], "Switch the window's machine scope between All machines and the one machine picked last."),
     cmd(

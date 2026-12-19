@@ -243,6 +243,13 @@ impl Share {
         self.proposals.iter().filter(|p| p.guest == guest && p.state == super::proposals::ProposalState::Waiting).count()
     }
 
+    /// Guests who ask to get in plus messages that wait for an answer.
+    pub fn waiting_total(&self) -> usize {
+        let asking = self.guests.iter().filter(|g| g.state == GuestState::Requesting).count();
+        let proposals = self.proposals.iter().filter(|p| p.state == super::proposals::ProposalState::Waiting && !self.guest(p.guest).is_some_and(|g| g.state.is_gone())).count();
+        asking + proposals
+    }
+
     /// The time left before the share ends by itself at `now`, or none for a share that ends when the host stops it.
     pub fn ends_in(&self, now: Instant) -> Option<Duration> {
         self.ends_deadline.map(|deadline| deadline.saturating_duration_since(now))
@@ -302,6 +309,18 @@ pub struct Shares {
     pub loaded: bool,
     /// How many times the shares changed.
     pub changes: u64,
+    /// The machines that did not answer the last `share.list`, with the reason each gave. Their shares stay in the list; the Share
+    /// popover says why they may be out of date.
+    unreachable: BTreeMap<String, String>,
+    /// The machines whose `share.settings` said sharing is on, as the share loop last read them.
+    enabled: BTreeSet<String>,
+}
+
+/// A machine the last `share.list` could not read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unreachable {
+    pub machine: String,
+    pub error: String,
 }
 
 impl Shares {
@@ -323,6 +342,17 @@ impl Shares {
         let mut answered: BTreeSet<String> = listed["machines"].as_array().into_iter().flatten().filter(|m| m["state"] == "connected").filter_map(|m| m["name"].as_str().map(str::to_owned)).collect();
         answered.insert("local".to_owned());
         answered.extend(shares.iter().map(|s| machine_of(s).to_owned()));
+        self.unreachable = listed["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["state"] != "connected" && !answered.contains(m["name"].as_str().unwrap_or_default()))
+            .filter_map(|m| {
+                let name = m["name"].as_str()?.to_owned();
+                let error = m["error"].as_str().map(clean_message).filter(|e| !e.is_empty()).unwrap_or_else(|| format!("the link is {}", m["state"].as_str().unwrap_or("down").replace('_', " ")));
+                Some((name, error))
+            })
+            .collect();
         let mut before = BTreeMap::new();
         for (id, share) in std::mem::take(&mut self.items) {
             if answered.contains(machine_of(&share)) {
@@ -378,6 +408,40 @@ impl Shares {
 
     pub fn get(&self, qualified_id: &str) -> Option<&Share> {
         self.items.get(qualified_id)
+    }
+
+    /// What waits for the host across every machine: guests who ask to get in, and messages guests proposed that no one answered. The
+    /// page bar's Share button counts it. A message of a guest who is gone cannot be sent any more, so it does not count.
+    pub fn waiting_for_host(&self) -> usize {
+        self.items.values().filter(|s| !s.is_over()).map(Share::waiting_total).sum()
+    }
+
+    /// The shares that have not ended, by machine and then newest first.
+    pub fn hosted(&self) -> Vec<&Share> {
+        let mut live: Vec<&Share> = self.items.values().filter(|s| !s.is_over()).collect();
+        live.sort_by(|a, b| machine_of(a).cmp(machine_of(b)).then(b.created_at.cmp(&a.created_at)).then_with(|| a.id.cmp(&b.id)));
+        live
+    }
+
+    /// Takes the machines that have sharing on. Answers whether the set moved.
+    pub fn set_enabled(&mut self, machines: BTreeSet<String>) -> bool {
+        let moved = self.enabled != machines;
+        if moved {
+            self.enabled = machines;
+            self.changes += 1;
+        }
+        moved
+    }
+
+    /// Whether the page bar shows its Share button: sharing is on for a machine, or a share is hosted that has not ended, or the app has
+    /// `open_joined` shares (joining needs no opt-in, so a guest still needs the way to leave).
+    pub fn is_announced(&self, open_joined: bool) -> bool {
+        open_joined || !self.enabled.is_empty() || self.items.values().any(|s| !s.is_over())
+    }
+
+    /// The machines the last list could not read, in name order.
+    pub fn unreachable(&self) -> Vec<Unreachable> {
+        self.unreachable.iter().map(|(machine, error)| Unreachable { machine: machine.clone(), error: error.clone() }).collect()
     }
 
     /// The share of one conversation that has not ended, the newest if there are several.
@@ -531,6 +595,50 @@ mod tests {
         shares.apply(&view("sh-4", "local", "s-2", json!([])));
         let ids: Vec<&str> = shares.live_of_conversation("s-1", "claude").iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["sh-1", "sh-2"]);
+    }
+
+    #[test]
+    fn what_waits_for_the_host_counts_asks_and_messages_across_machines_and_skips_ended_shares_and_gone_guests() {
+        let mut shares = Shares::default();
+        let mut here = view("sh-1", "local", "s-1", json!([requesting(1, "Alex"), { "id": 2, "name": "Sam", "state": "allowed" }, { "id": 3, "name": "Jo", "state": "left" }]));
+        here["proposals"] = json!([{ "id": "p1", "guest": 2, "state": "waiting" }, { "id": "p2", "guest": 2, "state": "approved" }, { "id": "p3", "guest": 3, "state": "waiting" }]);
+        shares.apply(&here);
+        let mut there = view("box/sh-2", "box", "box/s-1", json!([requesting(1, "Kim")]));
+        there["proposals"] = json!([{ "id": "p1", "guest": 1, "state": "waiting" }]);
+        shares.apply(&there);
+        let mut done = view("box/sh-3", "box", "box/s-2", json!([requesting(1, "Pat")]));
+        done["state"] = json!("ended");
+        shares.apply(&done);
+        assert_eq!(shares.waiting_for_host(), 4, "one ask and one message here, one ask and one message on box");
+        let order: Vec<String> = shares.hosted().iter().map(|s| s.qualified_id()).collect();
+        assert_eq!(order, ["box/sh-2", "local/sh-1"], "ended shares are not hosted; machines in name order");
+    }
+
+    #[test]
+    fn a_machine_that_did_not_answer_is_listed_with_its_reason_until_it_answers() {
+        let mut shares = Shares::default();
+        shares.replace(&json!({ "shares": [], "machines": [{ "name": "box", "state": "offline", "error": "connection refused" }, { "name": "pi", "state": "connecting" }, { "name": "ok", "state": "connected" }] }));
+        assert_eq!(shares.unreachable(), [Unreachable { machine: "box".into(), error: "connection refused".into() }, Unreachable { machine: "pi".into(), error: "the link is connecting".into() }]);
+        shares.replace(&json!({ "shares": [], "machines": [{ "name": "box", "state": "connected" }] }));
+        assert!(shares.unreachable().is_empty());
+    }
+
+    #[test]
+    fn sharing_is_announced_only_when_it_is_on_somewhere_or_something_is_shared_or_joined() {
+        let mut shares = Shares::default();
+        assert!(!shares.is_announced(false), "never turned on: nothing shows");
+        assert!(shares.is_announced(true), "a joined share shows it");
+        assert!(shares.set_enabled(["box".to_owned()].into()));
+        assert!(!shares.set_enabled(["box".to_owned()].into()), "the same answer moves nothing");
+        assert!(shares.is_announced(false));
+        shares.set_enabled(BTreeSet::new());
+        assert!(!shares.is_announced(false));
+        shares.apply(&view("sh-1", "local", "s-1", json!([])));
+        assert!(shares.is_announced(false), "a hosted share that has not ended shows it");
+        let mut ended = view("sh-1", "local", "s-1", json!([]));
+        ended["state"] = json!("ended");
+        shares.apply(&ended);
+        assert!(!shares.is_announced(false), "an ended one does not");
     }
 
     #[test]

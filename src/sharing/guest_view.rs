@@ -453,6 +453,20 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_share_the_host_removed_you_from_ends_the_tab_with_the_hosts_name_and_the_time(cx: &mut TestAppContext) {
+        let id = hold("sj-removed", "live", json!({}), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        daemon::apply_joined_for_test("local", view("sj-removed", "ended", json!({ "ended": { "reason": "removed", "at": 1_800_000_000_000u64 } })));
+        sync(&host, cx);
+        assert!(drawn(cx, "guest-ended") && drawn(cx, "guest-close") && !drawn(cx, "guest-leave"), "the tab shows the end and offers Close");
+        let said = daemon::with_joined(|j| j.get("local/sj-removed").and_then(|v| v.ended_words(|_| "10:41".to_owned()))).expect("the share ended");
+        assert_eq!(said, "Priya removed you at 10:41");
+        let lost = view("sj-lost", "ended", json!({ "ended": { "reason": "host_unreachable", "at": 5 } }));
+        daemon::apply_joined_for_test("local", lost);
+        assert_eq!(daemon::with_joined(|j| j.get("local/sj-lost").and_then(|v| v.ended_words(|_| "10:41".to_owned()))).as_deref(), Some("Lost the connection to Priya at 10:41"));
+    }
+
+    #[gpui::test]
     fn a_tab_whose_share_is_gone_says_so_and_offers_close(cx: &mut TestAppContext) {
         daemon::mark_joined_listed_for_test();
         let (host, cx) = open(cx, "local/sj-nothing");

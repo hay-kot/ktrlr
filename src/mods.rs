@@ -1280,7 +1280,7 @@ impl Default for Snapshot {
             workspaces: json!([]),
             notifications: json!({ "unread": 0, "badge": 0, "changed": 0 }),
             plugins: json!({ "changed": 0 }),
-            sharing: json!({ "changed": 0 }),
+            sharing: json!({ "changed": 0, "waiting": 0, "on": false }),
             agents: json!([]),
             panes: json!([]),
             program_backgrounds: HashMap::new(),
@@ -1366,8 +1366,8 @@ pub fn publish_plugins(changed: u64) -> bool {
 pub fn published_plugins() -> Value {
     SNAPSHOT.with(|s| s.borrow().plugins.clone())
 }
-pub fn publish_sharing(changed: u64) -> bool {
-    let v = json!({ "changed": changed });
+pub fn publish_sharing(changed: u64, waiting: usize, on: bool) -> bool {
+    let v = json!({ "changed": changed, "waiting": waiting, "on": on });
     publish("sharing", |s| (std::mem::replace(&mut s.sharing, v.clone()), v))
 }
 /// What mods read as `sharing()` now.
@@ -2826,10 +2826,14 @@ mod tests {
 
     #[test]
     fn sharing_moves_only_when_the_counter_does() {
-        assert!(publish_sharing(3));
-        assert_eq!(published_sharing(), json!({ "changed": 3 }));
-        assert!(!publish_sharing(3), "the same count redraws nothing");
-        assert!(publish_sharing(4));
+        assert!(publish_sharing(3, 0, false));
+        assert_eq!(published_sharing(), json!({ "changed": 3, "waiting": 0, "on": false }));
+        assert!(!publish_sharing(3, 0, false), "the same count redraws nothing");
+        assert!(publish_sharing(4, 0, false));
+        assert!(publish_sharing(4, 2, false), "what waits for the host moves it too");
+        assert_eq!(published_sharing()["waiting"], json!(2));
+        assert!(publish_sharing(4, 2, true), "so does sharing coming on");
+        assert_eq!(published_sharing()["on"], json!(true));
     }
 
     #[test]

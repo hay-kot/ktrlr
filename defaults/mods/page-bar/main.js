@@ -1,14 +1,15 @@
 // The tab bar across the top of every page: the sidebar toggle (faded on a
 // page without a sidebar, never removed), back and forward through the tabs
 // shown, a tab per open page (pages()), and + right after the last tab, which
-// opens the page menu, as the terminal tabs' + does. The bell opens the
+// opens the page menu, as the terminal tabs' + does. The Share button, left of the bell,
+// opens the app's sharing popover and counts what waits for the host. The bell opens the
 // notification history and counts the unread rows; the machine picker sits at the far right. Every page tab closes
 // (its X, middle-click) like a session tab; the page menu opens any page again.
 // A double-click or the tab's menu renames it in place; an empty name gives
 // the page its own name back.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { pages, layout, pageSidebar, notifications, shared, setShared, run, openOverlay, theme, shell, window, settings, nextCommand, daemonMachines, keys, tint, BarButton } from "ktrlr";
+import { pages, layout, pageSidebar, notifications, shared, setShared, run, openOverlay, theme, shell, window, settings, nextCommand, daemonMachines, keys, tint, sharing, BarButton } from "ktrlr";
 import { Reorder, Rename, findNode, formatShortcut } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -180,6 +181,13 @@ export default class PageBar extends View {
     const bell = () => div().id("page-bell").flex_none()
       .on_mouse_down("left", stop).on_click(() => openOverlay({ mod: "notifications", kind: "popup", width: 360, height: 0.7 }))
       .child(BarButton.new("page-bell-button", { icon: "mods/page-bar/bell.svg", label: "Notifications", count: unread }));
+    // What waits for the host across every share this app hosts: guests who ask to get in and their messages. No count at 0.
+    // The popover is the app's (share.popover.open): it lists and links, and each answer stays where its context is.
+    // Sharing is off by default and not announced: the button shows once it is on for a machine, or a share is hosted or joined.
+    const waiting = sharing().waiting ?? 0;
+    const share = () => div().id("page-share").flex_none()
+      .on_mouse_down("left", stop).on_click(() => run("share.popover.open"))
+      .child(BarButton.new("page-share-button", { icon: "icons/ui/share.svg", label: "Sharing", count: waiting }));
     // Linux and Windows: the system draws no window buttons, so the bar does.
     const caption = (id, name, label, command) => button(id, `icons/ui/win-${name}.svg`, label, () => run(command));
     return h_flex().id("page-bar-row").size_full().pl(lights).pr(8).gap(1).items_center()
@@ -192,7 +200,8 @@ export default class PageBar extends View {
         .children(tabs.map(tab))
         .child(button("page-add", "mods/page-bar/plus.svg", "Open a page", () => openOverlay({ mod: "page-menu", kind: "popup", width: 280 }))))
       .when(Boolean(w?.dev), el => el.child(devChip(w.dev)))
-      .child(div().flex_none().ml(8).child(bell()))
+      .when(sharing().on === true, el => el.child(div().flex_none().ml(8).child(share())))
+      .child(div().flex_none().ml(sharing().on === true ? 2 : 8).child(bell()))
       .when(sidebarRight, el => el.child(sidebarButton()))
       .child(div().flex_none().ml(4).child(machineChip(t, stop)))
       .when(Boolean(w?.buttons), el => el.child(h_flex().ml(10).gap(4).flex_none()

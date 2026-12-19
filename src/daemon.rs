@@ -1278,6 +1278,7 @@ impl Shared {
             if data["file"] == DAEMON_CONFIG_FILE {
                 self.note_config_error(data["error"].as_str());
                 self.daemon_config_changes += 1;
+                request_shares();
             }
         } else if kind == "pins" {
             self.pins.apply(seq, &data);
@@ -2426,9 +2427,11 @@ fn share_loop() {
         match listed {
             Ok(mut reply) => {
                 own_ids(&mut reply);
+                let enabled = sharing_enabled_on(&reply);
                 let mut read = Vec::new();
                 change(|s| {
                     s.shares.replace(&reply);
+                    s.shares.set_enabled(enabled);
                     read = s.joined.replace(&reply, seen);
                 });
                 read.into_iter().for_each(request_joined_read);
@@ -2436,6 +2439,14 @@ fn share_loop() {
             Err(e) => tracing::info!("share.list: {}", e.message),
         }
     }
+}
+
+/// The machines (this computer and each connected one) whose `share.settings` says sharing is on. Runs on the share loop's thread.
+fn sharing_enabled_on(listed: &Value) -> std::collections::BTreeSet<String> {
+    let mut machines: Vec<String> = vec![LOCAL_MACHINE.to_owned()];
+    machines.extend(listed["machines"].as_array().into_iter().flatten().filter(|m| m["state"] == "connected").filter_map(|m| m["name"].as_str()).filter(|n| *n != LOCAL_MACHINE).map(str::to_owned));
+    let Ok(mut client) = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()) else { return Default::default() };
+    machines.into_iter().filter(|machine| client.call("share.settings", json!({ "machine": machine })).is_ok_and(|reply| reply["enabled"].as_bool() == Some(true))).collect()
 }
 
 static JOINED_READ: LazyLock<(async_channel::Sender<String>, async_channel::Receiver<String>)> = LazyLock::new(async_channel::unbounded);
@@ -2565,6 +2576,12 @@ pub fn apply_joined_row_for_test(machine: &str, joined: &str, row: Value) {
     change(|s| s.apply_joined_row(&json!({ "machine": machine, "joined": joined, "row": row })));
 }
 
+/// The hosted and the joined shares under one lock. Never call another reader of the shared state inside `f`: the lock is not re-entrant.
+pub fn with_sharing<T>(f: impl FnOnce(&crate::sharing::Shares, &crate::sharing::Joined) -> T) -> T {
+    let shared = shared();
+    f(&shared.shares, &shared.joined)
+}
+
 pub fn with_shares<T>(f: impl FnOnce(&crate::sharing::Shares) -> T) -> T {
     f(&shared().shares)
 }
@@ -2581,6 +2598,17 @@ pub fn sharing_changes() -> u64 {
     s.shares.changes + s.joined.changes + s.daemon_config_changes + CONNECTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// What waits for the host across every machine: the page bar's Share button counts it, and mods read it as `sharing().waiting`.
+pub fn sharing_waiting() -> usize {
+    shared().shares.waiting_for_host()
+}
+
+/// Whether the page bar shows its Share button, and mods read it as `sharing().on`.
+pub fn sharing_on() -> bool {
+    let s = shared();
+    s.shares.is_announced(!s.joined.open_ids().is_empty())
+}
+
 /// The guests who left after losing the connection since the last call.
 pub fn take_departures() -> Vec<crate::sharing::Departure> {
     shared().shares.take_departures()
@@ -2589,6 +2617,12 @@ pub fn take_departures() -> Vec<crate::sharing::Departure> {
 /// The join requests that came since the last call.
 pub fn take_join_requests() -> Vec<crate::sharing::JoinRequest> {
     shared().shares.take_requests()
+}
+
+/// A `share.list` answer, as the share loop applies it (without the joined shares).
+#[cfg(test)]
+pub fn replace_shares_for_test(listed: Value) {
+    change(|s| s.shares.replace(&listed));
 }
 
 #[cfg(test)]

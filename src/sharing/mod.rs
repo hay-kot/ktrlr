@@ -6,6 +6,8 @@ pub mod dialog;
 pub mod guest_view;
 pub mod join;
 pub mod joined;
+pub mod owners;
+pub mod popover;
 pub mod proposals;
 pub mod propose;
 pub mod request;
