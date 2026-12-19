@@ -1,5 +1,6 @@
 //! Notices when the UI thread stops answering. A timer on the UI thread beats; a thread of its own checks the beat.
-//! A pause of `PAUSE` or more is logged when the UI thread answers again. A stall of `STALLED` is logged once, while it lasts.
+//! A pause of `PAUSE` or more is logged when the UI thread answers again, with the stack it was held in. A stall of
+//! `STALLED` is logged once, while it lasts. Shorter pauses are counted, and the count is logged once a minute.
 
 use std::fs;
 use std::io;
@@ -18,6 +19,15 @@ use crate::{app_log, input_latency};
 const BEAT: Duration = Duration::from_millis(100);
 const PAUSE: Duration = Duration::from_millis(250);
 const STALLED: Duration = Duration::from_secs(5);
+/// Once a beat is missed, the watch looks this often, so a pause gets several samples and a closer measure.
+const CLOSE_LOOK: Duration = Duration::from_millis(25);
+/// Samples start this long after the last beat: the UI thread is then 50 ms late, which a normal beat never is.
+const SAMPLE_FROM: Duration = Duration::from_millis(150);
+/// The first samples of a pause, about half a second of it. Longer pauses mostly stay where they started.
+const MAX_SAMPLES: usize = 20;
+/// A beat this late is a short pause: felt while typing, below `PAUSE`.
+const SHORT_PAUSE: Duration = Duration::from_millis(100);
+const SHORT_PAUSE_REPORT: Duration = Duration::from_secs(60);
 /// The sample covers the start of a stall; `sample` writes its report after this long.
 const SAMPLE_SECONDS: u32 = 3;
 const KEEP_SAMPLES: usize = 5;
@@ -26,6 +36,11 @@ const SAMPLE_LIMIT: Duration = Duration::from_secs(20);
 
 static UI_THREAD: OnceLock<ThreadId> = OnceLock::new();
 static BEATS: AtomicU64 = AtomicU64::new(0);
+static SHORT_PAUSES: AtomicU64 = AtomicU64::new(0);
+/// The latest beat since the watch last saw one, in microseconds, as the UI thread measured it. Under load the watch
+/// thread itself can look late, which `blocked` counts and this does not.
+static MOST_LATE_US: AtomicU64 = AtomicU64::new(0);
+static LONG_PAUSES: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, PartialEq)]
 enum News {
@@ -39,16 +54,19 @@ struct Detector {
     last_beat: Instant,
     last_look: Instant,
     told: bool,
+    /// How often macOS napped the app: a nap delays the beat without any pause.
+    naps: u64,
 }
 
 impl Detector {
     fn new(now: Instant) -> Self {
-        Detector { beats: 0, last_beat: now, last_look: now, told: false }
+        Detector { beats: 0, last_beat: now, last_look: now, told: false, naps: 0 }
     }
 
     fn look(&mut self, now: Instant, beats: u64) -> Option<News> {
         // macOS naps a hidden app and slows its timers, this thread's as well: a late look says nothing about the UI.
         let napped = now - self.last_look > BEAT * 3;
+        self.naps += u64::from(napped);
         self.last_look = now;
         let blocked = now - self.last_beat;
         if beats != self.beats || (napped && !self.told) {
@@ -65,6 +83,40 @@ impl Detector {
         self.told = true;
         Some(News::Stalled(blocked))
     }
+
+    /// How long the UI thread has been late for its beat, as of the last look. Zero once a stall was told.
+    fn waiting(&self, now: Instant) -> Duration {
+        if self.told { Duration::ZERO } else { now - self.last_beat }
+    }
+}
+
+/// Counts beats that came `SHORT_PAUSE` to `PAUSE` late, and later, for a line once a minute.
+struct ShortPauses {
+    since: Instant,
+    naps: u64,
+}
+
+impl ShortPauses {
+    /// The counts of the minute that ended, unless the app napped in it: a nap makes beats late on its own.
+    fn minute(&mut self, now: Instant, naps: u64) -> Option<(u64, u64)> {
+        if now - self.since < SHORT_PAUSE_REPORT {
+            return None;
+        }
+        self.since = now;
+        let counts = (SHORT_PAUSES.swap(0, Ordering::Relaxed), LONG_PAUSES.swap(0, Ordering::Relaxed));
+        let napped = std::mem::replace(&mut self.naps, naps) != naps;
+        (!napped && counts.0 > 0).then_some(counts)
+    }
+}
+
+/// Called on the UI thread for each beat: a few atomic operations.
+fn note_late(late: Duration) {
+    MOST_LATE_US.fetch_max(late.as_micros().min(u64::MAX as u128) as u64, Ordering::Relaxed);
+    if late >= PAUSE {
+        LONG_PAUSES.fetch_add(1, Ordering::Relaxed);
+    } else if late >= SHORT_PAUSE {
+        SHORT_PAUSES.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Starts the watch. Call once, on the UI thread.
@@ -72,24 +124,35 @@ pub fn start(cx: &mut App) {
     if UI_THREAD.set(std::thread::current().id()).is_err() {
         return;
     }
+    crate::ui_stack::remember_ui_thread();
     let folder = crate::mods::daemon_paths().data_home.join("diagnostics");
     cx.spawn(async move |cx| {
         loop {
-            BEATS.fetch_add(1, Ordering::Relaxed);
+            // Release: the watch that sees this beat also sees the lateness noted before it.
+            BEATS.fetch_add(1, Ordering::Release);
             let asked = Instant::now();
             cx.background_executor().timer(BEAT).await;
-            crate::bench::beat_late(asked.elapsed().saturating_sub(BEAT));
+            let late = asked.elapsed().saturating_sub(BEAT);
+            note_late(late);
+            crate::bench::beat_late(late);
         }
     })
     .detach();
     let started = std::thread::Builder::new().name("ui-watch".into()).spawn(move || {
         let mut detector = Detector::new(Instant::now());
+        let mut short = ShortPauses { since: Instant::now(), naps: 0 };
+        let mut samples: Vec<crate::ui_stack::Stack> = Vec::with_capacity(MAX_SAMPLES);
+        let mut next_look = BEAT;
         loop {
-            std::thread::sleep(BEAT);
-            match detector.look(Instant::now(), BEATS.load(Ordering::Relaxed)) {
-                Some(News::Paused(blocked)) => input_latency::pause(blocked),
+            std::thread::sleep(next_look);
+            let now = Instant::now();
+            let news = detector.look(now, BEATS.load(Ordering::Acquire));
+            let late = if detector.waiting(now).is_zero() { Duration::from_micros(MOST_LATE_US.swap(0, Ordering::Relaxed)) } else { Duration::ZERO };
+            match news {
+                Some(News::Paused(blocked)) => input_latency::pause(blocked, late, &samples),
                 Some(News::Stalled(blocked)) => {
-                    tracing::warn!(blocked_ms = blocked.as_millis() as u64, "the UI thread does not answer");
+                    let (samples, same, stack) = input_latency::held_in(&samples);
+                    tracing::warn!(blocked_ms = blocked.as_millis() as u64, samples, same, stack = ?stack, "the UI thread does not answer");
                     match sample_stall(&folder) {
                         Ok(()) => tracing::warn!("saved a sample of the UI thread"),
                         Err(error) => tracing::warn!(%error, "cannot sample the UI thread"),
@@ -97,6 +160,18 @@ pub fn start(cx: &mut App) {
                 }
                 Some(News::Back(blocked)) => tracing::warn!(blocked_ms = blocked.as_millis() as u64, "the UI thread answers again"),
                 None => {}
+            }
+            let waiting = detector.waiting(now);
+            if waiting < SAMPLE_FROM {
+                samples.clear();
+            } else if samples.len() < MAX_SAMPLES
+                && let Some(stack) = crate::ui_stack::sample()
+            {
+                samples.push(stack);
+            }
+            next_look = if waiting >= BEAT { CLOSE_LOOK } else { BEAT };
+            if let Some((short, long)) = short.minute(now, detector.naps) {
+                tracing::info!(short_pauses = short, long_pauses = long, "the UI thread paused briefly");
             }
         }
     });
@@ -210,6 +285,34 @@ mod tests {
         let mut left: Vec<String> = fs::read_dir(&*dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
         assert_eq!(left, ["200-ui-stall-1.txt", "300-ui-stall-1.txt", "notes.md"]);
+    }
+
+    #[test]
+    fn short_pauses_are_counted_for_a_minute_and_a_nap_voids_the_minute() {
+        let start = Instant::now();
+        let mut short = ShortPauses { since: start, naps: 0 };
+        for late in [50, 120, 240, 260] {
+            note_late(Duration::from_millis(late));
+        }
+        assert_eq!(short.minute(at(start, 59_000), 0), None);
+        assert_eq!(short.minute(at(start, 60_000), 0), Some((2, 1)));
+        note_late(Duration::from_millis(120));
+        assert_eq!(short.minute(at(start, 120_000), 1), None, "the app napped in this minute");
+        assert_eq!(short.minute(at(start, 180_000), 1), None, "nothing late");
+    }
+
+    #[test]
+    fn the_wait_is_measured_from_the_last_beat_and_ends_with_a_stall() {
+        let start = Instant::now();
+        let mut detector = Detector::new(start);
+        assert_eq!(detector.look(at(start, 100), 1), None);
+        assert_eq!(detector.waiting(at(start, 100)), Duration::ZERO);
+        assert_eq!(detector.look(at(start, 200), 1), None);
+        assert_eq!(detector.waiting(at(start, 200)), Duration::from_millis(100));
+        for i in 3..=60 {
+            detector.look(at(start, i * 100), 1);
+        }
+        assert_eq!(detector.waiting(at(start, 6_000)), Duration::ZERO);
     }
 
     #[test]

@@ -99,6 +99,7 @@ mod terminal;
 mod terminal_name;
 mod text_search;
 mod ui;
+mod ui_stack;
 mod ui_watch;
 mod update;
 mod update_notes;

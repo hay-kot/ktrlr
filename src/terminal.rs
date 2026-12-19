@@ -239,6 +239,8 @@ pub struct TerminalView {
     link_click_resolver: Option<Task<()>>,
     /// Right-clicks go to the program when it takes the mouse (Shift: the menu).
     pub right_click_to_program: bool,
+    /// An agent reports its state from this terminal, for the slow-key diagnostic.
+    pub runs_agent: bool,
     /// Files on their way to this terminal's machine for over a second: what
     /// the pane says meanwhile, by send.
     sending: Vec<(u64, &'static str)>,
@@ -498,6 +500,7 @@ impl TerminalView {
             link_resolver: None,
             link_click_resolver: None,
             right_click_to_program: false,
+            runs_agent: false,
             sending: Vec::new(),
             grid: Rc::new(RefCell::new(Grid {
                 padding: None,
@@ -3463,7 +3466,7 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _view = crate::bench::view("terminal", cx);
         self.publish_scroll_if_changed(cx);
-        input_latency::finish(&self.latency, Instant::now());
+        input_latency::finish(&self.latency, Instant::now(), || Some(input_latency::Source::terminal(&self.address, self.runs_agent)));
         crate::bench::count(&crate::bench::TERMINAL);
         let terminal_focused = self.focus.is_focused(window);
         if terminal_focused {

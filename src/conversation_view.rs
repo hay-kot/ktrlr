@@ -801,7 +801,7 @@ impl ConversationView {
                 // Plain typing does not re-render this pane, so the next frame settles the edit.
                 let view = cx.entity().downgrade();
                 window.on_next_frame(move |_, cx| {
-                    let _ = view.update(cx, |this, _| input_latency::finish(&this.latency, Instant::now()));
+                    let _ = view.update(cx, |this, _| input_latency::finish(&this.latency, Instant::now(), || None));
                 });
                 this.composer_changed(cx)
             }

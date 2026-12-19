@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- A pause of the window now says where it came from. The "the UI thread paused" line in app.log names the functions the UI thread was in, a slow key names its terminal, its machine and whether an agent runs there, and pauses of 100 to 250 ms, short enough to miss before, are counted once a minute. `ktrlr diagnostics` keeps the new fields.
+
 ## [0.1.330] - 2026-12-18
 
 ### Chats

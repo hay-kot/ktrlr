@@ -6449,10 +6449,12 @@ impl AppWindow {
         let cwd = self.cwds.get(addr).map(std::path::PathBuf::from);
         let record = self.live.get(addr);
         let to_program = record.and_then(|r| r.pointer("/labels/ktrlr.right-click")).and_then(Value::as_str) == Some("program");
+        let runs_agent = record.and_then(|r| r.pointer("/report/app")).and_then(Value::as_str).is_some_and(|app| !app.is_empty());
         view.update(cx, |v, _| {
             v.cwd = cwd;
             v.link_handlers = self.link_handlers.clone();
             v.right_click_to_program = to_program;
+            v.runs_agent = runs_agent;
         });
     }
 

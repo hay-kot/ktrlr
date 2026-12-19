@@ -124,44 +124,84 @@ pub(crate) fn mark(slot: &Cell<Option<Trace>>, phase: Phase) {
     }
 }
 
-/// Settles the waiting input at a render. A pending input stays in `slot` until a later render.
-pub(crate) fn finish(slot: &Cell<Option<Trace>>, at: Instant) {
+/// Which terminal a slow key went to: its id and machine from its address, and whether an agent runs in it. Never
+/// its title or text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Source {
+    pub terminal: String,
+    pub machine: String,
+    pub agent: bool,
+}
+
+impl Source {
+    pub(crate) fn terminal(address: &str, agent: bool) -> Self {
+        let (machine, id) = crate::address::split(address);
+        Source { terminal: id.to_owned(), machine: machine.unwrap_or(crate::daemon::LOCAL_MACHINE).to_owned(), agent }
+    }
+}
+
+/// Settles the waiting input at a render. A pending input stays in `slot` until a later render. `source` is asked
+/// only for a slow key.
+pub(crate) fn finish(slot: &Cell<Option<Trace>>, at: Instant, source: impl FnOnce() -> Option<Source>) {
     let Some(mut trace) = slot.get() else { return };
     match trace.rendered(at) {
         Done::Pending => slot.set(Some(trace)),
         Done::Quiet => slot.set(None),
         Done::Slow(key) => {
             slot.set(None);
-            report(&key);
+            report(key, source());
         }
     }
 }
 
 static PAUSES: Mutex<Reporter> = Mutex::new(Reporter { last: None, suppressed: 0 });
 
-/// Logs a UI thread pause that ended. Called from the watch thread.
-pub(crate) fn pause(blocked: Duration) {
+/// Frames named in a pause line: enough to reach the app's own code under a system call and its library.
+const STACK_FRAMES: usize = 24;
+
+/// Logs a UI thread pause that ended, with where the UI thread was held. Called from the watch thread.
+/// `late` is how late the UI thread's own beat came: well under `blocked`, the watch was late and the UI was not.
+pub(crate) fn pause(blocked: Duration, late: Duration, samples: &[crate::ui_stack::Stack]) {
     let Ok(mut reporter) = PAUSES.lock() else { return };
     let Some(suppressed) = reporter.admit(Instant::now()) else { return };
+    drop(reporter);
     let env = Environment::now();
-    tracing::warn!(blocked_ms = blocked.as_millis() as u64, load_1m = env.load_1m, memory_pressure = env.memory_pressure, busy_terminals = env.busy_terminals, suppressed, "the UI thread paused");
+    let (samples, same, stack) = held_in(samples);
+    tracing::warn!(
+        blocked_ms = blocked.as_millis() as u64,
+        late_ms = late.as_millis() as u64,
+        load_1m = env.load_1m,
+        memory_pressure = env.memory_pressure,
+        busy_terminals = env.busy_terminals,
+        suppressed,
+        samples,
+        same,
+        stack = ?stack,
+        "the UI thread paused"
+    );
+}
+
+/// How many samples were taken, how many of them show the stack named, and that stack, top first.
+pub(crate) fn held_in(samples: &[crate::ui_stack::Stack]) -> (u64, u64, String) {
+    let Some((stack, same)) = crate::ui_stack::most_seen(samples) else { return (0, 0, String::new()) };
+    (samples.len() as u64, same as u64, crate::ui_stack::describe(stack, STACK_FRAMES))
 }
 
 /// Hands one slow key to the logger thread. The UI thread never writes the log itself: app.log is a file.
-pub(crate) fn report(key: &SlowKey) {
-    let _ = logger().send(*key);
+pub(crate) fn report(key: SlowKey, source: Option<Source>) {
+    let _ = logger().send((key, source));
 }
 
-fn logger() -> &'static Sender<SlowKey> {
-    static LOGGER: OnceLock<Sender<SlowKey>> = OnceLock::new();
+fn logger() -> &'static Sender<(SlowKey, Option<Source>)> {
+    static LOGGER: OnceLock<Sender<(SlowKey, Option<Source>)>> = OnceLock::new();
     LOGGER.get_or_init(|| {
-        let (sender, keys) = mpsc::channel::<SlowKey>();
+        let (sender, keys) = mpsc::channel::<(SlowKey, Option<Source>)>();
         // Without the thread, the sends fail and nothing is logged; the app still runs.
         let _ = std::thread::Builder::new().name("input-latency".into()).spawn(move || {
             let mut reporter = Reporter::default();
-            for key in keys {
+            for (key, source) in keys {
                 if let Some(suppressed) = reporter.admit(Instant::now()) {
-                    log_slow(&key, suppressed);
+                    log_slow(&key, source.as_ref(), suppressed);
                 }
             }
         });
@@ -169,7 +209,7 @@ fn logger() -> &'static Sender<SlowKey> {
     })
 }
 
-fn log_slow(key: &SlowKey, suppressed: u32) {
+fn log_slow(key: &SlowKey, source: Option<&Source>, suppressed: u32) {
     let ms = |phase: Phase| key.elapsed[phase as usize].map(|d| d.as_millis() as u64);
     let env = Environment::now();
     tracing::warn!(
@@ -182,6 +222,9 @@ fn log_slow(key: &SlowKey, suppressed: u32) {
         memory_pressure = env.memory_pressure,
         busy_terminals = env.busy_terminals,
         suppressed,
+        terminal = source.map(|s| s.terminal.as_str()),
+        machine = source.map(|s| s.machine.as_str()),
+        agent = source.map(|s| s.agent),
         "slow key to drawn text"
     );
 }
@@ -320,6 +363,13 @@ mod tests {
         let mut trace = Trace::new(Surface::Terminal, start);
         trace.mark(Phase::Applied, after(start, 4_000));
         assert_eq!(trace.rendered(after(start, 6_000)), Done::Quiet);
+    }
+
+    #[test]
+    fn a_slow_key_names_its_terminal_and_machine_but_no_text() {
+        assert_eq!(Source::terminal("box/t7", true), Source { terminal: "t7".into(), machine: "box".into(), agent: true });
+        assert_eq!(Source::terminal("t3", false), Source { terminal: "t3".into(), machine: "local".into(), agent: false });
+        assert_eq!(Source::terminal("local/t3", false).machine, "local");
     }
 
     #[test]

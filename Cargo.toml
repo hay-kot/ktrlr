@@ -84,6 +84,9 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["objc2-app-kit", "objc2-core-foundation", "block2", "WKWebView", "WKWebViewConfiguration", "WKURLSchemeHandler", "WKURLSchemeTask", "WKNavigationDelegate", "WKNavigationAction", "WKNavigation", "WKUIDelegate", "WKWindowFeatures", "WKWebsiteDataStore", "WKPreferences", "WKUserContentController", "WKUserScript", "WKSnapshotConfiguration", "WKFrameInfo", "WKContentWorld", "WKScriptMessage", "WKScriptMessageHandler"] }
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["block2", "UNUserNotificationCenter", "UNNotificationRequest", "UNNotificationContent", "UNNotificationSound", "UNNotificationTrigger"] }
 block2 = "0.6"
+# The UI watch samples the UI thread's stack during a pause (src/ui_stack.rs).
+mach2 = "0.6"
+rustc-demangle = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 gpui_windows = { package = "gpui-pre-windows", version = "=0.3.14", features = ["render-to-image"] }

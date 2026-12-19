@@ -66,7 +66,7 @@ commands. They're rewritten on every start to match this version.
 
 ## Seeing the window
 
-`ktrlr diagnostics [file]` writes one file to send with a report about slow input or a stalled window. It holds the newest diagnostic lines from `app.log` and the app, core and OS versions. It leaves out terminal output, prompts and paths. It needs no running window.
+`ktrlr diagnostics [file]` writes one file to send with a report about slow input or a stalled window. It holds the newest diagnostic lines from `app.log` and the app, core and OS versions. A pause line names the functions the UI thread was held in, a slow-key line names the terminal (its id, its machine and whether an agent runs in it), and a line once a minute counts the 100 to 250 ms pauses. It leaves out terminal output, prompts and paths. It needs no running window.
 
 `ktrlr shot [file.png]` saves the current window frame as a PNG
 and prints its absolute path (default: `ktrlr-shot.png` in your current

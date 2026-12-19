@@ -9,8 +9,31 @@ use std::path::{Path, PathBuf};
 
 use crate::{app_log, build_info};
 
-const MESSAGES: [&str; 4] = ["slow key to drawn text", "the UI thread paused", "the UI thread does not answer", "the UI thread answers again"];
-const FIELDS: [&str; 10] = ["surface", "total_ms", "write_queued_ms", "applied_ms", "rendered_ms", "blocked_ms", "load_1m", "memory_pressure", "busy_terminals", "suppressed"];
+/// A message that starts with another one comes first: the first that a line contains names it.
+const MESSAGES: [&str; 5] = ["slow key to drawn text", "the UI thread paused briefly", "the UI thread paused", "the UI thread does not answer", "the UI thread answers again"];
+const FIELDS: [&str; 18] = [
+    "surface",
+    "total_ms",
+    "write_queued_ms",
+    "applied_ms",
+    "rendered_ms",
+    "blocked_ms",
+    "late_ms",
+    "load_1m",
+    "memory_pressure",
+    "busy_terminals",
+    "suppressed",
+    "terminal",
+    "machine",
+    "agent",
+    "samples",
+    "same",
+    "short_pauses",
+    "long_pauses",
+];
+/// The UI thread's stack in a pause line: function names, which hold no terminal text or path.
+const STACK_FIELD: &str = " stack=\"";
+const STACK_LIMIT: usize = 4096;
 const KEEP_LINES: usize = 500;
 const CORE_PIN: &str = include_str!("../distribution/core-pin");
 
@@ -46,13 +69,28 @@ fn keep(line: &str) -> Option<String> {
     let mut words = line.split_whitespace();
     let stamp = words.next()?;
     let level = words.next()?;
-    let fields: Vec<&str> = line.split_once(message)?.1.split_whitespace().filter(|t| keep_field(t)).collect();
+    let rest = line.split_once(message)?.1;
+    let mut fields: Vec<&str> = rest.split_whitespace().filter(|t| keep_field(t)).collect();
+    let stack = stack_of(rest);
+    if let Some(stack) = &stack {
+        fields.push(stack);
+    }
     Some(format!("{stamp} {level} {message} {}", fields.join(" ")).trim_end().to_owned())
 }
 
-/// A listed field whose value is a number, a word or an Option of one. Anything else, such as a path, is dropped.
+/// The quoted stack field, when it holds only names: no path, quote or escape.
+fn stack_of(rest: &str) -> Option<String> {
+    let start = rest.find(STACK_FIELD)? + STACK_FIELD.len();
+    let value = &rest[start..rest[start..].find('"')? + start];
+    let names = !value.is_empty() && value.len() <= STACK_LIMIT && value.chars().all(|c| c.is_ascii_graphic() && !"/\\~\"".contains(c) || c == ' ');
+    names.then(|| format!("stack=\"{value}\""))
+}
+
+/// A listed field whose value is a number, a word or an Option of one, quoted or not (the log quotes text fields).
+/// Anything else, such as a path, is dropped.
 fn keep_field(token: &str) -> bool {
     let Some((key, value)) = token.split_once('=') else { return false };
+    let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
     FIELDS.contains(&key) && !value.is_empty() && value.len() <= 40 && value.chars().all(|c| c.is_ascii_alphanumeric() || "._-()".contains(c))
 }
 
@@ -67,6 +105,30 @@ mod tests {
             keep(line).unwrap(),
             "2026-12-16T21:30:00.123Z WARN slow key to drawn text surface=Terminal total_ms=260 applied_ms=220 load_1m=Some(6.73) memory_pressure=normal busy_terminals=2 suppressed=0"
         );
+    }
+
+    #[test]
+    fn a_pause_line_keeps_the_stack_it_was_held_in() {
+        let line = r#"2026-12-18T16:05:48.100Z  WARN ktrlr::input_latency: the UI thread paused blocked_ms=300 load_1m=Some(5.1) memory_pressure=normal busy_terminals=1 suppressed=0 samples=4 same=4 stack="mach_msg2_trap | -[CAMetalLayer nextDrawable] | <gpui_apple::metal_renderer::MetalRenderer>::draw""#;
+        assert_eq!(
+            keep(line).unwrap(),
+            r#"2026-12-18T16:05:48.100Z WARN the UI thread paused blocked_ms=300 load_1m=Some(5.1) memory_pressure=normal busy_terminals=1 suppressed=0 samples=4 same=4 stack="mach_msg2_trap | -[CAMetalLayer nextDrawable] | <gpui_apple::metal_renderer::MetalRenderer>::draw""#
+        );
+    }
+
+    #[test]
+    fn a_stack_with_a_path_in_it_is_dropped() {
+        let line = r#"t WARN the UI thread paused blocked_ms=300 samples=1 same=1 stack="/Users/someone/lib.dylib+0x10""#;
+        assert_eq!(keep(line).unwrap(), "t WARN the UI thread paused blocked_ms=300 samples=1 same=1");
+        assert_eq!(keep(r#"t WARN the UI thread paused blocked_ms=300 samples=0 same=0 stack="""#).unwrap(), "t WARN the UI thread paused blocked_ms=300 samples=0 same=0");
+    }
+
+    #[test]
+    fn brief_pauses_and_slow_keys_keep_their_counts_and_terminal() {
+        assert_eq!(keep("t  INFO ktrlr::ui_watch: the UI thread paused briefly short_pauses=3 long_pauses=0").unwrap(), "t INFO the UI thread paused briefly short_pauses=3 long_pauses=0");
+        let line = r#"t  WARN ktrlr::input_latency: slow key to drawn text surface=Terminal total_ms=300 memory_pressure="normal" terminal="t7" machine="box" agent=true"#;
+        assert_eq!(keep(line).unwrap(), r#"t WARN slow key to drawn text surface=Terminal total_ms=300 memory_pressure="normal" terminal="t7" machine="box" agent=true"#);
+        assert_eq!(keep(r#"t WARN slow key to drawn text machine="a b" terminal="/x""#).unwrap(), "t WARN slow key to drawn text");
     }
 
     #[test]
