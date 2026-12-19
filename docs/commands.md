@@ -2067,6 +2067,43 @@ End a share now: its guests hear that it ended. Sharing is off by default and no
 |---|---|
 | `share` | yes |
 
+## `share.invite`
+
+Make a new one-time code for a share that has none (a guest used it, it expired or a wrong guess turned it off). share is its id with its machine (`box/sh-1a2b3c4d`). A share holds one code at a time and at most four guests. Sharing is off by default and not usable yet.
+
+| Argument | Required |
+|---|---|
+| `share` | yes |
+
+## `share.remove`
+
+Take a guest out of a share: the guest's share ends as removed and any message they have waiting is dropped. Same ids as share.allow. Sharing is off by default and not usable yet.
+
+| Argument | Required |
+|---|---|
+| `share` | yes |
+| `guest` | yes |
+
+## `share.extend`
+
+Add one hour to a share that ends by itself. A share the host stops by hand has nothing to extend. Same id as share.invite. Sharing is off by default and not usable yet.
+
+| Argument | Required |
+|---|---|
+| `share` | yes |
+
+## `share.popover.open`
+
+Open the page bar's Share popover: every share this app hosts on any machine with its guests and Stop, the shares it joined with Leave, Share this pane, Join with a code and Stop all. It closes when it is open. Sharing is off by default and not usable yet.
+
+No arguments.
+
+## `share.stop_all`
+
+End every share this app hosts, on every machine. The Share popover asks first; this command does not. Sharing is off by default and not usable yet.
+
+No arguments.
+
 ## `machine.menu`
 
 Open the machine picker: All machines, this computer or one machine, with each machine's link state.
