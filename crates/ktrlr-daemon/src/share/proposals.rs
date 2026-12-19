@@ -128,7 +128,7 @@ impl Hosted {
         let author_name = if author.name.is_empty() { UNNAMED.to_owned() } else { author.name.clone() };
         self.used_ids.insert(id.clone(), guest);
         let digest = digest_of(&text);
-        let view = ShareProposal { id, guest, author_name, text, digest, at: now, state: ProposalState::Waiting, decided_by: None, decided_at: None, item: None };
+        let view = ShareProposal { id, guest, author_name, text, digest, at: now, state: ProposalState::Waiting, decided_by: None, decided_at: None, item: None, from_guest: true };
         let proposed = Proposed { view, seq: self.next_proposal };
         self.next_proposal += 1;
         self.tell(&proposed);
@@ -146,7 +146,7 @@ impl Hosted {
     fn echo_dropped(&self, now: u64, guest: u8, id: String, text: String) {
         let author_name = self.guests.iter().find(|g| g.id == guest).map_or_else(|| UNNAMED.to_owned(), |g| if g.name.is_empty() { UNNAMED.to_owned() } else { g.name.clone() });
         let digest = digest_of(&text);
-        let view = ShareProposal { id, guest, author_name, text, digest, at: now, state: ProposalState::Dropped, decided_by: None, decided_at: Some(now), item: None };
+        let view = ShareProposal { id, guest, author_name, text, digest, at: now, state: ProposalState::Dropped, decided_by: None, decided_at: Some(now), item: None, from_guest: true };
         self.tell_author(guest, wire_of(&view, guest));
     }
 
@@ -234,6 +234,35 @@ impl Hosted {
         self.tell(&self.proposals[at]);
         self.trim_decided();
         Ok(text)
+    }
+
+    /// The log row for proposal `id`, which `decide_checked` has just settled. It holds the digest and the length of the text, never the text.
+    pub(super) fn decision_row(&self, id: &str, on_behalf_of: Option<&ShareDecider>) -> Option<sessions::share_decisions::ShareDecisionRow> {
+        let view = &self.proposals.iter().find(|p| p.view.id == id)?.view;
+        let by = view.decided_by.as_ref()?;
+        Some(sessions::share_decisions::ShareDecisionRow {
+            machine: sessions::LOCAL_MACHINE.to_owned(),
+            share: self.id.clone(),
+            session: self.session.clone(),
+            agent: self.agent.clone(),
+            conversation: self.conversation.clone(),
+            guest: view.guest,
+            guest_name: view.author_name.clone(),
+            proposal: view.id.clone(),
+            digest: view.digest.clone(),
+            text_len: view.text.len() as u64,
+            decision: state_word(view.state).to_owned(),
+            decided_kind: by.kind.word().to_owned(),
+            decided_by: by.name.clone(),
+            on_behalf_of: on_behalf_of.map(|agent| agent.name.trim().to_owned()),
+            decided_at: view.decided_at.unwrap_or_default(),
+            item: None,
+        })
+    }
+
+    /// The conversation row proposal `id` became, once `finish_approval` has it.
+    pub(super) fn item_of(&self, id: &str) -> Option<String> {
+        self.proposals.iter().find(|p| p.view.id == id).and_then(|p| p.view.item.clone())
     }
 
     /// What `share.approve` does once its send ended. The proposal is approved already and stays so, whatever the send answered: an error

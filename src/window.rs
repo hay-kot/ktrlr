@@ -20805,10 +20805,10 @@ mod tests {
         });
         let typed = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.join_dialog.as_ref().map(|(dialog, _)| dialog.read(cx).typed(cx)));
 
-        let opened = view.update_in(cx, |this, window, cx| this.open_link("ktrlr://join#7-amber-kelp", window, cx));
+        let opened = view.update_in(cx, |this, window, cx| this.open_link("ktrlr://join#7-amber-kelp-lemon", window, cx));
         assert!(opened.is_ok(), "{opened:?}");
         cx.run_until_parked();
-        assert_eq!(typed(&view, cx).map(|t| t.0).as_deref(), Some("7-amber-kelp"), "the link fills the code");
+        assert_eq!(typed(&view, cx).map(|t| t.0).as_deref(), Some("7-amber-kelp-lemon"), "the link fills the code");
         view.update_in(cx, |this, window, cx| this.run("share.join.open", json!({}), window, cx));
         cx.run_until_parked();
         assert_eq!(typed(&view, cx).map(|t| t.0).as_deref(), Some(""), "the command opens it empty, in place of the first one");
@@ -20917,7 +20917,7 @@ mod tests {
         let tabs_of = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, joined: &'static str| {
             view.update(cx, |this, _| this.view_blocks(VIEW).into_iter().filter(|(_, props)| props["joined"] == joined).count())
         };
-        view.update_in(cx, |this, window, cx| this.open_link("ktrlr://join#7-amber-kelp", window, cx)).unwrap();
+        view.update_in(cx, |this, window, cx| this.open_link("ktrlr://join#7-amber-kelp-lemon", window, cx)).unwrap();
         cx.run_until_parked();
         let dialog = view.update(cx, |this, _| this.join_dialog.as_ref().expect("the dialog is open").0.clone());
         dialog.update(cx, |dialog, cx| dialog.join(cx));
@@ -20986,7 +20986,7 @@ mod tests {
             "proposals": [{ "id": "p1", "guest": 2, "state": "waiting" }],
         });
         let on_box = json!({
-            "id": "sh-2", "machine": "box", "session": "box/s-9", "agent": "claude", "state": "pending", "code": "7-amber-kelp", "created_at": 6,
+            "id": "sh-2", "machine": "box", "session": "box/s-9", "agent": "claude", "state": "pending", "code": "7-amber-kelp-lemon", "created_at": 6,
             "guests": [{ "id": 1, "name": "Kim", "state": "requesting" }],
         });
         let listed = |lab: &str| json!({ "shares": [local, on_box], "machines": [{ "name": "box", "state": "connected" }, { "name": "lab", "state": lab, "error": "ssh: timed out" }] });

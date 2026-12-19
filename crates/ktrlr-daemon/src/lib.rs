@@ -272,6 +272,9 @@ pub struct DaemonOptions {
     /// Binds the share endpoint on 127.0.0.1 only and uses no relay, whatever `share.relay` says, so a test reaches nothing past
     /// this machine. Production: false.
     pub share_loopback: bool,
+    /// Trusts the self-signed certificate of the relay a test runs on this machine (`share::run_test_relay`). Production: absent.
+    #[cfg(feature = "test-utils")]
+    pub share_insecure_relay_tls: bool,
 }
 
 impl DaemonOptions {
@@ -305,6 +308,8 @@ impl DaemonOptions {
             file_events: true,
             share_clock: None,
             share_loopback: false,
+            #[cfg(feature = "test-utils")]
+            share_insecure_relay_tls: false,
         }
     }
 }

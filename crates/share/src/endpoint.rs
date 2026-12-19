@@ -1,13 +1,14 @@
 //! The iroh endpoint a daemon opens while it hosts or joins a share. It is built from an empty builder: no address
 //! lookup and no relay unless the daemon's config names one, so it never contacts n0's servers.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::{AfterHandshakeOutcome, Builder, Connection, EndpointHooks, VarInt};
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, Watcher};
+use iroh::endpoint::{AfterHandshakeOutcome, Builder, Connection, EndpointHooks, IncomingAddr, VarInt};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, TransportAddr, Watcher};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -19,11 +20,25 @@ pub const ALPN: &[u8] = b"ktrlr/share/1";
 /// What a peer that is not on the allow list hears when the handshake ends.
 const NOT_INVITED: u32 = 403;
 
-/// How long an incoming connection gets to finish its handshake and open its stream.
-const HANDSHAKE_WAIT: Duration = Duration::from_secs(10);
+/// How long an incoming connection gets to finish its handshake and open its stream. A real peer needs one round trip
+/// for the first and one frame for the second.
+const HANDSHAKE_WAIT: Duration = Duration::from_secs(3);
 
 /// Handshakes in flight at once. Anyone who learns the endpoint's address can start one, so they are capped.
 const MAX_PENDING_HANDSHAKES: usize = 16;
+
+/// Handshakes in flight from one remote IP, so one address cannot fill every slot above. A relayed connection has no IP
+/// the host can see and counts only against the total.
+const MAX_PENDING_PER_IP: usize = 4;
+
+/// Open connections per endpoint id. An allowed peer needs one; a few cover a redial that overlaps the old link's end.
+const MAX_LINKS_PER_PEER: usize = 4;
+
+/// What a peer hears when it holds more connections than its share.
+const TOO_MANY: u32 = 429;
+
+/// Direct addresses of a peer that a dial tries. A real host has a few interfaces.
+const MAX_DIRECT_ADDRS: usize = 8;
 
 /// Accepted links waiting for `accept`.
 const ACCEPTED_QUEUE: usize = 8;
@@ -74,6 +89,53 @@ impl EndpointConfig {
     }
 }
 
+/// Counts what each key holds against one limit. A `Slot` gives its place back when it drops.
+#[derive(Debug)]
+struct Slots<K: Ord + Clone> {
+    limit: usize,
+    held: Arc<Mutex<BTreeMap<K, usize>>>,
+}
+
+impl<K: Ord + Clone> Clone for Slots<K> {
+    fn clone(&self) -> Self {
+        Slots { limit: self.limit, held: self.held.clone() }
+    }
+}
+
+#[derive(Debug)]
+struct Slot<K: Ord + Clone> {
+    key: K,
+    held: Arc<Mutex<BTreeMap<K, usize>>>,
+}
+
+impl<K: Ord + Clone> Slots<K> {
+    fn new(limit: usize) -> Slots<K> {
+        Slots { limit, held: Arc::default() }
+    }
+
+    fn take(&self, key: K) -> Option<Slot<K>> {
+        let mut held = self.held.lock().unwrap();
+        let count = held.entry(key.clone()).or_insert(0);
+        if *count >= self.limit {
+            return None;
+        }
+        *count += 1;
+        Some(Slot { key, held: self.held.clone() })
+    }
+}
+
+impl<K: Ord + Clone> Drop for Slot<K> {
+    fn drop(&mut self) {
+        let mut held = self.held.lock().unwrap();
+        if let Some(count) = held.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                held.remove(&self.key);
+            }
+        }
+    }
+}
+
 /// The endpoint ids that may finish a handshake with this endpoint, in either direction. Ids get here only through a
 /// sealed pairing.
 #[derive(Debug, Clone, Default)]
@@ -94,6 +156,8 @@ pub struct ShareEndpoint {
     allowed: AllowList,
     has_relay: bool,
     direct: bool,
+    /// Whether this endpoint's own setup is local (a loopback bind or a local relay), so a peer's local addresses are fair to dial.
+    local: bool,
     accepted: tokio::sync::Mutex<mpsc::Receiver<Link>>,
     acceptor: tokio::task::JoinHandle<()>,
 }
@@ -120,7 +184,15 @@ impl ShareEndpoint {
         let endpoint = builder.bind().await.map_err(|e| LinkError::Bind(e.to_string()))?;
         let (tx, rx) = mpsc::channel(ACCEPTED_QUEUE);
         let acceptor = tokio::spawn(accept_loop(endpoint.clone(), tx));
-        Ok(ShareEndpoint { endpoint, allowed, has_relay: config.relay.is_some(), direct: !config.relay_only, accepted: tokio::sync::Mutex::new(rx), acceptor })
+        Ok(ShareEndpoint {
+            endpoint,
+            allowed,
+            has_relay: config.relay.is_some(),
+            direct: !config.relay_only,
+            local: config.loopback || config.relay.as_ref().is_some_and(|relay| !is_public_host(host_of(relay))),
+            accepted: tokio::sync::Mutex::new(rx),
+            acceptor,
+        })
     }
 
     pub fn id(&self) -> EndpointId {
@@ -169,7 +241,11 @@ impl ShareEndpoint {
 
     /// Dials a peer from a pairing. The peer must have been allowed too.
     pub async fn dial(&self, peer: &PeerAddr) -> Result<Link, LinkError> {
-        let conn = self.endpoint.connect(peer.0.clone(), ALPN).await.map_err(|e| LinkError::Connect(e.to_string()))?;
+        let addr = dialable(&peer.0, self.local);
+        if addr.addrs.is_empty() {
+            return Err(LinkError::Connect("the peer's address names no relay or address this endpoint may dial".into()));
+        }
+        let conn = self.endpoint.connect(addr, ALPN).await.map_err(|e| LinkError::Connect(e.to_string()))?;
         Link::dialed(conn).await
     }
 
@@ -185,30 +261,173 @@ impl Drop for ShareEndpoint {
     }
 }
 
+fn host_of(relay: &RelayUrl) -> &str {
+    relay.host_str().unwrap_or("")
+}
+
+/// Whether `host` (a URL host: a name, an IPv4 address or a bracketed IPv6 address) is on the public internet. A name with no dot, or
+/// under a local suffix, and an address in a private, loopback, link-local or similar range, is not.
+fn is_public_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if let Ok(ip) = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+        return is_public_ip(ip);
+    }
+    let local_suffix = ["localhost", "local", "internal", "lan", "home", "corp"].iter().any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")));
+    host.contains('.') && !local_suffix
+}
+
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => is_public_v4(ip),
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(mapped) => is_public_v4(mapped),
+            None => !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || ip.segments()[0] & 0xfe00 == 0xfc00 || ip.segments()[0] & 0xffc0 == 0xfe80),
+        },
+    }
+}
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let carrier_grade_nat = ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64;
+    !(ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast() || ip.is_documentation() || ip.is_multicast() || ip.octets()[0] == 0 || carrier_grade_nat)
+}
+
+fn is_loopback_or_link_local(addr: &SocketAddr) -> bool {
+    match addr.ip() {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.segments()[0] & 0xffc0 == 0xfe80 || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_link_local()),
+    }
+}
+
+/// The part of a peer's sealed address that this endpoint dials. The host chose the address, so a hostile one could aim this
+/// machine's HTTPS and QUIC at any host. A relay stays only when it is https on a public host; `local` (this endpoint's own relay or bind
+/// is local) also keeps an http or local relay and loopback addresses, which tests and local runs need. At most `MAX_DIRECT_ADDRS`
+/// direct addresses stay, and no custom ones.
+pub(crate) fn dialable(addr: &EndpointAddr, local: bool) -> EndpointAddr {
+    let relay_ok = |relay: &RelayUrl| local || (relay.scheme() == "https" && is_public_host(host_of(relay)));
+    let direct = addr.addrs.iter().filter_map(|a| match a {
+        TransportAddr::Ip(ip) if local || !is_loopback_or_link_local(ip) => Some(a.clone()),
+        _ => None,
+    });
+    let relays = addr.addrs.iter().filter(|a| matches!(a, TransportAddr::Relay(relay) if relay_ok(relay))).cloned();
+    EndpointAddr::from_parts(addr.id, relays.chain(direct.take(MAX_DIRECT_ADDRS)))
+}
+
 async fn accept_loop(endpoint: Endpoint, accepted: mpsc::Sender<Link>) {
     let pending = Arc::new(AtomicUsize::new(0));
+    let pending_per_ip = Slots::<IpAddr>::new(MAX_PENDING_PER_IP);
+    let links = Slots::<EndpointId>::new(MAX_LINKS_PER_PEER);
     while let Some(incoming) = endpoint.accept().await {
         if pending.load(Ordering::SeqCst) >= MAX_PENDING_HANDSHAKES {
             tracing::debug!("too many share handshakes at once: one dropped");
             continue;
         }
+        let ip_slot = match incoming.remote_addr() {
+            IncomingAddr::Ip(addr) => match pending_per_ip.take(addr.ip()) {
+                Some(slot) => Some(slot),
+                None => {
+                    tracing::debug!("too many share handshakes from one address: one dropped");
+                    continue;
+                }
+            },
+            _ => None,
+        };
         let Ok(accepting) = incoming.accept() else { continue };
         pending.fetch_add(1, Ordering::SeqCst);
-        let (pending, accepted) = (pending.clone(), accepted.clone());
+        let (pending, accepted, links) = (pending.clone(), accepted.clone(), links.clone());
         tokio::spawn(async move {
             let opened = tokio::time::timeout(HANDSHAKE_WAIT, async {
                 let conn = accepting.await.map_err(|e| LinkError::Connect(e.to_string()))?;
-                Link::accepted(conn).await
+                let Some(slot) = links.take(conn.remote_id()) else {
+                    conn.close(VarInt::from_u32(TOO_MANY), b"too many connections");
+                    return Err(LinkError::Closed);
+                };
+                let link = Link::accepted(conn.clone()).await?;
+                Ok((link, conn, slot))
             })
             .await;
             pending.fetch_sub(1, Ordering::SeqCst);
+            drop(ip_slot);
             match opened {
-                Ok(Ok(link)) => {
+                Ok(Ok((link, conn, slot))) => {
+                    // The slot lives as long as the connection, so a peer cannot hold more than its share of them.
+                    tokio::spawn(async move {
+                        conn.closed().await;
+                        drop(slot);
+                    });
                     let _ = accepted.send(link).await;
                 }
                 Ok(Err(e)) => tracing::debug!(error = %e, "a share connection failed before its stream opened"),
                 Err(_) => tracing::debug!("a share connection did not finish its handshake and open a stream in time"),
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+
+    fn addr_with(addrs: impl IntoIterator<Item = TransportAddr>) -> EndpointAddr {
+        let id = iroh::SecretKey::from_bytes(&[3; 32]).public();
+        EndpointAddr::from_parts(id, addrs)
+    }
+
+    fn relay(url: &str) -> TransportAddr {
+        TransportAddr::Relay(url.parse().unwrap())
+    }
+
+    fn ip(addr: &str) -> TransportAddr {
+        TransportAddr::Ip(addr.parse().unwrap())
+    }
+
+    #[test]
+    fn a_peer_relay_must_be_https_on_a_public_host() {
+        for bad in [
+            "http://relay.example.com",
+            "https://localhost",
+            "https://127.0.0.1",
+            "https://10.0.0.5",
+            "https://192.168.1.2",
+            "https://169.254.169.254",
+            "https://[::1]",
+            "https://[fe80::1]",
+            "https://[fd00::1]",
+            "https://100.64.0.1",
+            "https://intranet",
+            "https://printer.local",
+            "https://[::ffff:127.0.0.1]",
+        ] {
+            assert!(dialable(&addr_with([relay(bad)]), false).addrs.is_empty(), "{bad}");
+        }
+        for good in ["https://relay.example.com", "https://8.8.8.8:8443", "https://[2606:4700::1111]"] {
+            assert_eq!(dialable(&addr_with([relay(good)]), false).relay_urls().count(), 1, "{good}");
+        }
+    }
+
+    #[test]
+    fn a_local_endpoint_keeps_a_local_relay_and_loopback_addresses() {
+        let addr = addr_with([relay("http://127.0.0.1:3340"), ip("127.0.0.1:4000"), ip("169.254.1.1:4000")]);
+        assert_eq!(dialable(&addr, true).addrs.len(), 3);
+        assert!(dialable(&addr, false).addrs.is_empty());
+    }
+
+    #[test]
+    fn loopback_and_link_local_direct_addresses_go_but_lan_ones_stay_and_the_count_is_capped() {
+        let mut addrs = vec![ip("127.0.0.1:1"), ip("169.254.9.9:1"), ip("[::1]:1"), ip("[fe80::1]:1")];
+        addrs.extend((1..=20).map(|n| ip(&format!("192.168.0.{n}:1"))));
+        let kept = dialable(&addr_with(addrs), false);
+        assert_eq!(kept.ip_addrs().count(), MAX_DIRECT_ADDRS);
+        assert!(kept.ip_addrs().all(|a| !is_loopback_or_link_local(a)));
+    }
+
+    #[test]
+    fn a_key_holds_no_more_than_the_limit_and_gets_a_place_back_when_a_slot_drops() {
+        let slots = Slots::<u8>::new(2);
+        let first = slots.take(1).unwrap();
+        let _second = slots.take(1).unwrap();
+        assert!(slots.take(1).is_none());
+        assert!(slots.take(2).is_some(), "another key has its own count");
+        drop(first);
+        assert!(slots.take(1).is_some());
     }
 }

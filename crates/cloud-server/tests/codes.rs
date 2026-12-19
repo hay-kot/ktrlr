@@ -11,7 +11,7 @@ use ktrlr_cloud_server::Server;
 use ktrlr_cloud_server::auth::Scope;
 use ktrlr_cloud_server::config::FILE;
 use share::mailbox::{Mood, Phase};
-use share::{Code, EndpointConfig, Mailbox, MailboxChannel, MailboxError, Nameplate, ShareEndpoint, WsMailbox, pairing};
+use share::{Code, EndpointConfig, Mailbox, MailboxChannel, MailboxError, ShareEndpoint, WsMailbox, pairing};
 use share_mailbox::MailboxConfig;
 use share_mailbox::proto::{ClientMsg, ErrorKind, ServerMsg};
 use test_support::eventually;
@@ -155,7 +155,7 @@ fn name(text: &'static str) -> HeaderName {
     HeaderName::from_static(text)
 }
 
-/// The same request made with each of these headers gets the same answer: 101, and the first nameplate.
+/// The same request made with each of these headers gets the same answer: 101, and a nameplate.
 #[tokio::test(flavor = "multi_thread")]
 async fn codes_ignores_a_valid_token_a_bogus_token_and_a_session_cookie() {
     let dir = tempfile::tempdir().unwrap();
@@ -186,7 +186,8 @@ async fn codes_ignores_a_valid_token_a_bogus_token_and_a_session_cookie() {
         let mut raw = Raw::connect(addr, headers).await.unwrap_or_else(|e| panic!("{what}: {e}"));
         assert_eq!(raw.status, StatusCode::SWITCHING_PROTOCOLS, "{what}");
         raw.send(&ClientMsg::Allocate).await;
-        assert_eq!(raw.recv().await, Some(ServerMsg::Allocated { nameplate: Nameplate(1) }), "{what}");
+        let Some(ServerMsg::Allocated { nameplate }) = raw.recv().await else { panic!("{what}: no nameplate") };
+        assert!((1..=999).contains(&nameplate.0), "{what}: {nameplate:?}");
         raw.finish().await;
     }
 
@@ -209,6 +210,25 @@ async fn codes_asks_for_no_sign_in_when_the_request_is_not_an_upgrade() {
     assert_eq!(api_get(addr, "/codes", &[]).await, 400, "a plain request is a bad request, not a 401");
     assert_eq!(api_get(addr, "/codes", &[("Authorization", "Bearer ktrlr_cloud_bogus")]).await, 400);
     assert_eq!(api_get(addr, "/codes", &[("Upgrade", "websocket"), ("Connection", "Upgrade"), ("Sec-WebSocket-Version", "8"), ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")]).await, 426);
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codes_refuses_a_request_that_carries_an_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let addr = server.local_addr();
+    let upgrade = [("Upgrade", "websocket"), ("Connection", "Upgrade"), ("Sec-WebSocket-Version", "13"), ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")];
+    for origin in ["https://evil.example", "null", ""] {
+        let mut headers = upgrade.to_vec();
+        headers.push(("Origin", origin));
+        assert_eq!(status_of(addr, "GET", "/codes", &headers).await, 403, "origin {origin:?}");
+    }
+    let mut raw = Raw::connect(addr, &[]).await.expect("a native client sends no Origin and is let in");
+    assert_eq!(raw.status, StatusCode::SWITCHING_PROTOCOLS);
+    raw.send(&ClientMsg::Allocate).await;
+    assert!(matches!(raw.recv().await, Some(ServerMsg::Allocated { .. })));
+    raw.finish().await;
     server.stop().await;
 }
 

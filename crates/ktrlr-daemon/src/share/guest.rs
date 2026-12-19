@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::gateway::{Allowlist, Budget, Guard, Report, Reports};
+use super::gateway::{Allowlist, Budget, ByteBucket, Guard, Report, Reports};
 use super::ops::{endpoint_config, own_id};
 use super::{Engine, ShareClock, Shares};
 use crate::{Inner, State, lock};
@@ -90,6 +90,9 @@ pub(crate) struct GuestTiming {
     /// Frames the host may send in a burst, and the wait that earns one back. A host that sends more loses its link.
     pub frame_burst: u32,
     pub frame_refill: Duration,
+    /// Bytes the host may send per second, after a burst. Past it the reader waits, which slows the host's sends.
+    pub read_bytes_per_sec: u64,
+    pub read_burst_bytes: u64,
 }
 
 impl Default for GuestTiming {
@@ -107,6 +110,8 @@ impl Default for GuestTiming {
             stable_ms: 30_000,
             frame_burst: 400,
             frame_refill: Duration::from_millis(2),
+            read_bytes_per_sec: 8 << 20,
+            read_burst_bytes: 16 << 20,
         }
     }
 }
@@ -878,8 +883,7 @@ struct Paired {
 
 fn mailbox_failure(error: &MailboxError) -> String {
     match error {
-        MailboxError::Unknown | MailboxError::Expired => "That code doesn't exist or has run out. Ask for a new one.".to_owned(),
-        MailboxError::Crowded => "Someone already used that code. Ask for a new one.".to_owned(),
+        MailboxError::Unknown | MailboxError::Expired => "That code is not valid, has run out or was already used. Ask for a new one.".to_owned(),
         MailboxError::Closed => WRONG_CODE.to_owned(),
         MailboxError::RateLimited => "The code server is busy with too many tries. Wait a minute and try again.".to_owned(),
         MailboxError::Unreachable(why) => format!("Couldn't reach the code server ({why}). Check your connection and share.code_server."),
@@ -1049,9 +1053,16 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
     progress.link_welcomed_at = None;
     let mut budget = Budget::with(timing.frame_burst, timing.frame_refill);
     let (tx, mut frames) = mpsc::channel(READ_AHEAD);
+    let mut bytes = ByteBucket::new(timing.read_bytes_per_sec, timing.read_burst_bytes);
     let _reader = Reader(tokio::spawn(async move {
         loop {
-            let frame = reader.recv::<Value>().await;
+            let frame = match reader.recv_counted::<Value>().await {
+                Ok((value, size)) => {
+                    tokio::time::sleep(bytes.charge(tokio::time::Instant::now(), size)).await;
+                    Ok(value)
+                }
+                Err(e) => Err(e),
+            };
             let last = frame.is_err();
             if tx.send(frame).await.is_err() || last {
                 return;

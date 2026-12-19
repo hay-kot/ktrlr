@@ -51,6 +51,11 @@ async fn connect(State(state): State<CodesState>, ConnectInfo(peer): ConnectInfo
     if request.method() != Method::GET {
         return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")], "GET only").into_response();
     }
+    // Browsers add Origin to every WebSocket handshake and the app and `ktrl` never do, so a page cannot drive the code
+    // server from a visitor's browser, where it would count against that visitor's address.
+    if request.headers().contains_key(header::ORIGIN) {
+        return (StatusCode::FORBIDDEN, "the code server takes no requests from a browser page").into_response();
+    }
     let accept = match websocket_accept(request.headers()) {
         Ok(accept) => accept,
         Err(refusal) => return refusal.into_response(),

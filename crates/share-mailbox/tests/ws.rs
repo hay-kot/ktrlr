@@ -106,10 +106,10 @@ async fn messages_reach_the_other_side_in_order_even_before_it_opens() {
 }
 
 #[tokio::test]
-async fn a_third_opener_is_crowded() {
+async fn a_third_opener_gets_the_answer_for_an_unknown_nameplate() {
     let mailbox = start(roomy()).await;
     let (nameplate, _host, _guest) = pair_of_channels(&mailbox).await;
-    assert_eq!(mailbox.open(nameplate).await.err(), Some(MailboxError::Crowded));
+    assert_eq!(mailbox.open(nameplate).await.err(), Some(MailboxError::Unknown));
 }
 
 #[tokio::test]
@@ -177,17 +177,6 @@ async fn a_dropped_connection_kills_the_nameplate_for_the_other_side() {
     drop(host);
     assert_eq!(guest.recv().await.err(), Some(MailboxError::Closed));
     assert_eq!(mailbox.open(nameplate).await.err(), Some(MailboxError::Unknown));
-}
-
-#[tokio::test]
-async fn the_lowest_free_nameplate_is_reused_after_a_close() {
-    let mailbox = start(roomy()).await;
-    let (first, first_channel) = mailbox.allocate().await.unwrap();
-    let (second, _second_channel) = mailbox.allocate().await.unwrap();
-    assert_eq!((first, second), (Nameplate(1), Nameplate(2)));
-    first_channel.close(Mood::Lonely).await.unwrap();
-    let (again, _channel) = mailbox.allocate().await.unwrap();
-    assert_eq!(again, first);
 }
 
 #[tokio::test]

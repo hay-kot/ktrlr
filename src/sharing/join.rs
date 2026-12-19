@@ -1,6 +1,6 @@
 //! The Join dialog: a code, the name the host sees and, when more than one machine is linked, the machine that holds the link. Join
 //! calls `share.join`, then the dialog follows the joined share in place: it checks the code, waits for the host to let the guest in
-//! (showing the two check words), and closes into the guest tab once the share is live. A failure shows in the error band and keeps what
+//! (showing that it is connected), and closes into the guest tab once the share is live. A failure shows in the error band and keeps what
 //! was typed. Esc and Cancel leave a share that is still pairing or waiting. Every step goes through the `share.*` ops of the
 //! machine that joins; the dialog holds no sharing logic of its own.
 
@@ -155,7 +155,7 @@ impl EventEmitter<JoinDialogEvent> for JoinDialog {}
 
 impl JoinDialog {
     pub fn new(backend: Arc<dyn Backend>, code: Option<String>, machine: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let code_field = cx.new(|cx| InputState::new(window, cx).placeholder("7-amber-kelp"));
+        let code_field = cx.new(|cx| InputState::new(window, cx).placeholder("7-amber-kelp-lemon"));
         let name_field = cx.new(|cx| InputState::new(window, cx).placeholder("Your name"));
         let machines = cx.new(|cx| Select::new("join-machine", window, cx));
         let machine = machine.filter(|m| !m.is_empty()).unwrap_or_else(|| LOCAL.to_owned());
@@ -408,7 +408,7 @@ impl JoinDialog {
                 .flex()
                 .flex_col()
                 .gap(z(crate::conversation_view::space::TIGHT))
-                .child(ui::section_label("Your words"))
+                .child(ui::section_label("Connected"))
                 .child(
                     div()
                         .id("join-words")
@@ -427,7 +427,7 @@ impl JoinDialog {
                         .text_color(c("foreground"))
                         .child(words),
                 )
-                .child(note("The host sees the same two words. If they ask, read them out."))
+                .child(note("The words show the link is up. They do not show who is on the other end."))
                 .into_any_element(),
         )
     }
@@ -669,18 +669,18 @@ mod tests {
 
     #[test]
     fn a_join_link_gives_its_code_and_nothing_else_does() {
-        assert_eq!(code_from_link("ktrlr://join#7-amber-kelp").as_deref(), Some("7-amber-kelp"));
+        assert_eq!(code_from_link("ktrlr://join#7-amber-kelp-lemon").as_deref(), Some("7-amber-kelp-lemon"));
         assert_eq!(code_from_link("ktrlr://join#"), None);
         assert_eq!(code_from_link("ktrlr://join"), None);
         assert_eq!(code_from_link("ktrlr://file/box/a.md"), None);
-        assert_eq!(code_from_link("https://join#7-amber-kelp"), None);
+        assert_eq!(code_from_link("https://join#7-amber-kelp-lemon"), None);
     }
 
     #[gpui::test]
     fn the_codes_field_is_filled_from_a_link_and_the_name_from_the_machines_settings(cx: &mut TestAppContext) {
         let fake = Fake::new();
-        let (host, cx) = open(cx, &fake, Some("7-amber-kelp"));
-        assert_eq!(typed(&host, cx), ("7-amber-kelp".to_owned(), "Alex".to_owned(), "local".to_owned()));
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp-lemon"));
+        assert_eq!(typed(&host, cx), ("7-amber-kelp-lemon".to_owned(), "Alex".to_owned(), "local".to_owned()));
         assert_eq!(fake.calls(), ["name local"], "the name comes from this computer's settings, and nothing else has been asked");
         assert_eq!(step(&host, cx), Step::Form);
     }
@@ -688,16 +688,16 @@ mod tests {
     #[gpui::test]
     fn join_sends_the_code_the_name_and_the_machine_and_saves_a_name_that_changed(cx: &mut TestAppContext) {
         let fake = Fake::new();
-        let (host, cx) = open(cx, &fake, Some("7-amber-kelp"));
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp-lemon"));
         type_name(&host, cx, "Alex Kim");
         click(cx, "join-primary");
-        assert_eq!(fake.calls(), ["name local", "save_name local Alex Kim", "join 7-amber-kelp|Alex Kim|local"]);
+        assert_eq!(fake.calls(), ["name local", "save_name local Alex Kim", "join 7-amber-kelp-lemon|Alex Kim|local"]);
         assert_eq!(step(&host, cx), Step::Joining("local/sj-1".to_owned()));
 
         let kept = Fake::new();
-        let (host, cx) = open(cx, &kept, Some("3-lemon-orbit"));
+        let (host, cx) = open(cx, &kept, Some("3-lemon-orbit-amber"));
         click(cx, "join-primary");
-        assert_eq!(kept.calls(), ["name local", "join 3-lemon-orbit|Alex|local"], "the name the settings gave is not saved back");
+        assert_eq!(kept.calls(), ["name local", "join 3-lemon-orbit-amber|Alex|local"], "the name the settings gave is not saved back");
         assert_eq!(step(&host, cx), Step::Joining("local/sj-1".to_owned()));
     }
 
@@ -713,9 +713,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn waiting_shows_the_steps_and_both_words_and_cancel_leaves_the_share(cx: &mut TestAppContext) {
+    fn waiting_shows_the_steps_and_the_connection_words_and_cancel_leaves_the_share(cx: &mut TestAppContext) {
         let fake = Fake::new();
-        let (host, cx) = open(cx, &fake, Some("7-amber-kelp"));
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp-lemon"));
         click(cx, "join-primary");
         draw(cx);
         assert!(cx.debug_bounds("join-words").is_none(), "no words before the host's side answered");
@@ -732,13 +732,13 @@ mod tests {
     #[gpui::test]
     fn a_failed_join_keeps_what_was_typed_says_why_and_forgets_the_share(cx: &mut TestAppContext) {
         let fake = Fake::new();
-        let (host, cx) = open(cx, &fake, Some("7-amber-help"));
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp-help"));
         type_name(&host, cx, "Alex Kim");
         click(cx, "join-primary");
         fake.set(view("failed", json!({ "error": "That code didn't work, and it is now off. Ask the host for a new one." })));
         follow(&host, cx);
         assert_eq!(step(&host, cx), Step::Form, "the form is back");
-        assert_eq!(typed(&host, cx), ("7-amber-help".to_owned(), "Alex Kim".to_owned(), "local".to_owned()), "what was typed stays");
+        assert_eq!(typed(&host, cx), ("7-amber-kelp-help".to_owned(), "Alex Kim".to_owned(), "local".to_owned()), "what was typed stays");
         let message = cx.read(|cx| host.read(cx).dialog.read(cx).failure().map(|f| f.message.clone()));
         assert_eq!(message.as_deref(), Some("That code didn't work, and it is now off. Ask the host for a new one."));
         assert_eq!(fake.calls().last().map(String::as_str), Some("leave local/sj-1"), "the failed share is forgotten");
@@ -748,7 +748,7 @@ mod tests {
     #[gpui::test]
     fn a_host_who_turns_the_guest_away_says_so_in_the_dialog(cx: &mut TestAppContext) {
         let fake = Fake::new();
-        let (host, cx) = open(cx, &fake, Some("7-amber-kelp"));
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp-lemon"));
         click(cx, "join-primary");
         fake.set(view("ended", json!({ "host": "Priya", "ended": { "reason": "denied", "at": 5 } })));
         follow(&host, cx);
@@ -771,7 +771,7 @@ mod tests {
     #[gpui::test]
     fn a_live_share_closes_the_dialog_into_the_guest_tab(cx: &mut TestAppContext) {
         let fake = Fake::new();
-        let (host, cx) = open(cx, &fake, Some("7-amber-kelp"));
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp-lemon"));
         click(cx, "join-primary");
         fake.set(view("live", json!({ "host": "Priya", "agent": "claude" })));
         follow(&host, cx);
@@ -782,7 +782,7 @@ mod tests {
     #[gpui::test]
     fn escape_cancels_the_form_and_enter_joins(cx: &mut TestAppContext) {
         let fake = Fake::new();
-        let (host, cx) = open(cx, &fake, Some("7-amber-kelp"));
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp-lemon"));
         draw(cx);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
@@ -815,12 +815,12 @@ mod tests {
     fn join_stays_faded_until_the_code_and_the_name_are_filled_and_says_why(cx: &mut TestAppContext) {
         assert_eq!(super::join_hint("", ""), Some("Enter the code and your name to join"));
         assert_eq!(super::join_hint("", "Alex"), Some("Enter the code to join"));
-        assert_eq!(super::join_hint("7-amber-kelp", ""), Some("Enter your name to join"));
-        assert_eq!(super::join_hint("7-amber-kelp", "Alex"), None);
+        assert_eq!(super::join_hint("7-amber-kelp-lemon", ""), Some("Enter your name to join"));
+        assert_eq!(super::join_hint("7-amber-kelp-lemon", "Alex"), None);
 
         let mut fake = Fake::new();
         fake.name = "";
-        let (host, cx) = open(cx, &fake, Some("7-amber-kelp"));
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp-lemon"));
         click(cx, "join-primary");
         assert_eq!(fake.calls(), ["name local"], "no name: a click on the faded Join calls nothing");
         assert_eq!(step(&host, cx), Step::Form);
@@ -832,7 +832,7 @@ mod tests {
     #[gpui::test]
     fn cancel_while_the_join_is_on_its_way_closes_and_the_answer_leaves_the_share(cx: &mut TestAppContext) {
         let fake = Fake::new();
-        let (host, cx) = open(cx, &fake, Some("7-amber-kelp"));
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp-lemon"));
         let dialog = dialog(&host, cx);
         dialog.update(cx, |dialog, cx| {
             dialog.join(cx);
@@ -847,14 +847,14 @@ mod tests {
     #[gpui::test]
     fn the_name_reloads_for_the_chosen_machine_and_a_typed_name_is_saved_to_it(cx: &mut TestAppContext) {
         let fake = Fake::new();
-        let (host, cx) = open(cx, &fake, Some("7-amber-kelp"));
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp-lemon"));
         let dialog = dialog(&host, cx);
         cx.update(|window, cx| dialog.update(cx, |dialog, cx| dialog.pick_machine("box".to_owned(), window, cx)));
         cx.run_until_parked();
         assert_eq!(fake.calls(), ["name local", "name box"], "the chosen machine's name is asked");
         type_name(&host, cx, "Alex Kim");
         click(cx, "join-primary");
-        assert_eq!(&fake.calls()[2..], ["save_name box Alex Kim", "join 7-amber-kelp|Alex Kim|box"], "a changed name is saved to the machine that joins");
+        assert_eq!(&fake.calls()[2..], ["save_name box Alex Kim", "join 7-amber-kelp-lemon|Alex Kim|box"], "a changed name is saved to the machine that joins");
     }
 
     #[gpui::test]
@@ -871,11 +871,11 @@ mod tests {
     fn a_name_read_that_fails_for_the_new_machine_still_saves_the_typed_name_to_it(cx: &mut TestAppContext) {
         let mut fake = Fake::new();
         fake.failing_names = vec!["box"];
-        let (host, cx) = open(cx, &fake, Some("7-amber-kelp"));
+        let (host, cx) = open(cx, &fake, Some("7-amber-kelp-lemon"));
         let dialog = dialog(&host, cx);
         cx.update(|window, cx| dialog.update(cx, |dialog, cx| dialog.pick_machine("box".to_owned(), window, cx)));
         cx.run_until_parked();
         click(cx, "join-primary");
-        assert_eq!(&fake.calls()[2..], ["save_name box Alex", "join 7-amber-kelp|Alex|box"], "the name that came from the old machine is saved to the new one");
+        assert_eq!(&fake.calls()[2..], ["save_name box Alex", "join 7-amber-kelp-lemon|Alex|box"], "the name that came from the old machine is saved to the new one");
     }
 }

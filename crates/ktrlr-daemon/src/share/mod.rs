@@ -46,6 +46,13 @@ const PEER_WAIT_MS: u64 = 30_000;
 /// How long a guest whose link was lost may come back before it counts as having left.
 const GUEST_GRACE_MS: u64 = 2 * 60 * 1000;
 
+/// The least time between two returns of one lost guest. Each return clones the conversation under the state lock.
+const MIN_RETURN_GAP_MS: u64 = 2_000;
+
+/// How far back returns are counted, and how many of them one guest gets in that time before it counts as gone.
+const RETURN_WINDOW_MS: u64 = 60_000;
+const MAX_RETURNS_IN_WINDOW: usize = 10;
+
 /// Guests a share holds at once: those requesting, allowed or lost, and the ones that paired and have not dialed yet.
 pub(crate) const MAX_GUESTS: usize = 4;
 
@@ -201,6 +208,11 @@ struct Conversation {
     status: ConversationStatus,
 }
 
+enum ReturnGate {
+    Go,
+    Refuse { why: &'static str, changed: Vec<String> },
+}
+
 struct Guest {
     id: u8,
     name: String,
@@ -263,6 +275,8 @@ struct Hosted {
     /// Every proposal id this share ever kept, decided and trimmed ones too. An id is never used twice in a share, so a guest cannot
     /// put new text under an id the host decided on, and an approve of an id always means the text the host saw. Dropped when the share ends.
     used_ids: HashMap<String, u8>,
+    /// When each guest's links came back within `RETURN_WINDOW_MS`, in milliseconds on the share clock.
+    returns: HashMap<u8, Vec<u64>>,
 }
 
 impl Hosted {
@@ -376,6 +390,7 @@ impl Hosted {
                 .collect(),
             proposals: self.proposal_views(),
             ended: self.ended.map(|(reason, at)| ShareEnded { reason, at }),
+            decisions: Vec::new(),
         }
     }
 
@@ -769,6 +784,36 @@ impl Shares {
         self.active().filter(|h| share.is_none_or(|share| h.id == share) && h.guests.iter().any(|g| g.can_return(endpoint, now))).collect()
     }
 
+    /// Decides, before any conversation is read, whether a hello from a lost guest may return. A guest that redials faster than
+    /// `MIN_RETURN_GAP_MS` is turned away and stays lost. One that returned `MAX_RETURNS_IN_WINDOW` times in the window leaves.
+    fn gate_return(&mut self, endpoint: EndpointId, share: Option<&str>) -> ReturnGate {
+        let now = self.now();
+        let found: Vec<String> = self.returnable(endpoint, share).into_iter().map(|h| h.id.clone()).collect();
+        let [id] = &found[..] else { return ReturnGate::Go };
+        let engine = self.engine.clone();
+        let hosted = self.hosted.get_mut(id).expect("the share was just found");
+        let Some(guest) = hosted.guests.iter().find(|g| g.can_return(endpoint, now)).map(|g| g.id) else { return ReturnGate::Go };
+        let returns = hosted.returns.entry(guest).or_default();
+        returns.retain(|at| now.saturating_sub(*at) < RETURN_WINDOW_MS);
+        if returns.last().is_some_and(|last| now.saturating_sub(*last) < MIN_RETURN_GAP_MS) {
+            return ReturnGate::Refuse { why: "redialing too fast", changed: Vec::new() };
+        }
+        if returns.len() >= MAX_RETURNS_IN_WINDOW {
+            let found = hosted.guests.iter_mut().find(|g| g.id == guest).expect("the guest was just found");
+            found.state = ShareGuestState::Left;
+            found.lost = None;
+            if std::mem::take(&mut found.held)
+                && let Some(engine) = &engine
+            {
+                engine.forget(found.endpoint);
+            }
+            hosted.settle_waiting(now, |p| p.guest == guest, ProposalState::Dropped, true);
+            return ReturnGate::Refuse { why: "too many returns", changed: vec![hosted.id.clone()] };
+        }
+        returns.push(now);
+        ReturnGate::Go
+    }
+
     /// The share that holds a lost guest of `endpoint` which may come back, as the key of its conversation. None when there is no such
     /// share or, for a hello that names none, more than one.
     fn returning_conversation(&self, endpoint: EndpointId, share: Option<&str>) -> Option<ConvKey> {
@@ -992,6 +1037,13 @@ fn apply_one(state: &mut State, report: Report, joined: &mut Vec<String>) -> Vec
             Vec::new()
         }
         Report::Hello { endpoint, share, link } => {
+            match state.shares.gate_return(endpoint, share.as_deref()) {
+                ReturnGate::Go => {}
+                ReturnGate::Refuse { why, changed } => {
+                    link.close(why);
+                    return changed;
+                }
+            }
             let conversation = state.shares.returning_conversation(endpoint, share.as_deref()).and_then(|key| {
                 let (items, status) = crate::conversation::items_and_status(state, &key)?;
                 Some(Conversation { host: state.user.clone(), items, status })
@@ -1055,6 +1107,7 @@ mod tests {
             proposals: Vec::new(),
             next_proposal: 0,
             used_ids: HashMap::new(),
+            returns: HashMap::new(),
         }
     }
 
@@ -1397,6 +1450,27 @@ mod tests {
         assert!(shares.hello(ep, Some("sh-1"), link, None).is_empty());
         assert!(host.is_closed(&mut dialed), "a hello after the grace is turned away");
         assert_eq!(shares.hosted["sh-1"].guests[0].state, ShareGuestState::Lost, "the tick did not run yet");
+    }
+
+    #[test]
+    fn a_lost_guest_returns_no_faster_than_the_gap_and_leaves_after_too_many_returns_in_a_minute() {
+        let ep = endpoint_id();
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let mut shares = shares_at(&clock);
+        shares.hosted.insert("sh-1".into(), hosted_of("sh-1", "s-1", vec![lost_guest(1, ep, ShareGuestState::Allowed, 1_000)]));
+
+        assert!(matches!(shares.gate_return(ep, None), ReturnGate::Go));
+        clock.store(1_000 + MIN_RETURN_GAP_MS - 1, Ordering::SeqCst);
+        assert!(matches!(shares.gate_return(ep, None), ReturnGate::Refuse { why: "redialing too fast", .. }));
+        for n in 1..MAX_RETURNS_IN_WINDOW as u64 {
+            clock.store(1_000 + n * MIN_RETURN_GAP_MS, Ordering::SeqCst);
+            assert!(matches!(shares.gate_return(ep, None), ReturnGate::Go), "return {n} is within the count");
+        }
+        clock.store(1_000 + MAX_RETURNS_IN_WINDOW as u64 * MIN_RETURN_GAP_MS, Ordering::SeqCst);
+        let ReturnGate::Refuse { why, changed } = shares.gate_return(ep, None) else { panic!("the eleventh return in a minute must be refused") };
+        assert_eq!((why, changed), ("too many returns", vec!["sh-1".to_string()]));
+        assert_eq!(shares.hosted["sh-1"].guests[0].state, ShareGuestState::Left);
+        assert!(matches!(shares.gate_return(ep, None), ReturnGate::Go), "a guest that left has nothing to gate");
     }
 
     /// A host endpoint on an engine, and one guest endpoint that dials it over loopback.

@@ -4,7 +4,8 @@
 //! This is a library: Ktrlr Cloud mounts it at `/codes`. The host does the HTTP upgrade and tells the server which
 //! client it faces. For each upgrade request it calls [`MailboxServer::admit`] with the client's [`RateKey`], answers
 //! the WebSocket handshake, and hands the upgraded stream to [`MailboxServer::run_connection`]. The server keeps all
-//! state in memory and writes nothing to a database or a disk.
+//! state in memory and writes nothing to a database or a disk. The host also refuses any request that carries an `Origin`
+//! header: the app and `ktrl` send none, a browser always does.
 
 mod connection;
 mod plates;
@@ -40,7 +41,7 @@ pub struct MailboxConfig {
     /// How long a new connection may take, from [`MailboxServer::admit`], to upgrade and ask for a nameplate. One
     /// deadline for both ([`Admission::handshake_deadline`]).
     pub handshake_timeout: Duration,
-    /// Nameplates alive at once; more allocations get `rate_limited`.
+    /// Nameplates alive at once; more allocations get `rate_limited`. Nameplates run from 1 to 999, so 999 is also the most.
     pub max_plates: usize,
     /// Live nameplates one key may hold; more allocations from it get `rate_limited`.
     pub max_plates_per_key: usize,
@@ -56,7 +57,7 @@ impl Default for MailboxConfig {
             plate_ttl: Duration::from_secs(10 * 60),
             rate: RateLimit::default(),
             handshake_timeout: Duration::from_secs(10),
-            max_plates: 10_000,
+            max_plates: 999,
             max_plates_per_key: 3,
             max_connections: 4096,
             max_connections_per_key: 16,

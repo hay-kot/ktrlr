@@ -8,7 +8,7 @@ edition.workspace = true
 
 [features]
 # Hooks only tests use, such as dropping a share guest's link. The integration tests turn it on through the dev-dependency below.
-test-utils = []
+test-utils = ["ktrlr-share/test-utils"]
 
 [dependencies]
 ktrlr-kernel = { path = "../kernel" }

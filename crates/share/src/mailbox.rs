@@ -22,7 +22,7 @@ pub trait Mailbox: Send + Sync + 'static {
     type Channel: MailboxChannel;
     /// A free nameplate, claimed for the host side.
     fn allocate(&self) -> impl Future<Output = Result<(Nameplate, Self::Channel), MailboxError>> + Send;
-    /// Opens a nameplate for the guest side. A second guest gets `Crowded`.
+    /// Opens a nameplate for the guest side. A nameplate nobody holds and one a guest already claimed both answer `Unknown`, so a guesser learns nothing about which nameplates are live.
     fn open(&self, nameplate: Nameplate) -> impl Future<Output = Result<Self::Channel, MailboxError>> + Send;
 }
 
@@ -87,7 +87,7 @@ impl Mailbox for MemoryMailbox {
     async fn open(&self, nameplate: Nameplate) -> Result<MemoryChannel, MailboxError> {
         let mut shared = self.shared.lock().unwrap();
         let plate = shared.plates.get_mut(&nameplate.0).ok_or(MailboxError::Unknown)?;
-        let (rx, tx) = plate.guest.take().ok_or(MailboxError::Crowded)?;
+        let (rx, tx) = plate.guest.take().ok_or(MailboxError::Unknown)?;
         Ok(MemoryChannel { nameplate: nameplate.0, side: Side::Guest, rx, tx, shared: self.shared.clone() })
     }
 }

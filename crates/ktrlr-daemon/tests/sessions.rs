@@ -9546,7 +9546,7 @@ fn share_settings_start_off_write_only_what_is_given_and_refuse_a_bad_address() 
     let file = h.paths.config_home.join("daemon.json");
     let untouched = std::fs::read_to_string(&file).ok();
     let shown = conn.call("share.settings", json!({})).unwrap();
-    assert_eq!(shown, json!({"machine": "local", "enabled": false, "relay": "https://relay.ktrlr.app", "code_server": "wss://cloud.ktrlr.app/codes", "name": ""}));
+    assert_eq!(shown, json!({"machine": "local", "enabled": false, "relay": "https://relay.ktrlr.app", "code_server": "wss://cloud.ktrlr.app/codes", "name": "", "relay_only": false}));
     assert_eq!(std::fs::read_to_string(&file).ok(), untouched, "a read writes nothing");
 
     let set = conn.call("share.settings", json!({"enabled": true})).unwrap();
@@ -9594,6 +9594,32 @@ fn share_in_daemon_json_reloads_live_and_a_bad_edit_keeps_the_last_good_value() 
     sub.event_matching(|kind, _| kind == "config.changed");
     assert!(!h.paths.config_home.join("daemon.error").exists());
     assert_eq!(conn.call("share.settings", json!({})).unwrap()["code_server"], "wss://cloud.ktrlr.app/codes");
+}
+
+#[test]
+fn share_relay_only_is_stored_and_reloads_live_and_a_bad_edit_keeps_the_last_good_value() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let file = h.paths.config_home.join("daemon.json");
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    assert_eq!(conn.call("share.settings", json!({})).unwrap()["relay_only"], false);
+
+    let set = conn.call("share.settings", json!({"relay_only": true})).unwrap();
+    assert_eq!(set["relay_only"], true);
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(written["share"], json!({"relay_only": true}), "only the given field is written");
+
+    std::fs::write(&file, json!({"share": {"relay_only": false}}).to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed" && conn.call("share.settings", json!({})).unwrap()["relay_only"] == false);
+
+    std::fs::write(&file, json!({"share": {"relay_only": true}}).to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed" && conn.call("share.settings", json!({})).unwrap()["relay_only"] == true);
+
+    std::fs::write(&file, json!({"share": {"relay_only": "yes"}}).to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.invalid");
+    assert_eq!(conn.call("share.settings", json!({})).unwrap()["relay_only"], true, "the last good value stays");
 }
 
 #[test]

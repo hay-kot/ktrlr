@@ -39,8 +39,6 @@ pub enum Mood {
 pub enum MailboxError {
     #[error("no such code")]
     Unknown,
-    #[error("this code is already in use")]
-    Crowded,
     #[error("the code expired")]
     Expired,
     #[error("the code server closed the code")]

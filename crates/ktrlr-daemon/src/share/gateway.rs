@@ -88,10 +88,12 @@ pub(crate) enum Report {
 }
 
 /// Hands a report to the daemon thread. A full channel does not block the task: a blocking-pool thread waits for room instead, since
-/// the reports that matter (a pairing, a hello, a link's end) cannot be dropped.
+/// a pairing's end cannot be dropped. A hello can: any allowed guest makes them, so a full channel closes its link and the guest
+/// dials again, instead of the host growing a blocked thread per hello.
 pub(crate) fn report(reports: &Reports, report: Report) {
     match reports.try_send(report) {
         Ok(()) => {}
+        Err(TrySendError::Full(Report::Hello { link, .. })) => link.close("the host is busy"),
         Err(TrySendError::Full(report)) => {
             let reports = reports.clone();
             tokio::task::spawn_blocking(move || {
@@ -375,6 +377,27 @@ impl Budget {
     }
 }
 
+/// How many bytes a link may carry: a burst, then `per_sec` more each second. `charge` never refuses; it says how long to wait, so a
+/// fast sender is slowed by backpressure and loses nothing.
+pub(super) struct ByteBucket {
+    tokens: f64,
+    burst: f64,
+    per_sec: f64,
+    at: Instant,
+}
+
+impl ByteBucket {
+    pub(super) fn new(per_sec: u64, burst: u64) -> ByteBucket {
+        ByteBucket { tokens: burst as f64, burst: burst as f64, per_sec: (per_sec as f64).max(1.0), at: Instant::now() }
+    }
+
+    pub(super) fn charge(&mut self, now: Instant, bytes: u64) -> Duration {
+        self.tokens = (self.tokens + now.saturating_duration_since(self.at).as_secs_f64() * self.per_sec).min(self.burst) - bytes as f64;
+        self.at = now;
+        if self.tokens >= 0.0 { Duration::ZERO } else { Duration::from_secs_f64(-self.tokens / self.per_sec) }
+    }
+}
+
 /// Reads what a guest sends. A proposal or a withdrawal is validated and reported, and nothing more is done with it here; a guest that leaves is
 /// reported once; one that sends what the protocol does not allow, or more than its budget, loses its link. Nothing else reaches the
 /// daemon thread, so a guest cannot make it work by flooding.
@@ -453,8 +476,9 @@ pub(crate) async fn pair_host<C: ::share::MailboxChannel>(endpoint: Arc<ShareEnd
     report(&reports, out);
 }
 
-/// Why a code is off after a failed pairing. A wrong word and a message out of order both end with the server marking the code as scary,
-/// so the code can never work again: the host is told someone tried it, not that the server broke.
+/// Why a code is off after a failed pairing. A wrong word and a message out of order both make each side close the nameplate,
+/// and the server forgets a nameplate on any close, so the code can never work again: the host is told someone tried it, not
+/// that the server broke. The server does not read the mood of that close.
 fn code_off_of(error: &PairError) -> ShareCodeOff {
     match error {
         PairError::WrongCode | PairError::Protocol => ShareCodeOff::WrongCode,
@@ -535,6 +559,17 @@ mod tests {
 
     fn item(id: &str, kind: ItemKind) -> Item {
         Item { id: id.into(), kind, text: String::new(), tool: None, event: None, images: Vec::new(), streaming: false, started_at: Some(1), ended_at: Some(2), parent: None, not_sent: None }
+    }
+
+    #[test]
+    fn a_byte_bucket_lets_a_burst_through_then_asks_for_the_wait_the_rate_needs() {
+        let start = Instant::now();
+        let mut bucket = ByteBucket { tokens: 100.0, burst: 100.0, per_sec: 10.0, at: start };
+        assert_eq!(bucket.charge(start, 100), Duration::ZERO);
+        assert_eq!(bucket.charge(start, 50), Duration::from_secs(5));
+        assert_eq!(bucket.charge(start + Duration::from_secs(5), 0), Duration::ZERO, "the wait paid the debt");
+        assert_eq!(bucket.charge(start + Duration::from_secs(1000), 100), Duration::ZERO, "the burst is the most it earns");
+        assert_eq!(bucket.charge(start + Duration::from_secs(1000), 1), Duration::from_millis(100));
     }
 
     #[test]

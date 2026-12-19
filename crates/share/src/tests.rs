@@ -115,9 +115,9 @@ async fn two_endpoints_pair_through_the_mailbox_and_stream_over_loopback() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wrong_code_fails_both_sides_and_turns_the_code_off() {
     let mailbox = MemoryMailbox::default();
-    let typo = |code: &Code| Code::parse(&format!("{}-amber-kelp", code.nameplate.0)).unwrap();
+    let typo = |code: &Code| Code::parse(&format!("{}-amber-kelp-lemon", code.nameplate.0)).unwrap();
     let mut wrong = None;
-    // The random code could be amber-kelp itself; the next one is not, with the same nameplate free again.
+    // The random code could be amber-kelp-lemon itself; the next one is not, with the same nameplate free again.
     for _ in 0..4 {
         match pair(&mailbox, loopback().await, loopback().await, typo).await {
             Ok(_) => continue,
@@ -136,11 +136,11 @@ async fn a_wrong_code_fails_both_sides_and_turns_the_code_off() {
 }
 
 #[tokio::test]
-async fn a_second_guest_cannot_open_a_claimed_nameplate() {
+async fn a_second_guest_cannot_open_a_claimed_nameplate_and_learns_no_more_than_for_an_unknown_one() {
     let mailbox = MemoryMailbox::default();
     let (nameplate, _host) = mailbox.allocate().await.unwrap();
     let _first = mailbox.open(nameplate).await.unwrap();
-    assert_eq!(mailbox.open(nameplate).await.err(), Some(crate::MailboxError::Crowded));
+    assert_eq!(mailbox.open(nameplate).await.err(), Some(crate::MailboxError::Unknown));
 }
 
 #[tokio::test(start_paused = true)]
@@ -239,6 +239,31 @@ async fn an_endpoint_with_no_relay_configured_names_none() {
     assert_eq!(addr.0.relay_urls().count(), 0, "no relay comes from anywhere but the config");
     assert!(addr.0.ip_addrs().all(|a| a.ip().is_loopback()));
     endpoint.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_allowed_peer_cannot_hold_more_than_a_few_connections() {
+    let host = loopback().await;
+    let guest = loopback().await;
+    host.allow(guest.id());
+    guest.allow(host.id());
+    let host_addr = host.addr().await.unwrap();
+    // Both sides keep their links: a dropped link closes its connection and gives its slot back.
+    let mut dialed = Vec::new();
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        let mut link = guest.dial(&host_addr).await.unwrap();
+        link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await.unwrap();
+        held.push(host.accept().await.unwrap());
+        dialed.push(link);
+    }
+    let mut extra = guest.dial(&host_addr).await.unwrap();
+    // The host closes the connection when its handshake ends, so the read fails once the close arrives.
+    let _ = extra.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await;
+    let read = tokio::time::timeout(std::time::Duration::from_secs(60), extra.recv::<serde_json::Value>()).await; // timing: a hang must fail the test, not stall the run
+    assert!(matches!(read, Ok(Err(_))), "the fifth connection must be closed");
+
+    host.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

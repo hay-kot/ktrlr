@@ -5323,7 +5323,7 @@ fn remote_joining() -> (Conversations, CodeServer, Value) {
     let c = Conversations::new();
     let server = CodeServer::start();
     c.f.machines.local.json(&["share", "settings", "--machine", REMOTE, "--relay", "http://127.0.0.1:1", "--code-server", &server.url]);
-    let started = c.f.machines.local.json(&["share", "join", "4242-zinc-zenith", "--name", "Alex", "--machine", REMOTE]);
+    let started = c.f.machines.local.json(&["share", "join", "4242-zinc-zenith-amber", "--name", "Alex", "--machine", REMOTE]);
     (c, server, started)
 }
 
@@ -5353,7 +5353,7 @@ fn two_machines_share_joined() {
         (shown["state"] == "failed").then_some(shown)
     });
     assert_eq!((failed["id"].as_str(), failed["machine"].as_str()), (Some(id), Some(REMOTE)), "{failed}");
-    assert!(failed["error"].as_str().unwrap().contains("doesn't exist or has run out"), "{failed}");
+    assert!(failed["error"].as_str().unwrap().contains("not valid, has run out or was already used"), "{failed}");
     let bare = id.strip_prefix("box/").unwrap();
     assert_eq!(c.f.machines.remote.json(&["share", "joined", bare])["state"], "failed", "the read ran on box");
 }

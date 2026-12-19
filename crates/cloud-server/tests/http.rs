@@ -190,7 +190,7 @@ async fn a_code_signs_in_and_the_session_cookie_reaches_the_account() {
 #[tokio::test(flavor = "multi_thread")]
 async fn on_https_the_cookie_is_host_only_and_secure() {
     let dir = tempfile::tempdir().unwrap();
-    let server = start(dir.path(), r#", "public_url": "https://cloud.example.com""#).await;
+    let server = start(dir.path(), r#", "public_url": "https://cloud.example.com", "direct": true"#).await;
     let client = Client { addr: server.local_addr() };
     let cookie = sign_in(&server, &client, "ada@example.com").await;
     let (name, value) = cookie.split_once('=').unwrap();

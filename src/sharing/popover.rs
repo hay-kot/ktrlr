@@ -393,7 +393,7 @@ mod tests {
             r#"{ "guests": [{ "id": 1, "name": "Alex Kim", "state": "allowed" }, { "id": 2, "name": "Sam", "state": "requesting" }], "proposals": [{ "id": "p1", "guest": 1, "state": "waiting" }] }"#;
         let shares = vec![
             share("sh-1", "local", "s-1", on_this_computer),
-            share("sh-2", "box", "box/s-9", r#"{ "state": "pending", "code": "7-amber-kelp" }"#),
+            share("sh-2", "box", "box/s-9", r#"{ "state": "pending", "code": "7-amber-kelp-lemon" }"#),
             share("sh-3", "box", "box/s-8", r#"{ "state": "ended" }"#),
         ];
         let machines: Value = serde_json::from_str(r#"[{ "name": "box", "state": "connected" }, { "name": "lab", "state": "offline", "error": "ssh: timed out" }]"#).unwrap();

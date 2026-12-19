@@ -15,7 +15,7 @@ pub struct Paired {
     pub peer: PeerAddr,
     /// The guest's name, as the guest typed it, cleaned by `wire::clean_name`. Only the host gets one.
     pub peer_name: Option<String>,
-    /// The same two words on both sides. A host can ask the guest to read theirs out.
+    /// The same two words on both sides. They show the pairing finished and prove nothing about who the guest is: anyone with the code gets them.
     pub check_words: [String; 2],
 }
 

@@ -229,11 +229,15 @@ pub struct ShareConfig {
     pub code_server: String,
     /// The name this machine joins shares under when `share.join` is given none. Empty: none set.
     pub name: String,
+    /// Whether the sharing endpoint opens no IP socket, so every byte goes through the relay and the address it gives a peer carries
+    /// no IP address of this machine. Applies to the next endpoint bind: an endpoint that is open keeps its sockets until sharing
+    /// goes idle. Default: false.
+    pub relay_only: bool,
 }
 
 impl Default for ShareConfig {
     fn default() -> Self {
-        Self { enabled: false, relay: ktrlr_ops::agent::share::DEFAULT_RELAY.to_owned(), code_server: ktrlr_ops::agent::share::DEFAULT_CODE_SERVER.to_owned(), name: String::new() }
+        Self { enabled: false, relay: ktrlr_ops::agent::share::DEFAULT_RELAY.to_owned(), code_server: ktrlr_ops::agent::share::DEFAULT_CODE_SERVER.to_owned(), name: String::new(), relay_only: false }
     }
 }
 
@@ -560,16 +564,50 @@ pub fn write_key(home: &Path, key: &str, value: &serde_json::Value, apply: impl 
 /// `write_key` for several top-level keys in one read, validation and write, so a refused result leaves the file as it
 /// was and an op that changes more than one key never leaves half of them.
 pub fn write_keys(home: &Path, entries: &[(&str, serde_json::Value)], apply: impl FnOnce(&Config)) -> Result<Config, String> {
+    write_text(
+        home,
+        |mut next, path| {
+            for (key, value) in entries {
+                next = with_key(&next, key, value).map_err(|reason| format!("{}: {reason}", path.display()))?;
+            }
+            Ok(next)
+        },
+        apply,
+    )
+}
+
+/// Sets `fields` inside the object at top-level `key` and keeps the object's other fields as the file has them. The read of the
+/// object and the write happen under the writers' lock, so two ops that set different fields both land, which a read before the lock
+/// and a write of the whole object would not do.
+pub fn merge_fields(home: &Path, key: &str, fields: serde_json::Map<String, serde_json::Value>, apply: impl FnOnce(&Config)) -> Result<Config, String> {
+    write_text(
+        home,
+        |text, path| {
+            let mut merged = match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(serde_json::Value::Object(mut file)) => match file.remove(key) {
+                    Some(serde_json::Value::Object(section)) => section,
+                    Some(_) => return Err(format!("{}: {key} is not an object", path.display())),
+                    None => serde_json::Map::new(),
+                },
+                _ if text.trim().is_empty() => serde_json::Map::new(),
+                _ => return Err(format!("{}: not a JSON object", path.display())),
+            };
+            merged.extend(fields);
+            with_key(&text, key, &serde_json::Value::Object(merged)).map_err(|reason| format!("{}: {reason}", path.display()))
+        },
+        apply,
+    )
+}
+
+fn write_text(home: &Path, edit: impl FnOnce(String, &Path) -> Result<String, String>, apply: impl FnOnce(&Config)) -> Result<Config, String> {
     let _writing = crate::lock(&WRITES);
     let path = home.join(FILE);
-    let mut next = match fs::read_to_string(&path) {
+    let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
-    for (key, value) in entries {
-        next = with_key(&next, key, value).map_err(|reason| format!("{}: {reason}", path.display()))?;
-    }
+    let next = edit(text, &path)?;
     let config = parse(&next, &path)?;
     fs::create_dir_all(home).map_err(|e| format!("cannot create {}: {e}", home.display()))?;
     fs::write(&path, next).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
@@ -883,6 +921,39 @@ mod tests {
         let err = write_keys(home.path(), &[("workspaces", serde_json::json!(["~/b"])), ("drive", serde_json::json!({"root": "relative"}))], |_| applied += 1).unwrap_err();
         assert!(err.contains("drive.root"), "{err}");
         assert_eq!((fs::read_to_string(home.path().join(FILE)).unwrap(), applied), (before, 1));
+    }
+
+    #[test]
+    fn merge_fields_keeps_the_fields_another_write_set() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), "{\"log\": \"info\", \"share\": {\"name\": \"Ann\"}}");
+        let fields = |key: &str, value: serde_json::Value| std::iter::once((key.to_owned(), value)).collect::<serde_json::Map<_, _>>();
+        merge_fields(home.path(), "share", fields("relay_only", serde_json::json!(true)), |_| {}).unwrap();
+        let config = merge_fields(home.path(), "share", fields("enabled", serde_json::json!(true)), |_| {}).unwrap();
+        assert_eq!((config.share.name.as_str(), config.share.relay_only, config.share.enabled), ("Ann", true, true));
+        write(home.path(), "{\"log\": \"info\"}");
+        let config = merge_fields(home.path(), "share", fields("name", serde_json::json!("Bo")), |_| {}).unwrap();
+        assert_eq!(config.share.name, "Bo");
+        write(home.path(), "{\"share\": 3}");
+        assert!(merge_fields(home.path(), "share", fields("name", serde_json::json!("Bo")), |_| {}).unwrap_err().contains("share is not an object"));
+    }
+
+    #[test]
+    fn two_threads_merging_different_fields_both_land() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), "{}");
+        let fields = |key: &str, value: serde_json::Value| std::iter::once((key.to_owned(), value)).collect::<serde_json::Map<_, _>>();
+        std::thread::scope(|scope| {
+            for round in 0..25 {
+                let (a, b) = (fields("name", serde_json::json!(format!("n{round}"))), fields("relay_only", serde_json::json!(round % 2 == 0)));
+                let (first, second) = (scope.spawn(|| merge_fields(home.path(), "share", a, |_| {}).unwrap()), scope.spawn(|| merge_fields(home.path(), "share", b, |_| {}).unwrap()));
+                first.join().unwrap();
+                second.join().unwrap();
+                let text = fs::read_to_string(home.path().join(FILE)).unwrap();
+                let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!((&file["share"]["name"], &file["share"]["relay_only"]), (&serde_json::json!(format!("n{round}")), &serde_json::json!(round % 2 == 0)), "{text}");
+            }
+        });
     }
 
     #[test]

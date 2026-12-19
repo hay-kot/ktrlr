@@ -1069,7 +1069,7 @@ mod tests {
         assert!(cx.debug_bounds("share-asking-words-1").is_some(), "the words are in the row, as in the toast");
         let made = share("pending", json!([{ "id": 1, "name": "Mi\u{202e}a\u{200b}", "state": "requesting", "words": ["am\u{200b}ber", "\u{202e}tiger"] }]));
         let guest = &made.guests[0];
-        assert_eq!((guest.shown_name().as_str(), guest.words_line().as_str()), ("Mia", "Words: amber-tiger"));
+        assert_eq!((guest.shown_name().as_str(), guest.words_line().as_str()), ("Mia", "Connected with the code. Words: amber-tiger"));
         assert_eq!(waiting_line(&made), "Mia is waiting for your answer.", "the line under the code cleans the name too");
         let in_now = share("live", json!([{ "id": 2, "name": "\u{202e}Jo\u{200b}", "state": "allowed", "words": [] }]));
         assert_eq!(waiting_line(&in_now), "Shared with Jo.");

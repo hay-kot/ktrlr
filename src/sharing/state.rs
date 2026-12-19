@@ -143,9 +143,9 @@ impl Guest {
         self.words.iter().map(|w| clean_text(w)).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")
     }
 
-    /// The line under a guest who asks: the words they read out, as the toast gives them.
+    /// The line under a guest who asks. The words show the link is up and are no proof of who is on it: anyone with the code gets them.
     pub fn words_line(&self) -> String {
-        format!("Words: {}", self.shown_words())
+        format!("Connected with the code. Words: {}", self.shown_words())
     }
 
     /// The one or two letters of the guest's tile.

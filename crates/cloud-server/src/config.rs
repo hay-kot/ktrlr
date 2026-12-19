@@ -34,6 +34,10 @@ pub struct Config {
     /// against the address its `X-Forwarded-For` names; from anywhere else the header is ignored, so a client cannot
     /// pick its own rate-limit bucket.
     pub trusted_proxies: Vec<String>,
+    /// Says nothing sits in front of the server, so no `trusted_proxies` is right. An https `public_url` with neither
+    /// is refused: https means a proxy ends TLS, and without its address every client counts as the proxy and shares one
+    /// rate-limit budget, `/codes` included.
+    pub direct: bool,
     /// The relay that sends sign-in mail. Without it (and without `dev_log_mail`) codes wait in the outbox.
     pub smtp: Option<Smtp>,
     /// Write each mail to the log instead of sending it, for development and screenshots. Never on a real server:
@@ -189,6 +193,7 @@ impl Default for Config {
             usercontent_url: None,
             policies: Vec::new(),
             trusted_proxies: Vec::new(),
+            direct: false,
             smtp: None,
             dev_log_mail: false,
             quota: Quota::default(),
@@ -211,13 +216,6 @@ impl Config {
     pub fn warnings(&self) -> Vec<String> {
         let https = self.public_url.as_deref().is_some_and(|url| url.starts_with("https://"));
         let mut warnings = Vec::new();
-        if https && self.trusted_proxies.is_empty() {
-            warnings.push(
-                "public_url is https but trusted_proxies is empty: behind a reverse proxy every client shares one \
-                 rate-limit budget, so one person can use up everyone's sign-in codes. List the proxy's addresses."
-                    .into(),
-            );
-        }
         if https && self.dev_log_mail {
             warnings.push(
                 "dev_log_mail is on for an https server: every sign-in code goes to the log, and anyone who reads \
@@ -231,6 +229,10 @@ impl Config {
     fn validate(&self) -> Result<(), String> {
         self.listen_addr()?;
         EnvFilter::try_new(&self.log).map_err(|e| format!("log {:?}: {e}", self.log))?;
+        let https = self.public_url.as_deref().is_some_and(|url| url.starts_with("https://"));
+        if https && self.trusted_proxies.is_empty() && !self.direct {
+            return Err("public_url is https but trusted_proxies is empty: behind a reverse proxy every client shares one rate-limit budget, so one person can use up everyone's sign-in codes. List the proxy's addresses, or set \"direct\": true when no proxy sits in front of the server".into());
+        }
         if let Some(url) = &self.public_url
             && !(url.starts_with("https://") || url.starts_with("http://"))
         {
@@ -428,7 +430,7 @@ mod tests {
             }
         };
         for url in ["https://one.example.com", "https://two.example.com"] {
-            std::fs::write(dir.path().join(FILE), format!(r#"{{"listen": "127.0.0.1:0", "public_url": "{url}"}}"#)).unwrap();
+            std::fs::write(dir.path().join(FILE), format!(r#"{{"listen": "127.0.0.1:0", "public_url": "{url}", "direct": true}}"#)).unwrap();
             assert_eq!(next(&mut applied).public_url.as_deref(), Some(url));
         }
         // A new modified time with the same content makes the stat check reload it again, as a late file event would.
@@ -444,17 +446,30 @@ mod tests {
     }
 
     #[test]
-    fn an_https_server_warns_about_a_missing_proxy_list_and_logged_mail() {
-        let https = Config { public_url: Some("https://cloud.example.com".into()), ..Config::default() };
-        let warnings = https.warnings();
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("trusted_proxies"));
-        let logged = Config { dev_log_mail: true, trusted_proxies: vec!["10.0.0.0/8".into()], ..https.clone() };
+    fn an_https_server_warns_about_logged_mail() {
+        let https = Config { public_url: Some("https://cloud.example.com".into()), trusted_proxies: vec!["10.0.0.0/8".into()], ..Config::default() };
+        assert!(https.warnings().is_empty());
+        let logged = Config { dev_log_mail: true, ..https };
         assert!(logged.warnings()[0].contains("dev_log_mail"));
         let local = Config { public_url: Some("http://cloud.localhost:8088".into()), dev_log_mail: true, ..Config::default() };
         assert!(local.warnings().is_empty(), "plain http is for trying it out");
-        let ready = Config { trusted_proxies: vec!["10.0.0.0/8".into()], ..https };
-        assert!(ready.warnings().is_empty());
+    }
+
+    #[test]
+    fn an_https_server_without_a_proxy_list_is_refused_unless_it_says_it_runs_direct() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |extra: &str| std::fs::write(dir.path().join(FILE), format!(r#"{{"public_url": "https://cloud.example.com"{extra}}}"#)).unwrap();
+        write("");
+        let error = load(dir.path()).unwrap_err();
+        assert!(error.contains("trusted_proxies") && error.contains("direct"), "{error}");
+        write(r#", "direct": false"#);
+        assert!(load(dir.path()).is_err());
+        write(r#", "direct": true"#);
+        assert!(load(dir.path()).unwrap().direct);
+        write(r#", "trusted_proxies": ["10.0.0.0/8"]"#);
+        assert!(load(dir.path()).is_ok());
+        std::fs::write(dir.path().join(FILE), r#"{"public_url": "http://cloud.localhost:8088"}"#).unwrap();
+        assert!(load(dir.path()).is_ok(), "plain http is for trying it out");
     }
 
     #[test]
@@ -472,10 +487,10 @@ mod tests {
             (r#"{"log": "info,=["}"#, "log"),
             (r#"{"public_url": "cloud.example.com"}"#, "public_url"),
             (r#"{"usercontent_url": "https://uc.example"}"#, "needs public_url"),
-            (r#"{"public_url": "https://cloud.example", "usercontent_url": "uc.example"}"#, "usercontent_url"),
-            (r#"{"public_url": "https://cloud.example", "usercontent_url": "https://uc.example/raw"}"#, "no path"),
-            (r#"{"public_url": "https://cloud.example/app", "usercontent_url": "https://uc.example"}"#, "public_url"),
-            (r#"{"public_url": "https://cloud.example", "usercontent_url": "https://CLOUD.example/"}"#, "another host"),
+            (r#"{"public_url": "https://cloud.example", "direct": true, "usercontent_url": "uc.example"}"#, "usercontent_url"),
+            (r#"{"public_url": "https://cloud.example", "direct": true, "usercontent_url": "https://uc.example/raw"}"#, "no path"),
+            (r#"{"public_url": "https://cloud.example/app", "direct": true, "usercontent_url": "https://uc.example"}"#, "public_url"),
+            (r#"{"public_url": "https://cloud.example", "direct": true, "usercontent_url": "https://CLOUD.example/"}"#, "another host"),
             ("{", "EOF"),
             (r#"{"trusted_proxies": ["10.0.0.0/33"]}"#, "trusted_proxies"),
             (r#"{"trusted_proxies": ["proxy.local"]}"#, "trusted_proxies"),

@@ -8,6 +8,16 @@ use crate::proto::{ErrorKind, MAX_BODY, MAX_MESSAGES, ServerMsg};
 use crate::rate::RateKey;
 use crate::{Nameplate, Phase, Side};
 
+/// Nameplates are 1 to 999: three digits keep a code short to say. A full server answers `rate_limited`, as at `max_plates`.
+pub(crate) const MAX_NAMEPLATE: u32 = 999;
+
+fn random_below(len: usize) -> usize {
+    let mut bytes = [0u8; 4];
+    getrandom::fill(&mut bytes).expect("the OS random source works");
+    // The bias of the modulo is under one in four million for 999 values.
+    u32::from_le_bytes(bytes) as usize % len
+}
+
 pub(crate) type Tx = UnboundedSender<ServerMsg>;
 
 struct Plate {
@@ -45,13 +55,17 @@ pub(crate) struct Plates {
 }
 
 impl Plates {
-    /// Claims the lowest free number for the host. `owner` may hold `max_per_owner` live nameplates.
+    /// Claims a random free number from `1..=MAX_NAMEPLATE` for the host. `owner` may hold `max_per_owner` live nameplates.
+    ///
+    /// The number is random so that a code does not reveal how many live codes the server holds, and a guesser cannot aim
+    /// at the newest nameplate. The pool is the whole range: `max_plates` above it changes nothing.
     pub(crate) fn allocate(&mut self, host: Tx, owner: RateKey, ttl: Duration, limits: AllocateLimits, now: Instant) -> Result<Claim, ErrorKind> {
-        if self.plates.len() >= limits.max_plates || self.live_per_owner.get(&owner).copied().unwrap_or(0) >= limits.max_per_owner {
+        if self.plates.len() >= limits.max_plates.min(MAX_NAMEPLATE as usize) || self.live_per_owner.get(&owner).copied().unwrap_or(0) >= limits.max_per_owner {
             return Err(ErrorKind::RateLimited);
         }
         *self.live_per_owner.entry(owner).or_default() += 1;
-        let number = (1..).find(|n| !self.plates.contains_key(n)).expect("a free nameplate");
+        let free: Vec<u32> = (1..=MAX_NAMEPLATE).filter(|n| !self.plates.contains_key(n)).collect();
+        let number = free[random_below(free.len())];
         self.next_generation += 1;
         let (generation, expires) = (self.next_generation, now + ttl);
         self.plates.insert(number, Plate { generation, owner, expires, host, guest: None, backlog: Vec::new(), messages: 0 });
@@ -62,7 +76,8 @@ impl Plates {
     pub(crate) fn open(&mut self, nameplate: Nameplate, guest: Tx) -> Result<Claim, ErrorKind> {
         let plate = self.plates.get_mut(&nameplate.0).ok_or(ErrorKind::Unknown)?;
         if plate.guest.is_some() {
-            return Err(ErrorKind::Crowded);
+            // The same answer as for a nameplate that does not exist: a guesser must not tell a live code from a dead one.
+            return Err(ErrorKind::Unknown);
         }
         let _ = guest.send(ServerMsg::Opened);
         for msg in plate.backlog.drain(..) {
@@ -121,5 +136,42 @@ impl Plates {
 
     fn live(&mut self, claim: &Claim) -> Option<&mut Plate> {
         self.plates.get_mut(&claim.nameplate.0).filter(|plate| plate.generation == claim.generation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use super::*;
+
+    const LIMITS: AllocateLimits = AllocateLimits { max_plates: 10_000, max_per_owner: 10_000 };
+
+    fn allocate(plates: &mut Plates) -> Result<Claim, ErrorKind> {
+        let (host, _rx) = tokio::sync::mpsc::unbounded_channel();
+        plates.allocate(host, RateKey::new(IpAddr::V4(Ipv4Addr::LOCALHOST)), Duration::from_secs(60), LIMITS, Instant::now())
+    }
+
+    #[tokio::test]
+    async fn the_range_fills_once_with_no_repeat_and_then_the_server_is_full() {
+        let mut plates = Plates::default();
+        let mut numbers: Vec<u32> = (0..MAX_NAMEPLATE).map(|_| allocate(&mut plates).unwrap().nameplate.0).collect();
+        assert_ne!(numbers, (1..=MAX_NAMEPLATE).collect::<Vec<_>>(), "the numbers do not come in order");
+        numbers.sort_unstable();
+        assert_eq!(numbers, (1..=MAX_NAMEPLATE).collect::<Vec<_>>());
+        assert_eq!(allocate(&mut plates).err(), Some(ErrorKind::RateLimited));
+    }
+
+    #[tokio::test]
+    async fn a_claimed_nameplate_and_an_unknown_one_get_the_same_answer() {
+        let mut plates = Plates::default();
+        let claim = allocate(&mut plates).unwrap();
+        let (guest, _rx) = tokio::sync::mpsc::unbounded_channel();
+        plates.open(claim.nameplate, guest).unwrap();
+        let (second, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (other, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let taken = plates.open(claim.nameplate, second).err();
+        let unknown = plates.open(Nameplate(claim.nameplate.0 % MAX_NAMEPLATE + 1), other).err();
+        assert_eq!((taken, unknown), (Some(ErrorKind::Unknown), Some(ErrorKind::Unknown)));
     }
 }

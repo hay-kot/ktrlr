@@ -33,7 +33,6 @@ pub enum ServerMsg {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
-    Crowded,
     Unknown,
     Expired,
     Closed,
@@ -44,7 +43,6 @@ pub enum ErrorKind {
 impl From<ErrorKind> for MailboxError {
     fn from(kind: ErrorKind) -> Self {
         match kind {
-            ErrorKind::Crowded => MailboxError::Crowded,
             ErrorKind::Unknown => MailboxError::Unknown,
             ErrorKind::Expired => MailboxError::Expired,
             ErrorKind::Closed => MailboxError::Closed,

@@ -133,6 +133,11 @@ impl LinkWriter {
 
 impl LinkReader {
     pub async fn recv<M: DeserializeOwned>(&mut self) -> Result<M, LinkError> {
+        self.recv_counted().await.map(|(msg, _)| msg)
+    }
+
+    /// `recv`, with the frame's size on the wire, length prefix included, so a caller can meter bytes whatever the frame holds.
+    pub async fn recv_counted<M: DeserializeOwned>(&mut self) -> Result<(M, u64), LinkError> {
         if self.ended {
             return Err(LinkError::Closed);
         }
@@ -146,7 +151,8 @@ impl LinkReader {
         }
         let mut body = vec![0u8; len as usize];
         self.recv.read_exact(&mut body).await.map_err(|_| LinkError::Closed)?;
-        serde_json::from_slice(&body).map_err(|e| LinkError::Decode(e.to_string()))
+        let msg = serde_json::from_slice(&body).map_err(|e| LinkError::Decode(e.to_string()))?;
+        Ok((msg, 4 + u64::from(len)))
     }
 }
 

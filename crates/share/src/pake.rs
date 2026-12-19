@@ -112,14 +112,14 @@ mod tests {
 
     #[test]
     fn a_different_code_or_phase_or_nameplate_does_not_open() {
-        let code = Code::parse("7-amber-kelp").unwrap();
-        let (mut host, mut guest) = keys(&code, &Code::parse("7-amber-lemon").unwrap());
+        let code = Code::parse("7-amber-kelp-lemon").unwrap();
+        let (mut host, mut guest) = keys(&code, &Code::parse("7-amber-kelp-orbit").unwrap());
         assert_eq!(guest.open(Phase::Addr, &host.seal(Phase::Addr, b"x")), Err(WontOpen));
 
         let (mut host, mut guest) = keys(&code, &code);
         assert_eq!(guest.open(Phase::Pake, &host.seal(Phase::Addr, b"x")), Err(WontOpen));
 
-        let (mut host, mut guest) = keys(&code, &Code::parse("8-amber-kelp").unwrap());
+        let (mut host, mut guest) = keys(&code, &Code::parse("8-amber-kelp-lemon").unwrap());
         assert_eq!(guest.open(Phase::Addr, &host.seal(Phase::Addr, b"x")), Err(WontOpen));
     }
 

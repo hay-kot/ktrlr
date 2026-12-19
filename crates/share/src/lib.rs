@@ -26,6 +26,14 @@ pub use mailbox_ws::{WsChannel, WsMailbox};
 pub use pair::{PairError, Paired};
 pub use runtime::{ShareRuntime, Task};
 
+/// A relay on this machine with a self-signed certificate, for the tests of other crates; pair it with
+/// `EndpointConfig::insecure_relay_tls`. It runs on the tokio runtime that awaits this call and stops when the second value drops.
+#[cfg(feature = "test-utils")]
+pub async fn run_test_relay() -> (RelayUrl, Box<dyn std::any::Any>) {
+    let (_map, url, server) = iroh::test_utils::run_relay_server().await.expect("a local relay starts");
+    (url, Box::new(server))
+}
+
 /// Pairing: `pair::host` on the allocating side, `pair::guest` on the joining side.
 pub mod pairing {
     pub use crate::pair::{guest, host};

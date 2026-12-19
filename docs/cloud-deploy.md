@@ -35,7 +35,7 @@ Copy `deploy/cloud` to the VPS, then in that folder:
     sudo chown -R 65532:65532 data
     ```
 
-3. Edit `data/cloud.json`: `public_url` is `https://` plus your `CLOUD_DOMAIN`, `usercontent_url` is `https://` plus your `USERCONTENT_DOMAIN`, `policies` say whose email may sign in (each glob needs an `@`: `*@example.com`, or `*@*` for every address), and `smtp` names your relay. Keep `listen` at `0.0.0.0:8080` and `trusted_proxies` at the compose network (`10.231.0.0/24`), so rate limits count each person's address and not Caddy's.
+3. Edit `data/cloud.json`: `public_url` is `https://` plus your `CLOUD_DOMAIN`, `usercontent_url` is `https://` plus your `USERCONTENT_DOMAIN`, `policies` say whose email may sign in (each glob needs an `@`: `*@example.com`, or `*@*` for every address), and `smtp` names your relay. Keep `listen` at `0.0.0.0:8080` and `trusted_proxies` at the compose network (`10.231.0.0/24`), so rate limits count each person's address and not Caddy's. The server refuses an https `public_url` with no `trusted_proxies`; a server with no proxy in front of it sets `"direct": true` instead.
 4. Put the SMTP password in `secrets/smtp_password`, readable by the server:
 
     ```sh
@@ -108,7 +108,7 @@ The server takes care of these itself. Each line says how to check it.
 - At every start the data folder becomes `0700` and `cloud.db` with its `-wal` and `-shm` files `0600`, whatever the volume's modes or the umask. The keys `usercontent.key` (frame links) and `signin.key` (sign-in code hashes) are made `0600`. Check: `ls -la data`.
 - `/healthz` answers only `{"ok":true}` or `{"ok":false}` with 503. The reason goes to the log.
 - When `public_url` is https, every app answer carries `Strict-Transport-Security: max-age=31536000`. Every app answer carries a `Permissions-Policy` that turns off camera, microphone, location and the like. Check: `curl -sI https://cloud.example.com/ | grep -iE 'strict|permissions'`.
-- At start and after each applied edit, the log warns when `public_url` is https and `trusted_proxies` is empty (behind Caddy every client would share one rate-limit budget), and when `dev_log_mail` is on with an https `public_url` (anyone who reads the log could sign in as anyone).
+- An https `public_url` with an empty `trusted_proxies` is refused at start, and a live edit that makes it so is refused with its reason in `cloud.error` (behind Caddy every client would share one rate-limit budget). A server with no proxy in front of it sets `"direct": true` instead. At start and after each applied edit, the log warns when `dev_log_mail` is on with an https `public_url` (anyone who reads the log could sign in as anyone).
 - A browser session ends 30 days after its last use and 90 days after sign-in at most, used or not. The account page has "Sign out other sessions".
 - Sign-in codes are stored only as an HMAC under `signin.key`, and a sign-in mail leaves the outbox once it is sent. Codes asked for before an update to this version stop working; ask for a new one.
 - Shared Markdown shows only inline `data:image/...` pictures: any other image source would make the viewer's browser send a request with their cookie, so its alt text shows instead. Diagrams get a second sanitize pass, and their CSS stays inside the diagram.

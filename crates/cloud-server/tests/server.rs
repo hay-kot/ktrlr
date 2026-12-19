@@ -78,12 +78,12 @@ async fn config_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
     assert_eq!(server.config().public_url, None);
 
     // A good edit applies without a restart.
-    write_config(dir.path(), r#"{"listen": "127.0.0.1:0", "public_url": "https://cloud.example.com"}"#);
+    write_config(dir.path(), r#"{"listen": "127.0.0.1:0", "public_url": "https://cloud.example.com", "direct": true}"#);
     eventually("public_url to apply", async || server.config().public_url.as_deref() == Some("https://cloud.example.com")).await;
     assert_eq!(server.local_addr(), first, "an edit that keeps listen keeps the socket");
 
     // A bad edit keeps the last good config, says why in cloud.error, and the server keeps serving.
-    write_config(dir.path(), r#"{"listen": "127.0.0.1:0", "public_url": "https://cloud.example.com", "colour": "red"}"#);
+    write_config(dir.path(), r#"{"listen": "127.0.0.1:0", "public_url": "https://cloud.example.com", "direct": true, "colour": "red"}"#);
     let error_file = dir.path().join(ERROR_FILE);
     eventually("cloud.error", async || error_file.is_file()).await;
     assert!(std::fs::read_to_string(&error_file).unwrap().contains("colour"));
@@ -92,7 +92,7 @@ async fn config_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
 
     // Moving listen moves the server: the new address answers and the old one stops.
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    write_config(dir.path(), &format!(r#"{{"listen": "{free}", "public_url": "https://cloud.example.com"}}"#));
+    write_config(dir.path(), &format!(r#"{{"listen": "{free}", "public_url": "https://cloud.example.com", "direct": true}}"#));
     let mut moved = server.addr_changes();
     tokio::time::timeout(PATIENCE, moved.wait_for(|a| *a == free)).await.expect("listen to move").unwrap();
     eventually("cloud.error to clear", async || !error_file.exists()).await;
@@ -117,6 +117,16 @@ async fn a_bad_config_at_start_fails_the_start() {
     write_config(dir.path(), r#"{"listen": "nowhere"}"#);
     let error = Server::start(dir.path(), None).await.err().expect("a bad config must not start");
     assert!(error.to_string().contains("listen"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_https_config_with_no_proxy_list_fails_the_start_unless_it_runs_direct() {
+    let dir = tempfile::tempdir().unwrap();
+    write_config(dir.path(), r#"{"listen": "127.0.0.1:0", "public_url": "https://cloud.example.com"}"#);
+    let error = Server::start(dir.path(), None).await.err().expect("an https server with no proxy list must not start");
+    assert!(error.to_string().contains("trusted_proxies") && error.to_string().contains("direct"), "{error}");
+    write_config(dir.path(), r#"{"listen": "127.0.0.1:0", "public_url": "https://cloud.example.com", "direct": true}"#);
+    Server::start(dir.path(), None).await.unwrap().stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
