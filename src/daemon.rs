@@ -3921,6 +3921,10 @@ mod tests {
         assert!(!s.shares_need_listing("machine.updated", &json!({"name": "box", "link": "offline"})), "going away needs no list");
         assert!(s.shares_need_listing("machine.updated", &json!({"name": "box", "link": "connected"})), "and coming back does");
         assert!(!s.shares_need_listing("machine.removed", &json!({"name": "box"})));
+        assert!(
+            s.shares_need_listing("machine.updated", &json!({"name": "new", "link": "connected", "target": "new.example"})),
+            "a machine added while the app runs arrives as a connected row it never had"
+        );
     }
 
     #[test]

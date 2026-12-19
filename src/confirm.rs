@@ -55,6 +55,11 @@ impl Confirm {
     }
 
     #[cfg(test)]
+    pub fn is_danger(&self) -> bool {
+        self.danger
+    }
+
+    #[cfg(test)]
     pub fn detail(&self) -> &str {
         &self.detail
     }

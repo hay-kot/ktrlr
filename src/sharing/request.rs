@@ -2,29 +2,11 @@
 
 use serde_json::{Value, json};
 
-use super::state::JoinRequest;
-
-/// The most characters of a guest's name a toast shows. The daemon already cleans names; a long one still must not fill the card.
-const NAME_LIMIT: usize = 40;
+use super::state::{JoinRequest, shown_name};
 
 /// The toast's overlay id, so a guest answered somewhere else takes the toast away.
 pub fn overlay_id(share: &str, guest: u8) -> String {
     format!("share-join-{share}-{guest}")
-}
-
-/// Characters that draw nothing or turn the text around them (Unicode category Cf and the line and paragraph separators): a bidi
-/// override or a zero-width space would let a guest's name pass for another's in the card that asks the host to let them in.
-fn is_invisible(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}'
-        | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
-        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
-}
-
-fn shown_name(name: &str) -> String {
-    let clean: String = name.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(NAME_LIMIT).collect();
-    let clean = clean.trim();
-    if clean.is_empty() { "A guest".to_owned() } else { clean.to_owned() }
 }
 
 /// The notification a join request raises. Every field is plain text: the toast draws it as it is, never as markup.
@@ -47,6 +29,7 @@ pub fn toast(request: &JoinRequest) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sharing::state::{NAME_LIMIT, is_invisible};
 
     fn request(name: &str) -> JoinRequest {
         JoinRequest { share: "box/sh-1".into(), guest: 2, name: name.into(), words: vec!["lemon".into(), "orbit".into()], agent: "claude".into() }

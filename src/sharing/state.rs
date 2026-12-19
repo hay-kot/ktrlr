@@ -57,10 +57,49 @@ pub struct Guest {
     pub words: Vec<String>,
 }
 
+/// The most characters of a guest's name or word that any screen shows. The daemon already cleans names; a long one still must not fill a card.
+pub const NAME_LIMIT: usize = 40;
+
+/// Characters that draw nothing or turn the text around them (Unicode category Cf and the line and paragraph separators): a bidi
+/// override or a zero-width space would let a guest's name pass for another's wherever the host decides whether to let them in.
+pub fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}'
+        | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+}
+
+/// Text a guest chose, as every screen draws it: no control or invisible characters, at most `NAME_LIMIT` characters, trimmed.
+pub fn clean_text(raw: &str) -> String {
+    let clean: String = raw.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(NAME_LIMIT).collect();
+    clean.trim().to_owned()
+}
+
+/// `clean_text` of a name, or "A guest" when nothing is left.
+pub fn shown_name(raw: &str) -> String {
+    let clean = clean_text(raw);
+    if clean.is_empty() { "A guest".to_owned() } else { clean }
+}
+
 impl Guest {
+    /// The name every screen shows for this guest.
+    pub fn shown_name(&self) -> String {
+        shown_name(&self.name)
+    }
+
+    /// The check words as the toast says them: "amber-tiger". Empty when the guest has none.
+    pub fn shown_words(&self) -> String {
+        self.words.iter().map(|w| clean_text(w)).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")
+    }
+
+    /// The line under a guest who asks: the words they read out, as the toast gives them.
+    pub fn words_line(&self) -> String {
+        format!("Words: {}", self.shown_words())
+    }
+
     /// The one or two letters of the guest's tile.
     pub fn initials(&self) -> String {
-        let letters: String = self.name.split_whitespace().filter_map(|word| word.chars().find(|c| c.is_alphanumeric())).take(2).collect();
+        let letters: String = clean_text(&self.name).split_whitespace().filter_map(|word| word.chars().find(|c| c.is_alphanumeric())).take(2).collect();
         if letters.is_empty() { "?".to_owned() } else { letters.to_uppercase() }
     }
 }
@@ -343,5 +382,15 @@ mod tests {
         assert_eq!(guest("sam").initials(), "S");
         assert_eq!(guest("   ").initials(), "?");
         assert_eq!(guest("Ann Marie Jones").initials(), "AM");
+        assert_eq!(guest("\u{202e}\u{200b}Alex Kim").initials(), "AK", "invisible characters are not a name's first letter");
+    }
+
+    #[test]
+    fn a_guests_name_and_words_are_cleaned_in_one_place() {
+        let guest = Guest { id: 1, name: "Al\u{202e}ex\u{200b}".into(), state: GuestState::Requesting, words: vec!["le\u{200d}mon".into(), "\u{202e}orbit".into(), "\u{200b}".into()] };
+        assert_eq!(guest.shown_name(), "Alex");
+        assert_eq!(guest.shown_words(), "lemon-orbit");
+        assert_eq!(Guest { name: "\u{200b}  ".into(), ..guest.clone() }.shown_name(), "A guest");
+        assert_eq!(Guest { name: "x".repeat(100), ..guest }.shown_name().chars().count(), NAME_LIMIT);
     }
 }

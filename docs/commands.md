@@ -1906,7 +1906,7 @@ Toggle the command palette: every command and place by name, with its key; calli
 
 ## `app.settings`
 
-Open Settings (default: setup). Sections are setup, look, keyboard (macOS only), features, drive, plugins (Plugins: what needs you on every machine, then each installed plugin with its switch on the picked machine), plugins:add (the Plugins page with the Add plugin dialog open: read a source on a machine, pick plugins, then trust and install in one step; machine picks where installs go and source reads that source at once; short form app.settings:plugins:add@<machine>), plugin:<id> (one plugin's page: its switch, inputs, inboxes, jobs and source per machine), machines, alerts (titled Notifications), updates and config (titled Paths: every file, folder, binary and database each machine's daemon uses, from daemon.paths). anchor works on every page: it scrolls a block to the top of the page and marks it for a moment. Plugins takes needs (Needs you; when nothing needs you the page opens at the top) and installed. A plugin page takes problems, machine (the top), inputs, bindings, jobs, adds and source, and machine picks the machine shown. A core page takes its group ids: setup the machine names (local is This computer), look page, theme, size-and-fonts, markdown-text-size and conversation, features, drive reader, keyboard option-key, machines, alerts notifications, toasts and sounds, updates channel, versions, daily-count and notes (the release notes), agents views, and config the group ids daemon.paths reports (such as binaries). The short form is app.settings:<section>#<anchor>@<machine>, as a plugin problem's settings field gives it. An unknown plugin opens Plugins, an unknown anchor the top of the page and an unknown machine the usual pick. While Settings is open, a call with a section, an anchor or a machine opens it again there (an anchor or machine alone: on setup, as when it is closed); a call with none leaves it as it is.
+Open Settings (default: setup). Sections are setup, look, keyboard (macOS only), features, drive, plugins (Plugins: what needs you on every machine, then each installed plugin with its switch on the picked machine), plugins:add (the Plugins page with the Add plugin dialog open: read a source on a machine, pick plugins, then trust and install in one step; machine picks where installs go and source reads that source at once; short form app.settings:plugins:add@<machine>), plugin:<id> (one plugin's page: its switch, inputs, inboxes, jobs and source per machine), machines, alerts (titled Notifications), sharing (whether this computer hosts shared conversations and which relay and code server a share uses; off by default and not usable yet), updates and config (titled Paths: every file, folder, binary and database each machine's daemon uses, from daemon.paths). anchor works on every page: it scrolls a block to the top of the page and marks it for a moment. Plugins takes needs (Needs you; when nothing needs you the page opens at the top) and installed. A plugin page takes problems, machine (the top), inputs, bindings, jobs, adds and source, and machine picks the machine shown. A core page takes its group ids: setup the machine names (local is This computer), look page, theme, size-and-fonts, markdown-text-size and conversation, features, drive reader, keyboard option-key, machines, alerts notifications, toasts and sounds, updates channel, versions, daily-count and notes (the release notes), agents views, and config the group ids daemon.paths reports (such as binaries). The short form is app.settings:<section>#<anchor>@<machine>, as a plugin problem's settings field gives it. An unknown plugin opens Plugins, an unknown anchor the top of the page and an unknown machine the usual pick. While Settings is open, a call with a section, an anchor or a machine opens it again there (an anchor or machine alone: on setup, as when it is closed); a call with none leaves it as it is.
 
 | Argument | Required |
 |---|---|
@@ -1976,6 +1976,41 @@ Open Pair a phone: a QR code and a ktrlr://pair link with a machine's ssh user, 
 | Argument | Required |
 |---|---|
 | `machine` | no |
+
+## `share.open`
+
+Open the Share dialog for an agent's conversation in a session or chat (session as the sidebar names it, `box/s-1a2b` on another machine; agent as the session names it). With sharing off on the conversation's machine it asks first, then makes a one-time code for one guest. Sharing is off by default and not usable yet. Dialog name: share.
+
+| Argument | Required |
+|---|---|
+| `session` | yes |
+| `agent` | yes |
+
+## `share.allow`
+
+Let a guest into a share: share is its id with its machine (`box/sh-1a2b3c4d`), guest the number the toast or `ktrl share show` gives. Sharing is off by default and not usable yet.
+
+| Argument | Required |
+|---|---|
+| `share` | yes |
+| `guest` | yes |
+
+## `share.deny`
+
+Turn a guest away from a share, with the same ids as share.allow. Sharing is off by default and not usable yet.
+
+| Argument | Required |
+|---|---|
+| `share` | yes |
+| `guest` | yes |
+
+## `share.stop`
+
+End a share now: its guests hear that it ended. Sharing is off by default and not usable yet.
+
+| Argument | Required |
+|---|---|
+| `share` | yes |
 
 ## `machine.menu`
 

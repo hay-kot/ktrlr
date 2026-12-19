@@ -20154,6 +20154,7 @@ mod tests {
         };
         let question = ask(cx);
         assert_eq!(question.read_with(cx, |q, _| q.title().to_owned()), "Stop sharing?");
+        assert!(question.read_with(cx, |q, _| q.is_danger()), "ending a share is a danger confirm, like every other delete");
         assert_eq!(stopped(&fake), 0, "asking ends nothing");
         question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Cancel));
         cx.run_until_parked();

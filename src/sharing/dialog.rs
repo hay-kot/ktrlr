@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use gpui::*;
 use serde_json::{Value, json};
 
+use crate::conversation_view::space;
 use crate::new_session::Failure;
 use crate::settings::{color as c, z};
 use crate::sharing::state::{Guest, GuestState, Share, ShareState};
@@ -515,9 +516,9 @@ fn waiting_line(share: &Share) -> String {
         return String::new();
     }
     if let Some(asking) = share.guests.iter().find(|g| g.state == GuestState::Requesting) {
-        return format!("{} is waiting for your answer.", if asking.name.is_empty() { "A guest" } else { &asking.name });
+        return format!("{} is waiting for your answer.", asking.shown_name());
     }
-    let names: Vec<&str> = share.allowed().map(|g| g.name.as_str()).collect();
+    let names: Vec<String> = share.allowed().map(Guest::shown_name).collect();
     if !names.is_empty() {
         return format!("Shared with {}.", names.join(", "));
     }
@@ -546,10 +547,7 @@ impl Render for ShareDialog {
                     .error(band)
                     .actions(
                         Button::new("share-stop-cancel", "Cancel", ButtonKind::Secondary).disabled(busy).on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
-                        Button::new("share-stop-confirm", self.working.unwrap_or("Stop sharing"), ButtonKind::Primary)
-                            .kbd("\u{21b5}")
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                        Button::new("share-stop-confirm", "Stop sharing", ButtonKind::Primary).kbd("\u{21b5}").disabled(busy).on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                     )
                     .narrow()
                     .danger(true)
@@ -635,7 +633,7 @@ impl ShareDialog {
         let (copy_code, copy_link) = (code.clone(), link.clone());
         let buttons = div()
             .flex()
-            .gap(z(8.0))
+            .gap(z(space::ROW))
             .child(
                 Button::new("share-copy-code", if self.copied == Some(Copied::Code) { "Copied" } else { "Copy code" }, ButtonKind::Secondary)
                     .with_icon(Icon::Copy)
@@ -672,16 +670,21 @@ impl ShareDialog {
     fn asking_row(&self, guest: &Guest, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.working.is_some();
         let id = guest.id;
+        let who = div().flex().flex_col().flex_1().min_w_0().child(div().truncate().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(guest.shown_name())).child(
+            div()
+                .id(("share-asking-words", usize::from(id)))
+                .debug_selector(move || format!("share-asking-words-{id}"))
+                .truncate()
+                .text_size(z(tokens::text::DETAIL))
+                .text_color(c("dim"))
+                .child(guest.words_line()),
+        );
         div()
             .id(("share-asking", usize::from(id)))
             .flex()
             .items_center()
-            .gap(z(8.0))
-            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(if guest.name.is_empty() {
-                "A guest".to_owned()
-            } else {
-                guest.name.clone()
-            }))
+            .gap(z(space::ROW))
+            .child(who)
             .child(
                 Button::new(SharedString::from(format!("share-deny-{id}")), "Deny", ButtonKind::Secondary)
                     .compact()
@@ -992,6 +995,26 @@ mod tests {
         click(cx, "share-deny-1");
         assert_eq!(calls.lock().unwrap().last().map(String::as_str), Some("deny local/sh-1 1"));
         assert!(events(&host, cx).is_empty(), "answering leaves the dialog open");
+    }
+
+    #[gpui::test]
+    fn the_asking_row_shows_the_cleaned_name_and_the_check_words(cx: &mut TestAppContext) {
+        let fake = Fake::new(true);
+        let known = fake.known.clone();
+        let (host, cx) = open(cx, fake, "s-1");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let spoof = json!([{ "id": 1, "name": "Mi\u{202e}a\u{200b}", "state": "requesting", "words": ["am\u{200b}ber", "\u{202e}tiger"] }]);
+        *known.lock().unwrap() = Some(share("pending", spoof));
+        dialog(&host, cx).update(cx, |_, cx| cx.notify());
+        draw(cx);
+        assert!(cx.debug_bounds("share-asking-words-1").is_some(), "the words are in the row, as in the toast");
+        let made = share("pending", json!([{ "id": 1, "name": "Mi\u{202e}a\u{200b}", "state": "requesting", "words": ["am\u{200b}ber", "\u{202e}tiger"] }]));
+        let guest = &made.guests[0];
+        assert_eq!((guest.shown_name().as_str(), guest.words_line().as_str()), ("Mia", "Words: amber-tiger"));
+        assert_eq!(waiting_line(&made), "Mia is waiting for your answer.", "the line under the code cleans the name too");
+        let in_now = share("live", json!([{ "id": 2, "name": "\u{202e}Jo\u{200b}", "state": "allowed", "words": [] }]));
+        assert_eq!(waiting_line(&in_now), "Shared with Jo.");
     }
 
     #[gpui::test]

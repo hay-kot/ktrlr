@@ -93,7 +93,7 @@ const FILE_REMOVE: f32 = 12.0;
 const FILE_NAME_CHARS: usize = 22;
 /// Every vertical space in the conversation, in design px (Hayden on t-x3z7psac: spacing is consistent across the
 /// whole conversation). The design doc's "Spacing" table lists which gap uses which.
-mod space {
+pub(crate) mod space {
     /// Above and below each of the person's messages, and under the feed's last message: what marks a turn.
     pub const TURN: f32 = 32.0;
     /// Between the blocks of one turn: a reply's paragraphs and the run lines, events and cards between them.
@@ -275,6 +275,8 @@ pub struct ConversationView {
     shells: shells::Shells,
     /// The share popover hung from the bar's share chip is open.
     share_open: bool,
+    /// Guests whose Allow or Deny was clicked and has not had time to come back as news: their buttons wait, so a second click is not a second call.
+    answering: std::collections::BTreeSet<u8>,
     /// The share chip is a stop on the Tab path: Enter and Space open its popover.
     share_focus: FocusHandle,
     /// `daemon::share_changes` at the last draw.
@@ -987,6 +989,7 @@ impl ConversationView {
             chip_menu: None,
             shells: shells::Shells::default(),
             share_open: false,
+            answering: std::collections::BTreeSet::new(),
             share_focus: cx.focus_handle().tab_stop(true),
             seen_shares: daemon::share_changes(),
             menu_list: ui::MenuList::default(),
