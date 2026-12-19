@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- A message with an image no longer comes back as Not sent when Ktrlr is slow to save it, for example on a busy disk. Only the time the agent takes to read it counts.
+
 ## [0.1.334] - 2026-12-19
 
 ### Platforms

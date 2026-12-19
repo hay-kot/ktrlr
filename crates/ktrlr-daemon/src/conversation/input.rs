@@ -83,7 +83,11 @@ struct Queue {
     closed: bool,
     /// The agent has read something, so it is past its start.
     reads: bool,
-    /// When the agent last took a piece or first showed that it reads, or when a record came to an idle writer.
+    /// The writer took a record and notes and encodes it. The agent has nothing new to read yet, so its silence does not
+    /// count: a large record (an image) on a loaded machine or a slow disk took longer than a short read limit there.
+    preparing: bool,
+    /// When the agent last took a piece or first showed that it reads, when a record came to an idle writer, or when the
+    /// writer began to prepare a record.
     moved: Instant,
 }
 
@@ -110,7 +114,8 @@ pub(super) struct Ticket {
 impl AgentInput {
     /// `torn`: the pipe may hold the start of a line an earlier daemon did not finish, so the first write ends that line.
     pub(super) fn new(pipe: Pipe, link: Option<Link>, torn: bool, limits: Limits) -> io::Result<AgentInput> {
-        let shared = Arc::new(Shared { queue: Mutex::new(Queue { records: VecDeque::new(), writing: false, closed: false, reads: false, moved: Instant::now() }), wake: Condvar::new() });
+        let shared =
+            Arc::new(Shared { queue: Mutex::new(Queue { records: VecDeque::new(), writing: false, closed: false, reads: false, preparing: false, moved: Instant::now() }), wake: Condvar::new() });
         let (writer, notes) = (Arc::clone(&shared), link.clone());
         std::thread::Builder::new().name("conversation-input".into()).spawn(move || write_all(&writer, pipe, notes.as_ref(), torn))?;
         Ok(AgentInput { shared, link, limits })
@@ -233,6 +238,7 @@ impl Ticket {
             }
             let left = match until {
                 Some(until) => until.saturating_duration_since(Instant::now()),
+                None if queue.preparing => limits.starts.saturating_sub(queue.moved.elapsed()),
                 None if queue.reads => limits.reads.saturating_sub(queue.moved.elapsed()),
                 None => limits.starts.saturating_sub(self.queued.elapsed()),
             };
@@ -286,6 +292,8 @@ fn next(shared: &Shared) -> Option<Record> {
         }
         if let Some(record) = queue.records.pop_front() {
             queue.writing = true;
+            queue.preparing = true;
+            queue.moved = Instant::now();
             return Some(record);
         }
         queue = shared.wake.wait(queue).unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -309,6 +317,11 @@ fn put(shared: &Shared, pipe: &mut Pipe, record: &Record, torn: &mut bool) -> Re
             line.push(b'\n');
         }
     }
+    let mut queue = lock(&shared.queue);
+    queue.preparing = false;
+    queue.moved = Instant::now();
+    drop(queue);
+    shared.wake.notify_all();
     let mut gone = 0;
     let mut full = false;
     let refused = loop {
@@ -463,6 +476,31 @@ mod tests {
         let from = Instant::now();
         assert_eq!(stuck.wait(input.limits()), Err(Undelivered::Stalled));
         assert!(from.elapsed() >= Duration::from_millis(80), "it got the whole limit from its first read");
+    }
+
+    #[test]
+    fn the_time_the_daemon_takes_to_note_a_record_does_not_count_against_the_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let noted = dir.path().join("noted");
+        let path = std::ffi::CString::new(noted.to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string for the path.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let (ours, agents) = UnixStream::pair().unwrap();
+        let link = Link::new(dir.path().to_owned(), 0);
+        let input = AgentInput::new(Pipe::new(ours).unwrap(), Some(link), false, Limits { reads: Duration::from_millis(100), ..LONG }).unwrap();
+        input.has_read();
+        let ticket = input.push(&big(), None);
+        let limits = input.limits();
+        let waiter = std::thread::spawn(move || ticket.wait(limits));
+        // timing: the note blocks on the FIFO, as on a slow disk, for several read limits.
+        std::thread::sleep(Duration::from_millis(400));
+        // The note before the record and the one after it.
+        let notes = std::thread::spawn(move || (0..2).for_each(|_| drop(std::io::read_to_string(std::fs::File::open(&noted).unwrap()))));
+        let reader = std::thread::spawn(move || lines(agents));
+        assert_eq!(waiter.join().unwrap(), Ok(()));
+        notes.join().unwrap();
+        drop(input);
+        assert_eq!(reader.join().unwrap().len(), 1);
     }
 
     #[test]

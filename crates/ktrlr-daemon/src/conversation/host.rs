@@ -101,7 +101,7 @@ struct Noted {
 }
 
 impl Link {
-    fn new(dir: PathBuf, from: u64) -> Link {
+    pub(super) fn new(dir: PathBuf, from: u64) -> Link {
         Link { dir, applied: Arc::new(AtomicU64::new(from)), from: Arc::new(AtomicU64::new(from)) }
     }
 
