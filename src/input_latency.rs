@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 const SLOW: Duration = Duration::from_millis(250);
@@ -119,8 +119,12 @@ impl Reporter {
 /// Records `phase` on the input waiting in `slot`, if any.
 pub(crate) fn mark(slot: &Cell<Option<Trace>>, phase: Phase) {
     if let Some(mut trace) = slot.get() {
+        let before = trace.stamps;
         trace.mark(phase, Instant::now());
         slot.set(Some(trace));
+        if trace.stamps != before {
+            follow(&trace);
+        }
     }
 }
 
@@ -144,7 +148,11 @@ impl Source {
 /// only for a slow key.
 pub(crate) fn finish(slot: &Cell<Option<Trace>>, at: Instant, source: impl FnOnce() -> Option<Source>) {
     let Some(mut trace) = slot.get() else { return };
-    match trace.rendered(at) {
+    let done = trace.rendered(at);
+    if done != Done::Pending {
+        follow(&trace);
+    }
+    match done {
         Done::Pending => slot.set(Some(trace)),
         Done::Quiet => slot.set(None),
         Done::Slow(key) => {
@@ -155,6 +163,154 @@ pub(crate) fn finish(slot: &Cell<Option<Trace>>, at: Instant, source: impl FnOnc
 }
 
 static PAUSES: Mutex<Reporter> = Mutex::new(Reporter { last: None, suppressed: 0 });
+
+/// The newest input the person waits to see, kept until a frame with it is on screen. The UI thread sets and moves it;
+/// the watch thread reads it, so an input that stalls while the UI thread is free still leaves a line. The slow-key line
+/// cannot: it is written at the render, and a key whose echo never comes, or whose frame is drawn and never presented,
+/// has no render to write it.
+#[derive(Clone, Debug)]
+pub(crate) struct Open {
+    trace: Trace,
+    /// The connection the key went out on and the frame number it was queued as: written up to it, the core has it.
+    handed_on: Option<(Weak<core_client::Core>, u64)>,
+    source: Option<Source>,
+    told: bool,
+}
+
+static OPEN: Mutex<Option<Open>> = Mutex::new(None);
+static STALLS: Mutex<Reporter> = Mutex::new(Reporter { last: None, suppressed: 0 });
+
+/// Records a new input as the one the person waits for. `handed_on` names its connection and frame for a key.
+pub(crate) fn opened(trace: Trace, handed_on: Option<(Weak<core_client::Core>, u64)>, source: Option<Source>) {
+    if let Ok(mut open) = OPEN.lock() {
+        *open = Some(Open { trace, handed_on, source, told: false });
+    }
+}
+
+/// Copies the phases of `trace` onto the open input when it is the same one.
+fn follow(trace: &Trace) {
+    if let Ok(mut open) = OPEN.lock()
+        && let Some(open) = open.as_mut().filter(|o| o.trace.started == trace.started && o.trace.surface == trace.surface)
+    {
+        open.trace.stamps = trace.stamps;
+    }
+}
+
+/// Where an input that is not on screen stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stall {
+    /// The key waits in the app's queue to the core: the core has not seen it.
+    NotHandedOn,
+    /// The core has the key and no output came back.
+    NoEcho,
+    /// The output (or the composer's edit) is in the view, and the view has not rendered since.
+    NotRendered,
+    /// The view rendered, and no window presented a frame since.
+    NotPresented,
+}
+
+impl Stall {
+    fn as_str(self) -> &'static str {
+        match self {
+            Stall::NotHandedOn => "not_handed_on",
+            Stall::NoEcho => "no_echo",
+            Stall::NotRendered => "not_rendered",
+            Stall::NotPresented => "not_presented",
+        }
+    }
+}
+
+/// What the watch makes of the open input at `now`. `written` is the frames its connection has written, `presented` when a
+/// window last presented a frame (None where the platform does not say). `Ok(None)`: still in time. `Err(())`: settled
+/// or too old to blame, so forget it.
+fn stall_of(open: &Open, now: Instant, written: Option<u64>, presented: Option<Option<Instant>>) -> Result<Option<Stall>, ()> {
+    let trace = &open.trace;
+    let age = now.saturating_duration_since(trace.started);
+    if age > EXPIRY {
+        return Err(());
+    }
+    let stamp = |phase: Phase| trace.stamps[phase as usize];
+    let stall = if let Some(rendered) = stamp(Phase::Rendered) {
+        match presented {
+            Some(last) if last.is_none_or(|at| at < rendered) => Stall::NotPresented,
+            _ => return Err(()),
+        }
+    } else if let Some((_, frame)) = &open.handed_on
+        && written.is_some_and(|written| written < *frame)
+    {
+        Stall::NotHandedOn
+    } else if stamp(Phase::Applied).is_none() {
+        Stall::NoEcho
+    } else {
+        Stall::NotRendered
+    };
+    Ok((age >= SLOW && !open.told).then_some(stall))
+}
+
+/// Called by the watch thread at each look while the UI thread is free: logs, once, an input that has not reached the
+/// screen in `SLOW`, and says where it stands. A pause of the UI thread has its own line.
+pub(crate) fn look_for_stall() {
+    let now = Instant::now();
+    let Ok(mut slot) = OPEN.lock() else { return };
+    let Some(open) = slot.as_mut() else { return };
+    let written = open.handed_on.as_ref().and_then(|(core, _)| core.upgrade()).map(|core| core.frames_written());
+    let presents = presents();
+    let stall = match stall_of(open, now, written, presents.map(|p| p.last)) {
+        Err(()) => {
+            *slot = None;
+            return;
+        }
+        Ok(None) => return,
+        Ok(Some(stall)) => stall,
+    };
+    open.told = true;
+    let open = open.clone();
+    drop(slot);
+    let Some(suppressed) = STALLS.lock().ok().and_then(|mut r| r.admit(now)) else { return };
+    let ms = |phase: Phase| open.trace.stamps[phase as usize].map(|at| at.saturating_duration_since(open.trace.started).as_millis() as u64);
+    let since = |at: Option<Instant>| at.map(|at| now.saturating_duration_since(at).as_millis() as u64);
+    let env = Environment::now();
+    let source = open.source.as_ref();
+    tracing::warn!(
+        surface = ?open.trace.surface,
+        stall = stall.as_str(),
+        open_ms = now.saturating_duration_since(open.trace.started).as_millis() as u64,
+        write_queued_ms = ms(Phase::WriteQueued),
+        applied_ms = ms(Phase::Applied),
+        rendered_ms = ms(Phase::Rendered),
+        since_present_ms = presents.and_then(|p| since(p.last)),
+        presents_missed_for_ms = presents.and_then(|p| since(p.missed_since)),
+        presents_missed = presents.map(|p| p.missed),
+        load_1m = env.load_1m,
+        memory_pressure = env.memory_pressure,
+        busy_terminals = env.busy_terminals,
+        suppressed,
+        terminal = source.map(|s| s.terminal.as_str()),
+        machine = source.map(|s| s.machine.as_str()),
+        agent = source.map(|s| s.agent),
+        "input not on screen while the UI thread is free"
+    );
+}
+
+/// When the windows last presented a frame, where the platform says.
+#[cfg(target_os = "macos")]
+fn presents() -> Option<gpui_macos::Presents> {
+    Some(gpui_macos::presents())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn presents() -> Option<Presents> {
+    None
+}
+
+/// Stands in for `gpui_macos::Presents` where no platform reports presents.
+#[cfg(not(target_os = "macos"))]
+#[derive(Clone, Copy)]
+struct Presents {
+    last: Option<Instant>,
+    missed_since: Option<Instant>,
+    missed: u64,
+}
 
 /// Frames named in a pause line: enough to reach the app's own code under a system call and its library.
 const STACK_FRAMES: usize = 24;
@@ -300,6 +456,43 @@ mod tests {
 
     fn after(start: Instant, ms: u64) -> Instant {
         start + Duration::from_millis(ms)
+    }
+
+    fn open_key(start: Instant, frame: u64) -> Open {
+        Open { trace: Trace::new(Surface::Terminal, start), handed_on: Some((Weak::new(), frame)), source: None, told: false }
+    }
+
+    #[test]
+    fn a_stalled_key_names_the_hop_it_waits_on() {
+        let start = Instant::now();
+        let mut open = open_key(start, 5);
+        let at = after(start, 300);
+        assert_eq!(stall_of(&open, after(start, 200), Some(4), None), Ok(None), "in time");
+        assert_eq!(stall_of(&open, at, Some(4), None), Ok(Some(Stall::NotHandedOn)), "frame 5 is not written");
+        assert_eq!(stall_of(&open, at, Some(5), None), Ok(Some(Stall::NoEcho)));
+        open.trace.mark(Phase::Applied, after(start, 20));
+        assert_eq!(stall_of(&open, at, Some(5), None), Ok(Some(Stall::NotRendered)));
+        open.told = true;
+        assert_eq!(stall_of(&open, at, Some(5), None), Ok(None), "told once");
+    }
+
+    #[test]
+    fn a_rendered_key_waits_for_a_presented_frame_where_the_platform_says() {
+        let start = Instant::now();
+        let mut open = open_key(start, 1);
+        open.trace.mark(Phase::Applied, after(start, 20));
+        open.trace.mark(Phase::Rendered, after(start, 30));
+        let at = after(start, 300);
+        assert_eq!(stall_of(&open, at, Some(1), Some(Some(after(start, 10)))), Ok(Some(Stall::NotPresented)));
+        assert_eq!(stall_of(&open, at, Some(1), Some(None)), Ok(Some(Stall::NotPresented)), "nothing presented yet");
+        assert_eq!(stall_of(&open, at, Some(1), Some(Some(after(start, 40)))), Err(()), "on screen: settled");
+        assert_eq!(stall_of(&open, at, Some(1), None), Err(()), "no present to wait for on this platform");
+    }
+
+    #[test]
+    fn an_input_too_old_to_blame_is_forgotten() {
+        let start = Instant::now();
+        assert_eq!(stall_of(&open_key(start, 1), after(start, 5_001), Some(0), None), Err(()));
     }
 
     #[test]

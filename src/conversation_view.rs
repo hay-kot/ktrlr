@@ -860,6 +860,7 @@ impl ConversationView {
                 let mut trace = Trace::new(Surface::Composer, now);
                 trace.mark(Phase::Applied, now);
                 this.latency.set(Some(trace));
+                input_latency::opened(trace, None, None);
                 // Plain typing does not re-render this pane, so the next frame settles the edit.
                 let view = cx.entity().downgrade();
                 window.on_next_frame(move |_, cx| {

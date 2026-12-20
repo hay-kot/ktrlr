@@ -956,6 +956,8 @@ impl TerminalView {
                 g.core.input(ch, bytes);
                 trace.mark(Phase::WriteQueued, Instant::now());
                 self.latency.set(Some(trace));
+                let handed_on = (Arc::downgrade(&g.core), g.core.frames_queued());
+                input_latency::opened(trace, Some(handed_on), Some(input_latency::Source::terminal(&self.address, self.runs_agent)));
             }
         } else if let Some(early) = self.typed_early.borrow_mut().as_mut() {
             if early.len() + bytes.len() <= EARLY_LIMIT {

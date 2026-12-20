@@ -187,6 +187,7 @@ pub fn start(cx: &mut App) {
             }
             let waiting = detector.waiting(now);
             if waiting < SAMPLE_FROM {
+                input_latency::look_for_stall();
                 samples.clear();
             } else if samples.len() < MAX_SAMPLES
                 && let Some(stack) = crate::ui_stack::sample()

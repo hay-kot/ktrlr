@@ -24,6 +24,8 @@ pub mod metal_renderer {
 }
 
 mod platform;
+// HERDR: frames presented and skipped, for the app's input diagnostics.
+mod presents;
 mod window;
 mod window_appearance;
 
@@ -44,6 +46,7 @@ pub(crate) use window::*;
 
 pub use events::{OptionAsAlt, option_as_alt, set_option_as_alt};
 pub use platform::MacPlatform;
+pub use presents::{Presents, presents};
 
 trait BoolExt {
     fn to_objc(self) -> Bool;

@@ -2240,6 +2240,8 @@ impl PlatformWindow for MacWindow {
         this.renderer.draw(scene);
         let missed_present = this.renderer.missed_present();
         drop(this);
+        // HERDR: the app names a frame drawn but not on screen when typing stalls.
+        crate::presents::note_draw(missed_present, std::time::Instant::now());
         native_views::apply_layout(&self.0, native_view_layout);
         // HERDR: a present skipped for want of a free drawable comes back on the next tick.
         if missed_present {

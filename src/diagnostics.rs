@@ -10,9 +10,21 @@ use std::path::{Path, PathBuf};
 use crate::{app_log, build_info};
 
 /// A message that starts with another one comes first: the first that a line contains names it.
-const MESSAGES: [&str; 5] = ["slow key to drawn text", "the UI thread paused briefly", "the UI thread paused", "the UI thread does not answer", "the UI thread answers again"];
-const FIELDS: [&str; 20] = [
+const MESSAGES: [&str; 6] = [
+    "slow key to drawn text",
+    "input not on screen while the UI thread is free",
+    "the UI thread paused briefly",
+    "the UI thread paused",
+    "the UI thread does not answer",
+    "the UI thread answers again",
+];
+const FIELDS: [&str; 25] = [
     "surface",
+    "stall",
+    "open_ms",
+    "since_present_ms",
+    "presents_missed_for_ms",
+    "presents_missed",
     "total_ms",
     "write_queued_ms",
     "applied_ms",
@@ -99,6 +111,15 @@ fn keep_field(token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_input_stall_line_keeps_where_the_input_stands() {
+        let line = "2026-12-20T00:01:00.000Z  WARN ktrlr::input_latency: input not on screen while the UI thread is free surface=Terminal stall=\"not_presented\" open_ms=900 write_queued_ms=Some(0) applied_ms=Some(3) rendered_ms=Some(5) since_present_ms=Some(890) presents_missed_for_ms=Some(880) presents_missed=Some(52) load_1m=Some(6.1) memory_pressure=normal busy_terminals=1 suppressed=0 terminal=\"t1t8\" machine=\"local\" agent=true";
+        assert_eq!(
+            keep(line).unwrap(),
+            "2026-12-20T00:01:00.000Z WARN input not on screen while the UI thread is free surface=Terminal stall=\"not_presented\" open_ms=900 write_queued_ms=Some(0) applied_ms=Some(3) rendered_ms=Some(5) since_present_ms=Some(890) presents_missed_for_ms=Some(880) presents_missed=Some(52) load_1m=Some(6.1) memory_pressure=normal busy_terminals=1 suppressed=0 terminal=\"t1t8\" machine=\"local\" agent=true"
+        );
+    }
 
     #[test]
     fn a_slow_key_line_keeps_its_numbers_and_drops_everything_else() {

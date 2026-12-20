@@ -86,6 +86,10 @@ pub struct Core {
     pub hello: Value,
     /// Frames for the writer thread: a core that stops reading never blocks the caller (the UI).
     writer: mpsc::Sender<Vec<u8>>,
+    /// Frames handed to the writer thread so far, and frames it wrote to the core. A frame queued and not yet written
+    /// is input the core has not seen (`frames_queued`, `frames_written`).
+    queued: AtomicU64,
+    written: Arc<AtomicU64>,
     routes: Arc<Mutex<Routes>>,
     next_id: AtomicU64,
     /// None for a core that never ran a process (`offline`, unit tests).
@@ -254,17 +258,29 @@ impl Core {
 
     fn start<R: Read + Send + 'static, W: Write + Send + 'static>(mut reader: BufReader<R>, mut stdin: W, hello: Value, child: Option<Child>) -> Result<Arc<Core>> {
         let (writer, frames) = mpsc::channel::<Vec<u8>>();
+        let written = Arc::new(AtomicU64::new(0));
+        let wrote = written.clone();
         std::thread::Builder::new().name("hc-writer".into()).spawn(move || {
             while let Ok(frame) = frames.recv() {
                 if stdin.write_all(&frame).is_err() {
                     break;
                 }
+                wrote.fetch_add(1, Ordering::Release);
             }
         })?;
 
         let routes = Arc::new(Mutex::new(Routes::default()));
         let (lost_tx, lost) = async_channel::bounded::<()>(1);
-        let core = Arc::new(Core { hello: hello.get("result").cloned().unwrap_or(Value::Null), writer, routes: routes.clone(), next_id: AtomicU64::new(1), child: Mutex::new(child), lost });
+        let core = Arc::new(Core {
+            hello: hello.get("result").cloned().unwrap_or(Value::Null),
+            writer,
+            queued: AtomicU64::new(0),
+            written,
+            routes: routes.clone(),
+            next_id: AtomicU64::new(1),
+            child: Mutex::new(child),
+            lost,
+        });
         std::thread::Builder::new().name("hc-reader".into()).spawn(move || {
             let _lost_tx = lost_tx;
             while let Some((channel, kind, payload)) = read_frame(&mut reader) {
@@ -325,7 +341,18 @@ impl Core {
     }
 
     pub fn send(&self, channel: u32, kind: u8, payload: &[u8]) {
+        self.queued.fetch_add(1, Ordering::AcqRel);
         let _ = self.writer.send(encode(channel, kind, payload));
+    }
+
+    /// Frames sent so far on this connection: the number of the last one queued.
+    pub fn frames_queued(&self) -> u64 {
+        self.queued.load(Ordering::Acquire)
+    }
+
+    /// Frames the writer has written to the core. Frame `n` reached the core once this is `n` or more.
+    pub fn frames_written(&self) -> u64 {
+        self.written.load(Ordering::Acquire)
     }
 
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -604,7 +631,16 @@ impl Core {
         let (lost_tx, lost) = async_channel::bounded(1);
         // A dropped sender would report the loss of the core.
         std::mem::forget(lost_tx);
-        let core = Core { hello, writer, routes: Arc::new(Mutex::new(Routes::default())), next_id: AtomicU64::new(1), child: Mutex::new(None), lost };
+        let core = Core {
+            hello,
+            writer,
+            queued: AtomicU64::new(0),
+            written: Arc::new(AtomicU64::new(0)),
+            routes: Arc::new(Mutex::new(Routes::default())),
+            next_id: AtomicU64::new(1),
+            child: Mutex::new(None),
+            lost,
+        };
         (core, frames)
     }
 
