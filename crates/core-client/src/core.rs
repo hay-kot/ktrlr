@@ -103,9 +103,39 @@ pub struct Attached {
 
 /// A viewer's paint of a terminal (`Core::paint`) and the terminal's size in cells.
 pub struct Paint {
+    /// Empty when the core sent nothing before the paint ended (`PaintEnd::NoData`).
     pub bytes: Vec<u8>,
     pub cols: u16,
     pub rows: u16,
+    /// How long the core took to answer the attach.
+    pub attach: Duration,
+    /// How long the paint then waited for the core's frames to go quiet.
+    pub wait: Duration,
+    pub ended: PaintEnd,
+}
+
+/// Why a paint stopped waiting for frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaintEnd {
+    /// No frame for the quiet time after the last one: the usual end.
+    Quiet,
+    /// Frames kept coming until the limit: the terminal never went quiet.
+    Limit,
+    /// No frame came at all before the limit.
+    NoData,
+    /// The terminal or the connection closed.
+    Closed,
+}
+
+impl PaintEnd {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PaintEnd::Quiet => "quiet",
+            PaintEnd::Limit => "limit",
+            PaintEnd::NoData => "no-data",
+            PaintEnd::Closed => "closed",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -450,9 +480,12 @@ impl Core {
     /// from a watch-only attach: it never types, resizes or takes the terminal from
     /// its viewers. The core sends the paint at once; it ends when the stream has
     /// been quiet for `quiet`, or at `limit`. Output the program prints meanwhile is
-    /// part of it, as it would be on a viewer's screen.
+    /// part of it, as it would be on a viewer's screen. A paint that got no frame
+    /// before `limit` comes back empty, with `PaintEnd::NoData`.
     pub fn paint(&self, terminal: &str, quiet: Duration, limit: Duration) -> Result<Paint> {
+        let asked = std::time::Instant::now();
         let result = self.call("terminal.attach", json!({"terminal": terminal, "cols": 80, "rows": 24, "observe": true}))?;
+        let attach = asked.elapsed();
         let channel = result["channel"].as_u64().map(|ch| ch as u32).ok_or_else(|| anyhow!("attach returned no channel"))?;
         let size = |key: &str| result["terminal"][key].as_u64().and_then(|n| u16::try_from(n).ok());
         let stream = self.route(channel, false);
@@ -467,21 +500,24 @@ impl Core {
                     last_data = Some(std::time::Instant::now());
                 }
                 Ok(Stream::SizeControl { .. }) => {}
-                Ok(Stream::Closed(_) | Stream::Lost) | Err(async_channel::TryRecvError::Closed) => break true,
+                Ok(Stream::Closed(_) | Stream::Lost) | Err(async_channel::TryRecvError::Closed) => break PaintEnd::Closed,
                 Err(async_channel::TryRecvError::Empty) => {
-                    if last_data.is_some_and(|at| at.elapsed() >= quiet) || started.elapsed() >= limit {
-                        break false;
+                    if last_data.is_some_and(|at| at.elapsed() >= quiet) {
+                        break PaintEnd::Quiet;
+                    }
+                    if started.elapsed() >= limit {
+                        break if last_data.is_some() { PaintEnd::Limit } else { PaintEnd::NoData };
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
             }
         };
-        if !ended {
+        let wait = started.elapsed();
+        if ended != PaintEnd::Closed {
             self.detach(channel);
         }
         match (size("cols"), size("rows")) {
-            (Some(cols), Some(rows)) if !bytes.is_empty() => Ok(Paint { bytes, cols, rows }),
-            (Some(_), Some(_)) => bail!("{terminal} sent no paint"),
+            (Some(cols), Some(rows)) => Ok(Paint { bytes, cols, rows, attach, wait, ended }),
             _ => bail!("terminal.attach returned no size for {terminal}"),
         }
     }

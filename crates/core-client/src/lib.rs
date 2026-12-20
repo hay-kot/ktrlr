@@ -11,5 +11,5 @@ pub mod startup;
 pub mod types;
 pub mod watch;
 
-pub use core::{Attached, ConnectError, ConnectOptions, Core, HelloTimeout, NoReply, Paint, RpcError, Stream, error_kind};
+pub use core::{Attached, ConnectError, ConnectOptions, Core, HelloTimeout, NoReply, Paint, PaintEnd, RpcError, Stream, error_kind};
 pub use frame::{AUTOMATIC_INPUT, CLOSE, CREDIT, DATA, FACTS, FOCUS, RESIZE};

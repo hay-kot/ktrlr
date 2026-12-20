@@ -40,7 +40,7 @@ use crate::forge::Forge;
 use crate::paths::expand_home;
 use crate::repeats::Repeats;
 use crate::session_runs::{self, SESSION_RUN_KINDS};
-use crate::terminals::{DEFAULT_LINES, send_text_last, sent};
+use crate::terminals::{DEFAULT_LINES, ScreenSteps, send_text_last, sent};
 use crate::{Caller, Inner, Router, State, lock, session_token};
 use crate::{chats, pins};
 
@@ -1836,6 +1836,28 @@ pub(crate) fn target(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>
     Ok((view.session.id.clone(), found.name.clone(), found.address.clone(), found.role))
 }
 
+/// A read as slow as a slow op logs where its time went, beside the server's slow-op line: finding the terminal (core's
+/// terminal lists), core's `terminal.read` of `lines`, and for an agent the screen paint (attach, the wait for quiet frames,
+/// how the paint ended, and the plain read after a paint with no frame).
+fn log_slow_read(took: Duration, caller: Option<&Caller>, terminal: &str, lines: usize, find: Duration, read: Duration, screen: Option<&ScreenSteps>) {
+    if took < crate::server::SLOW_OP {
+        return;
+    }
+    let caller = caller.map_or("-", |c| c.id.as_str());
+    tracing::warn!(%terminal, caller, took_ms = took.as_millis() as u64, "slow session.read: {}", read_steps(lines, find, read, screen));
+}
+
+fn read_steps(lines: usize, find: Duration, read: Duration, screen: Option<&ScreenSteps>) -> String {
+    let ms = |d: Duration| d.as_millis();
+    let mut line = format!("find_ms={} read_ms={} lines={lines}", ms(find), ms(read));
+    if let Some(s) = screen {
+        let opt = |d: Option<Duration>| d.map_or_else(|| "-".to_owned(), |d| d.as_millis().to_string());
+        let ended = if s.ended.is_empty() { "-" } else { s.ended };
+        line.push_str(&format!(" screen_ms={} attach_ms={} paint_wait_ms={} paint_ended={ended} plain_read_ms={}", ms(s.total), opt(s.attach), opt(s.wait), opt(s.plain_read)));
+    }
+    line
+}
+
 fn prune(inner: &Arc<Inner>, input: ktrlr_ops::agent::sessions::SessionPruneIn) -> Result<SessionPruneOut, RpcError> {
     use ktrlr_ops::core::tasks::{DEFAULT_PRUNE_AGE, parse_age};
     let age = parse_age(input.older_than.as_deref().unwrap_or(DEFAULT_PRUNE_AGE))?;
@@ -1966,14 +1988,24 @@ pub fn session_handlers(router: &mut Router) {
     router.bind_free::<SessionDelete>(|inner, _, input| delete(inner, &input.session, input.force));
 
     router.bind_free::<SessionRead>(|inner, caller, input| {
+        let started = Instant::now();
         let lines = input.lines.unwrap_or(DEFAULT_LINES);
         let (terminal, conversation) = crate::agent_address::terminal_target(inner, caller, &input.session, input.agent.as_deref(), input.terminal.as_deref())?;
         if let Some(read) = crate::conversation::read::read(inner, &input.session, conversation.as_deref(), lines)? {
             return Ok(read);
         }
         let (session, terminal, address, role) = target(inner, &input.session, terminal.as_deref())?;
+        let found = started.elapsed();
+        let read_at = Instant::now();
         let read = inner.terminals.read(&address, lines)?;
-        let input = if role == Role::Agent { sessions::input::read(&inner.terminals.screen(&address)?) } else { None };
+        let read_took = read_at.elapsed();
+        let (input, screen) = if role == Role::Agent {
+            let (screen, steps) = inner.terminals.screen_timed(&address);
+            (sessions::input::read(&screen?), Some(steps))
+        } else {
+            (None, None)
+        };
+        log_slow_read(started.elapsed(), caller, &address, lines, found, read_took, screen.as_ref());
         Ok(SessionReadOut { session, terminal, address, text: read.text, complete: read.complete, input })
     });
 
@@ -2009,6 +2041,14 @@ pub fn session_handlers(router: &mut Router) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_read_names_each_step_and_how_the_paint_ended() {
+        let ms = Duration::from_millis;
+        let screen = ScreenSteps { total: ms(2010), attach: Some(ms(4)), wait: Some(ms(2003)), ended: "limit", plain_read: None };
+        assert_eq!(read_steps(50, ms(30), ms(120), Some(&screen)), "find_ms=30 read_ms=120 lines=50 screen_ms=2010 attach_ms=4 paint_wait_ms=2003 paint_ended=limit plain_read_ms=-");
+        assert_eq!(read_steps(50, ms(30), ms(2600), None), "find_ms=30 read_ms=2600 lines=50", "a shell has no screen step");
+    }
 
     /// A branch switch answers after this refresh, so a checkout whose git hangs, in this daemon or (in tests) in another
     /// one of the process, must not hold it up.

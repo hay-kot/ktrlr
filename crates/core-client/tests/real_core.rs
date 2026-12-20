@@ -222,6 +222,7 @@ fn a_paint_keeps_dim_text_and_leaves_the_size_alone() {
     let text = String::from_utf8_lossy(&paint.bytes);
     assert!(text.contains("typed ") && text.contains("\x1b[2mdim"), "the paint keeps the dim style: {text:?}");
     assert_eq!((paint.cols, paint.rows), before, "the paint is of the terminal's own size");
+    assert_eq!(paint.ended, core_client::PaintEnd::Quiet, "a still screen ends the paint on quiet, not at the limit");
     assert_eq!(size(), before, "a watch-only attach never resizes");
     session.core.kill(&address).unwrap();
 }

@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use core_client::types::{KeysResult, Labels, ReadResult, RunSpec, SendOptions, SendResult, Terminal};
 use core_client::watch::{Change, Filter, Watch};
@@ -43,6 +43,12 @@ pub trait Terminals: Send + Sync {
     /// The screen with its dim cells known where the core can paint it, else as plain text.
     fn screen(&self, terminal: &str) -> Result<Screen, RpcError> {
         Ok(Screen::plain(&self.read(terminal, 0)?.text))
+    }
+    /// `screen`, and where its time went.
+    fn screen_timed(&self, terminal: &str) -> (Result<Screen, RpcError>, ScreenSteps) {
+        let started = Instant::now();
+        let screen = self.screen(terminal);
+        (screen, ScreenSteps { total: started.elapsed(), ..ScreenSteps::default() })
     }
     /// One terminal, live or finished. `box/t7` reaches another machine's core.
     fn get(&self, terminal: &str) -> Result<Terminal, RpcError> {
@@ -171,14 +177,38 @@ impl Terminals for CoreLink {
     }
 
     fn screen(&self, terminal: &str) -> Result<Screen, RpcError> {
+        self.screen_timed(terminal).0
+    }
+
+    fn screen_timed(&self, terminal: &str) -> (Result<Screen, RpcError>, ScreenSteps) {
+        let started = Instant::now();
+        let mut steps = ScreenSteps::default();
+        let core = match self.core() {
+            Ok(core) => core,
+            Err(e) => return (Err(e), ScreenSteps { total: started.elapsed(), ..steps }),
+        };
         // Not through `with`: a paint that fails says nothing about the connection, and the plain read below finds out.
-        match self.core()?.paint(terminal, PAINT_QUIET, PAINT_LIMIT) {
-            Ok(paint) => Ok(Screen::from_paint(&paint.bytes, paint.cols, paint.rows)),
+        match core.paint(terminal, PAINT_QUIET, PAINT_LIMIT) {
+            Ok(paint) => {
+                steps.attach = Some(paint.attach);
+                steps.wait = Some(paint.wait);
+                steps.ended = paint.ended.as_str();
+                if !paint.bytes.is_empty() {
+                    steps.total = started.elapsed();
+                    return (Ok(Screen::from_paint(&paint.bytes, paint.cols, paint.rows)), steps);
+                }
+                tracing::debug!(%terminal, "no paint before the limit, reading plain text");
+            }
             Err(e) => {
+                steps.ended = "failed";
                 tracing::debug!(%terminal, "no styled paint, reading plain text: {e:#}");
-                Ok(Screen::plain(&self.read(terminal, 0)?.text))
             }
         }
+        let read_at = Instant::now();
+        let screen = self.read(terminal, 0).map(|read| Screen::plain(&read.text));
+        steps.plain_read = Some(read_at.elapsed());
+        steps.total = started.elapsed();
+        (screen, steps)
     }
 
     fn kill(&self, terminal: &str) -> Result<(), RpcError> {
@@ -206,6 +236,20 @@ impl Terminals for CoreLink {
 }
 
 pub(crate) const DEFAULT_LINES: usize = 200;
+
+/// Where the time of one `Terminals::screen` went, for the slow-read line. A step that did not run stays None.
+#[derive(Debug, Clone, Default)]
+pub struct ScreenSteps {
+    pub total: Duration,
+    /// The core's answer to the paint's attach.
+    pub attach: Option<Duration>,
+    /// The paint's wait for the core's frames to go quiet.
+    pub wait: Option<Duration>,
+    /// How the paint ended (`core_client::PaintEnd`), "failed" for a paint that got no attach, "" for no paint.
+    pub ended: &'static str,
+    /// The plain read after a paint that failed or got no frame.
+    pub plain_read: Option<Duration>,
+}
 
 /// The core sends a paint as soon as the attach answers, in one or a few frames.
 const PAINT_QUIET: Duration = Duration::from_millis(40);

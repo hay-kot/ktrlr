@@ -329,7 +329,7 @@ fn subscribed(inner: &Arc<Inner>, stream: &Stream, mut reader: BufReader<ConnRea
 }
 
 /// An op this slow is logged, unless the daemon holds its reply on purpose (`held_reply`).
-const SLOW_OP: Duration = Duration::from_secs(2);
+pub(crate) const SLOW_OP: Duration = Duration::from_secs(2);
 
 struct OpLog<'a> {
     method: &'a str,
