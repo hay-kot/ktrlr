@@ -220,3 +220,122 @@ fn a_shell_only_session_runs_in_core_and_answers_a_command() {
     drop(core);
     assert!(state.is_none_or(|dir| !dir.exists()), "the test's core session leaves no state folder behind");
 }
+
+/// An agent that never goes quiet: it redraws a counter every 20 ms, as a spinner or a streamed answer does.
+const BUSY_AGENT_SH: &str = r#"#!/bin/sh
+printf '\033]7501;state=working:app=fake\033\\'
+i=0
+while :; do
+  i=$((i+1))
+  printf '\rtick %d' "$i"
+  sleep 0.02
+done
+"#;
+
+/// Milliseconds from typing `marker` into `channel` to its echo coming back from core.
+fn echo_ms(core: &core_client::Core, channel: u32, stream: &async_channel::Receiver<core_client::Stream>, marker: &str) -> u128 {
+    let typed = std::time::Instant::now();
+    // A newline each time: a canonical-mode tty stops echoing once a line passes MAX_CANON (1024 bytes on macOS).
+    core.input(channel, format!("{marker}\r").as_bytes());
+    let mut seen = Vec::new();
+    loop {
+        match stream.recv_blocking() {
+            Ok(core_client::Stream::Data(data)) => {
+                core.credit(channel, data.len());
+                seen.extend(data);
+                if String::from_utf8_lossy(&seen).contains(marker) {
+                    return typed.elapsed().as_millis();
+                }
+            }
+            Ok(_) => {}
+            Err(e) => panic!("the typing terminal's stream ended: {e}"),
+        }
+    }
+}
+
+fn spread(mut ms: Vec<u128>) -> String {
+    ms.sort_unstable();
+    let at = |q: f64| ms[((ms.len() - 1) as f64 * q) as usize];
+    format!("n={} median={} p90={} max={}", ms.len(), at(0.5), at(0.9), at(1.0))
+}
+
+/// t-hwy9pclj: a measurement for a person to read, not a check. It times `session read` of an agent that never goes quiet,
+/// and core's `terminal.read` of a long history, and meanwhile the echo of keys typed into another terminal over a
+/// connection of their own, as the app types. Run with `--ignored --nocapture`.
+#[test]
+#[ignore = "a measurement: run by hand with --ignored --nocapture"]
+fn measure_reads_beside_typing() {
+    let Some(hc) = core_or_skip() else { return };
+    let scratch = Scratch::new();
+    let core = CoreSession { hc: hc.clone(), name: format!("tkm{}", std::process::id()) };
+    let run = Run { scratch: &scratch, core: &core };
+    let folder = scratch.dir.path().join("work");
+    std::fs::create_dir(&folder).unwrap();
+    test_support::git(&folder, &["init", "-q"]);
+    let agent = scratch.dir.path().join("busy.sh");
+    std::fs::write(&agent, BUSY_AGENT_SH).unwrap();
+    run.json(&["session", "create", "busy", "--path", folder.to_str().unwrap(), "--agent", &format!("sh {}", agent.display()), "--wait"]);
+    wait_for("the busy agent's ticks", || run.json(&["session", "read", "busy"])["text"].as_str().unwrap().contains("tick"));
+
+    let mut connect = Command::new(&hc);
+    connect.env("HC_SESSION", &core.name);
+    let typer = core_client::Core::connect(connect, core_client::ConnectOptions::default()).unwrap();
+    let cat = typer.run(&core_client::types::RunSpec::new(vec!["cat".into()])).unwrap();
+    let attached = typer.attach(&cat, 80, 24, serde_json::json!({}), false).unwrap();
+    let (channel, stream) = (attached.channel, attached.stream);
+    let mut n = 0;
+    let mut echo = || {
+        n += 1;
+        echo_ms(&typer, channel, &stream, &format!("k{n}x"))
+    };
+    let baseline: Vec<u128> = (0..30).map(|_| echo()).collect();
+    eprintln!("echo, nothing else running: {}", spread(baseline));
+
+    let reads = std::sync::Mutex::new(Vec::new());
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let mut during = Vec::new();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for _ in 0..5 {
+                let at = std::time::Instant::now();
+                run.json(&["session", "read", "busy", "--lines", "50"]);
+                reads.lock().unwrap().push(at.elapsed().as_millis());
+            }
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            during.push(echo());
+        }
+    });
+    eprintln!("session read of the busy agent: {}", spread(reads.into_inner().unwrap()));
+    eprintln!("echo during those reads: {}", spread(during));
+
+    let long = typer.run(&core_client::types::RunSpec::new(vec!["sh".into(), "-c".into(), "seq 1 300000; sleep 600".into()])).unwrap();
+    wait_for("the long history", || typer.read(&long, 0).ok().is_some_and(|r| r.text.contains("300000")));
+    let reader_core = {
+        let mut c = Command::new(&hc);
+        c.env("HC_SESSION", &core.name);
+        core_client::Core::connect(c, core_client::ConnectOptions::default()).unwrap()
+    };
+    for lines in [50usize, 1000, 5000, 20000] {
+        let reads = std::sync::Mutex::new(Vec::new());
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let mut during = Vec::new();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for _ in 0..3 {
+                    let at = std::time::Instant::now();
+                    reader_core.read(&long, lines).unwrap();
+                    reads.lock().unwrap().push(at.elapsed().as_millis());
+                }
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                during.push(echo());
+            }
+        });
+        eprintln!("core terminal.read --lines {lines}: {}; echo meanwhile: {}", spread(reads.into_inner().unwrap()), spread(during));
+    }
+    let _ = typer.kill(&long);
+    let _ = typer.kill(&cat);
+}

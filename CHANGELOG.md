@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- `ktrl session read` of an agent that is working returns in about a quarter of a second. It took 2 s whenever the agent's screen kept moving (a spinner, a streamed answer), which slowed every orchestrator pass. A read that still takes 2 s or more writes a "slow session.read" line to daemon.log with the time of each step and the terminal it read.
+
 ### Chats
 
 #### Fixes

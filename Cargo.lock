@@ -5275,6 +5275,7 @@ name = "ktrl"
 version = "0.1.334"
 dependencies = [
  "anyhow",
+ "async-channel",
  "base64 0.22.1",
  "clap",
  "ktrlr-client",

@@ -188,7 +188,7 @@ impl Terminals for CoreLink {
             Err(e) => return (Err(e), ScreenSteps { total: started.elapsed(), ..steps }),
         };
         // Not through `with`: a paint that fails says nothing about the connection, and the plain read below finds out.
-        match core.paint(terminal, PAINT_QUIET, PAINT_LIMIT) {
+        match core.paint(terminal, PAINT_QUIET, PAINT_BUSY, PAINT_LIMIT) {
             Ok(paint) => {
                 steps.attach = Some(paint.attach);
                 steps.wait = Some(paint.wait);
@@ -253,6 +253,10 @@ pub struct ScreenSteps {
 
 /// The core sends a paint as soon as the attach answers, in one or a few frames.
 const PAINT_QUIET: Duration = Duration::from_millis(40);
+/// A paint of a program that never pauses for PAINT_QUIET ends this long after its first frame. It used to wait the
+/// whole PAINT_LIMIT, so every `session.read` of an agent with a spinner took 2 s (t-hwy9pclj).
+const PAINT_BUSY: Duration = Duration::from_millis(250);
+/// How long a paint waits for its first frame.
 const PAINT_LIMIT: Duration = Duration::from_secs(2);
 
 pub(crate) fn info(t: &Terminal) -> TerminalInfo {

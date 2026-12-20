@@ -218,11 +218,27 @@ fn a_paint_keeps_dim_text_and_leaves_the_size_alone() {
     };
     let before = size();
 
-    let paint = session.core.paint(&address, Duration::from_millis(40), Duration::from_secs(2)).unwrap();
+    let paint = session.core.paint(&address, Duration::from_millis(40), Duration::from_millis(250), Duration::from_secs(2)).unwrap();
     let text = String::from_utf8_lossy(&paint.bytes);
     assert!(text.contains("typed ") && text.contains("\x1b[2mdim"), "the paint keeps the dim style: {text:?}");
     assert_eq!((paint.cols, paint.rows), before, "the paint is of the terminal's own size");
     assert_eq!(paint.ended, core_client::PaintEnd::Quiet, "a still screen ends the paint on quiet, not at the limit");
     assert_eq!(size(), before, "a watch-only attach never resizes");
+    session.core.kill(&address).unwrap();
+}
+
+/// t-hwy9pclj: a paint of a spinner used to run to its limit, so every `session.read` of a working agent took 2 s.
+#[test]
+fn a_paint_of_a_program_that_never_pauses_ends_soon_after_its_first_frame() {
+    let Some(session) = session() else { return };
+    let address = session.core.run(&sh("while :; do printf '\\rtick'; done")).unwrap();
+    wait_for_some("the ticks", || session.core.read(&address, 0).ok().filter(|r| r.text.contains("tick")));
+
+    let paint = session.core.paint(&address, Duration::from_millis(40), Duration::from_millis(250), Duration::from_secs(60)).unwrap();
+    // A loaded machine can still leave a 40 ms gap, which ends the paint on quiet: also early, also right.
+    assert!(matches!(paint.ended, core_client::PaintEnd::Busy | core_client::PaintEnd::Quiet), "{:?}", paint.ended);
+    assert!(String::from_utf8_lossy(&paint.bytes).contains("tick"), "the paint holds the screen");
+    // timing: ending early is the behavior under test; the limit is far above the busy time, so load cannot blur the two.
+    assert!(paint.wait < Duration::from_secs(30), "the paint ended at the busy time, not at its limit: {:?}", paint.wait);
     session.core.kill(&address).unwrap();
 }

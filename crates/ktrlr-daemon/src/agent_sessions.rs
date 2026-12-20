@@ -2045,8 +2045,8 @@ mod tests {
     #[test]
     fn a_slow_read_names_each_step_and_how_the_paint_ended() {
         let ms = Duration::from_millis;
-        let screen = ScreenSteps { total: ms(2010), attach: Some(ms(4)), wait: Some(ms(2003)), ended: "limit", plain_read: None };
-        assert_eq!(read_steps(50, ms(30), ms(120), Some(&screen)), "find_ms=30 read_ms=120 lines=50 screen_ms=2010 attach_ms=4 paint_wait_ms=2003 paint_ended=limit plain_read_ms=-");
+        let screen = ScreenSteps { total: ms(2010), attach: Some(ms(4)), wait: Some(ms(2003)), ended: "busy", plain_read: None };
+        assert_eq!(read_steps(50, ms(30), ms(120), Some(&screen)), "find_ms=30 read_ms=120 lines=50 screen_ms=2010 attach_ms=4 paint_wait_ms=2003 paint_ended=busy plain_read_ms=-");
         assert_eq!(read_steps(50, ms(30), ms(2600), None), "find_ms=30 read_ms=2600 lines=50", "a shell has no screen step");
     }
 

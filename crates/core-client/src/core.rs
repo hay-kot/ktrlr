@@ -119,8 +119,8 @@ pub struct Paint {
 pub enum PaintEnd {
     /// No frame for the quiet time after the last one: the usual end.
     Quiet,
-    /// Frames kept coming until the limit: the terminal never went quiet.
-    Limit,
+    /// Frames kept coming for the busy time: the terminal never went quiet.
+    Busy,
     /// No frame came at all before the limit.
     NoData,
     /// The terminal or the connection closed.
@@ -131,7 +131,7 @@ impl PaintEnd {
     pub fn as_str(self) -> &'static str {
         match self {
             PaintEnd::Quiet => "quiet",
-            PaintEnd::Limit => "limit",
+            PaintEnd::Busy => "busy",
             PaintEnd::NoData => "no-data",
             PaintEnd::Closed => "closed",
         }
@@ -480,9 +480,11 @@ impl Core {
     /// from a watch-only attach: it never types, resizes or takes the terminal from
     /// its viewers. The core sends the paint at once; it ends when the stream has
     /// been quiet for `quiet`, or at `limit`. Output the program prints meanwhile is
-    /// part of it, as it would be on a viewer's screen. A paint that got no frame
-    /// before `limit` comes back empty, with `PaintEnd::NoData`.
-    pub fn paint(&self, terminal: &str, quiet: Duration, limit: Duration) -> Result<Paint> {
+    /// part of it, as it would be on a viewer's screen. A program that never pauses
+    /// for `quiet` (a spinner, a streamed answer) ends the paint `busy` after its
+    /// first frame: the frames after the paint only redraw it. A paint that got no
+    /// frame before `limit` comes back empty, with `PaintEnd::NoData`.
+    pub fn paint(&self, terminal: &str, quiet: Duration, busy: Duration, limit: Duration) -> Result<Paint> {
         let asked = std::time::Instant::now();
         let result = self.call("terminal.attach", json!({"terminal": terminal, "cols": 80, "rows": 24, "observe": true}))?;
         let attach = asked.elapsed();
@@ -490,6 +492,7 @@ impl Core {
         let size = |key: &str| result["terminal"][key].as_u64().and_then(|n| u16::try_from(n).ok());
         let stream = self.route(channel, false);
         let started = std::time::Instant::now();
+        let mut first_data: Option<std::time::Instant> = None;
         let mut last_data = None;
         let mut bytes = Vec::new();
         let ended = loop {
@@ -497,7 +500,9 @@ impl Core {
                 Ok(Stream::Data(data)) => {
                     self.credit(channel, data.len());
                     bytes.extend(data);
-                    last_data = Some(std::time::Instant::now());
+                    let now = std::time::Instant::now();
+                    first_data.get_or_insert(now);
+                    last_data = Some(now);
                 }
                 Ok(Stream::SizeControl { .. }) => {}
                 Ok(Stream::Closed(_) | Stream::Lost) | Err(async_channel::TryRecvError::Closed) => break PaintEnd::Closed,
@@ -505,8 +510,11 @@ impl Core {
                     if last_data.is_some_and(|at| at.elapsed() >= quiet) {
                         break PaintEnd::Quiet;
                     }
+                    if first_data.is_some_and(|at| at.elapsed() >= busy) {
+                        break PaintEnd::Busy;
+                    }
                     if started.elapsed() >= limit {
-                        break if last_data.is_some() { PaintEnd::Limit } else { PaintEnd::NoData };
+                        break if last_data.is_some() { PaintEnd::Busy } else { PaintEnd::NoData };
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
