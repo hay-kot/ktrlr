@@ -6,8 +6,11 @@
 
 #### Improvements
 
-- `ktrl session read` of an agent that is working returns in about a quarter of a second. It took 2 s whenever the agent's screen kept moving (a spinner, a streamed answer), which slowed every orchestrator pass. A read that still takes 2 s or more writes a "slow session.read" line to daemon.log with the time of each step and the terminal it read.
-- A key or a message-box edit that is not on screen 250 ms later, while the UI thread is free, now leaves an "input not on screen while the UI thread is free" line in app.log. It says where the input stopped: not yet sent to the core (`not_handed_on`), no output back (`no_echo`), not drawn (`not_rendered`), or drawn and not shown because the Mac skipped presenting frames (`not_presented`, with how long ago a frame last reached the screen). Before, such a freeze left no line at all. `ktrlr diagnostics` keeps it.
+- A key or a message-box edit that is not on screen 250 ms later, while the UI thread is free, now leaves an "input not on screen while the UI thread is free" line in app.log. It says where the input stopped: not yet sent to the core (`not_handed_on`), no output back (`no_echo`), not drawn (`not_rendered`), or drawn and not shown because the Mac skipped presenting frames (`not_presented`, with how long ago a frame last reached the screen). Before, such a freeze left no line at all. `ktrlr diagnostics` keeps it. A `ktrl session read` that takes 2 s or more writes a "slow session.read" line to daemon.log with the time of each step and the terminal it read.
+
+#### Fixes
+
+- `ktrl session read` of an agent that is working returns in about a quarter of a second. It took 2 s whenever the agent's screen kept moving (a spinner, a streamed answer), which slowed every orchestrator pass.
 
 ### Chats
 

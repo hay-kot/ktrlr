@@ -340,19 +340,17 @@ impl Core {
         self.routes.lock().unwrap().closed
     }
 
-    pub fn send(&self, channel: u32, kind: u8, payload: &[u8]) {
-        self.queued.fetch_add(1, Ordering::AcqRel);
+    /// Queues a frame for the core and answers its number on this connection (`frames_written`).
+    pub fn send(&self, channel: u32, kind: u8, payload: &[u8]) -> u64 {
+        let frame = self.queued.fetch_add(1, Ordering::AcqRel) + 1;
         let _ = self.writer.send(encode(channel, kind, payload));
+        frame
     }
 
-    /// Frames sent so far on this connection: the number of the last one queued.
-    pub fn frames_queued(&self) -> u64 {
-        self.queued.load(Ordering::Acquire)
-    }
-
-    /// Frames the writer has written to the core. Frame `n` reached the core once this is `n` or more.
-    pub fn frames_written(&self) -> u64 {
-        self.written.load(Ordering::Acquire)
+    /// How many frames the writer has written to the core, as a counter to read later: frame `n` reached the core
+    /// once it is `n` or more. A counter, not the `Core`, so a reader on another thread never keeps the connection.
+    pub fn frames_written(&self) -> Arc<AtomicU64> {
+        self.written.clone()
     }
 
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -530,6 +528,11 @@ impl Core {
                     let now = std::time::Instant::now();
                     first_data.get_or_insert(now);
                     last_data = Some(now);
+                    // A core that sends faster than this loop reads never leaves the channel empty: the busy end must
+                    // still come.
+                    if first_data.is_some_and(|at| at.elapsed() >= busy) || started.elapsed() >= limit {
+                        break PaintEnd::Busy;
+                    }
                 }
                 Ok(Stream::SizeControl { .. }) => {}
                 Ok(Stream::Closed(_) | Stream::Lost) | Err(async_channel::TryRecvError::Closed) => break PaintEnd::Closed,
@@ -562,10 +565,9 @@ impl Core {
         self.routes.lock().unwrap().automatic_input.contains(&channel)
     }
 
-    pub fn input(&self, channel: u32, bytes: &[u8]) {
-        if !bytes.is_empty() {
-            self.send(channel, DATA, bytes);
-        }
+    /// Types `bytes` into `channel`. Answers the frame's number (`send`), None for no bytes.
+    pub fn input(&self, channel: u32, bytes: &[u8]) -> Option<u64> {
+        (!bytes.is_empty()).then(|| self.send(channel, DATA, bytes))
     }
 
     /// Terminal-engine replies are not typing. Older paths require legacy DATA.

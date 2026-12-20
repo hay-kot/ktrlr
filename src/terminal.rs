@@ -953,11 +953,12 @@ impl TerminalView {
             if !bytes.is_empty() {
                 g.vt.scroll_to_bottom();
                 let mut trace = Trace::new(Surface::Terminal, now);
-                g.core.input(ch, bytes);
+                let frame = g.core.input(ch, bytes);
                 trace.mark(Phase::WriteQueued, Instant::now());
                 self.latency.set(Some(trace));
-                let handed_on = (Arc::downgrade(&g.core), g.core.frames_queued());
-                input_latency::opened(trace, Some(handed_on), Some(input_latency::Source::terminal(&self.address, self.runs_agent)));
+                let handed_on = frame.map(|frame| input_latency::HandedOn { frame, written: g.core.frames_written() });
+                let source = input_latency::Source::terminal(&self.address, self.runs_agent);
+                input_latency::opened(trace, handed_on, Some(source), input_latency::prints(bytes));
             }
         } else if let Some(early) = self.typed_early.borrow_mut().as_mut() {
             if early.len() + bytes.len() <= EARLY_LIMIT {

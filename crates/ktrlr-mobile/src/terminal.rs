@@ -459,7 +459,9 @@ impl Actor {
                     self.type_bytes(&bytes);
                 }
                 Event::Scroll { rows, at } => match wheel_input(&mut self.vt, rows, at, self.cell) {
-                    Some(bytes) => self.core.input(self.channel, &bytes),
+                    Some(bytes) => {
+                        self.core.input(self.channel, &bytes);
+                    }
                     None => {
                         self.vt.scroll_viewport(-(rows as isize));
                         self.changed();

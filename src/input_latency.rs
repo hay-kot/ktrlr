@@ -4,8 +4,9 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const SLOW: Duration = Duration::from_millis(250);
@@ -164,35 +165,73 @@ pub(crate) fn finish(slot: &Cell<Option<Trace>>, at: Instant, source: impl FnOnc
 
 static PAUSES: Mutex<Reporter> = Mutex::new(Reporter { last: None, suppressed: 0 });
 
-/// The newest input the person waits to see, kept until a frame with it is on screen. The UI thread sets and moves it;
-/// the watch thread reads it, so an input that stalls while the UI thread is free still leaves a line. The slow-key line
-/// cannot: it is written at the render, and a key whose echo never comes, or whose frame is drawn and never presented,
-/// has no render to write it.
+/// The oldest input the person still waits to see, kept until a frame with it is on screen. The UI thread sets and moves
+/// it; the watch thread reads it, so an input that stalls while the UI thread is free still leaves a line. The slow-key
+/// line cannot: it is written at the render, and a key whose echo never comes, or whose frame is drawn and never
+/// presented, has no render to write it. The oldest, not the newest: a person keeps typing into a frozen window, and each
+/// key would start the clock again.
 #[derive(Clone, Debug)]
 pub(crate) struct Open {
     trace: Trace,
-    /// The connection the key went out on and the frame number it was queued as: written up to it, the core has it.
-    handed_on: Option<(Weak<core_client::Core>, u64)>,
+    handed_on: Option<HandedOn>,
     source: Option<Source>,
+    /// A printable key: a program shows it. A key such as an arrow at the end of a line prints nothing, so no output is
+    /// no stall for it.
+    expects_output: bool,
     told: bool,
+}
+
+/// The frame a key went out as on its connection, and that connection's count of frames written: the core has the key
+/// once the count reaches the frame (`core_client::Core::frames_written`).
+#[derive(Clone, Debug)]
+pub(crate) struct HandedOn {
+    pub frame: u64,
+    pub written: Arc<AtomicU64>,
+}
+
+/// Whether a program shows these typed bytes: text, not control keys or escape sequences.
+pub(crate) fn prints(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && bytes.iter().all(|b| *b >= 0x20 && *b != 0x7f)
 }
 
 static OPEN: Mutex<Option<Open>> = Mutex::new(None);
 static STALLS: Mutex<Reporter> = Mutex::new(Reporter { last: None, suppressed: 0 });
 
-/// Records a new input as the one the person waits for. `handed_on` names its connection and frame for a key.
-pub(crate) fn opened(trace: Trace, handed_on: Option<(Weak<core_client::Core>, u64)>, source: Option<Source>) {
-    if let Ok(mut open) = OPEN.lock() {
-        *open = Some(Open { trace, handed_on, source, told: false });
+/// Records a new input. It becomes the one the person waits for unless an older input to the same place is still not on
+/// screen: that one keeps its start, and this one's phases count for it too.
+pub(crate) fn opened(trace: Trace, handed_on: Option<HandedOn>, source: Option<Source>, expects_output: bool) {
+    let last_present = presents().map(|p| p.last);
+    let Ok(mut open) = OPEN.lock() else { return };
+    if let Some(old) = open.as_mut()
+        && old.trace.surface == trace.surface
+        && old.source == source
+        && !old.told
+        && trace.started.saturating_duration_since(old.trace.started) <= EXPIRY
+        && !on_screen(old, last_present)
+    {
+        old.expects_output |= expects_output;
+        return;
     }
+    *open = Some(Open { trace, handed_on, source, expects_output, told: false });
 }
 
-/// Copies the phases of `trace` onto the open input when it is the same one.
+/// Whether the input's view rendered and, where the platform says, a frame was presented after that.
+fn on_screen(open: &Open, last_present: Option<Option<Instant>>) -> bool {
+    let Some(rendered) = open.trace.stamps[Phase::Rendered as usize] else { return false };
+    last_present.is_none_or(|last| last.is_some_and(|at| at >= rendered))
+}
+
+/// Adds the phases of `trace` to the open input: a phase seen after a later input to the same place also came after the
+/// open one. A phase the open input has keeps its first time.
 fn follow(trace: &Trace) {
     if let Ok(mut open) = OPEN.lock()
-        && let Some(open) = open.as_mut().filter(|o| o.trace.started == trace.started && o.trace.surface == trace.surface)
+        && let Some(open) = open.as_mut().filter(|o| o.trace.surface == trace.surface && trace.started >= o.trace.started)
     {
-        open.trace.stamps = trace.stamps;
+        for (mine, theirs) in open.trace.stamps.iter_mut().zip(trace.stamps) {
+            if mine.is_none() {
+                *mine = theirs;
+            }
+        }
     }
 }
 
@@ -230,16 +269,19 @@ fn stall_of(open: &Open, now: Instant, written: Option<u64>, presented: Option<O
         return Err(());
     }
     let stamp = |phase: Phase| trace.stamps[phase as usize];
-    let stall = if let Some(rendered) = stamp(Phase::Rendered) {
-        match presented {
-            Some(last) if last.is_none_or(|at| at < rendered) => Stall::NotPresented,
-            _ => return Err(()),
+    let stall = if stamp(Phase::Rendered).is_some() {
+        if on_screen(open, presented) {
+            return Err(());
         }
-    } else if let Some((_, frame)) = &open.handed_on
-        && written.is_some_and(|written| written < *frame)
+        Stall::NotPresented
+    } else if let Some(handed_on) = &open.handed_on
+        && written.is_some_and(|written| written < handed_on.frame)
     {
         Stall::NotHandedOn
     } else if stamp(Phase::Applied).is_none() {
+        if !open.expects_output {
+            return Ok(None);
+        }
         Stall::NoEcho
     } else {
         Stall::NotRendered
@@ -253,7 +295,7 @@ pub(crate) fn look_for_stall() {
     let now = Instant::now();
     let Ok(mut slot) = OPEN.lock() else { return };
     let Some(open) = slot.as_mut() else { return };
-    let written = open.handed_on.as_ref().and_then(|(core, _)| core.upgrade()).map(|core| core.frames_written());
+    let written = open.handed_on.as_ref().map(|h| h.written.load(Ordering::Acquire));
     let presents = presents();
     let stall = match stall_of(open, now, written, presents.map(|p| p.last)) {
         Err(()) => {
@@ -305,6 +347,7 @@ fn presents() -> Option<Presents> {
 
 /// Stands in for `gpui_macos::Presents` where no platform reports presents.
 #[cfg(not(target_os = "macos"))]
+#[allow(dead_code, reason = "presents() never makes one here; it gives look_for_stall one type on every platform")]
 #[derive(Clone, Copy)]
 struct Presents {
     last: Option<Instant>,
@@ -459,7 +502,18 @@ mod tests {
     }
 
     fn open_key(start: Instant, frame: u64) -> Open {
-        Open { trace: Trace::new(Surface::Terminal, start), handed_on: Some((Weak::new(), frame)), source: None, told: false }
+        let handed_on = HandedOn { frame, written: Arc::new(AtomicU64::new(0)) };
+        Open { trace: Trace::new(Surface::Terminal, start), handed_on: Some(handed_on), source: None, expects_output: true, told: false }
+    }
+
+    #[test]
+    fn a_key_that_prints_nothing_is_no_stall_while_its_output_is_missing() {
+        let start = Instant::now();
+        let mut open = open_key(start, 1);
+        open.expects_output = false;
+        assert_eq!(stall_of(&open, after(start, 300), Some(1), None), Ok(None));
+        assert!(prints(b"a") && prints("é".as_bytes()));
+        assert!(!prints(b"\x1b[A") && !prints(b"\r") && !prints(b"\x7f"));
     }
 
     #[test]
