@@ -1369,6 +1369,13 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_joined_image_reply_names_its_machine() {
+        let mut answer = json!({"joined": "sj-1", "machine": "local", "image": "i", "media_type": "image/png", "data": "AAAA"});
+        reply("box", "share.joined_image", &mut answer);
+        assert_eq!((answer["joined"].as_str(), answer["machine"].as_str(), answer["image"].as_str()), (Some("box/sj-1"), Some("box"), Some("i")));
+    }
+
     /// Output fields that hold a record id.
     const ID_FIELDS: &[&str] = &["id", "session", "run", "run_id", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted"];
 

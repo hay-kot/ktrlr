@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout};
 
 use super::Source;
-use super::images::{ImageCache, LinkImages, NOT_AVAILABLE};
+use super::images::{ImageCache, LinkImages, NOT_AVAILABLE, prepare};
 
 /// Frames a guest's queue holds. Past it the guest gets a fresh snapshot in place of the backlog.
 pub(crate) const GUEST_QUEUE: usize = 256;
@@ -197,7 +197,7 @@ pub(crate) struct Outbox {
     /// with more images than the queue holds would otherwise look like a guest that fell behind, and be resynced for ever.
     images: mpsc::UnboundedSender<(String, Option<Source>)>,
     /// The image ids this link was told of, so a row that updates does not queue its image again.
-    queued: Mutex<HashSet<String>>,
+    queued: Arc<Mutex<HashSet<String>>>,
     last: Option<oneshot::Sender<Option<HostMsg>>>,
     /// The connection, to read the path it takes when a view of the share is made. None for a queue no link sits behind.
     link: Option<LinkHandle>,
@@ -209,6 +209,17 @@ pub(crate) struct Queue {
     pub(crate) last: oneshot::Receiver<Option<HostMsg>>,
     pub(crate) behind: Arc<AtomicBool>,
     pub(crate) images: mpsc::UnboundedReceiver<(String, Option<Source>)>,
+    queued: Arc<Mutex<HashSet<String>>>,
+}
+
+impl Queue {
+    /// Drops what a guest that fell behind will get again from the resync: the frames, the image ids waiting, and the record of which
+    /// images were queued. Without the last, an image whose row was dropped would count as queued and the resync would not send it.
+    pub(crate) fn drop_stale(&mut self) {
+        while self.frames.try_recv().is_ok() {}
+        while self.images.try_recv().is_ok() {}
+        crate::lock(&self.queued).clear();
+    }
 }
 
 impl Outbox {
@@ -217,7 +228,8 @@ impl Outbox {
         let (last, final_frame) = oneshot::channel();
         let behind = Arc::new(AtomicBool::new(false));
         let (images, images_rx) = mpsc::unbounded_channel();
-        (Outbox { frames, behind: behind.clone(), images, queued: Mutex::default(), last: Some(last), link: None }, Queue { frames: rx, last: final_frame, behind, images: images_rx })
+        let queued = Arc::<Mutex<HashSet<String>>>::default();
+        (Outbox { frames, behind: behind.clone(), images, queued: queued.clone(), last: Some(last), link: None }, Queue { frames: rx, last: final_frame, behind, images: images_rx, queued })
     }
 
     fn queue(&self, out: Out) {
@@ -333,6 +345,21 @@ async fn send_frame(writer: &mut LinkWriter, msg: &HostMsg, wait: Duration) -> R
 async fn write_loop(mut writer: LinkWriter, handle: LinkHandle, mut queue: Queue, reports: Reports, share: String, guest: u8, timing: Timing, cache: Arc<ImageCache>, _guard: Guard) {
     let mut finished: Option<Option<HostMsg>> = None;
     let mut link_images = LinkImages::default();
+    // Images are read and scaled one at a time, in order, on a task of their own: a slow one never holds up a row or the last frame,
+    // and a snapshot with many images does not decode them all at once.
+    let (to_prepare, mut waiting) = mpsc::unbounded_channel::<(String, Option<Source>)>();
+    let (prepared_tx, mut prepared) = mpsc::unbounded_channel();
+    tokio::spawn({
+        let cache = cache.clone();
+        async move {
+            while let Some((id, source)) = waiting.recv().await {
+                let outcome = prepare(cache.clone(), id.clone(), source).await;
+                if prepared_tx.send((id, outcome)).is_err() {
+                    break;
+                }
+            }
+        }
+    });
     'frames: loop {
         // Frames first: an image never goes ahead of a row or a snapshot queued before it, and a snapshot's images wait for all its frames.
         let msgs = tokio::select! {
@@ -345,8 +372,14 @@ async fn write_loop(mut writer: LinkWriter, handle: LinkHandle, mut queue: Queue
                 Some(out) => frames_of(out),
                 None => break 'frames,
             },
+            Some((id, outcome)) = prepared.recv() => vec![link_images.finish(&cache, id, outcome)],
             image = queue.images.recv() => match image {
-                Some((id, source)) => link_images.frame(&cache, id, source).await.into_iter().collect(),
+                Some((id, source)) => {
+                    if link_images.claim(&id) {
+                        let _ = to_prepare.send((id, source));
+                    }
+                    Vec::new()
+                }
                 None => break 'frames,
             },
         };
@@ -374,7 +407,9 @@ async fn write_loop(mut writer: LinkWriter, handle: LinkHandle, mut queue: Queue
             }
         }
         if queue.behind.swap(false, Ordering::SeqCst) {
-            while queue.frames.try_recv().is_ok() {}
+            queue.drop_stale();
+            // The resync snapshot replaces the guest's rows, and the images they name must come again.
+            link_images = LinkImages::default();
             if reports.try_send(Report::Resync { share: share.clone(), guest }).is_err() {
                 queue.behind.store(true, Ordering::SeqCst);
             }
@@ -551,7 +586,7 @@ pub(crate) fn row_of(item: &Item) -> Row {
         event: item.event.as_ref().map(|event| RowEvent { kind: word(&event.kind), summary: event.summary.clone(), failed: event.failed }),
         streaming: item.streaming,
         parent: item.parent.clone(),
-        images: item.images.iter().map(image_of).collect(),
+        images: item.images.iter().take(::share::wire::MAX_ROW_IMAGES).map(image_of).collect(),
     }
 }
 
@@ -810,6 +845,49 @@ mod tests {
         let first_row = frames.iter().position(|msg| matches!(msg, HostMsg::Row { .. })).expect("the row");
         let image = frames.iter().position(|msg| matches!(msg, HostMsg::Image { id, .. } if id == "img-a")).unwrap();
         assert!(first_row < image, "the row comes before its image");
+    }
+
+    #[test]
+    fn a_resync_queues_again_an_image_whose_row_was_dropped() {
+        let (outbox, mut queue) = Outbox::new(1);
+        let png = || Some(inline("image/png", &small_png()));
+        outbox.push(HostMsg::Status { status: Status { working: false } });
+        outbox.push_image("x", png());
+        outbox.push(HostMsg::Status { status: Status { working: true } });
+        assert!(queue.behind.swap(false, Ordering::SeqCst), "the second frame did not fit");
+
+        queue.drop_stale();
+        outbox.push_snapshot(Vec::new(), Status { working: false });
+        outbox.push_image("x", png());
+        assert!(matches!(queue.images.try_recv(), Ok((id, _)) if id == "x"), "the resync sends the image again");
+        assert!(queue.images.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_image_that_never_reads_does_not_hold_up_rows_or_the_last_frame() {
+        let dir = std::env::temp_dir().join(format!("ktrlr-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("pipe.png");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        let rt = ShareRuntime::start().unwrap();
+        let mut wired = wired(&rt);
+        let (mut outbox, _reports, _drained) = start(&rt, &mut wired, Timing::default());
+        outbox.push_image("pipe", Some(Source::File(fifo)));
+        outbox.push(HostMsg::Row { row: row("r1", "after the image".into()) });
+        let mut next = |wired: &mut Wired| {
+            let frame = rt.block_on(async { timeout(test_support::PATIENCE, wired.guest.recv::<Value>()).await }).expect("a frame in time").expect("the link stays open");
+            HostMsg::from_frame(frame).unwrap().expect("a known frame")
+        };
+        let mut seen = Vec::new();
+        while !matches!(seen.last(), Some(HostMsg::Row { .. })) {
+            seen.push(next(&mut wired));
+        }
+        outbox.finish(Some(HostMsg::Ended { reason: ::share::wire::EndReason::Stopped, at: 1 }));
+        while !matches!(seen.last(), Some(HostMsg::Ended { .. })) {
+            seen.push(next(&mut wired));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

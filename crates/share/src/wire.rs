@@ -194,6 +194,10 @@ pub struct Row {
     pub images: Vec<RowImage>,
 }
 
+/// The most images one row lists. The host cuts a longer list and a guest ignores the rest, so a row cannot make a guest hold
+/// without limit.
+pub const MAX_ROW_IMAGES: usize = 32;
+
 /// An image a row shows. `note` is set when the host knows it will not send the image, and says why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RowImage {

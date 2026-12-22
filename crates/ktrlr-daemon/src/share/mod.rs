@@ -36,7 +36,7 @@ pub(crate) type ImageSources = HashMap<String, Source>;
 
 /// Has `out` send the images `item` names that the host can offer: an image the host knows is gone goes as a note on the row.
 fn queue_images(out: &Outbox, item: &Item, sources: &ImageSources) {
-    for image in item.images.iter().filter(|image| image.available) {
+    for image in item.images.iter().take(::share::wire::MAX_ROW_IMAGES).filter(|image| image.available) {
         out.push_image(&image.id, sources.get(&image.id).cloned());
     }
 }

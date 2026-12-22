@@ -4,13 +4,14 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use ::share::wire::HostMsg;
 use base64::Engine as _;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageEncoder, ImageReader, Limits};
+use image::{DynamicImage, ImageEncoder, ImageReader, Limits, RgbaImage};
 
 use super::Source;
 
@@ -28,6 +29,13 @@ const EDGES: [u32; 2] = [1280, 640];
 
 /// The most memory decoding one image may take, so a small file that claims huge dimensions does not exhaust the daemon.
 const MAX_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
+
+/// The most pixels along one side, and in all, an image may have to be decoded. The header says so before any pixel is read.
+const MAX_SIDE: u32 = 8192;
+const MAX_PIXELS: u64 = 40_000_000;
+
+/// How long one image may take to read and scale before the guest is told it is not available.
+const PREPARE_WAIT: Duration = Duration::from_secs(10);
 
 const JPEG_QUALITY: u8 = 80;
 
@@ -131,25 +139,52 @@ fn prepare_source(source: &Source, per_image: usize) -> Outcome {
 }
 
 fn decode(bytes: &[u8]) -> Option<DynamicImage> {
+    let (width, height) = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
+    if width > MAX_SIDE || height > MAX_SIDE || u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return None;
+    }
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
     reader.limits(limits);
     reader.decode().ok()
 }
 
 /// `image` fit within `edge` pixels on its long side, encoded: PNG when a pixel is not opaque, JPEG otherwise.
 fn scaled(image: &DynamicImage, edge: u32) -> Option<(&'static str, Vec<u8>)> {
-    let image = if image.width().max(image.height()) > edge { image.resize(edge, edge, FilterType::Triangle) } else { image.clone() };
-    let mut out = Vec::new();
-    if image.color().has_alpha() && image.to_rgba8().pixels().any(|pixel| pixel.0[3] != u8::MAX) {
-        let rgba = image.to_rgba8();
-        PngEncoder::new(&mut out).write_image(rgba.as_raw(), rgba.width(), rgba.height(), image::ExtendedColorType::Rgba8).ok()?;
-        Some(("image/png", out))
+    let resized;
+    let image = if image.width().max(image.height()) > edge {
+        resized = image.resize(edge, edge, FilterType::Triangle);
+        &resized
     } else {
-        let rgb = image.to_rgb8();
-        JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY).write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8).ok()?;
-        Some(("image/jpeg", out))
+        image
+    };
+    let mut out = Vec::new();
+    if image.color().has_alpha() {
+        let rgba = image.to_rgba8();
+        if is_translucent(&rgba) {
+            PngEncoder::new(&mut out).write_image(rgba.as_raw(), rgba.width(), rgba.height(), image::ExtendedColorType::Rgba8).ok()?;
+            return Some(("image/png", out));
+        }
+    }
+    let rgb = image.to_rgb8();
+    JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY).write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8).ok()?;
+    Some(("image/jpeg", out))
+}
+
+fn is_translucent(image: &RgbaImage) -> bool {
+    image.pixels().any(|pixel| pixel.0[3] != u8::MAX)
+}
+
+/// Reads and scales image `id` off the async threads. One that takes longer than `PREPARE_WAIT` is given up on, so a source that
+/// hangs costs the guest that image and nothing else.
+pub(crate) async fn prepare(cache: Arc<ImageCache>, id: String, source: Option<Source>) -> Outcome {
+    let work = tokio::task::spawn_blocking(move || cache.prepare(&id, source));
+    match tokio::time::timeout(PREPARE_WAIT, work).await {
+        Ok(Ok(outcome)) => outcome,
+        _ => Outcome::Skipped(NOT_AVAILABLE),
     }
 }
 
@@ -161,23 +196,31 @@ pub(crate) struct LinkImages {
 }
 
 impl LinkImages {
-    /// The frame that tells the guest of image `id`, or none when this link had it. A frame with a note says why the image is not sent.
-    pub(crate) async fn frame(&mut self, cache: &Arc<ImageCache>, id: String, source: Option<Source>) -> Option<HostMsg> {
-        if !self.sent.insert(id.clone()) {
-            return None;
-        }
-        let worker = cache.clone();
-        let key = id.clone();
-        let outcome = tokio::task::spawn_blocking(move || worker.prepare(&key, source)).await.unwrap_or(Outcome::Skipped(NOT_AVAILABLE));
-        let note = |note: &str| Some(HostMsg::Image { id: id.clone(), media_type: String::new(), data: String::new(), note: Some(note.to_owned()) });
+    /// Marks image `id` as taken up on this link. False when the link had it, so it is prepared once.
+    pub(crate) fn claim(&mut self, id: &str) -> bool {
+        self.sent.insert(id.to_owned())
+    }
+
+    /// The frame that tells the guest of image `id`, from how it was prepared. A frame with a note says why the image is not sent.
+    pub(crate) fn finish(&mut self, cache: &ImageCache, id: String, outcome: Outcome) -> HostMsg {
+        let note = |note: &str| HostMsg::Image { id: id.clone(), media_type: String::new(), data: String::new(), note: Some(note.to_owned()) };
         match outcome {
             Outcome::Skipped(why) => note(why),
             Outcome::Ready(prepared) if self.bytes + prepared.raw_len > cache.limits.per_link => note(LIMIT_REACHED),
             Outcome::Ready(prepared) => {
                 self.bytes += prepared.raw_len;
-                Some(HostMsg::Image { id, media_type: prepared.media_type.clone(), data: prepared.data.clone(), note: None })
+                HostMsg::Image { id, media_type: prepared.media_type.clone(), data: prepared.data.clone(), note: None }
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn frame(&mut self, cache: &Arc<ImageCache>, id: String, source: Option<Source>) -> Option<HostMsg> {
+        if !self.claim(&id) {
+            return None;
+        }
+        let outcome = prepare(cache.clone(), id.clone(), source).await;
+        Some(self.finish(cache, id, outcome))
     }
 }
 

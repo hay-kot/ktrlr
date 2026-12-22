@@ -115,7 +115,12 @@ impl Source {
         match self {
             Source::Inline { media_type, data } => Ok((media_type.clone(), data.to_string())),
             Source::File(path) => {
-                let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+                let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                // Opening a FIFO or a device would wait for a writer that may never come.
+                if !meta.is_file() {
+                    return Err(format!("{} is not a regular file", path.display()));
+                }
+                let size = meta.len();
                 if size > MAX_FILE {
                     return Err(format!("{} is larger than {} MiB", path.display(), MAX_FILE / 1024 / 1024));
                 }

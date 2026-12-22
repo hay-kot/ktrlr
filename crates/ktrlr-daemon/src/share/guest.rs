@@ -12,7 +12,7 @@ use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ::share::wire::{EndReason, GuestMsg, HostMsg, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus};
+use ::share::wire::{EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus};
 use ::share::{Code, EndpointConfig, Link, LinkError, MailboxError, PairError, PeerAddr, ShareEndpoint, Task, WsMailbox, pairing};
 use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, ToolCall, ToolKind, ToolStatus};
 use ktrlr_ops::agent::share::{
@@ -124,6 +124,11 @@ pub(super) const MAX_PROPOSALS: usize = 64;
 const MAX_IMAGE_ID_BYTES: usize = 128;
 const MAX_MEDIA_TYPE_BYTES: usize = 64;
 
+/// The longest base64 an image frame may carry: the host's per-image cap, encoded. A frame past it is skipped.
+const MAX_IMAGE_DATA_BYTES: usize = super::images::MAX_SHARED_IMAGE.div_ceil(3) * 4;
+
+const TOO_MUCH_IMAGE_DATA: &str = "Image not shown: too much image data";
+
 /// The longest row id a guest takes from a host's proposal; a longer one is read as none.
 const MAX_ROW_ID_CHARS: usize = 256;
 
@@ -225,7 +230,8 @@ pub(super) fn item_of(row: Row) -> Item {
         background: None,
     });
     let event = row.event.map(|event| HarnessEvent { kind: word::<EventKind>(&event.kind).unwrap_or(EventKind::Message), summary: event.summary, failed: event.failed });
-    let images = row.images.into_iter().map(|image| ImageRef { id: image.id, name: image.name, media_type: image.media_type, path: None, available: false, note: image.note }).collect();
+    let images =
+        row.images.into_iter().take(MAX_ROW_IMAGES).map(|image| ImageRef { id: image.id, name: image.name, media_type: image.media_type, path: None, available: false, note: image.note }).collect();
     Item { id: row.id, kind, text: row.text, tool, event, images, streaming: row.streaming, started_at: None, ended_at: None, parent: row.parent, not_sent: None }
 }
 
@@ -369,9 +375,14 @@ impl Transcript {
         if !self.rows.iter().any(|held| held.item.images.iter().any(|image| image.id == id)) {
             return Vec::new();
         }
-        self.image_bytes += stored.weight(&id);
-        if let Some(old) = self.images.insert(id.clone(), stored) {
-            self.image_bytes -= old.weight(&id);
+        self.store_image(&id, stored);
+        self.evict();
+        // Eviction only drops whole rows, and one row may name many images: the bytes are refused when the rows that must stay are over the cap.
+        if self.bytes + self.image_bytes > MAX_BYTES && matches!(self.images.get(&id), Some(StoredImage::Bytes { .. })) {
+            self.store_image(&id, StoredImage::Missing(TOO_MUCH_IMAGE_DATA.to_owned()));
+        }
+        if !self.images.contains_key(&id) {
+            return Vec::new();
         }
         let mut changed = Vec::new();
         for held in &mut self.rows {
@@ -379,9 +390,14 @@ impl Transcript {
                 changed.push(held.item.clone());
             }
         }
-        self.evict();
-        changed.retain(|item| self.rows.iter().any(|held| Arc::ptr_eq(&held.item, item)));
         changed
+    }
+
+    fn store_image(&mut self, id: &str, stored: StoredImage) {
+        self.image_bytes += stored.weight(id);
+        if let Some(old) = self.images.insert(id.to_owned(), stored) {
+            self.image_bytes -= old.weight(id);
+        }
     }
 
     /// The bytes of image `id` and their type, to answer a view of the joined share.
@@ -1370,7 +1386,9 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
             None => session.emit(Event::Row(Box::new(Held::of(row)))).await,
         },
         HostMsg::Image { id, media_type, data, note } if progress.welcomed => {
-            let usable = !id.is_empty() && id.len() <= MAX_IMAGE_ID_BYTES && (note.is_some() || (media_type.starts_with("image/") && media_type.len() <= MAX_MEDIA_TYPE_BYTES && !data.is_empty()));
+            let usable = !id.is_empty()
+                && id.len() <= MAX_IMAGE_ID_BYTES
+                && (note.is_some() || (media_type.starts_with("image/") && media_type.len() <= MAX_MEDIA_TYPE_BYTES && !data.is_empty() && data.len() <= MAX_IMAGE_DATA_BYTES));
             if usable {
                 session.emit(Event::Image { id, media_type, data, note }).await;
             }
@@ -1527,6 +1545,28 @@ mod tests {
 
         joined.apply(snap(vec![row("fresh", "x")], false), 8);
         assert_eq!(joined.transcript.image_bytes, 0, "a snapshot that names no image drops them");
+    }
+
+    #[test]
+    fn one_row_naming_many_images_cannot_make_the_guest_hold_more_than_the_cap() {
+        let mut joined = welcomed();
+        let mut row = row("u1", "look");
+        row.images = (0..100).map(|n| RowImage { id: format!("img-{n}"), name: "shot.png".into(), media_type: "image/png".into(), note: None }).collect();
+        joined.apply(snap(vec![row], false), 4);
+        let big = "A".repeat(MAX_BYTES / 4);
+        for n in 0..100 {
+            joined.apply(image_event(&format!("img-{n}"), &big), 5 + n);
+            assert!(joined.transcript.bytes + joined.transcript.image_bytes <= MAX_BYTES, "{} + {}", joined.transcript.bytes, joined.transcript.image_bytes);
+        }
+        let refused = joined.transcript.items()[0].images.iter().filter(|image| !image.available && image.note.as_deref() == Some(TOO_MUCH_IMAGE_DATA)).count();
+        assert!(refused > 0, "the images past the cap say so");
+    }
+
+    #[test]
+    fn a_row_keeps_at_most_the_images_a_host_may_list() {
+        let mut row = row("u1", "look");
+        row.images = (0..MAX_ROW_IMAGES + 10).map(|n| RowImage { id: format!("img-{n}"), name: "shot.png".into(), media_type: "image/png".into(), note: None }).collect();
+        assert_eq!(item_of(row).images.len(), MAX_ROW_IMAGES);
     }
 
     #[test]
