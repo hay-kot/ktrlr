@@ -13,6 +13,7 @@ use crate::settings::{color as c, z};
 use crate::sharing::joined::{CONVERSATION_AGENT, JoinedState, JoinedView, conversation_session};
 use crate::sharing::proposals::{MAX_BYTES, MAX_WAITING, own_waiting};
 use crate::sharing::propose::{Composer, ComposerEvent, Standing};
+use crate::ui::guest_avatar::guest_avatar;
 use crate::ui::{self, Button, ButtonKind, shell, tokens};
 
 /// The pane's `view` id.
@@ -152,20 +153,7 @@ impl GuestView {
         shell::bar()
             .id("guest-bar")
             .debug_selector(|| "guest-bar".into())
-            .child(
-                div()
-                    .id("guest-avatar")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(z(22.0))
-                    .rounded_full()
-                    .bg(c("selected"))
-                    .text_size(z(tokens::text::CAPTION))
-                    .text_color(c("foreground"))
-                    .child(view.host_initial()),
-            )
+            .child(guest_avatar(view.host_initial(), None, ("guest-avatar", 0)))
             .child(
                 div()
                     .id("guest-title")

@@ -12,6 +12,7 @@ pub mod filter;
 pub mod find_bar;
 pub mod form;
 pub mod form_section;
+pub mod guest_avatar;
 pub mod icons;
 pub mod layer;
 pub mod list_nav;

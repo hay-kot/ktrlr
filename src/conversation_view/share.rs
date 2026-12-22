@@ -15,6 +15,7 @@ use crate::settings::{color as c, z};
 use crate::sharing::dialog::countdown;
 use crate::sharing::state::MAX_GUESTS;
 use crate::sharing::{Guest, GuestState, Share, ShareState};
+use crate::ui::guest_avatar::guest_avatar;
 use crate::ui::{self, Button, ButtonKind, Icon, sidebar_icons, tokens};
 
 const ANCHOR: &str = "conversation-share";
@@ -22,8 +23,7 @@ const ANCHOR: &str = "conversation-share";
 const TILES: usize = 3;
 /// How long Allow and Deny wait after a click before they take another: the answer normally comes back as news well before.
 const ANSWER_WAIT: Duration = Duration::from_secs(3);
-/// The second line of a guest row has room for this many lines at `DETAIL_LINE` each, drawn or not, so a row's height never depends on its words.
-const DETAIL_LINES: f32 = 2.0;
+/// The second line of a guest row is always this tall, drawn or not, so a row's height never depends on its words.
 const DETAIL_LINE: f32 = tokens::text::DETAIL * 1.4;
 const INVITE: &str = "invite";
 const EXTEND: &str = "extend";
@@ -64,7 +64,7 @@ impl ConversationView {
     /// the buttons that stay put, so it moves nothing when it comes.
     pub(super) fn share_chip(&self, share: &Share, cx: &mut Context<Self>) -> AnyElement {
         let guests: Vec<&Guest> = share.allowed().collect();
-        let shown = guests.iter().take(TILES).map(|g| tile(g.initials(), ("conversation-share-tile", usize::from(g.id)))).collect::<Vec<_>>();
+        let shown = guests.iter().take(TILES).map(|g| guest_avatar(g.initials(), Some(g.id), ("conversation-share-tile", usize::from(g.id)))).collect::<Vec<_>>();
         let more = guests.len().saturating_sub(TILES);
         let tip = match guests.len() {
             0 => "Shared: no guest is in yet".to_owned(),
@@ -80,9 +80,9 @@ impl ConversationView {
             .flex()
             .flex_none()
             .items_center()
-            .gap(z(space::STACK))
+            .gap(z(space::ROW))
             .h(z(sidebar_icons::HEADER_BUTTON))
-            .px(z(space::STACK))
+            .px(z(space::ROW))
             .rounded(z(tokens::radius::CONTROL_SM))
             .text_size(z(tokens::text::CAPTION))
             .text_color(c("dim"))
@@ -92,7 +92,15 @@ impl ConversationView {
             .tooltip(ui::tip(tip))
             .child(ui::icon(Icon::Share, sidebar_icons::ROW_ICON, c("dim")))
             .child(
-                div().flex().items_center().gap(z(space::TIGHT)).min_w(z(tiles_room())).children(shown).when(more > 0, |d| d.child(format!("+{more}"))).when(guests.is_empty(), |d| d.child("Waiting")),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_start()
+                    .gap(z(space::TIGHT))
+                    .min_w(z(tiles_room()))
+                    .children(shown)
+                    .when(more > 0, |d| d.child(format!("+{more}")))
+                    .when(guests.is_empty(), |d| d.child("Waiting")),
             )
             .child(self.anchors.track(ANCHOR))
             .on_click(cx.listener(|this, _, _, cx| this.set_share_open(!this.share_open, cx)))
@@ -189,9 +197,8 @@ impl ConversationView {
             .child(
                 div()
                     .mt(z(space::TIGHT))
-                    .pt(z(space::STACK))
-                    .px(z(space::TIGHT))
-                    .pb(z(space::HAIR))
+                    .pt(z(space::TIGHT))
+                    .px(z(space::ROW))
                     .border_t_1()
                     .border_color(c("border"))
                     .flex()
@@ -229,7 +236,7 @@ impl ConversationView {
                 }
             }))
         });
-        div().px(z(space::ROW)).pt(z(space::STACK)).pb(z(space::HAIR)).child(
+        div().px(z(space::ROW)).py(z(space::TIGHT)).child(
             div()
                 .flex()
                 .items_center()
@@ -279,23 +286,6 @@ fn heading(share: &Share) -> String {
     }
 }
 
-pub(super) fn tile(initials: String, id: (&'static str, usize)) -> Stateful<Div> {
-    div()
-        .id(id)
-        .debug_selector(move || format!("{}-{}", id.0, id.1))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(z(tokens::size::GUEST_TILE))
-        .rounded_full()
-        .bg(tokens::tint(c("foreground"), tokens::Tint::Fill))
-        .text_size(z(tokens::text::CAPTION))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c("foreground"))
-        .child(initials)
-}
-
 /// What a guest's row shows besides the guest.
 struct RowFacts {
     answering: bool,
@@ -316,7 +306,7 @@ fn guest_row(share: &str, guest: &Guest, facts: RowFacts, cx: &mut Context<Conve
         .flex_1()
         .min_w_0()
         .when(lost, |d| d.opacity(tokens::fade::INACTIVE))
-        .child(tile(guest.initials(), ("conversation-share-guest", usize::from(id))))
+        .child(guest_avatar(guest.initials(), Some(id), ("conversation-share-guest", usize::from(id))))
         .child(div().flex().flex_col().flex_1().min_w_0().child(name).child(if asking { check_words(guest).into_any_element() } else { detail_line(guest, &facts).into_any_element() }));
     let trailing: Vec<AnyElement> = if asking {
         let (deny_share, allow_share) = (share.clone(), share.clone());
@@ -337,7 +327,7 @@ fn guest_row(share: &str, guest: &Guest, facts: RowFacts, cx: &mut Context<Conve
         .flex()
         .items_center()
         .gap(z(space::ROW))
-        .min_h(z(tokens::size::LIST_ROW_TALL))
+        .min_h(z(tokens::size::LIST_ROW))
         .px(z(space::ROW))
         .child(who)
         .children(trailing)
@@ -348,8 +338,8 @@ fn guest_row(share: &str, guest: &Guest, facts: RowFacts, cx: &mut Context<Conve
 fn detail_words(guest: &Guest, facts: &RowFacts) -> String {
     match (guest.state, facts.lost_left) {
         (GuestState::Lost, left) => match left {
-            Some(left) => format!("lost the connection, back within {} or removed", countdown(left).unwrap_or_else(|| "0:00".to_owned())),
-            None => "lost the connection, removed if it does not come back".to_owned(),
+            Some(left) => format!("lost connection, {} left", countdown(left).unwrap_or_else(|| "0:00".to_owned())),
+            None => "lost connection".to_owned(),
         },
         _ => {
             let waiting = (facts.waiting > 0).then(|| format!("{} {} waiting", facts.waiting, if facts.waiting == 1 { "message" } else { "messages" }));
@@ -365,8 +355,8 @@ fn detail_line(guest: &Guest, facts: &RowFacts) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("conversation-share-line-{id}")))
         .debug_selector(move || format!("conversation-share-line-{id}"))
-        .h(z(DETAIL_LINES * DETAIL_LINE))
-        .overflow_hidden()
+        .h(z(DETAIL_LINE))
+        .truncate()
         .text_size(z(tokens::text::DETAIL))
         .line_height(z(DETAIL_LINE))
         .text_color(c("dim"))
@@ -621,9 +611,9 @@ mod tests {
         click(cx, "conversation-share");
         let lines = |cx: &mut VisualTestContext| cx.read(|cx| host.read(cx).view.read(cx).share_row_lines());
         let first = lines(cx);
-        assert!(first[1].1.contains("back within 1:"), "the host said 30 s of 120 are gone: {first:?}");
+        assert!(first[1].1.contains(" 1:"), "the host said 30 s of 120 are gone: {first:?}");
         assert_eq!(first[0], (1, "direct, 12 ms, 2 messages waiting".to_owned()));
-        assert!(first[1].1.starts_with("lost the connection, back within ") && first[1].1.ends_with(" or removed"), "{first:?}");
+        assert!(first[1].1.starts_with("lost connection, ") && first[1].1.ends_with(" left"), "{first:?}");
         assert!(cx.debug_bounds("conversation-share-remove-1").is_some() && cx.debug_bounds("conversation-share-remove-2").is_some(), "Remove for a guest who is in and for one who is lost");
         assert!(cx.debug_bounds("conversation-share-remove-3").is_none() && cx.debug_bounds("conversation-share-allow-3").is_some(), "a guest who asks has Allow and Deny instead");
         let heights: Vec<_> = (1..=3).map(|id| cx.debug_bounds(Box::leak(format!("conversation-share-row-{id}").into_boxed_str())).unwrap().size.height).collect();
@@ -631,9 +621,9 @@ mod tests {
 
         let view = view_of(&host, cx);
         view.update(cx, |view, cx| view.tick_share(std::time::Instant::now() + std::time::Duration::from_secs(60), cx));
-        assert!(lines(cx)[1].1.contains("back within 0:"), "30 s lost when the view came and 60 s since: about 30 s is left: {:?}", lines(cx));
+        assert!(lines(cx)[1].1.contains(" 0:"), "30 s lost when the view came and 60 s since: about 30 s is left: {:?}", lines(cx));
         view.update(cx, |view, cx| view.tick_share(std::time::Instant::now() + std::time::Duration::from_secs(500), cx));
-        assert!(lines(cx)[1].1.contains("back within 0:00 or"), "past the grace nothing is left: {:?}", lines(cx));
+        assert!(lines(cx)[1].1.contains(" 0:00 left"), "past the grace nothing is left: {:?}", lines(cx));
 
         news(&host, cx, lost_and_in(json!({ "direct": false, "rtt_ms": 84 })));
         assert_eq!(lines(cx)[0], (1, "relay, 84 ms, 2 messages waiting".to_owned()));
@@ -664,5 +654,60 @@ mod tests {
         click(cx, "conversation-share-invite");
         assert_eq!(asked(&host, cx), ["invite local/sh-inv"], "a guest who left frees a place, and a second click before the news is not a second code");
         assert!(cx.debug_bounds("conversation-share-invite").is_some(), "the button never goes away, it only fades");
+    }
+
+    fn center_y(bounds: gpui::Bounds<gpui::Pixels>) -> f32 {
+        f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0
+    }
+
+    fn center_x(bounds: gpui::Bounds<gpui::Pixels>) -> f32 {
+        f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0
+    }
+
+    fn left(cx: &mut VisualTestContext, selector: &'static str) -> f32 {
+        f32::from(cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn")).origin.x)
+    }
+
+    #[gpui::test]
+    fn initials_sit_centred_inside_their_disc_in_the_chip_and_the_rows(cx: &mut TestAppContext) {
+        let guests = json!([{ "id": 1, "name": "Hayden Work", "state": "allowed", "words": ["a", "b"] }, { "id": 2, "name": "Wu Wu", "state": "allowed", "words": ["c", "d"] }]);
+        let (_host, cx) = open_shared(cx, "disc-s", share_of("disc-s", "sh-disc", guests));
+        click(cx, "conversation-share");
+        for disc in ["conversation-share-tile-1", "conversation-share-tile-2", "conversation-share-guest-1", "conversation-share-guest-2"] {
+            let outer = cx.debug_bounds(disc).unwrap_or_else(|| panic!("{disc} is not drawn"));
+            let text: &'static str = Box::leak(format!("{disc}-initials").into_boxed_str());
+            let inner = cx.debug_bounds(text).unwrap_or_else(|| panic!("{text} is not drawn"));
+            assert!(
+                inner.left() >= outer.left() && inner.right() <= outer.right() && inner.top() >= outer.top() && inner.bottom() <= outer.bottom(),
+                "{disc}: the initials fit in the disc: {outer:?} {inner:?}"
+            );
+            assert!((center_x(outer) - center_x(inner)).abs() <= 1.0 && (center_y(outer) - center_y(inner)).abs() <= 1.0, "{disc}: the initials are centred: {outer:?} {inner:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_popover_lines_up_its_head_its_rows_and_its_footer(cx: &mut TestAppContext) {
+        let mut raw = share_of("align-s", "sh-align", json!([{ "id": 1, "name": "Hayden Work", "state": "allowed", "words": ["a", "b"], "path": { "direct": false, "rtt_ms": 105 } }]));
+        raw["ends_in_ms"] = json!(3 * 3_600_000 + 59 * 60_000);
+        let (_host, cx) = open_shared(cx, "align-s", raw);
+        click(cx, "conversation-share");
+
+        let ends = cx.debug_bounds("conversation-share-ends").unwrap();
+        let extend = cx.debug_bounds("conversation-share-extend").unwrap();
+        assert!((center_y(ends) - center_y(extend)).abs() <= 1.0, "the end time and +1 hour share a centre line: {ends:?} {extend:?}");
+
+        let avatar = cx.debug_bounds("conversation-share-guest-1").unwrap();
+        let name_and_detail = cx.debug_bounds("conversation-share-line-1").unwrap();
+        let row = cx.debug_bounds("conversation-share-row-1").unwrap();
+        assert!((center_y(avatar) - center_y(row)).abs() <= 1.0, "the avatar is centred on the row: {avatar:?} {row:?}");
+        assert!(center_y(avatar) > f32::from(row.origin.y) && f32::from(name_and_detail.origin.y) < center_y(row) + f32::from(name_and_detail.size.height), "the avatar sits beside its two lines");
+
+        let inset = left(cx, "conversation-share-guest-1");
+        assert!((left(cx, "conversation-share-invite") - inset).abs() <= 1.0, "the footer starts where the rows do");
+        let remove_right = f32::from(cx.debug_bounds("conversation-share-remove-1").unwrap().bottom_right().x);
+        let stop_right = f32::from(cx.debug_bounds("conversation-share-stop").unwrap().bottom_right().x);
+        assert!((remove_right - stop_right).abs() <= 1.0, "Remove and Stop sharing end on one edge: {remove_right} {stop_right}");
+        let extend_right = f32::from(extend.bottom_right().x);
+        assert!((extend_right - stop_right).abs() <= 1.0, "and so does +1 hour: {extend_right} {stop_right}");
     }
 }

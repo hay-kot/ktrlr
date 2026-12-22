@@ -125,7 +125,7 @@ pub mod size {
     /// A popover menu's row.
     pub const MENU_ROW: f32 = 28.0;
     /// A guest's tile: their initials in a disc, in a share's chip and in the rows under it.
-    pub const GUEST_TILE: f32 = 18.0;
+    pub const GUEST_TILE: f32 = 20.0;
     /// A popover that hangs from a chip in a bar and lists people with their state.
     pub const CHIP_POPOVER: f32 = 320.0;
     /// The page bar's Share popover: hosted and joined shares with a row of tiles and a button each.

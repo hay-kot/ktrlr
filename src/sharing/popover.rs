@@ -12,6 +12,7 @@ use crate::settings::{color as c, z};
 use crate::sharing::joined::JoinedState;
 use crate::sharing::state::{GuestState, Share, ShareState, Shares};
 use crate::sharing::{Joined, JoinedView};
+use crate::ui::guest_avatar::guest_avatar;
 use crate::ui::list_nav::{self, Edge, Nav, NavItem, NavKey};
 use crate::ui::{self, Button, ButtonKind, Icon, MenuAt, connection_strip, popover, sidebar_icons, tokens};
 
@@ -273,7 +274,8 @@ impl SharePopover {
     fn hosted_row(&self, n: usize, row: &HostedRow, selected: bool, cx: &mut Context<Self>) -> AnyElement {
         let (session, agent) = (row.session.clone(), row.agent.clone());
         let share = row.id.clone();
-        let shown: Vec<AnyElement> = row.guests.iter().take(TILES).map(|g| tile(&g.initials, ("share-popover-tile", n * 10 + usize::from(g.id))).into_any_element()).collect();
+        let shown: Vec<AnyElement> =
+            row.guests.iter().take(TILES).map(|g| guest_avatar(g.initials.clone(), Some(g.id), ("share-popover-tile", n * 10 + usize::from(g.id))).into_any_element()).collect();
         let more = row.guests.len().saturating_sub(TILES);
         let who = div()
             .id(("share-popover-host", n))
@@ -402,22 +404,6 @@ impl Focusable for SharePopover {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
-}
-
-fn tile(initials: &str, id: (&'static str, usize)) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(z(tokens::size::GUEST_TILE))
-        .rounded_full()
-        .bg(tokens::tint(c("foreground"), tokens::Tint::Fill))
-        .text_size(z(tokens::text::CAPTION))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c("foreground"))
-        .child(initials.to_owned())
 }
 
 impl Render for SharePopover {

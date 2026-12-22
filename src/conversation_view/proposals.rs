@@ -335,7 +335,7 @@ impl ConversationView {
             .flex()
             .items_center()
             .gap(z(space::ROW))
-            .child(super::share::tile(initials_of(&card.author), ("conversation-card-tile", usize::from(card.guest))))
+            .child(crate::ui::guest_avatar::guest_avatar(initials_of(&card.author), Some(card.guest), ("conversation-card-tile", usize::from(card.guest))))
             .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("foreground")).font_weight(FontWeight::MEDIUM).child(title))
             .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(ui::time::clock_ms(card.at as i64)));
         // Plain text, never Markdown or a bubble: the host reads exactly what the agent would get, and a control or invisible
