@@ -123,6 +123,8 @@ function items(p) {
         // The icon belongs to the tab's saved view, so a tab without one has nothing to set.
         ...(page?.view ? [["Icon…", "saved_view.icon", { id: tg.id }]] : []),
         pinned ? ["Unpin tab", "page.unpin", { id: tg.id }] : ["Pin tab", "page.pin", { id: tg.id }],
+        // The tab's own setting: it wins over what its saved view says.
+        ["Show icon only", "page.icon_only", { id: tg.id, on: !page?.icon_only }, page?.icon_only === true],
         ...(tg.single ? [] : [["Duplicate", "page.duplicate", { id: tg.id }]]),
         ["Close", "page.close", { id: tg.id }, false, pinned && "The tab is pinned: unpin it first"],
         ...closeMany("page.close", closable, closable.indexOf(tg.id), tg.id, pages().length > 1 ? "The other tabs are pinned" : undefined),
@@ -191,7 +193,7 @@ function items(p) {
 function menuIcon(command, args, icon) {
   if (icon) return `icons/ui/${icon}.svg`;
   if (command === "saved_view.icon" && typeof args?.icon === "string") return `mods/page-bar/${args.icon}.svg`;
-  const name = command === "tab.reopen" ? "rotate-ccw" : command.endsWith("close_others") || command.endsWith("close_right") ? "x" : command === "tab.duplicate" ? "layers" : command === "session.switch" ? "arrow-left-right" : command === "pin.add" || command === "page.pin" ? "pin" : command === "pin.remove" || command === "page.unpin" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "terminal.quote" ? "message-square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : command === "saved_view.apply" ? "search" : command === "saved_view.save" ? (args?.new ? "plus" : "square-pen") : command === "saved_view.revert" ? "rotate-ccw" : command === "saved_view.icon" ? (args && "icon" in args ? "rotate-ccw" : "layers") : "terminal";
+  const name = command === "tab.reopen" ? "rotate-ccw" : command.endsWith("close_others") || command.endsWith("close_right") ? "x" : command === "tab.duplicate" ? "layers" : command === "session.switch" ? "arrow-left-right" : command === "pin.add" || command === "page.pin" ? "pin" : command === "pin.remove" || command === "page.unpin" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" || command === "page.icon_only" ? "square" : command === "terminal.quote" ? "message-square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : command === "saved_view.apply" ? "search" : command === "saved_view.save" ? (args?.new ? "plus" : "square-pen") : command === "saved_view.revert" ? "rotate-ccw" : command === "saved_view.icon" ? (args && "icon" in args ? "rotate-ccw" : "layers") : "terminal";
   return `icons/ui/${name}.svg`;
 }
 

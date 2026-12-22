@@ -95,6 +95,55 @@ test("a pinned tab keeps its label, has no X and does not close on a middle clic
   expect((await pageBar(tabs)).render().findById("page-pins-end")).toBeUndefined();
 });
 
+const slimTab = (extra: Record<string, unknown> = {}) => ({ id: "terms", layout: "code", title: "Terminals", icon: "terminal", single: false, active: false, pinned: false, icon_only: true, query: "kind:terminal", filter_changed: false, ...extra });
+
+test("an icon-only tab draws no label and no X, and names itself in its tooltip", async () => {
+  for (const pinned of [false, true]) {
+    const row = (await pageBar([slimTab({ pinned, active: true })])).render();
+    const tab = row.findById("page-terms")!;
+    expect(tab.text()).not.toContain("Terminals");
+    expect(tab.calls.tooltip[0]).toBe("Terminals");
+    expect(tab.calls.accessibility_label[0]).toBe("Terminals");
+    expect(tab.calls.bg).toBeDefined();
+    expect(row.ids("page-close-")).toEqual([]);
+  }
+});
+
+test("an icon-only tab shows its filter on hover, and always once the filter is not its view's", async () => {
+  const mark = (bar: Awaited<ReturnType<typeof pageBar>>) => bar.render().findById("page-filter-terms");
+  const same = await pageBar([slimTab()]);
+  expect(mark(same)!.calls.opacity[0]).toBe(0);
+  expect(mark(same)!.calls.tab_index[0]).toBe(0);
+  (same.render().findById("page-terms")!.calls.on_hover[0] as (h: boolean, cx: unknown) => void)(true, cx);
+  expect(mark(same)!.calls.opacity[0]).toBe(1);
+  (mark(same)!.calls.on_key_down[0] as (e: unknown, cx: unknown) => void)({ key: "enter" }, cx);
+  expect(same.ran).toEqual([["page.select", { id: "terms" }], ["page.filter", { id: "terms" }]]);
+
+  const changed = await pageBar([slimTab({ query: "kind:chat", filter_changed: true })]);
+  expect(mark(changed)!.calls.opacity[0]).toBe(1);
+  expect(mark(changed)!.calls.tooltip[0]).toBe("Terminals. Filtered: kind:chat");
+  const cleared = await pageBar([slimTab({ query: null, filter_changed: true })]);
+  expect(mark(cleared)!.calls.tooltip[0]).toBe("Terminals. Filter cleared");
+  expect(mark(await pageBar([slimTab({ query: null })]))).toBeUndefined();
+  expect(mark(await pageBar([slimTab({ icon_only: false })]))).toBeUndefined();
+});
+
+test("a press on an icon-only tab's filter mark is a press on the tab", async () => {
+  const bar = await pageBar([slimTab()]);
+  (bar.render().findById("page-filter-terms")!.calls.on_click[0] as (e: unknown, cx: unknown) => void)({}, cx);
+  expect(bar.ran).toEqual([["page.select", { id: "terms" }]]);
+});
+
+test("the menu's Rename opens the name field on an icon-only tab", async () => {
+  const store: Record<string, unknown> = { "page-bar.rename": "terms" };
+  const bar = await pageBar([slimTab()], store);
+  await bar.send("rename");
+  expect(FakeInput.last.text).toBe("Terminals");
+  FakeInput.last.text = "Shells";
+  FakeInput.last.handlers.submit({}, cx);
+  expect(bar.ran).toEqual([["page.rename", { id: "terms", name: "Shells" }]]);
+});
+
 test("a dragged tab lands inside its own group", async () => {
   const { Reorder } = await loadUi({ run: (...args: unknown[]) => ran.push(args), theme: () => ({}) });
   const ran: unknown[][] = [];

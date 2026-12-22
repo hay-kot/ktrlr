@@ -781,6 +781,11 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd("page.pin", &[opt("id")], "Pin a page tab (default: the shown one): it joins the end of the pinned group at the left of the bar, and does not close until page.unpin."),
     cmd("page.unpin", &[opt("id")], "Unpin a page tab (default: the shown one): it becomes the first tab after the pinned ones."),
+    cmd(
+        "page.icon_only",
+        &[opt("id"), opt("on")],
+        "Show a page tab (default: the shown one) as its icon alone, with its name in the tooltip: on true or false is the tab's own setting and wins over its saved view's `tab`; null goes back to what the view says. Without on it switches.",
+    ),
     cmd("page.rename", &[opt("id"), req("name")], "Rename a page tab (default: the shown one). An empty name gives it back its page's own name."),
     cmd(
         "page.filter",
@@ -869,7 +874,7 @@ pub const COMMANDS: &[Command] = &[
         "Open a ktrlr://file/<machine>/<path> link: the file at that absolute path of the machine (local: this computer), read through its daemon, in a Drive reader tab of the active session. Markdown and HTML show as in Drive, other text read-only. A tab that shows the file already comes forward instead. The system opens ktrlr: links a browser or another app hands it the same way.",
     ),
     cmd("url.open", &[req("url")], "Open an http or https address in the system browser. Anything else is refused. A toast for a workflow notification runs it on a click."),
-    cmd("saved_view.list", &[opt("kind")], "The saved views (settings.json views): {code, tasks}, or one kind's list. Each is {id, name, query, mode?, group?, show_empty?}."),
+    cmd("saved_view.list", &[opt("kind")], "The saved views (settings.json views): {code, tasks}, or one kind's list. Each is {id, name, query, mode?, group?, show_empty?, icon?, tab?}."),
     cmd(
         "saved_view.open",
         &[req("kind"), req("id")],

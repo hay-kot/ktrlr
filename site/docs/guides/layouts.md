@@ -15,6 +15,7 @@ A page is a top tab in the page bar, drawn from a layout: Code, Tasks, Runs, Dri
 - Code and Tasks open as many tabs as you like. Runs and Drive have one.
 - Drag a tab to move it. Double-click to rename it.
 - To keep a tab at the left, right-click it and pick **Pin tab**. Pinned tabs stay together and do not close. Pick **Unpin tab** to close one.
+- To slim a tab down, right-click it and pick **Show icon only**. Its name moves to the tooltip. To slim every tab of a saved view, see [Saved views](organize.md#saved-views).
 - <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> on Linux) goes to the next page tab.
 
 A page whose feature is off has no tab. Turn features on in **Settings > Features**.

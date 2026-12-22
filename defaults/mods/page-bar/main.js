@@ -3,8 +3,8 @@
 // shown, a tab per open page (pages()), and + right after the last tab, which
 // opens the page menu, as the terminal tabs' + does. The Share button, left of the bell,
 // opens the app's sharing popover and counts what waits for the host. The bell opens the
-// notification history and counts the unread rows; the machine picker sits at the far right. Every page tab closes
-// (its X, middle-click) like a session tab; the page menu opens any page again.
+// notification history and counts the unread rows; the machine picker sits at the far right. A page tab closes
+// (its X, middle-click) like a session tab, unless it is pinned; the page menu opens any page again.
 // A double-click or the tab's menu renames it in place; an empty name gives
 // the page its own name back.
 import { View, div, svg } from "gpui-kit";
@@ -119,7 +119,7 @@ export default class PageBar extends View {
       .on_mouse_down("left", stop).on_click(() => { if (enabled) action(); })
       .child(svg(path).size(15));
 
-    // Every tab but a pinned one keeps its X's place; it shows on the shown tab and on hover, so hovering never shifts the bar.
+    // Every full tab but a pinned one keeps its X's place; it shows on the shown tab and on hover, so hovering never shifts the bar.
     const hover = id => (over, cx) => {
       if (over) this.hovered = id;
       else if (this.hovered === id) this.hovered = null;
@@ -132,30 +132,49 @@ export default class PageBar extends View {
       .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("page.close", { id: p.id }); })
       .child(svg("mods/page-bar/close.svg").size(10));
 
+    const mouse = (el, p) => el
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        if (this.rename.editing(p.id)) return;
+        if (e.click_count === 2) return this.startRename(p, cx);
+        this.reorder.down(p.id, e);
+      })
+      .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); if (!p.pinned) run("page.close", { id: p.id }); })
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "page", target: { id: p.id, single: p.single } } }); })
+      .on_click((_e, cx) => { cx.stop_propagation(); if (!p.active && !this.rename.active) run("page.select", { id: p.id }); });
+    const filtered = p => p.query ? `Filtered: ${p.query}` : "Filter cleared";
+    // On an icon alone the filter's mark sits on the icon's corner, so it takes no room. It waits for the pointer or the
+    // keyboard, except a filter the tab's name does not say, which always shows. It takes the tab's own mouse handlers:
+    // a focusable child that let a press through would take the keyboard from the pane.
+    const editFilter = p => { run("page.select", { id: p.id }); run("page.filter", { id: p.id }); };
+    const filterMark = p => mouse(div().id(`page-filter-${p.id}`), p).absolute().top(2).right(2).size(12).flex().items_center().justify_center().rounded(RADIUS.sm)
+      .tab_index(0).accessibility_label(`${p.title}: ${filtered(p)}`).tooltip(`${p.title}. ${filtered(p)}`)
+      .opacity(p.filter_changed || this.hovered === p.id ? 1 : 0).focus(s => s.opacity(1).bg(t.hover))
+      .on_key_down((e, cx) => { if (e.key === "enter" || e.key === "space") { cx.stop_propagation(); editFilter(p); } })
+      .child(svg("mods/page-bar/filter.svg").size(9).text_color(p.filter_changed ? t.accent : t.muted));
+
     const tab = p => {
       const editing = this.rename.editing(p.id);
+      // The name's field needs the full tab.
+      const slim = p.icon_only && !editing;
       // The pane tabs' shape and fill (session-tabs), from the one shell spec.
       const { tab: size } = shell();
-      return this.reorder.tab(h_flex().id(`page-${p.id}`), p.id, plan).h(size.height).pl(10).pr(p.pinned ? 10 : 6).gap(7).flex_none().items_center().rounded(size.radius)
+      return mouse(this.reorder.tab(h_flex().id(`page-${p.id}`), p.id, plan), p).h(size.height).flex_none()
+        .when(slim, el => el.w(size.height + 6).justify_center().accessibility_label(p.title).tooltip(p.title))
+        .when(!slim, el => el.pl(10).pr(p.pinned ? 10 : 6).gap(7))
+        .items_center().rounded(size.radius)
         .border_1().border_color(this.reorder.held(p.id) ? t.drag : "#00000000").text_size(TEXT.field)
         .text_color(p.active ? t.foreground : t.muted)
         .when(p.active, el => el.bg(t.tab_selected))
         .when(!p.active, el => el.cursor_pointer().hover(s => s.bg(t.tab_hover).text_color(t.foreground)))
-        .on_mouse_down("left", (e, cx) => {
-          cx.stop_propagation();
-          if (editing) return;
-          if (e.click_count === 2) return this.startRename(p, cx);
-          this.reorder.down(p.id, e);
-        })
-        .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); if (!p.pinned) run("page.close", { id: p.id }); })
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "page", target: { id: p.id, single: p.single } } }); })
         .on_hover(hover(p.id))
-        .on_click(() => { if (!p.active && !this.rename.active) run("page.select", { id: p.id }); })
         .child(svg(icon(p.icon)).size(15))
-        .child(div().min_w(0).when(!editing, el => el.truncate()).child(editing ? this.rename.field(t) : p.title))
+        .when(!slim, el => el.child(div().min_w(0).when(!editing, el => el.truncate()).child(editing ? this.rename.field(t) : p.title)))
         // A filtered tab says so: its sidebar lists only part of what there is.
-        .when(Boolean(p.query), el => el.child(div().flex_none().tooltip(`Filtered: ${p.query}`).child(svg("mods/page-bar/filter.svg").size(11).text_color(t.accent))))
-        .when(!p.pinned, el => el.child(close(p)));
+        .when(slim && Boolean(p.query || p.filter_changed), el => el.child(filterMark(p)))
+        .when(!slim && Boolean(p.query), el => el.child(div().flex_none().tooltip(filtered(p)).child(svg("mods/page-bar/filter.svg").size(11).text_color(t.accent))))
+        // An X over the icon would cover it, and room for one would make the tab wide again: the menu and a middle click close it.
+        .when(!p.pinned && !slim, el => el.child(close(p)));
     };
     const rule = () => div().id("page-pins-end").w(1).h(16).mx(4).flex_none().bg(t.border);
 

@@ -98,6 +98,14 @@ You can also write views by hand in `settings.json`:
 }
 ```
 
+To show a view's tabs as an icon alone, add `"tab": "icon"` to it. The name moves to the tooltip, and a small filter mark stays on the icon while the tab's filter is not the view's:
+
+```json
+{ "id": "terminals", "name": "Terminals", "query": "kind:terminal", "icon": "terminal", "tab": "icon" }
+```
+
+**Show icon only** in a tab's right-click menu sets one tab, and wins over its view.
+
 ## Tags
 
 Sessions, chats, terminals, tasks, inboxes, workflows, workspaces, schedules, runs, Drive items, repos and memories take tags. A Code tab filtered on `tag:x` shows everything tagged `x` from every machine. For a project page, tag work `project/<name>` and filter a tab on it.

@@ -2004,6 +2004,10 @@ impl AppWindow {
         self.option_projection_dirty = true;
         crate::launchers::publish(&person.launchers);
         crate::views::publish(&person.views);
+        if person.views != self.person.views {
+            // pages() and views() read the published views, not a snapshot, so nothing else tells the page bar to draw again.
+            mods::request(mods::Request::Refresh);
+        }
         crate::markdown::reader::publish(person.drive.reader, person.markdown, person.conversation);
         self.person = person;
     }
@@ -11146,6 +11150,23 @@ impl AppWindow {
                 crate::pages::save(&tabs);
                 return;
             }
+            "page.icon_only" => {
+                let kinds = crate::pages::kinds();
+                let mut tabs = crate::pages::load(&kinds);
+                let Some(id) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else { return self.fail("no page") };
+                let Some(tab) = tabs.get(&id) else { return self.fail(format!("no page {id:?}")) };
+                let on = match a.get("on") {
+                    None => Some(!crate::pages::icon_only(tab, tab.view.as_deref().and_then(|v| self.person.views.get(&tab.kind, v)))),
+                    Some(Value::Null) => None,
+                    Some(Value::Bool(on)) => Some(*on),
+                    Some(other) => return self.fail(format!("on is true, false or null, not {other}")),
+                };
+                if let Err(e) = tabs.set_icon_only(&id, on) {
+                    return self.fail(e);
+                }
+                crate::pages::save(&tabs);
+                return;
+            }
             "page.close_others" | "page.close_right" => {
                 let kinds = crate::pages::kinds();
                 let tabs = crate::pages::load(&kinds);
@@ -16357,6 +16378,71 @@ mod tests {
             assert!(this.run_as("page.close", json!({ "id": three }), false, window, cx).get("error").is_none());
             assert_eq!(ids(), [two]);
         });
+    }
+
+    #[test]
+    fn a_views_tab_key_slims_its_tabs_live_and_a_tabs_own_setting_wins() {
+        in_own_process("page_tab_icon_only");
+    }
+
+    /// t-o7qq8p2d: settings.json `views.<kind>[].tab` applies to open tabs as the file changes; page.icon_only overrides it.
+    #[gpui::test]
+    fn page_tab_icon_only(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("page_tab_icon_only") {
+            return;
+        }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        let settings = |tab: &str| {
+            let views = json!({ "views": { "code": [{ "id": "terms", "name": "Terminals", "query": "kind:terminal", "tab": tab }] } });
+            std::fs::write(crate::settings::path(), views.to_string()).unwrap();
+        };
+        settings("icon");
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}, {"id":"probe","type":"block","content":{"mod":"probe"}}] });
+        let probe = r#"import { View, div } from "gpui-kit";
+            import { pages, setShared } from "ktrlr";
+            export default class Probe extends View {
+                render() { setShared("probe", pages().find(p => p.view)?.icon_only ?? null); return div(); }
+            }"#;
+        let (view, cx) = open_window(cx, "probe", probe, layout.clone());
+        // Opening a Code tab switches to the `code` layout: this one, so the probe stays.
+        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
+        fn drawn(cx: &mut gpui::VisualTestContext) -> Option<serde_json::Value> {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+            }
+            cx.run_until_parked();
+            crate::mods::shared("probe")
+        }
+        let shown = |id: &str| crate::pages::load(&crate::pages::kinds()).shown(&crate::pages::kinds()).into_iter().find(|p| p["id"] == id).unwrap_or_else(|| panic!("no tab {id}"));
+        view.update_in(cx, |this, window, cx| {
+            this.reload_config(window, cx);
+            let id = this.run_as("saved_view.open", json!({ "kind": "code", "id": "terms" }), false, window, cx)["id"].as_str().expect("a tab").to_owned();
+            assert_eq!((shown(&id)["icon_only"].clone(), shown(&id)["filter_changed"].clone()), (json!(true), json!(false)));
+            this.run_as("page.filter", json!({ "id": id, "filter": "kind:chat" }), false, window, cx);
+            assert_eq!(shown(&id)["filter_changed"], true);
+
+            settings("full");
+            this.reload_config(window, cx);
+            assert_eq!(shown(&id)["icon_only"], false, "an open tab follows the file");
+            this.run_as("page.icon_only", json!({ "id": id }), false, window, cx);
+            assert_eq!(shown(&id)["icon_only"], true, "without on it switches");
+            settings("icon");
+            this.reload_config(window, cx);
+            this.run_as("page.icon_only", json!({ "id": id, "on": false }), false, window, cx);
+            assert_eq!(shown(&id)["icon_only"], false, "the tab's own setting wins");
+            this.run_as("page.icon_only", json!({ "id": id, "on": null }), false, window, cx);
+            assert_eq!(shown(&id)["icon_only"], true, "null: as the view says");
+            assert!(this.run_as("page.icon_only", json!({ "id": id, "on": "yes" }), false, window, cx)["error"].is_string());
+        });
+        assert_eq!(drawn(cx), Some(json!(true)));
+        settings("full");
+        view.update_in(cx, |this, window, cx| this.reload_config(window, cx));
+        assert_eq!(drawn(cx), Some(json!(false)), "an edit of the file alone draws the page bar again");
     }
 
     #[test]

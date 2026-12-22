@@ -655,8 +655,12 @@ export interface Page extends PageKind {
   named: boolean;
   /** In the group at the left of the bar (`page.pin`, `page.unpin`): it does not close. */
   pinned: boolean;
+  /** Its tab shows the icon alone: the tab's own setting (`page.icon_only`), else its view's `tab`. */
+  icon_only: boolean;
   /** What it lists: a Code tab's sidebar filter, a Tasks tab's search (`page.filter`). */
   query: string | null;
+  /** `query` differs from the view's, or the tab has a query and no view. */
+  filter_changed: boolean;
   /** A Tasks tab's "board"; null: the list. */
   mode: "board" | null;
   /** The saved view it opened from (settings.json `views`), if it still exists: `edited`
@@ -674,6 +678,8 @@ export interface SavedView {
   mode?: "board";
   /** Code only: the sidebar sections it shows (ids of the titled blocks in `sidebar-lists`). */
   sections?: string[];
+  /** How its tabs show in the page bar: "icon" is the icon alone. Default "full". */
+  tab?: "full" | "icon";
 }
 
 /** The saved views by page kind; `saved_view.open {kind, id}` opens one as a tab. */

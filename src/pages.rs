@@ -26,6 +26,9 @@ pub struct PageTab {
     /// Kept in the group at the left of the bar, and not closed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// Whether it shows its icon alone; None: as its view says (`views::View::tab`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_only: Option<bool>,
     /// The saved view it opened from (`views.<kind>[].id` in settings.json). It only labels the
     /// tab: `query` and `mode` are the tab's own copy, and they are what it shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,7 +136,7 @@ impl Tabs {
                 }
                 let first = !has_new;
                 if first {
-                    *tab = PageTab { id: (*new).to_owned(), kind: (*new).to_owned(), pinned: tab.pinned, ..PageTab::default() };
+                    *tab = PageTab { id: (*new).to_owned(), kind: (*new).to_owned(), pinned: tab.pinned, icon_only: tab.icon_only, ..PageTab::default() };
                     has_new = true;
                 }
                 first
@@ -208,6 +211,13 @@ impl Tabs {
             tab.pinned = pinned;
             self.open.insert(self.pins(), tab);
         }
+        Ok(())
+    }
+
+    /// Shows a tab as its icon alone, or in full; None: as its view says.
+    pub fn set_icon_only(&mut self, id: &str, on: Option<bool>) -> Result<(), String> {
+        let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
+        tab.icon_only = on;
         Ok(())
     }
 
@@ -445,7 +455,7 @@ impl Tabs {
                     None => k.title.clone(),
                 };
                 Some(json!({
-                    "id": t.id, "layout": k.layout, "title": t.name.clone().unwrap_or_else(|| default.clone()), "named": t.name.is_some(), "pinned": t.pinned, "query": t.query, "mode": t.mode,
+                    "id": t.id, "layout": k.layout, "title": t.name.clone().unwrap_or_else(|| default.clone()), "named": t.name.is_some(), "pinned": t.pinned, "icon_only": icon_only(t, view), "filter_changed": filter_changed(t, view), "query": t.query, "mode": t.mode,
                     "view": view.map(|v| json!({ "id": v.id, "name": v.name, "edited": edited(t, v) })),
                     "icon": view.and_then(|v| v.icon.clone()).unwrap_or_else(|| k.icon.clone()),
                     "feature": k.feature, "single": k.single, "active": self.active.as_deref() == Some(&t.id),
@@ -466,6 +476,16 @@ fn pins_first(open: &mut [PageTab]) {
 /// Whether a tab's query, board or list display differs from the view it came from. Folds are not part of a view.
 pub fn edited(tab: &PageTab, view: &crate::views::View) -> bool {
     tab.query.as_deref().unwrap_or_default() != view.query || tab.mode != view.mode || tab.group != view.group || tab.show_empty != view.show_empty
+}
+
+/// Whether a tab shows its icon alone: its own setting, else its view's.
+pub fn icon_only(tab: &PageTab, view: Option<&crate::views::View>) -> bool {
+    tab.icon_only.unwrap_or_else(|| view.is_some_and(crate::views::View::icon_only))
+}
+
+/// Whether a tab filters by something its name does not say: a query other than its view's, or any query without a view.
+fn filter_changed(tab: &PageTab, view: Option<&crate::views::View>) -> bool {
+    tab.query.as_deref().unwrap_or_default() != view.map_or("", |v| v.query.as_str())
 }
 
 /// The page kinds offered now (features.rs `pages` over the layouts there are).
@@ -852,6 +872,37 @@ mod tests {
         loaded.sync(&all);
         assert_eq!(ids(&loaded), ["tasks-2", "inbox", "code", "tasks-1"]);
         assert_eq!(loaded.open.iter().map(|t| t.pinned).collect::<Vec<_>>(), [true, true, true, false]);
+    }
+
+    #[test]
+    fn a_tabs_own_icon_only_wins_over_its_views_both_ways() {
+        let view = |tab: Option<&str>| crate::views::View { id: "v".into(), tab: tab.map(str::to_owned), ..Default::default() };
+        let look = |own: Option<bool>, view: Option<&crate::views::View>| icon_only(&PageTab { icon_only: own, ..PageTab::default() }, view);
+        assert!(look(None, Some(&view(Some("icon")))));
+        assert!(!look(None, Some(&view(Some("full")))) && !look(None, Some(&view(None))) && !look(None, None));
+        assert!(!look(Some(false), Some(&view(Some("icon")))));
+        assert!(look(Some(true), Some(&view(Some("full")))) && look(Some(true), None));
+
+        let mut t = pinned(&["inbox"]);
+        t.set_icon_only("tasks-1", Some(false)).unwrap();
+        t.set_icon_only("inbox", Some(true)).unwrap();
+        let mut loaded: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+        loaded.sync(&kinds());
+        assert_eq!((loaded.get("tasks-1").unwrap().icon_only, loaded.get("inbox").unwrap().icon_only), (Some(false), Some(true)));
+        t.set_icon_only("inbox", None).unwrap();
+        assert!(serde_json::to_value(t.get("inbox").unwrap()).unwrap().get("icon_only").is_none());
+        assert!(t.set_icon_only("nope", None).is_err());
+    }
+
+    #[test]
+    fn a_filter_counts_as_changed_when_it_is_not_the_views() {
+        let view = crate::views::View { id: "v".into(), query: "kind:terminal".into(), ..Default::default() };
+        let tab = |query: Option<&str>| PageTab { query: query.map(str::to_owned), ..PageTab::default() };
+        assert!(!filter_changed(&tab(Some("kind:terminal")), Some(&view)));
+        assert!(filter_changed(&tab(Some("kind:chat")), Some(&view)));
+        assert!(filter_changed(&tab(None), Some(&view)), "a cleared filter is a change too");
+        assert!(filter_changed(&tab(Some("kind:chat")), None));
+        assert!(!filter_changed(&tab(None), None));
     }
 
     #[test]

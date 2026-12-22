@@ -1864,7 +1864,11 @@ What's about the user, never a look:
   one of `code`, `chats`, `inbox`, `tasks`, `board`, `drive`, `terminal`,
   `runs`, `flow`, `diff`, `conversation`. `saved_view.icon {id?, icon}` sets it on
   the view a page tab shows (`null` puts the page's own back); Icon… in the
-  tab's right-click menu and in its view switcher picks one.
+  tab's right-click menu and in its view switcher picks one. `tab` (optional) is how
+  much of its tabs shows: `"full"` (the default) or `"icon"`, the icon alone with the
+  name in its tooltip, as in `{ "id": "terminals", "name": "Terminals", "query":
+  "kind:terminal", "icon": "terminal", "tab": "icon" }`. A tab's own setting
+  (`page.icon_only`) wins over it.
 - `terminal_line_height` (default 1, 0.8..2), `terminal_cell_width`
   (default 1, 0.8..2) and `terminal_scroll_speed` (default 1, 0.1..5):
   terminal row height, column width and wheel/trackpad speed, used where the
@@ -2839,12 +2843,16 @@ when the feature is on again; only closing a tab removes it.
   pinned tabs are one group at the left of the bar, in their own order. A new tab
   opens after them. A pinned tab has no ×, and `page.close` refuses it until
   `page.unpin {"id": ...}`; `page.close_others` and `page.close_right` pass over it.
+- `page.icon_only {"id": ..., "on": true}` shows a tab as its icon alone (Show icon
+  only in its right-click menu); `false` shows it in full whatever its view says, and
+  `null` goes back to the view's `tab`. Its filter mark shows on hover, and always
+  when the filter is not its view's. Pinning a tab does not make it icon only.
 - `page.move {"id": ..., "index": 1}` or `{"by": -1}` reorders them, as
   dragging a tab does. A tab stays in its group, the pinned tabs or the rest. The order is yours and stays. Session tabs drag the
   same way (`tab.move`; Cmd+Alt+Shift+[ and ] on a Mac, Alt+Shift+[ and ]
   elsewhere).
 - Mods read the open tabs with `pages()` (`id`, `layout`, `title`, `icon`,
-  `single`, `active`, `pinned`) and the kinds there are with `pageKinds()`.
+  `single`, `active`, `pinned`, `icon_only`) and the kinds there are with `pageKinds()`.
 
 The shipped kinds are `code` (sessions: the sidebar of `main`, the space's
 tabs in `session-tabs`, and the tab's panes), `tasks` (the tasks view), and

@@ -1967,6 +1967,15 @@ Unpin a page tab (default: the shown one): it becomes the first tab after the pi
 |---|---|
 | `id` | no |
 
+## `page.icon_only`
+
+Show a page tab (default: the shown one) as its icon alone, with its name in the tooltip: on true or false is the tab's own setting and wins over its saved view's `tab`; null goes back to what the view says. Without on it switches.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `on` | no |
+
 ## `page.rename`
 
 Rename a page tab (default: the shown one). An empty name gives it back its page's own name.
@@ -2166,7 +2175,7 @@ Open an http or https address in the system browser. Anything else is refused. A
 
 ## `saved_view.list`
 
-The saved views (settings.json views): {code, tasks}, or one kind's list. Each is {id, name, query, mode?, group?, show_empty?}.
+The saved views (settings.json views): {code, tasks}, or one kind's list. Each is {id, name, query, mode?, group?, show_empty?, icon?, tab?}.
 
 | Argument | Required |
 |---|---|

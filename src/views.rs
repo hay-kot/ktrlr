@@ -54,6 +54,18 @@ pub struct View {
     /// The icon its tabs show, one of `ICONS`. None: the page's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// How much of its tabs shows, one of `TAB_LOOKS`; None: "full". A tab's own setting (`PageTab::icon_only`) wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+}
+
+/// What a view's `tab` can be: the icon with its label, or the icon alone.
+pub const TAB_LOOKS: [&str; 2] = ["full", "icon"];
+
+impl View {
+    pub fn icon_only(&self) -> bool {
+        self.tab.as_deref() == Some("icon")
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +128,9 @@ impl Views {
                 if let Some(icon) = v.icon.as_deref().filter(|icon| !is_icon(icon)) {
                     return Some(format!("views.{kind}[{i}].icon: {icon:?} is not one of {}", icon_names()));
                 }
+                if let Some(tab) = v.tab.as_deref().filter(|tab| !TAB_LOOKS.contains(tab)) {
+                    return Some(format!("views.{kind}[{i}].tab: {tab:?} is not one of {}", TAB_LOOKS.join(", ")));
+                }
             }
         }
         None
@@ -158,7 +173,7 @@ impl Views {
         }
         let name = name.map(str::trim).filter(|n| !n.is_empty()).ok_or("a new view needs a name")?;
         let id = new_id(name, views);
-        views.push(View { id: id.clone(), name: name.to_owned(), query, mode, group, show_empty, sections, icon: None });
+        views.push(View { id: id.clone(), name: name.to_owned(), query, mode, group, show_empty, sections, icon: None, tab: None });
         Ok((id, None))
     }
 
@@ -337,6 +352,19 @@ mod tests {
         assert!(v.problems().unwrap().contains("icon"), "settings.json can't name an icon the picker lacks");
         v.set_icon("code", "inbox", None).unwrap();
         assert_eq!(v.code[0].icon, None);
+    }
+
+    #[test]
+    fn a_view_says_how_its_tabs_look_and_keeps_it_through_a_save() {
+        let text = r#"{"code":[{"id":"t","name":"Terminals","query":"kind:terminal","tab":"icon"},{"id":"f","name":"F","tab":"full"},{"id":"n","name":"N"}]}"#;
+        let mut v: Views = serde_json::from_str(text).unwrap();
+        assert_eq!(v.problems(), None);
+        assert_eq!(v.code.iter().map(View::icon_only).collect::<Vec<_>>(), [true, false, false]);
+        assert!(serde_json::to_value(&v.code[2]).unwrap().get("tab").is_none(), "the default is not written");
+        v.save("code", Some("t"), None, "kind:terminal machine:box", None, None, false, None).unwrap();
+        assert!(v.code[0].icon_only(), "a save keeps it");
+        v.code[0].tab = Some("slim".into());
+        assert!(v.problems().unwrap().contains("views.code[0].tab"));
     }
 
     #[test]

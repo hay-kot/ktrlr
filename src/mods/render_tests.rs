@@ -937,6 +937,24 @@ fn the_page_bar_bell_shows_the_badge_count(cx: &mut TestAppContext) {
     }
 }
 
+/// t-o7qq8p2d: the page bar draws an icon-only tab in the real renderer without its label, and its filter mark.
+#[gpui::test]
+fn the_page_bar_draws_an_icon_only_tab_without_its_label(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    for icon_only in [false, true] {
+        let mut values = fixture(true, json!({}), updates("current", "current"));
+        let page =
+            json!({ "id": "code-2", "layout": "code", "title": "Shells", "icon": "terminal", "pinned": true, "icon_only": icon_only, "query": "kind:chat", "filter_changed": true, "active": true });
+        values.insert("pages".into(), json!([page]));
+        let tree = describe_with_values(cx, &staged, "mods/page-bar", values, None).unwrap();
+        assert!(tree.contains("terminal.svg") && tree.contains("filter.svg"), "the icon and the filter's mark: {tree}");
+        assert_eq!(tree.contains(r#"text "Shells""#), !icon_only, "only a full tab draws its name: {tree}");
+        assert_eq!(tree.contains("page-filter-code-2"), icon_only, "{tree}");
+        assert!(!tree.contains("page-close-code-2"), "a pinned tab has no X: {tree}");
+    }
+}
+
 /// The instant the notifications mod takes as now in these tests: 2026-01-15T12:07:30Z. Rows minutes
 /// old must fall on the same local day as now in every time zone; a zone's offset is a whole number
 /// of quarter hours, so this instant is 7 to 52 minutes past a local hour, never just after midnight.

@@ -7,6 +7,11 @@
 #### Features
 
 - Pin a page tab: right-click it and pick **Pin tab**. Pinned tabs stay together at the left of the page bar, in their own order, and do not close until you unpin them. `ktrlr do page.pin` and `page.unpin` do the same.
+- Show a page tab as its icon alone, with its name in the tooltip: right-click it and pick **Show icon only**. To do it for every tab of a saved view, such as Terminals, set `"tab": "icon"` on the view in `settings.json`. A small mark stays on the icon when the tab's filter is not its view's.
+
+#### Fixes
+
+- An edit of a saved view in `settings.json`, such as its icon, now shows in the page bar at once.
 
 ## [0.1.336] - 2026-12-22
 

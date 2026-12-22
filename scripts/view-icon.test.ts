@@ -44,6 +44,12 @@ test("a page tab's menu pins and unpins it, and a pinned tab's Close is faded", 
   expect([pinned.menuIcon("page.pin"), pinned.menuIcon("page.unpin")]).toEqual(["icons/ui/pin.svg", "icons/ui/pin-off.svg"]);
 });
 
+test("a page tab's menu toggles its own icon-only setting", async () => {
+  const toggle = async (icon_only: boolean) => (await menuItems({ tab: "page", target: { id: "p1" } }, [{ ...plain, icon_only }])).items.find(i => i[0] === "Show icon only");
+  expect(await toggle(false)).toEqual(["Show icon only", "page.icon_only", { id: "p1", on: true }, false]);
+  expect(await toggle(true)).toEqual(["Show icon only", "page.icon_only", { id: "p1", on: false }, true]);
+});
+
 test("the view switcher offers Icon… only while the tab shows a view", async () => {
   const views = { code: [{ id: "inbox", name: "Inbox" }] };
   expect((await menuItems({ tab: "view", target: { id: "p2" } }, [onView], views)).items.map(i => i[0])).toContain("Icon…");
