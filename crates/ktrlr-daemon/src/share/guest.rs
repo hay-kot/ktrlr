@@ -1156,6 +1156,13 @@ impl Backlog {
         self.rows.iter().map(|held| held.weight).sum()
     }
 
+    fn add(&mut self, held: Held) {
+        match self.rows.iter().position(|old| old.item.id == held.item.id) {
+            Some(at) => self.rows[at] = held,
+            None => self.rows.push(held),
+        }
+    }
+
     fn into_event(self) -> Event {
         Event::Snapshot { rows: self.rows, working: self.working }
     }
@@ -1211,7 +1218,7 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         }
         HostMsg::Row { row } if progress.welcomed => match pending {
             Some(backlog) => {
-                backlog.rows.push(Held::of(row));
+                backlog.add(Held::of(row));
                 backlog.missing -= 1;
                 if backlog.missing == 0 || backlog.weight() > MAX_BYTES {
                     let event = pending.take().map(Backlog::into_event);
@@ -1569,6 +1576,20 @@ mod tests {
         assert!(matches!(rig.event(), Event::Row(ref r) if r.item.id == "d"), "a row after the backlog is live");
         assert!(matches!(rig.event(), Event::Snapshot { ref rows, working: false } if rows.len() == 1 && rows[0].item.id == "e"), "a backlog cut short by another frame shows what came");
         assert!(matches!(rig.event(), Event::Working(true)));
+    }
+
+    #[test]
+    fn a_row_that_repeats_an_id_in_a_backlog_replaces_it() {
+        let rig = Rig::start(true, fast(), |host, _guest| async move {
+            let mut link = accepted(&host).await;
+            link.send(&welcome()).await.unwrap();
+            link.send(&HostMsg::Snapshot { rows: vec![row("a", "1")], status: Status { working: true }, more: 2 }).await.unwrap();
+            link.send(&HostMsg::Row { row: row("b", "2") }).await.unwrap();
+            link.send(&HostMsg::Row { row: row("b", "new") }).await.unwrap();
+            until_the_guest_closes(link).await;
+        });
+        assert!(matches!(rig.event(), Event::Welcomed { .. }));
+        assert!(matches!(rig.event(), Event::Snapshot { ref rows, .. } if rows.iter().map(|r| r.item.id.as_str()).collect::<Vec<_>>() == ["a", "b"] && rows[1].item.text == "new"), "one row per id");
     }
 
     #[test]

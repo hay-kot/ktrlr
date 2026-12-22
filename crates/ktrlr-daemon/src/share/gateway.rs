@@ -278,8 +278,11 @@ fn snapshot_frames(rows: Vec<Row>, status: Status) -> Vec<HostMsg> {
         if later.is_empty() && (first.is_empty() || size + bytes <= SNAPSHOT_BUDGET) {
             size += bytes;
             first.push(row);
-        } else {
+        } else if serde_json::to_vec(&HostMsg::Row { row: row.clone() }).is_ok_and(|frame| frame.len() <= ::share::MAX_FRAME as usize) {
             later.push(row);
+        } else {
+            // The writer would skip this frame, and the guest would wait for a row that never comes.
+            tracing::warn!(row = %row.id, "a row too large for a frame was left out of a snapshot");
         }
     }
     let mut frames = vec![HostMsg::Snapshot { rows: first, status, more: later.len() }];
@@ -894,6 +897,17 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_snapshot_leaves_out_a_later_row_that_cannot_fit_a_frame_and_does_not_count_it() {
+        let mut rows: Vec<Row> = (0..40).map(|n| row(&format!("r{n}"), "x".repeat(100 * 1024))).collect();
+        rows[30] = row("huge", "y".repeat(::share::MAX_FRAME as usize + 200 * 1024));
+        let frames = snapshot_frames(rows, ::share::wire::Status { working: true });
+        let HostMsg::Snapshot { more, .. } = &frames[0] else { panic!("a snapshot comes first") };
+        assert_eq!(*more, frames.len() - 1, "every row the snapshot announces follows it");
+        assert!(frames.iter().all(|f| serde_json::to_vec(f).unwrap().len() <= ::share::MAX_FRAME as usize));
+        assert!(frames.iter().all(|f| !matches!(f, HostMsg::Row { row } if row.id == "huge")));
     }
 
     #[test]
