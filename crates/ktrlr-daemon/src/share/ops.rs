@@ -517,10 +517,18 @@ pub(crate) fn forwarded_decider(state: &State, caller: Option<&Caller>, on_behal
     let name = match (by.kind, given) {
         (ShareDeciderKind::Person, _) => return None,
         (ShareDeciderKind::Agent, Some(given)) => given,
-        (ShareDeciderKind::Agent, None) => clean_decider_name(&format!("{} ({hub})", by.name)).unwrap_or_else(|| format!("agent ({hub})")),
-        (ShareDeciderKind::Unverified, _) => clean_decider_name(&format!("unverified {} ({hub})", by.name)).unwrap_or_else(|| format!("unverified ({hub})")),
+        (ShareDeciderKind::Agent, None) => labelled_with_hub("", &by.name, hub).unwrap_or_else(|| format!("agent ({hub})")),
+        (ShareDeciderKind::Unverified, _) => labelled_with_hub("unverified ", &by.name, hub).unwrap_or_else(|| format!("unverified ({hub})")),
     };
     Some(ShareDecider { kind: ShareDeciderKind::Agent, name })
+}
+
+/// `prefix label (hub)` within the name limit. Only the label is cut: a name that lost its hub would hide which machine vouched for it.
+fn labelled_with_hub(prefix: &str, label: &str, hub: &str) -> Option<String> {
+    let suffix = format!(" ({hub})");
+    let room = ::share::wire::MAX_NAME_CHARS.saturating_sub(prefix.chars().count() + suffix.chars().count());
+    let label: String = label.trim().chars().take(room).collect();
+    clean_decider_name(&format!("{prefix}{}{suffix}", label.trim_end()))
 }
 
 /// A name a call gives for the agent it acts for, as the log may keep it: cut to the guest-name limit, and none when it holds nothing or
@@ -659,6 +667,17 @@ mod tests {
 
         assert_eq!(forwarded(None, None), None, "a person stays a person on the remote");
         assert_eq!(forwarded(None, agent_named("  ")), None);
+    }
+
+    #[test]
+    fn a_long_session_name_is_cut_before_the_hub_that_vouches_for_it() {
+        let long = Caller { verified: true, ..Caller::free("s".repeat(80)) };
+        let (_, name) = forwarded(Some(&long), None).unwrap();
+        assert!(name.ends_with(" (mac)") && name.chars().count() <= ::share::wire::MAX_NAME_CHARS, "{name}");
+
+        let claim = Caller::free("s".repeat(80));
+        let (_, name) = forwarded(Some(&claim), None).unwrap();
+        assert!(name.starts_with("unverified ") && name.ends_with(" (mac)") && name.chars().count() <= ::share::wire::MAX_NAME_CHARS, "{name}");
     }
 
     #[test]

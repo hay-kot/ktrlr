@@ -330,18 +330,23 @@ fn share_decision(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut
     if let Some(machine) = remote
         && inner.machines.conn(&machine).is_some_and(|conn| conn.takes(method, "on_behalf_of"))
     {
-        let given = params.get("on_behalf_of").and_then(|by| serde_json::from_value(by.clone()).ok());
-        let filled = crate::share::forwarded_decider(&inner.state(), caller, given.as_ref(), &crate::cloud::host_name());
-        match filled {
-            Some(by) => params["on_behalf_of"] = json!(by),
-            None => {
-                if let Some(map) = params.as_object_mut() {
-                    map.remove("on_behalf_of");
-                }
+        name_hub_caller(&inner.state(), caller, &crate::cloud::host_name(), &mut params);
+    }
+    by_reference(inner, method, "share", params)
+}
+
+/// Replaces the `on_behalf_of` of a decision bound for another machine with what this hub vouches for, so a caller cannot choose the
+/// name the remote records. A person has none: the field goes and the remote records one.
+fn name_hub_caller(state: &State, caller: Option<&Caller>, hub: &str, params: &mut Value) {
+    let given = params.get("on_behalf_of").and_then(|by| serde_json::from_value(by.clone()).ok());
+    match crate::share::forwarded_decider(state, caller, given.as_ref(), hub) {
+        Some(by) => params["on_behalf_of"] = json!(by),
+        None => {
+            if let Some(map) = params.as_object_mut() {
+                map.remove("on_behalf_of");
             }
         }
     }
-    by_reference(inner, method, "share", params)
 }
 
 /// `drive.show` names its project by the machine's name here (`box/drive/x`); the session's machine knows itself as `local`.
@@ -1087,6 +1092,29 @@ mod tests {
         own_review_ids("box", "review.put", &mut put).unwrap();
         assert_eq!(put["comments"][0]["path"], "a.rs", "a put's comments are not ids");
         assert_eq!(send_wait("review.publish", &json!({})), PUBLISH_WAIT);
+    }
+
+    fn empty_state() -> State {
+        State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap())
+    }
+
+    #[test]
+    fn a_decision_for_another_machine_carries_the_hub_as_its_caller() {
+        let state = empty_state();
+        let verified = Caller { verified: true, ..Caller::free("s-1") };
+        let mut agent = json!({"share": "box/sh-1", "proposal": "p1"});
+        name_hub_caller(&state, Some(&verified), "mac", &mut agent);
+        assert_eq!(agent["on_behalf_of"]["kind"], "agent");
+        let name = agent["on_behalf_of"]["name"].as_str().unwrap();
+        assert!(name.contains("s-1") && name.ends_with(" (mac)"), "{name}");
+
+        let mut person = json!({"share": "box/sh-1", "on_behalf_of": {"kind": "agent", "name": ""}});
+        name_hub_caller(&state, None, "mac", &mut person);
+        assert!(person.get("on_behalf_of").is_none(), "a person's call goes as it is, and the remote records a person: {person}");
+
+        let mut stray = json!({"share": "box/sh-1", "on_behalf_of": {"kind": "agent", "name": "claude\u{202e}"}});
+        name_hub_caller(&state, None, "mac", &mut stray);
+        assert!(stray.get("on_behalf_of").is_none(), "{stray}");
     }
 
     #[test]

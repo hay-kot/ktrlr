@@ -5394,7 +5394,7 @@ fn two_machines_share_approve() {
     let refused = c.f.machines.local.run(&["share", "approve", made["id"].as_str().unwrap(), "pr-none"]);
     assert!(!refused.status.success(), "no proposal to approve");
     assert!(stderr(&refused).contains("has no proposal pr-none"), "box answered: {}", stderr(&refused));
-    // The hub names an agent caller in on_behalf_of for box; a guest is needed to see box record it (hub fill: share::ops tests).
+    // Only checks that an agent's call still reaches box. The hub's on_behalf_of fill is tested in machines::route and share::ops.
     let share = made["id"].as_str().unwrap();
     let as_agent = c.f.machines.local.run_as("s-caller", &["share", "approve", share, "pr-none"]);
     assert!(stderr(&as_agent).contains("has no proposal pr-none"), "box took the call an agent made on the hub: {}", stderr(&as_agent));
