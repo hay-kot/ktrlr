@@ -1087,6 +1087,7 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
         }
     }));
     let started = session.now();
+    let mut pending: Option<Backlog> = None;
     let mut path_tick = tokio::time::interval(timing.path_every);
     path_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let end = loop {
@@ -1102,7 +1103,7 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
                     Ok(None) => {}
                     Ok(Some(message)) => {
                         progress.heard = true;
-                        if let Some(event) = on_message(session, progress, message).await {
+                        if let Some(event) = on_message(session, progress, &mut pending, message).await {
                             break Over::Event(event);
                         }
                     }
@@ -1142,13 +1143,36 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
     end
 }
 
+/// A snapshot that continues in row frames, held until the last of them came. The app draws the conversation from the first
+/// snapshot it gets, so a backlog shown in pieces would scroll the guest through the history as the rest arrives.
+struct Backlog {
+    rows: Vec<Held>,
+    working: bool,
+    missing: usize,
+}
+
+impl Backlog {
+    fn weight(&self) -> usize {
+        self.rows.iter().map(|held| held.weight).sum()
+    }
+
+    fn into_event(self) -> Event {
+        Event::Snapshot { rows: self.rows, working: self.working }
+    }
+}
+
 /// The end time is the host's clock; one that is past or years away says nothing a guest could show.
 fn plausible_end(ends_at: Option<u64>, now: u64) -> Option<u64> {
     ends_at.filter(|&at| at > now && at <= now.saturating_add(MAX_ENDS_AHEAD_MS))
 }
 
 /// Answers the event that ends the share, if the message is one.
-async fn on_message(session: &Session, progress: &mut Progress, message: HostMsg) -> Option<Event> {
+async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Option<Backlog>, message: HostMsg) -> Option<Event> {
+    if !matches!(message, HostMsg::Row { .. })
+        && let Some(backlog) = pending.take()
+    {
+        session.emit(backlog.into_event()).await;
+    }
     match message {
         HostMsg::Welcome { version, host, agent, ends_at, you, share } => {
             if version > PROTOCOL_VERSION {
@@ -1177,8 +1201,25 @@ async fn on_message(session: &Session, progress: &mut Progress, message: HostMsg
         }
         HostMsg::Denied => return Some(Event::Ended(JoinedEndReason::Denied)),
         HostMsg::Ended { reason, .. } => return Some(Event::Ended(ended_reason(reason))),
-        HostMsg::Snapshot { rows, status } if progress.welcomed => session.emit(Event::Snapshot { rows: rows.into_iter().map(Held::of).collect(), working: status.working }).await,
-        HostMsg::Row { row } if progress.welcomed => session.emit(Event::Row(Box::new(Held::of(row)))).await,
+        HostMsg::Snapshot { rows, status, more } if progress.welcomed => {
+            let backlog = Backlog { rows: rows.into_iter().map(Held::of).collect(), working: status.working, missing: more };
+            if more == 0 {
+                session.emit(backlog.into_event()).await;
+            } else {
+                *pending = Some(backlog);
+            }
+        }
+        HostMsg::Row { row } if progress.welcomed => match pending {
+            Some(backlog) => {
+                backlog.rows.push(Held::of(row));
+                backlog.missing -= 1;
+                if backlog.missing == 0 || backlog.weight() > MAX_BYTES {
+                    let event = pending.take().map(Backlog::into_event);
+                    session.emit(event.expect("a backlog is pending")).await;
+                }
+            }
+            None => session.emit(Event::Row(Box::new(Held::of(row)))).await,
+        },
         HostMsg::Status { status } if progress.welcomed => session.emit(Event::Working(status.working)).await,
         HostMsg::Proposal { proposal } if progress.welcomed => {
             if let Some(proposal) = proposal_of(proposal) {
@@ -1490,10 +1531,10 @@ mod tests {
         let rig = Rig::start(true, fast(), |host, _guest| async move {
             let mut link = accepted(&host).await;
             // What a host may send before the welcome counts for nothing.
-            link.send(&HostMsg::Snapshot { rows: vec![row("early", "x")], status: Status { working: true } }).await.unwrap();
+            link.send(&HostMsg::Snapshot { rows: vec![row("early", "x")], status: Status { working: true }, more: 0 }).await.unwrap();
             link.send(&welcome()).await.unwrap();
             link.send(&json!({"type": "typing", "who": 1})).await.unwrap();
-            link.send(&HostMsg::Snapshot { rows: vec![row("a", "1")], status: Status { working: false } }).await.unwrap();
+            link.send(&HostMsg::Snapshot { rows: vec![row("a", "1")], status: Status { working: false }, more: 0 }).await.unwrap();
             link.send(&HostMsg::Row { row: row("b", "2") }).await.unwrap();
             link.send(&HostMsg::Status { status: Status { working: true } }).await.unwrap();
             link.send(&HostMsg::Ended { reason: EndReason::Stopped, at: 5 }).await.unwrap();
@@ -1505,6 +1546,29 @@ mod tests {
         assert!(matches!(rig.event(), Event::Working(true)));
         assert!(matches!(rig.event(), Event::Ended(JoinedEndReason::Stopped)));
         assert!(matches!(*rig.finale.lock().unwrap(), Some(Event::Ended(JoinedEndReason::Stopped))), "the end is kept where a leave can read it");
+    }
+
+    #[test]
+    fn a_snapshot_that_continues_in_row_frames_reaches_the_app_as_one_whole_transcript() {
+        let rig = Rig::start(true, fast(), |host, _guest| async move {
+            let mut link = accepted(&host).await;
+            link.send(&welcome()).await.unwrap();
+            link.send(&HostMsg::Snapshot { rows: vec![row("a", "1")], status: Status { working: true }, more: 2 }).await.unwrap();
+            link.send(&HostMsg::Row { row: row("b", "2") }).await.unwrap();
+            link.send(&HostMsg::Row { row: row("c", "3") }).await.unwrap();
+            link.send(&HostMsg::Row { row: row("d", "4") }).await.unwrap();
+            link.send(&HostMsg::Snapshot { rows: vec![row("e", "5")], status: Status { working: false }, more: 1 }).await.unwrap();
+            link.send(&HostMsg::Status { status: Status { working: true } }).await.unwrap();
+            until_the_guest_closes(link).await;
+        });
+        assert!(matches!(rig.event(), Event::Welcomed { .. }));
+        assert!(
+            matches!(rig.event(), Event::Snapshot { ref rows, working: true } if rows.iter().map(|r| r.item.id.as_str()).collect::<Vec<_>>() == ["a", "b", "c"]),
+            "nothing shows until the backlog is whole"
+        );
+        assert!(matches!(rig.event(), Event::Row(ref r) if r.item.id == "d"), "a row after the backlog is live");
+        assert!(matches!(rig.event(), Event::Snapshot { ref rows, working: false } if rows.len() == 1 && rows[0].item.id == "e"), "a backlog cut short by another frame shows what came");
+        assert!(matches!(rig.event(), Event::Working(true)));
     }
 
     #[test]

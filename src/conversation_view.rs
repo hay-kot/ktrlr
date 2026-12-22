@@ -1061,6 +1061,17 @@ impl ConversationView {
         self.questions.len() + self.plan_notes.len()
     }
 
+    /// Whether the feed follows its end, and how much of the measured feed is under the view.
+    #[cfg(test)]
+    pub fn end_state(&self) -> (bool, Pixels) {
+        (self.list.is_following_tail(), self.below_view())
+    }
+
+    #[cfg(test)]
+    pub fn scroll_feed_by(&self, by: Pixels) {
+        self.list.scroll_by(by);
+    }
+
     pub fn guest(session: &str, agent: &str, host: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut view = Self::from_props(&json!({ "session": session, "agent": agent, "guest": true }), window, cx);
         view.guest = Some(host.to_owned());

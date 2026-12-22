@@ -282,7 +282,7 @@ fn snapshot_frames(rows: Vec<Row>, status: Status) -> Vec<HostMsg> {
             later.push(row);
         }
     }
-    let mut frames = vec![HostMsg::Snapshot { rows: first, status }];
+    let mut frames = vec![HostMsg::Snapshot { rows: first, status, more: later.len() }];
     frames.extend(later.into_iter().map(|row| HostMsg::Row { row }));
     frames
 }
@@ -881,7 +881,8 @@ mod tests {
     fn a_snapshot_is_cut_into_frames_that_fit_with_every_row_in_order() {
         let rows: Vec<Row> = (0..40).map(|n| row(&format!("r{n}"), "x".repeat(100 * 1024))).collect();
         let frames = snapshot_frames(rows.clone(), ::share::wire::Status { working: true });
-        let HostMsg::Snapshot { rows: first, .. } = &frames[0] else { panic!("a snapshot comes first") };
+        let HostMsg::Snapshot { rows: first, more, .. } = &frames[0] else { panic!("a snapshot comes first") };
+        assert_eq!(*more, rows.len() - first.len(), "the snapshot says how many rows follow it");
         assert!(!first.is_empty() && first.len() < rows.len());
         assert!(serde_json::to_vec(&frames[0]).unwrap().len() <= SNAPSHOT_BUDGET + 4096);
         let ids: Vec<String> = frames

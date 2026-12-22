@@ -284,7 +284,7 @@ impl Render for GuestView {
 mod tests {
     use super::{GuestView, GuestViewEvent};
     use crate::daemon;
-    use gpui::{AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div};
+    use gpui::{AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div, px};
     use serde_json::{Value, json};
 
     struct Host {
@@ -386,6 +386,49 @@ mod tests {
             assert!(!drawn(cx, selector), "{selector} is not drawn on a live share");
         }
         assert_eq!(items("local/sj-live"), ["m1", "m2"]);
+    }
+
+    fn long_history(count: usize) -> Vec<Value> {
+        (0..count).map(|i| message(&format!("h{i}"), "assistant", &format!("Reply {i}.\n\nA second paragraph so each reply takes a few lines."))).collect()
+    }
+
+    fn end_state(host: &Entity<Host>, cx: &mut VisualTestContext) -> (bool, gpui::Pixels) {
+        cx.read(|cx| host.read(cx).view.read(cx).conversation.as_ref().map(|c| c.read(cx).end_state()).expect("the conversation is built"))
+    }
+
+    #[gpui::test]
+    fn a_long_snapshot_opens_at_the_newest_message_and_a_new_snapshot_and_a_new_row_keep_it_there(cx: &mut TestAppContext) {
+        let id = hold("sj-long", "live", json!({}), long_history(400));
+        let (host, cx) = open(cx, &id);
+        let (following, below) = end_state(&host, cx);
+        assert!(following && below <= px(1.0), "the first frame is at the end: following {following}, {below:?} below");
+
+        let mut more = long_history(450);
+        more.push(message("fresh", "assistant", "newest"));
+        hold("sj-long", "live", json!({ "revision": 2 }), more);
+        sync(&host, cx);
+        let (following, below) = end_state(&host, cx);
+        assert!(following && below <= px(1.0), "a returning guest's snapshot lands at the end: following {following}, {below:?} below");
+
+        daemon::apply_joined_row_for_test("local", "sj-long", message("later", "assistant", "one more"));
+        sync(&host, cx);
+        let (following, below) = end_state(&host, cx);
+        assert!(following && below <= px(1.0), "a new row keeps the end in view");
+    }
+
+    #[gpui::test]
+    fn a_guest_that_scrolled_up_stays_there_when_a_row_arrives(cx: &mut TestAppContext) {
+        let id = hold("sj-up", "live", json!({}), long_history(400));
+        let (host, cx) = open(cx, &id);
+        cx.read(|cx| host.read(cx).view.read(cx).conversation.as_ref().map(|c| c.read(cx).scroll_feed_by(-px(3000.0))));
+        draw(cx);
+        let (following, before) = end_state(&host, cx);
+        assert!(!following && before > px(1000.0));
+        daemon::apply_joined_row_for_test("local", "sj-up", message("later", "assistant", "one more"));
+        sync(&host, cx);
+        let (following, after) = end_state(&host, cx);
+        assert!(!following, "a guest reading older rows is not pulled down");
+        assert!(after >= before, "the rows they read stay where they are");
     }
 
     #[gpui::test]

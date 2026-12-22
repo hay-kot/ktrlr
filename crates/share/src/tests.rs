@@ -44,7 +44,7 @@ async fn serve(host: ShareEndpoint, rows: Vec<Row>) -> (ShareEndpoint, GuestMsg,
     let hello: GuestMsg = link.recv().await.unwrap();
     hello.validate().unwrap();
     link.send(&HostMsg::Welcome { version: PROTOCOL_VERSION, host: "Priya".into(), agent: "claude".into(), ends_at: None, you: GuestId(1), share: "sh-1".into() }).await.unwrap();
-    link.send(&HostMsg::Snapshot { rows: rows[..1].to_vec(), status: Status { working: true } }).await.unwrap();
+    link.send(&HostMsg::Snapshot { rows: rows[..1].to_vec(), status: Status { working: true }, more: rows.len() - 1 }).await.unwrap();
     for row in &rows[1..] {
         link.send(&HostMsg::Row { row: row.clone() }).await.unwrap();
     }
@@ -70,7 +70,7 @@ async fn join(guest: &ShareEndpoint, host: &PeerAddr, expect_rows: usize) -> Vec
         let frame = link.recv::<serde_json::Value>().await.unwrap();
         match HostMsg::from_frame(frame).unwrap() {
             Some(HostMsg::Welcome { you, .. }) => assert_eq!(you, GuestId(1)),
-            Some(HostMsg::Snapshot { rows: first, status }) => {
+            Some(HostMsg::Snapshot { rows: first, status, .. }) => {
                 assert!(status.working);
                 rows.extend(first);
             }

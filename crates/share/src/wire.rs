@@ -115,10 +115,14 @@ pub enum HostMsg {
         share: String,
     },
     Denied,
-    /// The whole transcript the guest may see; `Row` and `Status` updates follow.
+    /// The whole transcript the guest may see; `Row` and `Status` updates follow. A transcript too big for one frame
+    /// continues in `more` `Row` frames that come right after it, oldest first. A host that does not send `more` sends
+    /// every row in the snapshot or leaves the guest to take the rest as live rows.
     Snapshot {
         rows: Vec<Row>,
         status: Status,
+        #[serde(default)]
+        more: usize,
     },
     Row {
         row: Row,
