@@ -144,6 +144,18 @@ pub enum HostMsg {
     Ends {
         ends_at: u64,
     },
+    /// The bytes of an image a row names, sent once per image on this link and never inside a `Row`, so a row that updates does not
+    /// send them again. It follows the row that names it. `data` is base64 and at most 512 KiB of image; a `note` in place of `data`
+    /// says why the host did not send the image. A guest that does not know this frame skips it.
+    Image {
+        id: String,
+        #[serde(default)]
+        media_type: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        data: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
 }
 
 impl HostMsg {
@@ -159,9 +171,10 @@ impl HostMsg {
     }
 }
 
-const HOST_MSG_TYPES: [&str; 9] = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends"];
+const HOST_MSG_TYPES: [&str; 10] = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image"];
 
-/// One transcript entry, as a guest may see it: no images, attachments, file paths of the host's own or session facts.
+/// One transcript entry, as a guest may see it: no attachments, file paths of the host's own or session facts. An image goes as a
+/// `RowImage` here and its bytes follow in a `HostMsg::Image`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub id: String,
@@ -177,6 +190,19 @@ pub struct Row {
     /// The tool call of the subagent that wrote this row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<RowImage>,
+}
+
+/// An image a row shows. `note` is set when the host knows it will not send the image, and says why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowImage {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub media_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,6 +376,51 @@ mod tests {
         assert_eq!(frame, json!({"type": "ends", "ends_at": 5}));
         assert_eq!(HostMsg::from_frame(frame).unwrap(), Some(ends));
         assert!(HostMsg::from_frame(json!({"type": "ends"})).is_err(), "a known type that does not decode is an error");
+    }
+
+    #[test]
+    fn a_row_with_images_round_trips_and_an_older_row_decodes_with_none() {
+        let row = Row {
+            id: "u1".into(),
+            kind: RowKind::User,
+            text: String::new(),
+            tool: None,
+            event: None,
+            streaming: false,
+            parent: None,
+            images: vec![
+                RowImage { id: "img-1".into(), name: "shot.png".into(), media_type: "image/png".into(), note: None },
+                RowImage { id: "img-2".into(), name: "gone.png".into(), media_type: String::new(), note: Some("Image not available".into()) },
+            ],
+        };
+        let frame = serde_json::to_value(HostMsg::Row { row: row.clone() }).unwrap();
+        assert_eq!(frame["row"]["images"][1], json!({"id": "img-2", "name": "gone.png", "media_type": "", "note": "Image not available"}));
+        assert_eq!(frame["row"]["images"][0], json!({"id": "img-1", "name": "shot.png", "media_type": "image/png"}));
+        assert_eq!(HostMsg::from_frame(frame).unwrap(), Some(HostMsg::Row { row }));
+
+        let plain = serde_json::to_value(HostMsg::Row {
+            row: Row {
+                images: Vec::new(),
+                ..match HostMsg::from_frame(json!({"type": "row", "row": {"id": "a", "kind": "assistant"}})).unwrap() {
+                    Some(HostMsg::Row { row }) => row,
+                    other => panic!("{other:?}"),
+                }
+            },
+        })
+        .unwrap();
+        assert_eq!(plain, json!({"type": "row", "row": {"id": "a", "kind": "assistant"}}), "a row with no images has no images field");
+    }
+
+    #[test]
+    fn an_image_frame_is_known_to_this_build_and_an_older_guest_skips_it_as_unknown() {
+        let image = HostMsg::Image { id: "img-1".into(), media_type: "image/png".into(), data: "AAAA".into(), note: None };
+        let frame = serde_json::to_value(&image).unwrap();
+        assert_eq!(frame, json!({"type": "image", "id": "img-1", "media_type": "image/png", "data": "AAAA"}));
+        assert_eq!(HostMsg::from_frame(frame).unwrap(), Some(image));
+        let note = HostMsg::Image { id: "img-1".into(), media_type: String::new(), data: String::new(), note: Some("Image not shared: too large".into()) };
+        assert_eq!(HostMsg::from_frame(serde_json::to_value(&note).unwrap()).unwrap(), Some(note));
+        assert!(HostMsg::from_frame(json!({"type": "image"})).is_err(), "a known type without its id is an error");
+        assert!(HOST_MSG_TYPES.contains(&"image"));
     }
 
     #[test]

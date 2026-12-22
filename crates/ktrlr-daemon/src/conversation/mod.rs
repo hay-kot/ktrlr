@@ -1089,6 +1089,12 @@ pub(crate) fn items_and_status(state: &State, key: &ConvKey) -> Option<(Vec<Item
     Some((view.items, view.status))
 }
 
+/// Where the bytes of the images `items` name are, to hand to a share's guests. Looks nothing up on disk.
+pub(crate) fn image_sources(state: &State, key: &ConvKey, items: &[Item]) -> crate::share::ImageSources {
+    let Some(conversation) = state.conversations.by_key.get(key) else { return Default::default() };
+    items.iter().flat_map(|item| &item.images).filter_map(|image| Some((image.id.clone(), conversation.transcript.images.source(&image.id)?))).collect()
+}
+
 /// The conversation `key` as clients see it, from the stored session and the agent's row as they are now.
 fn view_of(state: &State, key: &ConvKey, agent: &str, with_items: bool) -> Result<ConversationView, RpcError> {
     let session = state.sessions.get(&key.session).map_err(crate::errors::store_error)?;
@@ -1192,12 +1198,14 @@ fn publish_changed(state: &mut State, key: &ConvKey) {
 /// The whole conversation with its items, after the agent's record replaced them: a client replaces what it holds.
 fn publish_restarted(state: &mut State, key: &ConvKey) {
     let Ok(view) = view_of(state, key, agent_word(state, key), true) else { return };
-    state.shares.restarted(key, &view.items, view.status);
+    let sources = image_sources(state, key, &view.items);
+    state.shares.restarted(key, &view.items, view.status, &sources);
     state.hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
 }
 
 fn publish_item(state: &mut State, key: &ConvKey, item: &Item) {
-    state.shares.item(key, item);
+    let sources = image_sources(state, key, std::slice::from_ref(item));
+    state.shares.item(key, item, &sources);
     let data = json!({ "session": key.session, "machine": sessions::LOCAL_MACHINE, "agent_name": key.agent, "terminal": key.agent, "item": item });
     state.hub.publish(Topic::Sessions, "conversation.item", data);
 }

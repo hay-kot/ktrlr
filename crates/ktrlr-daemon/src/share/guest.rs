@@ -6,7 +6,7 @@
 //! can approve: it sends the hello, a leave, and proposals and withdrawals of its own, and none of them reaches the host's agent unless the
 //! host runs `share.approve`.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use ::share::wire::{EndReason, GuestMsg, HostMsg, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus};
 use ::share::{Code, EndpointConfig, Link, LinkError, MailboxError, PairError, PeerAddr, ShareEndpoint, Task, WsMailbox, pairing};
-use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, Item, ItemKind, ToolCall, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, ToolCall, ToolKind, ToolStatus};
 use ktrlr_ops::agent::share::{
     JoinedEndReason, JoinedEnded, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedView, MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareJoinIn,
     ShareProposeIn,
@@ -120,6 +120,10 @@ impl Default for GuestTiming {
 /// The proposals a joined share keeps: the newest, and decided ones go first.
 pub(super) const MAX_PROPOSALS: usize = 64;
 
+/// The longest image id and media type a guest takes from a host; a frame past either is skipped.
+const MAX_IMAGE_ID_BYTES: usize = 128;
+const MAX_MEDIA_TYPE_BYTES: usize = 64;
+
 /// The longest row id a guest takes from a host's proposal; a longer one is read as none.
 const MAX_ROW_ID_CHARS: usize = 256;
 
@@ -148,6 +152,13 @@ pub(crate) enum Event {
         working: bool,
     },
     Row(Box<Held>),
+    /// The bytes of an image a row names, or the host's note on why it sends none.
+    Image {
+        id: String,
+        media_type: String,
+        data: String,
+        note: Option<String>,
+    },
     Working(bool),
     Path(JoinedPath),
     /// The host moved the end of the share.
@@ -184,8 +195,8 @@ fn word<T: DeserializeOwned>(text: &str) -> Option<T> {
     serde_json::from_value(Value::String(text.to_owned())).ok()
 }
 
-/// A wire row as the conversation item the app already draws. Only what the wire carries: no times, images, paths, requests or todo
-/// lists. A kind or status this build does not know shows as a notice or a lost call, whose text still reads.
+/// A wire row as the conversation item the app already draws. Only what the wire carries: no times, paths, requests or todo
+/// lists. An image is not available until its bytes arrive; one the host gave a note for shows the note as its name. A kind or status this build does not know shows as a notice or a lost call, whose text still reads.
 pub(super) fn item_of(row: Row) -> Item {
     let kind = match row.kind {
         RowKind::User => ItemKind::User,
@@ -214,7 +225,8 @@ pub(super) fn item_of(row: Row) -> Item {
         background: None,
     });
     let event = row.event.map(|event| HarnessEvent { kind: word::<EventKind>(&event.kind).unwrap_or(EventKind::Message), summary: event.summary, failed: event.failed });
-    Item { id: row.id, kind, text: row.text, tool, event, images: Vec::new(), streaming: row.streaming, started_at: None, ended_at: None, parent: row.parent, not_sent: None }
+    let images = row.images.into_iter().map(|image| ImageRef { id: image.id, name: image.note.unwrap_or(image.name), media_type: image.media_type, path: None, available: false }).collect();
+    Item { id: row.id, kind, text: row.text, tool, event, images, streaming: row.streaming, started_at: None, ended_at: None, parent: row.parent, not_sent: None }
 }
 
 /// A proposal the host told of, as this guest keeps it, or none for one that is not well formed. A host cannot make a guest hold more than
@@ -244,7 +256,48 @@ fn proposal_of(proposal: Proposal) -> Option<JoinedProposal> {
 fn weight(item: &Item) -> usize {
     let tool = item.tool.as_ref().map_or(0, |tool| tool.name.len() + tool.output.len() + tool.input.to_string().len());
     let event = item.event.as_ref().map_or(0, |event| event.summary.len());
-    128 + item.id.len() + item.text.len() + item.parent.as_ref().map_or(0, String::len) + tool + event
+    let images: usize = item.images.iter().map(|image| 64 + image.id.len() + image.name.len() + image.media_type.len()).sum();
+    128 + item.id.len() + item.text.len() + item.parent.as_ref().map_or(0, String::len) + tool + event + images
+}
+
+/// What a joined share holds of an image: its bytes, or the note the host gave in their place.
+#[derive(Debug)]
+enum StoredImage {
+    Bytes { media_type: String, data: Arc<str> },
+    Missing(String),
+}
+
+impl StoredImage {
+    fn weight(&self, id: &str) -> usize {
+        id.len()
+            + match self {
+                StoredImage::Bytes { media_type, data } => media_type.len() + data.len(),
+                StoredImage::Missing(note) => note.len(),
+            }
+    }
+}
+
+/// Makes the images of `held` read as the store has them. Answers whether the row changed.
+fn settle(images: &HashMap<String, StoredImage>, held: &mut Held) -> bool {
+    let differs = |image: &ImageRef| match images.get(&image.id) {
+        Some(StoredImage::Bytes { .. }) => !image.available,
+        Some(StoredImage::Missing(note)) => image.available || image.name != *note,
+        None => false,
+    };
+    if !held.item.images.iter().any(differs) {
+        return false;
+    }
+    for image in &mut Arc::make_mut(&mut held.item).images {
+        match images.get(&image.id) {
+            Some(StoredImage::Bytes { .. }) => image.available = true,
+            Some(StoredImage::Missing(note)) => {
+                image.available = false;
+                image.name = note.clone();
+            }
+            None => {}
+        }
+    }
+    true
 }
 
 /// A row as the app draws it, with what it weighs. Made on the task, so the daemon thread under the state lock only inserts it.
@@ -261,15 +314,22 @@ impl Held {
     }
 }
 
-/// The rows of one joined share, oldest first, capped by count and by weight.
+/// The rows of one joined share, oldest first, capped by count and by weight. The images they name weigh with them, and an image
+/// that no held row names goes.
 #[derive(Default)]
 pub(super) struct Transcript {
     rows: VecDeque<Held>,
     bytes: usize,
+    images: HashMap<String, StoredImage>,
+    image_bytes: usize,
 }
 
 impl Transcript {
+    /// The new rows replace the old; images they still name stay.
     fn replace(&mut self, rows: Vec<Held>) {
+        let named: HashSet<&str> = rows.iter().flat_map(|held| held.item.images.iter().map(|image| image.id.as_str())).collect();
+        self.images.retain(|id, _| named.contains(id.as_str()));
+        self.image_bytes = self.images.iter().map(|(id, image)| image.weight(id)).sum();
         self.rows.clear();
         self.bytes = 0;
         for held in rows {
@@ -277,7 +337,8 @@ impl Transcript {
         }
     }
 
-    fn push(&mut self, held: Held) {
+    fn push(&mut self, mut held: Held) {
+        settle(&self.images, &mut held);
         self.bytes += held.weight;
         self.rows.push_back(held);
         self.evict();
@@ -285,12 +346,14 @@ impl Transcript {
 
     /// A row with a known id replaces that row where it stands; a new one goes last. Answers the item as it is held, or none when
     /// the caps dropped it at once: a row that is not held must not be published.
-    fn upsert(&mut self, held: Held) -> Option<Arc<Item>> {
+    fn upsert(&mut self, mut held: Held) -> Option<Arc<Item>> {
+        settle(&self.images, &mut held);
         let item = held.item.clone();
         match self.rows.iter().rposition(|old| old.item.id == item.id) {
             Some(at) => {
                 self.bytes = self.bytes - self.rows[at].weight + held.weight;
-                self.rows[at] = held;
+                let old = std::mem::replace(&mut self.rows[at], held);
+                self.release_images(&old);
                 (self.evict() <= at).then_some(item)
             }
             None => {
@@ -300,13 +363,56 @@ impl Transcript {
         }
     }
 
+    /// Keeps the bytes of image `id`, if a held row names it, and answers the rows that now show it as available (or with the host's
+    /// note). An image no row names is dropped: its row is gone or never came.
+    fn image(&mut self, id: String, stored: StoredImage) -> Vec<Arc<Item>> {
+        if !self.rows.iter().any(|held| held.item.images.iter().any(|image| image.id == id)) {
+            return Vec::new();
+        }
+        self.image_bytes += stored.weight(&id);
+        if let Some(old) = self.images.insert(id.clone(), stored) {
+            self.image_bytes -= old.weight(&id);
+        }
+        let mut changed = Vec::new();
+        for held in &mut self.rows {
+            if held.item.images.iter().any(|image| image.id == id) && settle(&self.images, held) {
+                changed.push(held.item.clone());
+            }
+        }
+        self.evict();
+        changed.retain(|item| self.rows.iter().any(|held| Arc::ptr_eq(&held.item, item)));
+        changed
+    }
+
+    /// The bytes of image `id` and their type, to answer a view of the joined share.
+    pub(super) fn image_data(&self, id: &str) -> Option<(String, Arc<str>)> {
+        match self.images.get(id)? {
+            StoredImage::Bytes { media_type, data } => Some((media_type.clone(), data.clone())),
+            StoredImage::Missing(_) => None,
+        }
+    }
+
+    /// Drops the images `old` named that no held row names any more.
+    fn release_images(&mut self, old: &Held) {
+        if self.images.is_empty() {
+            return;
+        }
+        for image in &old.item.images {
+            let still_named = self.rows.iter().any(|held| held.item.images.iter().any(|other| other.id == image.id));
+            if !still_named && let Some(gone) = self.images.remove(&image.id) {
+                self.image_bytes -= gone.weight(&image.id);
+            }
+        }
+    }
+
     /// The oldest rows go until the rest fit. The newest row always stays, whatever it weighs. Answers how many went.
     fn evict(&mut self) -> usize {
         let mut gone = 0;
-        while self.rows.len() > MAX_ROWS || (self.bytes > MAX_BYTES && self.rows.len() > 1) {
+        while self.rows.len() > MAX_ROWS || (self.bytes + self.image_bytes > MAX_BYTES && self.rows.len() > 1) {
             if let Some(old) = self.rows.pop_front() {
                 self.bytes -= old.weight;
                 gone += 1;
+                self.release_images(&old);
             }
         }
         gone
@@ -352,6 +458,8 @@ pub(super) enum Applied {
     Ignored,
     Changed,
     Row(Arc<Item>),
+    /// Rows whose image arrived.
+    Rows(Vec<Arc<Item>>),
 }
 
 fn shown(text: String) -> String {
@@ -448,6 +556,17 @@ impl Joined {
                     return Applied::Ignored;
                 }
                 return self.transcript.upsert(*row).map_or(Applied::Ignored, Applied::Row);
+            }
+            Event::Image { id, media_type, data, note } => {
+                if !self.welcomed {
+                    return Applied::Ignored;
+                }
+                let stored = match note {
+                    Some(note) => StoredImage::Missing(shown(note)),
+                    None => StoredImage::Bytes { media_type, data: Arc::from(data) },
+                };
+                let rows = self.transcript.image(id, stored);
+                return if rows.is_empty() { Applied::Ignored } else { Applied::Rows(rows) };
             }
             Event::Working(working) => {
                 if !self.welcomed || self.working == working {
@@ -562,6 +681,12 @@ impl Shares {
         self.joined.get(id).map(Joined::view)
     }
 
+    /// The media type and base64 bytes of image `image` in joined share `joined`, or none while they have not come or the host sent a note.
+    #[allow(dead_code)]
+    pub(crate) fn joined_image(&self, joined: &str, image: &str) -> Option<(String, Arc<str>)> {
+        self.joined.get(own_id(joined))?.transcript.image_data(image)
+    }
+
     /// Joined shares that are not over: the ones that need the engine.
     pub(super) fn active_joined(&self) -> usize {
         self.joined.values().filter(|joined| !joined.is_over()).count()
@@ -601,6 +726,11 @@ pub(super) fn apply(state: &mut State, id: &str, event: Event) -> bool {
         Applied::Ignored => {}
         Applied::Changed => changed = true,
         Applied::Row(row) => state.hub.publish(Topic::Shares, "share.row", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "row": row })),
+        Applied::Rows(rows) => {
+            for row in rows {
+                state.hub.publish(Topic::Shares, "share.row", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "row": row }));
+            }
+        }
     }
     let over = state.shares.joined.get(id).is_some_and(Joined::is_over);
     if over && !was_over {
@@ -795,6 +925,7 @@ impl Event {
         match self {
             Event::Snapshot { rows, .. } => rows.iter().map(|held| held.weight).sum(),
             Event::Row(held) => held.weight,
+            Event::Image { data, .. } => data.len(),
             _ => 0,
         }
     }
@@ -1227,13 +1358,19 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
             }
             None => session.emit(Event::Row(Box::new(Held::of(row)))).await,
         },
+        HostMsg::Image { id, media_type, data, note } if progress.welcomed => {
+            let usable = !id.is_empty() && id.len() <= MAX_IMAGE_ID_BYTES && (note.is_some() || (media_type.starts_with("image/") && media_type.len() <= MAX_MEDIA_TYPE_BYTES && !data.is_empty()));
+            if usable {
+                session.emit(Event::Image { id, media_type, data, note }).await;
+            }
+        }
         HostMsg::Status { status } if progress.welcomed => session.emit(Event::Working(status.working)).await,
         HostMsg::Proposal { proposal } if progress.welcomed => {
             if let Some(proposal) = proposal_of(proposal) {
                 session.emit(Event::Proposal(Box::new(proposal))).await;
             }
         }
-        HostMsg::Snapshot { .. } | HostMsg::Row { .. } | HostMsg::Status { .. } | HostMsg::Guests { .. } | HostMsg::Proposal { .. } | HostMsg::Ends { .. } => {}
+        HostMsg::Snapshot { .. } | HostMsg::Row { .. } | HostMsg::Image { .. } | HostMsg::Status { .. } | HostMsg::Guests { .. } | HostMsg::Proposal { .. } | HostMsg::Ends { .. } => {}
     }
     None
 }
@@ -1243,13 +1380,13 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::Receiver;
 
-    use ::share::wire::{GuestId, RowEvent, RowTool, Status};
+    use ::share::wire::{GuestId, RowEvent, RowImage, RowTool, Status};
     use ::share::{EndpointConfig, ShareRuntime};
 
     use super::*;
 
     fn row(id: &str, text: &str) -> Row {
-        Row { id: id.into(), kind: RowKind::Assistant, text: text.into(), tool: None, event: None, streaming: false, parent: None }
+        Row { id: id.into(), kind: RowKind::Assistant, text: text.into(), tool: None, event: None, streaming: false, parent: None, images: Vec::new() }
     }
 
     fn joined() -> Joined {
@@ -1286,6 +1423,7 @@ mod tests {
             event: None,
             streaming: true,
             parent: Some("agent-1".into()),
+            images: Vec::new(),
         };
         let item = item_of(tool);
         assert_eq!((item.id.as_str(), item.kind, item.streaming, item.parent.as_deref()), ("t1", ItemKind::Tool, true, Some("agent-1")));
@@ -1303,9 +1441,102 @@ mod tests {
             event: Some(RowEvent { kind: "task".into(), summary: "Background command failed".into(), failed: true }),
             streaming: false,
             parent: None,
+            images: Vec::new(),
         };
         let event = item_of(event).event.expect("the event");
         assert_eq!((event.kind, event.summary.as_str(), event.failed), (EventKind::Task, "Background command failed", true));
+    }
+
+    fn image_row(id: &str, image: &str) -> Row {
+        Row { images: vec![RowImage { id: image.into(), name: "shot.png".into(), media_type: "image/png".into(), note: None }], ..row(id, "look") }
+    }
+
+    fn image_event(id: &str, data: &str) -> Event {
+        Event::Image { id: id.into(), media_type: "image/png".into(), data: data.into(), note: None }
+    }
+
+    fn availability(joined: &Joined) -> Vec<(String, bool, String)> {
+        joined.transcript.items().iter().flat_map(|item| item.images.iter().map(|i| (i.id.clone(), i.available, i.name.clone()))).collect()
+    }
+
+    #[test]
+    fn an_image_row_is_unavailable_until_its_frame_comes_and_then_the_row_is_published_again() {
+        let mut joined = welcomed();
+        joined.apply(snap(vec![image_row("u1", "img-1")], false), 4);
+        assert_eq!(availability(&joined), [("img-1".to_owned(), false, "shot.png".to_owned())]);
+        assert_eq!(joined.transcript.image_data("img-1"), None);
+
+        let Applied::Rows(rows) = joined.apply(image_event("img-1", "AAAA"), 5) else { panic!("the row that names the image") };
+        assert_eq!((rows.len(), rows[0].id.as_str(), rows[0].images[0].available), (1, "u1", true));
+        assert_eq!(availability(&joined), [("img-1".to_owned(), true, "shot.png".to_owned())]);
+        assert_eq!(joined.transcript.image_data("img-1").map(|(media_type, data)| (media_type, data.to_string())), Some(("image/png".to_owned(), "AAAA".to_owned())));
+        assert_eq!(joined.apply(image_event("img-1", "AAAA"), 6), Applied::Ignored, "the same image again changes nothing");
+
+        let Applied::Row(updated) = joined.apply(rowev_with("u1", image_row("u1", "img-1")), 7) else { panic!("the update") };
+        assert!(updated.images[0].available, "a row that updates keeps the image it already has");
+    }
+
+    fn rowev_with(_id: &str, row: Row) -> Event {
+        Event::Row(Box::new(Held::of(row)))
+    }
+
+    #[test]
+    fn an_image_no_held_row_names_is_dropped_and_a_note_replaces_the_name() {
+        let mut joined = welcomed();
+        joined.apply(snap(vec![image_row("u1", "img-1")], false), 4);
+        assert_eq!(joined.apply(image_event("other", "AAAA"), 5), Applied::Ignored);
+        assert_eq!(joined.transcript.image_bytes, 0);
+        let note = Event::Image { id: "img-1".into(), media_type: String::new(), data: String::new(), note: Some("Image not shared: too large".into()) };
+        assert!(matches!(joined.apply(note, 6), Applied::Rows(_)));
+        assert_eq!(availability(&joined), [("img-1".to_owned(), false, "Image not shared: too large".to_owned())]);
+        assert_eq!(joined.transcript.image_data("img-1"), None);
+    }
+
+    #[test]
+    fn a_row_the_host_gave_a_note_shows_the_note_as_the_name() {
+        let mut row = image_row("u1", "img-1");
+        row.images[0].note = Some("Image not available".into());
+        let item = item_of(row);
+        assert_eq!((item.images[0].available, item.images[0].name.as_str()), (false, "Image not available"));
+    }
+
+    #[test]
+    fn image_bytes_count_in_the_cap_and_go_with_the_row_that_named_them() {
+        let mut joined = welcomed();
+        let big = "A".repeat(MAX_BYTES / 2);
+        joined.apply(snap(vec![image_row("u1", "img-1"), image_row("u2", "img-2"), row("u3", "last")], false), 4);
+        joined.apply(image_event("img-1", &big), 5);
+        assert!(joined.transcript.image_bytes >= big.len());
+        joined.apply(image_event("img-2", &big), 6);
+        joined.apply(image_event("img-1", &big), 7);
+        assert!(joined.transcript.bytes + joined.transcript.image_bytes <= MAX_BYTES, "{} + {}", joined.transcript.bytes, joined.transcript.image_bytes);
+        assert_eq!(ids(&joined), ["u2", "u3"], "the oldest row went to make room");
+        assert!(joined.transcript.image_data("img-1").is_none(), "its image went with it");
+        assert!(joined.transcript.image_data("img-2").is_some());
+
+        joined.apply(snap(vec![row("fresh", "x")], false), 8);
+        assert_eq!(joined.transcript.image_bytes, 0, "a snapshot that names no image drops them");
+    }
+
+    #[test]
+    fn a_snapshot_keeps_the_images_its_rows_still_name() {
+        let mut joined = welcomed();
+        joined.apply(snap(vec![image_row("u1", "img-1")], false), 4);
+        joined.apply(image_event("img-1", "AAAA"), 5);
+        joined.apply(snap(vec![image_row("u1", "img-1"), row("u2", "more")], false), 6);
+        assert_eq!(availability(&joined), [("img-1".to_owned(), true, "shot.png".to_owned())]);
+        assert!(joined.transcript.image_data("img-1").is_some());
+    }
+
+    #[test]
+    fn the_shares_accessor_answers_the_bytes_of_a_joined_image() {
+        let mut shares = Shares::new(None);
+        shares.joined.insert("sj-1".into(), welcomed());
+        let joined = shares.joined.get_mut("sj-1").unwrap();
+        joined.apply(snap(vec![image_row("u1", "img-1")], false), 4);
+        joined.apply(image_event("img-1", "AAAA"), 5);
+        assert_eq!(shares.joined_image("sj-1", "img-1").map(|(media_type, data)| (media_type, data.to_string())), Some(("image/png".to_owned(), "AAAA".to_owned())));
+        assert!(shares.joined_image("sj-1", "nope").is_none() && shares.joined_image("sj-9", "img-1").is_none());
     }
 
     #[test]
@@ -1318,6 +1549,7 @@ mod tests {
             event: Some(RowEvent { kind: "hologram".into(), summary: "s".into(), failed: false }),
             streaming: false,
             parent: None,
+            images: Vec::new(),
         };
         let item = item_of(odd);
         assert_eq!((item.kind, item.text.as_str()), (ItemKind::Notice, "hello"));
@@ -1553,6 +1785,24 @@ mod tests {
         assert!(matches!(rig.event(), Event::Working(true)));
         assert!(matches!(rig.event(), Event::Ended(JoinedEndReason::Stopped)));
         assert!(matches!(*rig.finale.lock().unwrap(), Some(Event::Ended(JoinedEndReason::Stopped))), "the end is kept where a leave can read it");
+    }
+
+    #[test]
+    fn an_image_frame_reaches_the_daemon_as_an_event_and_a_malformed_one_is_skipped() {
+        let rig = Rig::start(true, fast(), |host, _guest| async move {
+            let mut link = accepted(&host).await;
+            link.send(&welcome()).await.unwrap();
+            link.send(&HostMsg::Snapshot { rows: vec![image_row("u1", "img-1")], status: Status { working: false }, more: 0 }).await.unwrap();
+            link.send(&HostMsg::Image { id: "img-1".into(), media_type: "text/html".into(), data: "AAAA".into(), note: None }).await.unwrap();
+            link.send(&HostMsg::Image { id: "img-1".into(), media_type: "image/png".into(), data: String::new(), note: None }).await.unwrap();
+            link.send(&HostMsg::Image { id: "img-1".into(), media_type: "image/png".into(), data: "AAAA".into(), note: None }).await.unwrap();
+            link.send(&HostMsg::Ended { reason: EndReason::Stopped, at: 5 }).await.unwrap();
+            until_the_guest_closes(link).await;
+        });
+        assert!(matches!(rig.event(), Event::Welcomed { .. }));
+        assert!(matches!(rig.event(), Event::Snapshot { .. }));
+        assert!(matches!(rig.event(), Event::Image { ref id, ref data, note: None, .. } if id == "img-1" && data == "AAAA"));
+        assert!(matches!(rig.event(), Event::Ended(JoinedEndReason::Stopped)));
     }
 
     #[test]

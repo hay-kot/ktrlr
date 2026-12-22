@@ -4,20 +4,23 @@
 //! `Report`: a proposal is read, checked and reported, and no frame reaches a conversation or an op. A guest's words can reach the host's
 //! agent only through `share.approve`, which the host (or an agent acting for the host) runs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use ::share::wire::{GuestMsg, HostMsg, Row, RowEvent, RowKind, RowTool, RowToolStatus, Status};
+use ::share::wire::{GuestMsg, HostMsg, Row, RowEvent, RowImage, RowKind, RowTool, RowToolStatus, Status};
 use ::share::{Code, EndpointId, Link, LinkError, LinkHandle, LinkReader, LinkWriter, PairError, PeerAddr, ShareEndpoint, ShareRuntime, pairing};
-use ktrlr_ops::agent::conversation::{Item, ItemKind, ToolCall, ToolStatus};
+use ktrlr_ops::agent::conversation::{ImageRef, Item, ItemKind, ToolCall, ToolStatus};
 use ktrlr_ops::agent::share::{JoinedPath, ShareCodeOff};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout};
+
+use super::Source;
+use super::images::{ImageCache, LinkImages, NOT_AVAILABLE};
 
 /// Frames a guest's queue holds. Past it the guest gets a fresh snapshot in place of the backlog.
 pub(crate) const GUEST_QUEUE: usize = 256;
@@ -190,6 +193,11 @@ pub(crate) enum Out {
 pub(crate) struct Outbox {
     frames: mpsc::Sender<Out>,
     behind: Arc<AtomicBool>,
+    /// Images the writer reads and sends once the frames queued before them went out. Not bounded by `GUEST_QUEUE`: a conversation
+    /// with more images than the queue holds would otherwise look like a guest that fell behind, and be resynced for ever.
+    images: mpsc::UnboundedSender<(String, Option<Source>)>,
+    /// The image ids this link was told of, so a row that updates does not queue its image again.
+    queued: Mutex<HashSet<String>>,
     last: Option<oneshot::Sender<Option<HostMsg>>>,
     /// The connection, to read the path it takes when a view of the share is made. None for a queue no link sits behind.
     link: Option<LinkHandle>,
@@ -200,6 +208,7 @@ pub(crate) struct Queue {
     pub(crate) frames: mpsc::Receiver<Out>,
     pub(crate) last: oneshot::Receiver<Option<HostMsg>>,
     pub(crate) behind: Arc<AtomicBool>,
+    pub(crate) images: mpsc::UnboundedReceiver<(String, Option<Source>)>,
 }
 
 impl Outbox {
@@ -207,7 +216,8 @@ impl Outbox {
         let (frames, rx) = mpsc::channel(capacity);
         let (last, final_frame) = oneshot::channel();
         let behind = Arc::new(AtomicBool::new(false));
-        (Outbox { frames, behind: behind.clone(), last: Some(last), link: None }, Queue { frames: rx, last: final_frame, behind })
+        let (images, images_rx) = mpsc::unbounded_channel();
+        (Outbox { frames, behind: behind.clone(), images, queued: Mutex::default(), last: Some(last), link: None }, Queue { frames: rx, last: final_frame, behind, images: images_rx })
     }
 
     fn queue(&self, out: Out) {
@@ -222,6 +232,14 @@ impl Outbox {
 
     pub(crate) fn push_snapshot(&self, rows: Vec<Row>, status: Status) {
         self.queue(Out::Snapshot { rows, status });
+    }
+
+    /// Has the writer send image `id` after the frames queued so far, once per link. `source` is where its bytes are; none says the host
+    /// no longer holds them. Only the id and the source are queued, so this is cheap under the daemon's lock.
+    pub(crate) fn push_image(&self, id: &str, source: Option<Source>) {
+        if crate::lock(&self.queued).insert(id.to_owned()) {
+            let _ = self.images.send((id.to_owned(), source));
+        }
     }
 
     /// The path the guest's link takes now. Read on demand, so no task polls it.
@@ -246,11 +264,11 @@ impl Outbox {
 }
 
 /// Starts the writer and reader tasks of a connected guest and returns the way to talk to the writer.
-pub(crate) fn serve(runtime: &ShareRuntime, share: &str, guest: u8, link: GuestLink, reports: Reports, guard: Guard, timing: Timing) -> Outbox {
+pub(crate) fn serve(runtime: &ShareRuntime, share: &str, guest: u8, link: GuestLink, reports: Reports, guard: Guard, timing: Timing, images: Arc<ImageCache>) -> Outbox {
     let (mut outbox, queue) = Outbox::new(GUEST_QUEUE);
     outbox.link = Some(link.handle.clone());
     let GuestLink { handle, writer, reader } = link;
-    runtime.spawn(write_loop(writer, handle.clone(), queue, reports.clone(), share.to_owned(), guest, timing, guard.clone()));
+    runtime.spawn(write_loop(writer, handle.clone(), queue, reports.clone(), share.to_owned(), guest, timing, images, guard.clone()));
     runtime.spawn(read_loop(reader, handle, reports, share.to_owned(), guest, timing, guard));
     outbox
 }
@@ -311,21 +329,27 @@ async fn send_frame(writer: &mut LinkWriter, msg: &HostMsg, wait: Duration) -> R
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn write_loop(mut writer: LinkWriter, handle: LinkHandle, mut queue: Queue, reports: Reports, share: String, guest: u8, timing: Timing, _guard: Guard) {
+async fn write_loop(mut writer: LinkWriter, handle: LinkHandle, mut queue: Queue, reports: Reports, share: String, guest: u8, timing: Timing, cache: Arc<ImageCache>, _guard: Guard) {
     let mut finished: Option<Option<HostMsg>> = None;
+    let mut link_images = LinkImages::default();
     'frames: loop {
-        let out = tokio::select! {
+        // Frames first: an image never goes ahead of a row or a snapshot queued before it, and a snapshot's images wait for all its frames.
+        let msgs = tokio::select! {
             biased;
             last = &mut queue.last => {
                 finished = Some(last.ok().flatten());
                 break 'frames;
             }
             out = queue.frames.recv() => match out {
-                Some(out) => out,
+                Some(out) => frames_of(out),
+                None => break 'frames,
+            },
+            image = queue.images.recv() => match image {
+                Some((id, source)) => link_images.frame(&cache, id, source).await.into_iter().collect(),
                 None => break 'frames,
             },
         };
-        for msg in frames_of(out) {
+        for msg in msgs {
             let send = timeout(timing.send_wait, writer.send(&msg));
             tokio::pin!(send);
             let sent = tokio::select! {
@@ -508,8 +532,8 @@ fn code_off_of(error: &PairError) -> ShareCodeOff {
 }
 
 /// What a guest is allowed to see of one conversation entry. The wire row is the share crate's own type, so an entry's new field
-/// never reaches a guest until it is mapped here: images, attachments, files the host's agent wrote its output to, a message the
-/// agent never took and the agent's todo list stay with the host.
+/// never reaches a guest until it is mapped here: attachments, files the host's agent wrote its output to, a message the
+/// agent never took and the agent's todo list stay with the host. An image goes as its name and type; its bytes follow in an image frame.
 pub(crate) fn row_of(item: &Item) -> Row {
     Row {
         id: item.id.clone(),
@@ -526,7 +550,13 @@ pub(crate) fn row_of(item: &Item) -> Row {
         event: item.event.as_ref().map(|event| RowEvent { kind: word(&event.kind), summary: event.summary.clone(), failed: event.failed }),
         streaming: item.streaming,
         parent: item.parent.clone(),
+        images: item.images.iter().map(image_of).collect(),
     }
+}
+
+/// An image of a row, with no path of the host's. The bytes follow in an image frame; one the host already knows is gone says so here.
+fn image_of(image: &ImageRef) -> RowImage {
+    RowImage { id: image.id.clone(), name: image.name.clone(), media_type: image.media_type.clone(), note: (!image.available).then(|| NOT_AVAILABLE.to_owned()) }
 }
 
 fn tool_of(tool: &ToolCall) -> RowTool {
@@ -572,6 +602,8 @@ fn word<T: Serialize>(value: &T) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::images::test_images::{inline, noisy_png, small_png};
+    use super::super::images::{ImageLimits, MAX_SHARED_IMAGE};
     use ktrlr_ops::agent::conversation::{BackgroundStatus, BackgroundTask, EventKind, HarnessEvent, ImageRef, NotSent, TodoStatus, TodoStep, ToolKind};
     use serde_json::{Value, json};
 
@@ -593,15 +625,29 @@ mod tests {
     }
 
     #[test]
-    fn a_user_entry_keeps_its_text_and_loses_its_images_and_what_the_agent_never_took() {
+    fn a_user_entry_keeps_its_text_and_images_by_name_and_loses_paths_and_what_the_agent_never_took() {
         let mut user = item("u1", ItemKind::User);
         user.text = "make a file".into();
-        user.images = vec![ImageRef { id: "img1".into(), name: "shot.png".into(), media_type: "image/png".into(), path: Some("/home/host/shot.png".into()), available: true }];
+        user.images = vec![
+            ImageRef { id: "img1".into(), name: "shot.png".into(), media_type: "image/png".into(), path: Some("/home/host/shot.png".into()), available: true },
+            ImageRef { id: "img2".into(), name: "gone.png".into(), media_type: "image/png".into(), path: Some("/home/host/gone.png".into()), available: false },
+        ];
         user.not_sent = Some(NotSent { reason: "the agent stopped".into(), hint: Some("send it again".into()), text: "make a file".into(), attachments: vec!["/home/host/secret.txt".into()] });
         let row = serde_json::to_value(row_of(&user)).unwrap();
-        assert_eq!(row, json!({"id": "u1", "kind": "user", "text": "make a file"}));
+        assert_eq!(
+            row,
+            json!({
+                "id": "u1",
+                "kind": "user",
+                "text": "make a file",
+                "images": [
+                    {"id": "img1", "name": "shot.png", "media_type": "image/png"},
+                    {"id": "img2", "name": "gone.png", "media_type": "image/png", "note": "Image not available"},
+                ]
+            })
+        );
         let text = row.to_string();
-        for private in ["img1", "shot.png", "/home/host", "secret.txt", "the agent stopped", "images", "not_sent", "attachments", "started_at"] {
+        for private in ["/home/host", "secret.txt", "the agent stopped", "not_sent", "attachments", "started_at"] {
             assert!(!text.contains(private), "{private} reached the row: {text}");
         }
     }
@@ -709,13 +755,98 @@ mod tests {
     }
 
     fn row(id: &str, text: String) -> Row {
-        Row { id: id.into(), kind: RowKind::Assistant, text, tool: None, event: None, streaming: false, parent: None }
+        Row { id: id.into(), kind: RowKind::Assistant, text, tool: None, event: None, streaming: false, parent: None, images: Vec::new() }
     }
 
     fn start(rt: &ShareRuntime, wired: &mut Wired, timing: Timing) -> (Outbox, std::sync::mpsc::Receiver<Report>, mpsc::Receiver<()>) {
         let (reports, received) = std::sync::mpsc::sync_channel(REPORTS);
         let (guard, drained) = mpsc::channel(1);
-        (serve(rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, timing), received, drained)
+        (serve(rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, timing, Arc::default()), received, drained)
+    }
+
+    fn start_with_images(rt: &ShareRuntime, wired: &mut Wired, cache: ImageCache) -> Outbox {
+        let (reports, _received) = std::sync::mpsc::sync_channel(REPORTS);
+        let (guard, _drained) = mpsc::channel(1);
+        serve(rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, Timing::default(), Arc::new(cache))
+    }
+
+    /// Frames from the guest's end until `last` is an image frame with the id `until`.
+    fn frames_until_image(rt: &ShareRuntime, wired: &mut Wired, until: &str) -> Vec<HostMsg> {
+        let mut seen = Vec::new();
+        loop {
+            let frame = rt.block_on(async { timeout(test_support::PATIENCE, wired.guest.recv::<Value>()).await }).expect("a frame in time").expect("the link stays open");
+            assert!(serde_json::to_vec(&frame).unwrap().len() <= ::share::MAX_FRAME as usize);
+            let msg = HostMsg::from_frame(frame).unwrap().expect("a known frame");
+            let done = matches!(&msg, HostMsg::Image { id, .. } if id == until);
+            seen.push(msg);
+            if done {
+                return seen;
+            }
+        }
+    }
+
+    fn image_frames<'a>(frames: &'a [HostMsg], id: &str) -> Vec<&'a HostMsg> {
+        frames.iter().filter(|msg| matches!(msg, HostMsg::Image { id: found, .. } if found == id)).collect()
+    }
+
+    #[test]
+    fn a_row_with_an_image_sends_the_image_once_and_a_later_update_of_the_row_sends_none() {
+        let rt = ShareRuntime::start().unwrap();
+        let mut wired = wired(&rt);
+        let outbox = start_with_images(&rt, &mut wired, ImageCache::default());
+        let mut user = item("u1", ItemKind::User);
+        user.images = vec![ImageRef { id: "img-a".into(), name: "a.png".into(), media_type: "image/png".into(), path: None, available: true }];
+        let png = inline("image/png", &small_png());
+        outbox.push(HostMsg::Row { row: row_of(&user) });
+        outbox.push_image("img-a", Some(png.clone()));
+        user.text = "updated".into();
+        outbox.push(HostMsg::Row { row: row_of(&user) });
+        outbox.push_image("img-a", Some(png));
+        outbox.push_image("img-z", Some(inline("image/png", &small_png())));
+        let frames = frames_until_image(&rt, &mut wired, "img-z");
+        assert_eq!(image_frames(&frames, "img-a").len(), 1, "{frames:?}");
+        assert!(matches!(image_frames(&frames, "img-a")[0], HostMsg::Image { media_type, data, note: None, .. } if media_type == "image/png" && !data.is_empty()));
+        let first_row = frames.iter().position(|msg| matches!(msg, HostMsg::Row { .. })).expect("the row");
+        let image = frames.iter().position(|msg| matches!(msg, HostMsg::Image { id, .. } if id == "img-a")).unwrap();
+        assert!(first_row < image, "the row comes before its image");
+    }
+
+    #[test]
+    fn a_large_image_is_scaled_to_fit_a_frame_and_one_that_cannot_fit_gets_a_note() {
+        let rt = ShareRuntime::start().unwrap();
+        let mut wired = wired(&rt);
+        let outbox = start_with_images(&rt, &mut wired, ImageCache::default());
+        outbox.push_image("big", Some(inline("image/png", &noisy_png(1700))));
+        outbox.push_image("gone", Some(Source::File("/nowhere/gone.png".into())));
+        outbox.push_image("unknown", None);
+        outbox.push_image("z", Some(inline("image/png", &small_png())));
+        let frames = frames_until_image(&rt, &mut wired, "z");
+        assert!(matches!(image_frames(&frames, "big")[0], HostMsg::Image { media_type, note: None, .. } if media_type == "image/jpeg"));
+        for id in ["gone", "unknown"] {
+            assert!(matches!(image_frames(&frames, id)[0], HostMsg::Image { data, note: Some(note), .. } if data.is_empty() && note == "Image not available"));
+        }
+
+        let mut wired = self::wired(&rt);
+        let tiny = ImageCache::with_limits(ImageLimits { per_image: 2 * 1024, per_link: usize::MAX });
+        let outbox = start_with_images(&rt, &mut wired, tiny);
+        outbox.push_image("big", Some(inline("image/png", &noisy_png(800))));
+        outbox.push_image("z", Some(inline("image/png", &vec![1u8; 100])));
+        let frames = frames_until_image(&rt, &mut wired, "z");
+        assert!(matches!(image_frames(&frames, "big")[0], HostMsg::Image { note: Some(note), .. } if note == "Image not shared: too large"));
+    }
+
+    #[test]
+    fn a_link_stops_sending_images_at_its_limit_and_says_so() {
+        let rt = ShareRuntime::start().unwrap();
+        let mut wired = wired(&rt);
+        let png = small_png();
+        let cache = ImageCache::with_limits(ImageLimits { per_image: MAX_SHARED_IMAGE, per_link: png.len() });
+        let outbox = start_with_images(&rt, &mut wired, cache);
+        outbox.push_image("a", Some(inline("image/png", &png)));
+        outbox.push_image("b", Some(inline("image/png", &png)));
+        let frames = frames_until_image(&rt, &mut wired, "b");
+        assert!(matches!(image_frames(&frames, "a")[0], HostMsg::Image { note: None, .. }));
+        assert!(matches!(image_frames(&frames, "b")[0], HostMsg::Image { data, note: Some(note), .. } if data.is_empty() && note.contains("image limit")));
     }
 
     #[test]

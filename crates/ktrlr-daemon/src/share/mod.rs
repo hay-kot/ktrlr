@@ -6,6 +6,7 @@
 
 mod gateway;
 mod guest;
+mod images;
 mod ops;
 mod proposals;
 
@@ -26,7 +27,19 @@ use self::gateway::{Allowlist, Guard, GuestLink, Outbox, Report, Reports, Timing
 pub(crate) use self::ops::share_handlers;
 use self::proposals::Proposed;
 use crate::conversation::ConvKey;
+use crate::conversation::images::Source;
 use crate::{Inner, State, lock};
+
+/// Where the bytes of the images a set of items names are, by image id. Read from the conversation under the state lock; the bytes are
+/// read later, by the writer of each guest.
+pub(crate) type ImageSources = HashMap<String, Source>;
+
+/// Has `out` send the images `item` names that the host can offer: an image the host knows is gone goes as a note on the row.
+fn queue_images(out: &Outbox, item: &Item, sources: &ImageSources) {
+    for image in item.images.iter().filter(|image| image.available) {
+        out.push_image(&image.id, sources.get(&image.id).cloned());
+    }
+}
 
 /// How long a code works after the share is made, which is how long the code server keeps it.
 pub(crate) const CODE_TTL_MS: u64 = 10 * 60 * 1000;
@@ -206,6 +219,7 @@ struct Conversation {
     host: String,
     items: Vec<Item>,
     status: ConversationStatus,
+    sources: ImageSources,
 }
 
 enum ReturnGate {
@@ -270,6 +284,8 @@ struct Hosted {
     pairing: Option<Task>,
     peers: Vec<Peer>,
     guests: Vec<Guest>,
+    /// The scaled copy of each image of this share's conversation, made once for all its guests.
+    images: Arc<images::ImageCache>,
     /// The id of the last guest this share let in. Counts up and is never given again, so a proposal or a row never changes owner.
     next_guest: u8,
     working: bool,
@@ -402,6 +418,13 @@ impl Hosted {
     fn rows_for(&self, guest: &Guest, items: &[Item]) -> Vec<Row> {
         items.iter().filter(|item| guest.shows(item)).map(gateway::row_of).collect()
     }
+
+    /// Queues the images of the rows `guest` gets, after the snapshot: a guest let in later never gets the image of a row it does not see.
+    fn queue_images_for(&self, guest: &Guest, out: &Outbox, items: &[Item], sources: &ImageSources) {
+        for item in items.iter().filter(|item| guest.shows(item)) {
+            queue_images(out, item, sources);
+        }
+    }
 }
 
 fn wire_reason(reason: ShareEndReason) -> EndReason {
@@ -527,20 +550,21 @@ impl Shares {
     }
 
     /// A conversation entry changed or arrived: every allowed guest of its share gets the row.
-    pub(crate) fn item(&mut self, key: &ConvKey, item: &Item) {
+    pub(crate) fn item(&mut self, key: &ConvKey, item: &Item, sources: &ImageSources) {
         let mut row = None;
         for share in self.hosted.values().filter(|h| h.is_for(key)) {
             for guest in share.guests.iter().filter(|g| g.state == ShareGuestState::Allowed && g.shows(item)) {
                 if let Some(out) = &guest.out {
                     let row = row.get_or_insert_with(|| gateway::row_of(item));
                     out.push(HostMsg::Row { row: row.clone() });
+                    queue_images(out, item, sources);
                 }
             }
         }
     }
 
     /// The agent's record replaced the whole conversation: every allowed guest gets it again.
-    pub(crate) fn restarted(&mut self, key: &ConvKey, items: &[Item], status: ConversationStatus) {
+    pub(crate) fn restarted(&mut self, key: &ConvKey, items: &[Item], status: ConversationStatus, sources: &ImageSources) {
         if self.hosted.is_empty() {
             return;
         }
@@ -549,6 +573,7 @@ impl Shares {
             for guest in share.guests.iter().filter(|g| g.state == ShareGuestState::Allowed) {
                 if let Some(out) = &guest.out {
                     out.push_snapshot(share.rows_for(guest, items), Status { working: share.working });
+                    share.queue_images_for(guest, out, items, sources);
                 }
             }
         }
@@ -740,11 +765,12 @@ impl Shares {
     }
 
     /// A guest that fell behind gets the conversation as it is now in place of the frames it missed.
-    fn resync(&self, share: &str, guest: u8, items: &[Item], status: ConversationStatus) {
+    fn resync(&self, share: &str, guest: u8, items: &[Item], status: ConversationStatus, sources: &ImageSources) {
         let Some(hosted) = self.hosted.get(share) else { return };
         let Some(guest) = hosted.guests.iter().find(|g| g.id == guest && g.state == ShareGuestState::Allowed) else { return };
         if let Some(out) = &guest.out {
             out.push_snapshot(hosted.rows_for(guest, items), Status { working: working(status) });
+            hosted.queue_images_for(guest, out, items, sources);
             if let Some(ends_at) = hosted.ends_at {
                 out.push(HostMsg::Ends { ends_at });
             }
@@ -772,7 +798,7 @@ impl Shares {
             return Vec::new();
         };
         hosted.next_guest = id;
-        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing);
+        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing, hosted.images.clone());
         hosted.guests.push(Guest {
             id,
             name: peer.name,
@@ -859,13 +885,21 @@ impl Shares {
             return Vec::new();
         }
         let id = hosted.guests[at].id;
-        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing);
+        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing, hosted.images.clone());
         if was == ShareGuestState::Allowed
             && let Some(conversation) = conversation
         {
             let rows = hosted.rows_for(&hosted.guests[at], &conversation.items);
-            out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host: conversation.host, agent: hosted.program.clone(), ends_at: hosted.ends_at, you: GuestId(id), share: hosted.id.clone() });
+            out.push(HostMsg::Welcome {
+                version: PROTOCOL_VERSION,
+                host: conversation.host.clone(),
+                agent: hosted.program.clone(),
+                ends_at: hosted.ends_at,
+                you: GuestId(id),
+                share: hosted.id.clone(),
+            });
             out.push_snapshot(rows, Status { working: working(conversation.status) });
+            hosted.queue_images_for(&hosted.guests[at], &out, &conversation.items, &conversation.sources);
         }
         let guest = &mut hosted.guests[at];
         guest.out = Some(out);
@@ -1072,8 +1106,11 @@ fn apply_one(state: &mut State, report: Report, joined: &mut Vec<String>) -> Vec
         }
         Report::Resync { share, guest } => {
             let key = state.shares.hosted.get(&share).map(|h| ConvKey::new(&h.session, &h.agent));
-            if let Some((items, status)) = key.and_then(|key| crate::conversation::items_and_status(state, &key)) {
-                state.shares.resync(&share, guest, &items, status);
+            if let Some(key) = key
+                && let Some((items, status)) = crate::conversation::items_and_status(state, &key)
+            {
+                let sources = crate::conversation::image_sources(state, &key, &items);
+                state.shares.resync(&share, guest, &items, status, &sources);
             }
             Vec::new()
         }
@@ -1087,7 +1124,8 @@ fn apply_one(state: &mut State, report: Report, joined: &mut Vec<String>) -> Vec
             }
             let conversation = state.shares.returning_conversation(endpoint, share.as_deref()).and_then(|key| {
                 let (items, status) = crate::conversation::items_and_status(state, &key)?;
-                Some(Conversation { host: state.user.clone(), items, status })
+                let sources = crate::conversation::image_sources(state, &key, &items);
+                Some(Conversation { host: state.user.clone(), items, status, sources })
             });
             state.shares.hello(endpoint, share.as_deref(), link, conversation)
         }
@@ -1141,6 +1179,7 @@ mod tests {
             unpaired_until: None,
             pairing: None,
             peers: Vec::new(),
+            images: Arc::default(),
             next_guest: u8::try_from(guests.len()).unwrap(),
             guests,
             working: false,
@@ -1199,14 +1238,61 @@ mod tests {
         let (mut shares, key, mut queue) = shares_with_a_late_guest();
         // The agent's own record came back after a restart: the same old entries under new ids, with no start time or an old one.
         let reloaded = [item("renamed-1", None), item("renamed-2", Some(50)), item("said-after", Some(150))];
-        shares.restarted(&key, &reloaded, ConversationStatus::Idle);
+        shares.restarted(&key, &reloaded, ConversationStatus::Idle, &ImageSources::new());
         let Out::Snapshot { rows, .. } = queue.frames.try_recv().expect("the guest gets the conversation again") else { panic!("a snapshot") };
         assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["said-after"]);
 
-        shares.item(&key, &item("renamed-1", Some(60)));
+        shares.item(&key, &item("renamed-1", Some(60)), &ImageSources::new());
         assert!(queue.frames.try_recv().is_err(), "an update to an old entry stays hidden");
-        shares.item(&key, &item("said-after", Some(150)));
+        shares.item(&key, &item("said-after", Some(150)), &ImageSources::new());
         assert!(matches!(queue.frames.try_recv(), Ok(Out::Msg(HostMsg::Row { row })) if row.id == "said-after"));
+    }
+
+    fn with_image(mut item: Item, id: &str) -> Item {
+        item.images = vec![ktrlr_ops::agent::conversation::ImageRef { id: id.into(), name: format!("{id}.png"), media_type: "image/png".into(), path: None, available: true }];
+        item
+    }
+
+    fn queued_images(queue: &mut gateway::Queue) -> Vec<String> {
+        std::iter::from_fn(|| queue.images.try_recv().ok()).map(|(id, _)| id).collect()
+    }
+
+    #[test]
+    fn a_row_with_an_image_queues_the_image_once_after_the_row_and_an_update_queues_none() {
+        let (mut shares, key, mut queue) = shares_with_a_late_guest();
+        let sources: ImageSources = [("img-1".to_owned(), Source::File("/shots/a.png".into()))].into();
+        let shown = with_image(item("m1", Some(150)), "img-1");
+        shares.item(&key, &shown, &sources);
+        let Ok(Out::Msg(HostMsg::Row { row })) = queue.frames.try_recv() else { panic!("the row") };
+        assert_eq!(row.images.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["img-1"]);
+        assert_eq!(queued_images(&mut queue), ["img-1"]);
+        shares.item(&key, &shown, &sources);
+        assert!(queue.frames.try_recv().is_ok(), "the update itself goes");
+        assert!(queued_images(&mut queue).is_empty(), "its image does not go again");
+    }
+
+    #[test]
+    fn a_snapshot_queues_the_images_of_the_rows_the_guest_sees_and_none_of_a_hidden_row() {
+        let (mut shares, key, mut queue) = shares_with_a_late_guest();
+        let sources: ImageSources = [("old".to_owned(), Source::File("/shots/old.png".into())), ("new".to_owned(), Source::File("/shots/new.png".into()))].into();
+        let items = [with_image(item("before", Some(50)), "old"), with_image(item("after", Some(150)), "new")];
+        shares.restarted(&key, &items, ConversationStatus::Idle, &sources);
+        let Ok(Out::Snapshot { rows, .. }) = queue.frames.try_recv() else { panic!("a snapshot") };
+        assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["after"]);
+        assert_eq!(queued_images(&mut queue), ["new"], "a guest let in later gets no image of a row it never sees");
+        shares.item(&key, &items[0], &sources);
+        assert!(queued_images(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn an_image_the_host_knows_is_gone_goes_as_a_note_and_queues_nothing() {
+        let (mut shares, key, mut queue) = shares_with_a_late_guest();
+        let mut gone = with_image(item("m1", Some(150)), "img-1");
+        gone.images[0].available = false;
+        shares.item(&key, &gone, &ImageSources::new());
+        let Ok(Out::Msg(HostMsg::Row { row })) = queue.frames.try_recv() else { panic!("the row") };
+        assert_eq!(row.images[0].note.as_deref(), Some("Image not available"));
+        assert!(queued_images(&mut queue).is_empty());
     }
 
     fn peer() -> Peer {
@@ -1471,7 +1557,7 @@ mod tests {
     fn a_resync_tells_the_guest_the_end_of_the_share_again() {
         let (mut shares, _key, mut queue) = shares_with_a_late_guest();
         shares.hosted.get_mut("sh-1").unwrap().ends_at = Some(5_000);
-        shares.resync("sh-1", 1, &[], ConversationStatus::Idle);
+        shares.resync("sh-1", 1, &[], ConversationStatus::Idle, &ImageSources::new());
         let mut ends = Vec::new();
         while let Ok(frame) = queue.frames.try_recv() {
             if let Out::Msg(HostMsg::Ends { ends_at }) = frame {
@@ -1481,7 +1567,7 @@ mod tests {
         assert_eq!(ends, [5_000]);
 
         shares.hosted.get_mut("sh-1").unwrap().ends_at = None;
-        shares.resync("sh-1", 1, &[], ConversationStatus::Idle);
+        shares.resync("sh-1", 1, &[], ConversationStatus::Idle, &ImageSources::new());
         assert!(!std::iter::from_fn(|| queue.frames.try_recv().ok()).any(|frame| matches!(frame, Out::Msg(HostMsg::Ends { .. }))), "a manual share has no end to say");
     }
 
@@ -1635,7 +1721,7 @@ mod tests {
         shares.hosted.insert("sh-1".into(), hosted);
 
         let (link, mut dialed) = host.link();
-        let conversation = Conversation { host: "hayden".into(), items: Vec::new(), status: ConversationStatus::Idle };
+        let conversation = Conversation { host: "hayden".into(), items: Vec::new(), status: ConversationStatus::Idle, sources: ImageSources::new() };
         assert_eq!(shares.hello(ep, Some("sh-1"), link, Some(conversation)), vec!["sh-1".to_owned()]);
         assert_eq!(shares.hosted["sh-1"].guests[0].state, ShareGuestState::Allowed);
         assert!(shares.hosted["sh-1"].working, "the guest gets the status in its snapshot; the other guests learn it from status()");
@@ -2080,8 +2166,8 @@ mod tests {
         for (name, source) in files {
             let allowed: &[&str] = match name {
                 "gateway.rs" | "guest.rs" | "proposals.rs" => &[],
-                "mod.rs" => &["ConvKey", "items_and_status"],
-                _ => &["ConvKey", "items_and_status", "show", "send_approved", "can_take_message", "still_holds"],
+                "mod.rs" => &["ConvKey", "items_and_status", "image_sources", "images"],
+                _ => &["ConvKey", "items_and_status", "image_sources", "show", "send_approved", "can_take_message", "still_holds"],
             };
             let uses = conversation_uses(source);
             let strangers: Vec<&String> = uses.iter().filter(|used| !allowed.contains(&used.as_str())).collect();

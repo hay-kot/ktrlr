@@ -15,6 +15,7 @@ ktrlr-kernel = { path = "../kernel" }
 ktrlr-cloud-proto = { path = "../cloud-proto" }
 anyhow = "1"
 base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Unpacks a folder a conversation attachment brought as a tar.
 tar = { version = "0.4.46", default-features = false }
 dunce = "1.0.5"
@@ -71,7 +72,6 @@ ktrlr-cloud-server = { path = "../cloud-server" }
 # An in-process code server on 127.0.0.1 for the share tests, with a guest built on the share crate.
 ktrlr-share-mailbox = { path = "../share-mailbox" }
 tokio = { version = "1", features = ["rt-multi-thread", "net"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
 ktrlr-core-client = { path = "../core-client", features = ["test-support"] }
 tempfile = "3"
 # No default features: the validator would otherwise fetch remote $ref documents, and ours are all inline.

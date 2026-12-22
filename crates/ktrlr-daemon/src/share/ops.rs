@@ -202,6 +202,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             pairing: Some(pairing),
             peers: Vec::new(),
             guests: Vec::new(),
+            images: Arc::default(),
             next_guest: 0,
             working: working(conversation.status),
             ended: None,
@@ -345,6 +346,7 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
     }
     let key = ConvKey::new(&hosted.session, &hosted.agent);
     let (items, status) = crate::conversation::items_and_status(state, &key).ok_or_else(|| conflict("the conversation is gone"))?;
+    let sources = crate::conversation::image_sources(state, &key, &items);
 
     let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
     let (program, ends_at, history) = (hosted.program.clone(), hosted.ends_at, hosted.history);
@@ -362,6 +364,9 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
     let rows = items.iter().filter(|item| guest.shows(item)).map(gateway::row_of).collect();
     out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host, agent: program, ends_at, you: GuestId(guest.id), share: id.clone() });
     out.push_snapshot(rows, Status { working: working(status) });
+    for item in items.iter().filter(|item| guest.shows(item)) {
+        super::queue_images(out, item, &sources);
+    }
     guest.state = ShareGuestState::Allowed;
     guest.proposals_from = if history { 0 } else { hosted.next_proposal };
     hosted.working = working(status);
