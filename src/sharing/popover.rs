@@ -131,9 +131,20 @@ impl EventEmitter<SharePopoverEvent> for SharePopover {}
 /// One row the keyboard cursor can stand on: hosted rows, joined rows, then the three actions, in the order they draw.
 #[derive(Clone, Debug, PartialEq)]
 struct NavRow {
+    key: RowKey,
     label: String,
     /// What Enter does, or why the row is faded and cannot act.
     event: Result<SharePopoverEvent, &'static str>,
+}
+
+/// What a row is, so a cursor follows its row when others are added or removed above it.
+#[derive(Clone, Debug, PartialEq)]
+enum RowKey {
+    Hosted(String),
+    Joined(String),
+    SharePane,
+    Join,
+    StopAll,
 }
 
 impl NavItem for NavRow {
@@ -143,18 +154,27 @@ impl NavItem for NavRow {
 }
 
 fn nav_rows(model: &Model, focused: &Option<(String, String)>) -> Vec<NavRow> {
-    let hosted = model.hosted.iter().map(|row| NavRow { label: row.agent.clone(), event: Ok(SharePopoverEvent::ShowShare { session: row.session.clone(), agent: row.agent.clone() }) });
-    let joined = model.joined.iter().map(|row| NavRow { label: row.host.clone(), event: Ok(SharePopoverEvent::ShowJoined { joined: row.id.clone() }) });
-    let share_pane = NavRow { label: SHARE_PANE.to_owned(), event: focused.clone().map(|(session, agent)| SharePopoverEvent::ShareThisPane { session, agent }).ok_or(NOT_A_CONVERSATION) };
-    let join = NavRow { label: JOIN.to_owned(), event: Ok(SharePopoverEvent::Join) };
-    let stop_all = NavRow { label: STOP_ALL.to_owned(), event: if model.hosted.is_empty() { Err(NOTHING_SHARED) } else { Ok(SharePopoverEvent::StopAll) } };
+    let hosted = model.hosted.iter().map(|row| NavRow {
+        key: RowKey::Hosted(row.id.clone()),
+        label: row.agent.clone(),
+        event: Ok(SharePopoverEvent::ShowShare { session: row.session.clone(), agent: row.agent.clone() }),
+    });
+    let joined = model.joined.iter().map(|row| NavRow { key: RowKey::Joined(row.id.clone()), label: row.host.clone(), event: Ok(SharePopoverEvent::ShowJoined { joined: row.id.clone() }) });
+    let share_pane =
+        NavRow { key: RowKey::SharePane, label: SHARE_PANE.to_owned(), event: focused.clone().map(|(session, agent)| SharePopoverEvent::ShareThisPane { session, agent }).ok_or(NOT_A_CONVERSATION) };
+    let join = NavRow { key: RowKey::Join, label: JOIN.to_owned(), event: Ok(SharePopoverEvent::Join) };
+    let stop_all = NavRow { key: RowKey::StopAll, label: STOP_ALL.to_owned(), event: if model.hosted.is_empty() { Err(NOTHING_SHARED) } else { Ok(SharePopoverEvent::StopAll) } };
     hosted.chain(joined).chain([share_pane, join, stop_all]).collect()
 }
 
-/// Keeps a cursor valid after the rows changed under it: past the end it sits on the last row, and on a row that cannot act any more it clears.
-fn settle(cursor: Option<usize>, rows: &[NavRow]) -> Option<usize> {
-    let at = cursor?.min(rows.len().checked_sub(1)?);
-    (!rows[at].skip()).then_some(at)
+/// The index of the cursor's row. A row that went, or that cannot act any more, leaves no cursor.
+fn resolve(cursor: &Option<RowKey>, rows: &[NavRow]) -> Option<usize> {
+    let key = cursor.as_ref()?;
+    rows.iter().position(|row| &row.key == key && !row.skip())
+}
+
+fn key_at(at: Option<usize>, rows: &[NavRow]) -> Option<RowKey> {
+    at.map(|at| rows[at].key.clone())
 }
 
 fn moved(cursor: Option<usize>, key: NavKey, rows: &[NavRow]) -> Option<usize> {
@@ -186,8 +206,8 @@ pub struct SharePopover {
     /// The conversation the focused pane shows, as its session and agent; none when the focused pane is something else.
     focused: Option<(String, String)>,
     focus: FocusHandle,
-    /// The row a key moved to, as an index into `nav_rows`. None until a key moves it, so pointer users see no cursor.
-    cursor: Option<usize>,
+    /// The row a key moved to. A row's identity, not its index, so the highlight stays on it when rows come and go. None until a key moves it, so pointer users see no cursor.
+    cursor: Option<RowKey>,
 }
 
 impl SharePopover {
@@ -199,7 +219,7 @@ impl SharePopover {
 
     #[cfg(test)]
     pub fn cursor(&self) -> Option<usize> {
-        self.cursor
+        resolve(&self.cursor, &nav_rows(&self.model(), &self.focused))
     }
 
     fn key_down(&mut self, keystroke: &Keystroke, window: &Window, cx: &mut Context<Self>) {
@@ -213,9 +233,9 @@ impl SharePopover {
             return;
         }
         let rows = nav_rows(&self.model(), &self.focused);
-        let at = settle(self.cursor, &rows);
+        let at = resolve(&self.cursor, &rows);
         if let Some(letter) = letter_of(keystroke) {
-            self.cursor = next_starting_with(at, letter, &rows).or(at);
+            self.cursor = key_at(next_starting_with(at, letter, &rows).or(at), &rows);
         } else if modifiers.shift {
             return;
         } else {
@@ -228,7 +248,7 @@ impl SharePopover {
                         cx.emit(event.clone());
                     }
                 }
-                Some(key) => self.cursor = moved(at, key, &rows),
+                Some(key) => self.cursor = key_at(moved(at, key, &rows), &rows),
             }
         }
         cx.notify();
@@ -405,8 +425,8 @@ impl Render for SharePopover {
         let model = self.model();
         let this = cx.entity().downgrade();
         let rows = nav_rows(&model, &self.focused);
-        self.cursor = settle(self.cursor, &rows);
-        let cursor = self.cursor;
+        let cursor = resolve(&self.cursor, &rows);
+        self.cursor = key_at(cursor, &rows);
         let joined_at = model.hosted.len();
         let actions_at = joined_at + model.joined.len();
         let hosted: Vec<AnyElement> = model.hosted.iter().enumerate().map(|(n, row)| self.hosted_row(n, row, cursor == Some(n), cx)).collect();
@@ -460,7 +480,7 @@ impl Render for SharePopover {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Joined, Model, NavKey, NavRow, SharePopoverEvent, Shares, Tile, moved, next_starting_with, settle};
+    use super::{Joined, Model, NavKey, NavRow, RowKey, SharePopoverEvent, Shares, Tile, moved, next_starting_with, resolve};
 
     fn share(id: &str, machine: &str, session: &str, extra: &str) -> Value {
         let mut raw = json!({ "id": id, "machine": machine, "session": session, "agent": "claude", "state": "live", "created_at": 5, "guests": [] });
@@ -510,7 +530,7 @@ mod tests {
 
     /// 0 and 1 hosted, 2 joined, 3 a faded action, 4 and 5 actions.
     fn rows(len: usize) -> Vec<NavRow> {
-        let row = |label: &str, off: bool| NavRow { label: label.to_owned(), event: if off { Err("why") } else { Ok(SharePopoverEvent::Join) } };
+        let row = |label: &str, off: bool| NavRow { key: RowKey::Hosted(label.to_owned()), label: label.to_owned(), event: if off { Err("why") } else { Ok(SharePopoverEvent::Join) } };
         [row("claude", false), row("codex", false), row("Priya", false), row("Share this pane...", true), row("Join with a code...", false), row("Stop all", false)].into_iter().take(len).collect()
     }
 
@@ -536,12 +556,39 @@ mod tests {
         assert_eq!(next_starting_with(None, 's', &rows), Some(5), "the faded Share this pane is no target");
     }
 
+    fn named(key: RowKey, label: &str) -> NavRow {
+        NavRow { key, label: label.to_owned(), event: Ok(SharePopoverEvent::Join) }
+    }
+
+    fn live_rows(hosted: &[&str]) -> Vec<NavRow> {
+        let mut rows: Vec<NavRow> = hosted.iter().map(|id| named(RowKey::Hosted((*id).to_owned()), id)).collect();
+        rows.push(named(RowKey::Joined("j1".to_owned()), "Priya"));
+        rows.push(NavRow { key: RowKey::SharePane, label: "Share this pane...".to_owned(), event: Err("why") });
+        rows.push(named(RowKey::Join, "Join with a code..."));
+        rows.push(named(RowKey::StopAll, "Stop all"));
+        rows
+    }
+
     #[test]
-    fn a_cursor_clamps_when_rows_go_and_clears_on_a_row_that_cannot_act() {
-        assert_eq!(settle(None, &rows(6)), None);
-        assert_eq!(settle(Some(5), &rows(6)), Some(5));
-        assert_eq!(settle(Some(5), &rows(3)), Some(2), "rows that went leave the cursor on the last one");
-        assert_eq!(settle(Some(3), &rows(6)), None, "a row that became faded loses it");
-        assert_eq!(settle(Some(1), &[]), None, "no rows, no cursor");
+    fn a_cursor_resolves_to_its_row_and_clears_on_a_row_that_cannot_act() {
+        assert_eq!(resolve(&None, &rows(6)), None);
+        assert_eq!(resolve(&Some(RowKey::Hosted("nope".to_owned())), &rows(6)), None, "no such row");
+        assert_eq!(resolve(&Some(RowKey::Hosted("Priya".to_owned())), &rows(6)), Some(2));
+        assert_eq!(resolve(&Some(RowKey::Hosted("Share this pane...".to_owned())), &rows(6)), None, "a row that became faded loses it");
+        assert_eq!(resolve(&Some(RowKey::Join), &[]), None, "no rows, no cursor");
+    }
+
+    #[test]
+    fn the_cursor_stays_on_its_row_when_a_row_above_it_goes() {
+        let cursor = Some(RowKey::Join);
+        assert_eq!(resolve(&cursor, &live_rows(&["a", "b"])), Some(4));
+        assert_eq!(resolve(&cursor, &live_rows(&["b"])), Some(3), "still Join, not Stop all");
+    }
+
+    #[test]
+    fn the_cursor_clears_when_its_own_row_goes() {
+        let cursor = Some(RowKey::Hosted("a".to_owned()));
+        assert_eq!(resolve(&cursor, &live_rows(&["a", "b"])), Some(0));
+        assert_eq!(resolve(&cursor, &live_rows(&["b"])), None);
     }
 }
