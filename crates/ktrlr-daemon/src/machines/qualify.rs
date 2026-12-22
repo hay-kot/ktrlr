@@ -652,6 +652,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "share.reject",
     "share.join",
     "share.joined",
+    "share.joined_image",
     "share.leave",
     "share.propose",
     "share.withdraw",
@@ -907,6 +908,11 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         for decision in reply.get_mut("decisions").and_then(Value::as_array_mut).into_iter().flatten() {
             share_decision(machine, decision);
         }
+    } else if method == "share.joined_image" {
+        if let Some(slot) = reply.get_mut("machine") {
+            set_machine(slot, machine);
+        }
+        qualify_field(machine, reply, "joined");
     } else if method.starts_with("share.") {
         share_row(machine, reply);
     } else if method == "ask.list" {

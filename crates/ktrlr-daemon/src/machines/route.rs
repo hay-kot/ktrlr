@@ -82,7 +82,7 @@ const BY_SESSION: &[&str] = &[
 /// Ops whose target is a share id under `share`: the share lives on the machine its id names.
 const BY_SHARE: &[&str] = &["share.show", "share.allow", "share.deny", "share.invite", "share.remove", "share.extend", "share.stop", "share.approve", "share.reject"];
 /// Ops whose target is a joined share id under `joined`: the joined share lives on the machine its id names.
-const BY_JOINED: &[&str] = &["share.joined", "share.leave", "share.propose", "share.withdraw"];
+const BY_JOINED: &[&str] = &["share.joined", "share.joined_image", "share.leave", "share.propose", "share.withdraw"];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
 const READS: &[&str] = &[
@@ -146,6 +146,7 @@ const READS: &[&str] = &[
     "share.show",
     "share.decisions",
     "share.joined",
+    "share.joined_image",
     "drive.projects",
     "drive.list",
     "drive.read",

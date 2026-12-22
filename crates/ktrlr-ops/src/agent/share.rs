@@ -1024,11 +1024,60 @@ impl Op for ShareJoined {
         toolset: TOOLSET,
         summary: "Show one joined share with the conversation's rows",
         guidance: "The joined share and its rows, oldest first, as conversation items: text, kind, tool call, event, streaming, parent. \
-                   Nothing else of the host's conversation: no images, files or paths. A daemon holds at most 5000 rows and 32 MiB of them per joined share and drops the oldest first. \
+                   Images are listed with their availability; share.joined_image reads their bytes. Nothing else of the host's conversation: no files or paths. A daemon holds at most 5000 rows and 32 MiB of them per joined share and drops the oldest first. \
                    revision rises each time the host sends the whole conversation again; read the rows again then, and apply share.row events (replace by id) between.",
     };
     type In = JoinedRef;
     type Out = JoinedView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct JoinedImageIn {
+    /// The joined share's id, `sj-1a2b3c4d`, or with its machine, `box/sj-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub joined: String,
+    /// The image's id, from a row's `images`.
+    #[arg(index = 2)]
+    pub image: String,
+}
+
+impl Validate for JoinedImageIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.joined.trim().is_empty() {
+            return Err(invalid("give the joined share's id"));
+        }
+        if self.image.trim().is_empty() {
+            return Err(invalid("give the image's id"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct JoinedImage {
+    pub joined: String,
+    pub machine: String,
+    pub image: String,
+    pub media_type: String,
+    /// The image's bytes, base64.
+    pub data: String,
+}
+
+pub struct ShareJoinedImage;
+
+impl Op for ShareJoinedImage {
+    const SPEC: Spec = Spec {
+        name: "share.joined_image",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Read an image of a joined share's conversation",
+        guidance: "Answer the bytes (base64) and media type of an image a row of share.joined names in its images, once the host has sent it. \
+                   The host sends each image once per link, scaled to at most 512 KiB; a row's image stays available: false until its bytes arrive, or for good with the reason as its name. \
+                   Fails with kind not_found when this daemon holds no such image.",
+    };
+    type In = JoinedImageIn;
+    type Out = JoinedImage;
 }
 
 pub struct ShareLeave;

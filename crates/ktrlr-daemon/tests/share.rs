@@ -1133,6 +1133,65 @@ fn leaving_tells_the_host_the_guest_left_ends_the_joined_share_as_left_and_leavi
     assert_eq!(kind(&p.gconn.call("share.joined", json!({"joined": p.joined})).unwrap_err()), "not_found");
 }
 
+/// A PNG of `side` pixels square. Noise does not compress, so a big one stays over the share's per-image limit.
+fn png(side: u32, noisy: bool) -> Vec<u8> {
+    use image::ImageEncoder as _;
+    let image = image::RgbImage::from_fn(side, side, |x, y| {
+        let n = x.wrapping_mul(2654435761).wrapping_add(y.wrapping_mul(40503)).wrapping_mul(2246822519);
+        if noisy { image::Rgb([(n >> 8) as u8, (n >> 16) as u8, (n >> 24) as u8]) } else { image::Rgb([10, 20, 30]) }
+    });
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out).write_image(image.as_raw(), side, side, image::ExtendedColorType::Rgb8).unwrap();
+    out
+}
+
+#[test]
+fn a_guest_reads_the_images_of_the_shared_conversation_from_its_own_daemon_and_a_big_one_comes_scaled() {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let mut pair = joined_pair("Alex Kim");
+    pair.live("Alex Kim");
+    pair.host.answer(&mut pair.hconn, &pair.shared);
+    let (small, big) = (png(4, false), png(1100, true));
+    assert!(small.len() < 512 * 1024 && big.len() > 512 * 1024);
+    let mut paths = Vec::new();
+    for (name, bytes) in [("small.png", &small), ("big.png", &big)] {
+        let attached = pair.hconn.call("conversation.attach", json!({"session": pair.shared, "name": name, "data": b64.encode(bytes)})).unwrap();
+        paths.push(attached["path"].clone());
+    }
+    pair.hconn.call("conversation.send", json!({"session": pair.shared, "text": "look", "attachments": paths})).unwrap();
+    let images_of = |view: &Value| -> Vec<Value> {
+        view["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "user" && r["text"].as_str().is_some_and(|t| t.starts_with("look")))
+            .map(|r| r["images"].as_array().cloned().unwrap_or_default())
+            .unwrap_or_default()
+    };
+    let shown = joined_until(&mut pair.gconn, &pair.joined, |v| {
+        let images = images_of(v);
+        images.len() == 2 && images.iter().all(|i| i["available"] == true)
+    });
+    let images = images_of(&shown);
+    let (small_id, big_id) = (images[0]["id"].as_str().unwrap(), images[1]["id"].as_str().unwrap());
+
+    let read = pair.gconn.call("share.joined_image", json!({"joined": pair.joined, "image": small_id})).unwrap();
+    assert_eq!((read["media_type"].as_str(), read["data"].as_str(), read["image"].as_str()), (Some("image/png"), Some(b64.encode(&small).as_str()), Some(small_id)), "a small image goes as it is");
+    assert_eq!(read["machine"], "local");
+    let read = pair.gconn.call("share.joined_image", json!({"joined": pair.joined, "image": big_id})).unwrap();
+    let bytes = b64.decode(read["data"].as_str().unwrap()).unwrap();
+    assert_eq!(read["media_type"], "image/jpeg", "an opaque image over the limit is scaled to a JPEG");
+    assert!(bytes.len() <= 512 * 1024 && bytes.len() < big.len(), "{}", bytes.len());
+
+    let unknown = pair.gconn.call("share.joined_image", json!({"joined": pair.joined, "image": "img-none"})).unwrap_err();
+    assert_eq!(kind(&unknown), "not_found", "{unknown}");
+    let no_share = pair.gconn.call("share.joined_image", json!({"joined": "sj-none", "image": small_id})).unwrap_err();
+    assert_eq!(kind(&no_share), "not_found", "{no_share}");
+    let host_side = pair.hconn.call("share.joined_image", json!({"joined": pair.joined, "image": small_id})).unwrap_err();
+    assert_eq!(kind(&host_side), "not_found", "the host joined nothing: {host_side}");
+}
+
 fn guest_of(share: &Value, id: u8) -> &Value {
     share["guests"].as_array().unwrap().iter().find(|g| g["id"] == id).unwrap()
 }

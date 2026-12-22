@@ -1,5 +1,6 @@
 //! Images in the conversation view. An item names its images (`images`, each an id, a name and maybe a path); the
-//! bytes come from `conversation.image` on the daemon of the session's machine, never from this machine's disk.
+//! bytes come from `conversation.image` on the daemon of the session's machine, never from this machine's disk. A joined
+//! share's images come from `share.joined_image` on the daemon that joined: the host sent them over the share link.
 //! A thumbnail opens the `conversation-image` view kind full size, in a modal overlay the window opens, as a Drive
 //! diagram does.
 
@@ -25,9 +26,27 @@ pub enum Loaded {
     Failed,
 }
 
+/// Where an image's bytes come from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ImageOrigin {
+    /// An image of a session's conversation, by its agent's name.
+    Conversation { session: String, agent: String },
+    /// An image of a joined share, by the joined share's id with its machine.
+    Joined(String),
+}
+
+impl ImageOrigin {
+    /// The daemon call that answers image `image`.
+    pub fn request(&self, image: &str) -> (&'static str, Value) {
+        match self {
+            ImageOrigin::Conversation { session, agent } => ("conversation.image", json!({ "session": session, "agent": agent, "image": image })),
+            ImageOrigin::Joined(joined) => ("share.joined_image", json!({ "joined": joined, "image": image })),
+        }
+    }
+}
+
 struct Job {
-    session: String,
-    agent: String,
+    source: ImageOrigin,
     image: String,
     answer: async_channel::Sender<Result<Arc<RenderImage>, String>>,
 }
@@ -39,7 +58,7 @@ static ADDED: Condvar = Condvar::new();
 /// Loads an image on threads of its own, one per connection the images have. A read can hang for a while and a long chat
 /// asks for dozens at once: on the background executor they would take the threads that every click's call runs on. The
 /// newest ask goes first, since that is what the person looks at. Drop the future to take the ask back.
-pub async fn load_soon(session: String, agent: String, image: String) -> Result<Arc<RenderImage>, String> {
+pub async fn load_soon(source: ImageOrigin, image: String) -> Result<Arc<RenderImage>, String> {
     static LOADERS: std::sync::Once = std::sync::Once::new();
     if cfg!(test) {
         return Err("no daemon under test".to_owned());
@@ -52,7 +71,7 @@ pub async fn load_soon(session: String, agent: String, image: String) -> Result<
         }
     });
     let (answer, answered) = async_channel::bounded(1);
-    JOBS.lock().unwrap_or_else(PoisonError::into_inner).push(Job { session, agent, image, answer });
+    JOBS.lock().unwrap_or_else(PoisonError::into_inner).push(Job { source, image, answer });
     ADDED.notify_one();
     answered.recv().await.map_err(|_| "the image was not loaded".to_owned())?
 }
@@ -69,24 +88,23 @@ fn load_jobs() {
             }
         };
         drop(jobs);
-        let _ = job.answer.try_send(load(&job.session, &job.agent, &job.image));
+        let _ = job.answer.try_send(load(&job.source, &job.image));
     }
 }
 
-/// Reads image `image` of a conversation (`session`, by its agent's name) through the daemon and decodes
-/// it, off the main thread. The view
+/// Reads image `image` from `source` through the daemon and decodes it, off the main thread. The view
 /// that asked redraws itself with the result: gpui's asset cache notifies whichever view drew the image first, and a
 /// cached conversation pane drawn inside a list can miss that and keep an empty box.
-fn load(session: &str, agent: &str, image: &str) -> Result<Arc<RenderImage>, String> {
-    let params = json!({ "session": session, "agent": agent, "image": image });
-    let result = crate::daemon::call("conversation.image", params).map_err(|e| e.message).and_then(|reply| decode(&reply));
+fn load(source: &ImageOrigin, image: &str) -> Result<Arc<RenderImage>, String> {
+    let (op, params) = source.request(image);
+    let result = crate::daemon::call(op, params).map_err(|e| e.message).and_then(|reply| decode(&reply));
     if let Err(e) = &result {
-        tracing::warn!(session, image, "cannot show a conversation image: {}", ktrlr_proto::log::redact(e));
+        tracing::warn!(?source, image, "cannot show a conversation image: {}", ktrlr_proto::log::redact(e));
     }
     result
 }
 
-/// `conversation.image`'s answer as an image gpui draws.
+/// A daemon's image answer (`conversation.image`, `share.joined_image`) as an image gpui draws.
 fn decode(reply: &Value) -> Result<Arc<RenderImage>, String> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(reply["data"].as_str().unwrap_or_default()).map_err(|e| e.to_string())?;
     decode_bytes(&bytes).map_err(|e| format!("{e} ({})", reply["media_type"].as_str().unwrap_or_default()))
@@ -111,8 +129,16 @@ pub fn element(loaded: &Loaded, fit: ObjectFit) -> AnyElement {
 }
 
 /// What a thumbnail hands the window to open full size: the overlay view's props.
-pub fn props(session: &str, agent: &str, image: &Value) -> Value {
-    json!({ "session": session, "agent": agent, "image": image["id"], "name": image["name"], "path": image["path"] })
+pub fn props(source: &ImageOrigin, image: &Value) -> Value {
+    let mut props = json!({ "image": image["id"], "name": image["name"], "path": image["path"] });
+    match source {
+        ImageOrigin::Conversation { session, agent } => {
+            props["session"] = json!(session);
+            props["agent"] = json!(agent);
+        }
+        ImageOrigin::Joined(joined) => props["joined"] = json!(joined),
+    }
+    props
 }
 
 /// What the view asks the window to do: the window owns the overlay.
@@ -124,8 +150,7 @@ impl EventEmitter<ImageViewEvent> for ImageView {}
 
 /// One image full size: fitted to the overlay, never larger than its own pixels.
 pub struct ImageView {
-    session: String,
-    agent: String,
+    source: ImageOrigin,
     image: String,
     name: String,
     path: Option<String>,
@@ -138,17 +163,19 @@ impl ImageView {
     pub fn from_props(props: &Value, cx: &mut Context<Self>) -> Self {
         let text = |key: &str| props[key].as_str().unwrap_or_default().to_owned();
         let mut view = ImageView {
-            session: text("session"),
-            agent: text("agent"),
+            source: match props["joined"].as_str() {
+                Some(joined) => ImageOrigin::Joined(joined.to_owned()),
+                None => ImageOrigin::Conversation { session: text("session"), agent: text("agent") },
+            },
             image: text("image"),
             name: text("name"),
             path: props["path"].as_str().map(str::to_owned),
             loaded: Loaded::Loading,
             load: None,
         };
-        let (session, agent, image) = (view.session.clone(), view.agent.clone(), view.image.clone());
+        let (source, image) = (view.source.clone(), view.image.clone());
         view.load = Some(cx.spawn(async move |this, cx| {
-            let result = load_soon(session, agent, image).await;
+            let result = load_soon(source, image).await;
             let _ = this.update(cx, |this, cx| {
                 this.loaded = result.map_or(Loaded::Failed, Loaded::Ready);
                 cx.notify();
@@ -204,7 +231,7 @@ impl Render for ImageView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{decode, props};
+    use super::{ImageOrigin, decode, props};
     use base64::Engine as _;
     use serde_json::json;
 
@@ -219,8 +246,19 @@ mod tests {
     }
 
     #[test]
+    fn a_joined_share_reads_its_images_from_the_guests_own_daemon() {
+        let joined = ImageOrigin::Joined("box/sj-1a2b3c4d".into());
+        assert_eq!(joined.request("img-1"), ("share.joined_image", json!({ "joined": "box/sj-1a2b3c4d", "image": "img-1" })));
+        let session = ImageOrigin::Conversation { session: "box/s-1".into(), agent: "claude".into() };
+        assert_eq!(session.request("img-1"), ("conversation.image", json!({ "session": "box/s-1", "agent": "claude", "image": "img-1" })));
+        let props = props(&joined, &json!({ "id": "img-1", "name": "shot.png" }));
+        assert_eq!((props["joined"].as_str(), props["session"].as_str()), (Some("box/sj-1a2b3c4d"), None));
+    }
+
+    #[test]
     fn props_carry_what_the_overlay_shows() {
-        let props = props("local/s-1", "claude-2", &json!({ "id": "img-1", "name": "shot.png", "path": "/tmp/shot.png", "available": true }));
+        let source = ImageOrigin::Conversation { session: "local/s-1".into(), agent: "claude-2".into() };
+        let props = props(&source, &json!({ "id": "img-1", "name": "shot.png", "path": "/tmp/shot.png", "available": true }));
         assert_eq!(
             (props["session"].as_str(), props["agent"].as_str(), props["image"].as_str(), props["name"].as_str(), props["path"].as_str()),
             (Some("local/s-1"), Some("claude-2"), Some("img-1"), Some("shot.png"), Some("/tmp/shot.png"))

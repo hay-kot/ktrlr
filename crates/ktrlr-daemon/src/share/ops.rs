@@ -9,8 +9,8 @@ use ::share::{Code, EndpointConfig, Mailbox, MailboxChannel, Nameplate, RelayUrl
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::share::{
     ProposalState, ShareAllow, ShareApprove, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDecision, ShareDecisions, ShareDecisionsIn, ShareDecisionsOut, ShareDeny, ShareExtend,
-    ShareGuestIn, ShareGuestState, ShareInvite, ShareJoin, ShareJoined, ShareLeave, ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove, ShareSettings,
-    ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareView, ShareWithdraw,
+    ShareGuestIn, ShareGuestState, ShareInvite, ShareJoin, ShareJoined, ShareJoinedImage, ShareLeave, ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove,
+    ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareView, ShareWithdraw,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -62,6 +62,7 @@ pub fn share_handlers(router: &mut Router) {
     router.bind::<ShareList>(|ctx, _| Ok(ShareListOut { shares: ctx.state.shares.views(), joined: ctx.state.shares.joined_views(), machines: Vec::new() }));
     router.bind_free::<ShareJoin>(|inner, _, input| guest::join(inner, input));
     router.bind_free::<ShareJoined>(|inner, _, input| guest::joined_with_rows(inner, &input.joined));
+    router.bind::<ShareJoinedImage>(|ctx, input| guest::joined_image(ctx.state, &input));
     router.bind_free::<ShareLeave>(|inner, _, input| guest::leave(inner, input));
     router.bind::<ShareShow>(|ctx, input| show(ctx.state, &input));
     router.bind::<ShareDecisions>(|ctx, input| decisions(ctx.state, &input));

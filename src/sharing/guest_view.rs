@@ -81,7 +81,7 @@ impl GuestView {
             conversation.update(cx, |conversation, cx| conversation.set_host(&host, cx));
         } else {
             let session = conversation_session(&self.joined);
-            let conversation = cx.new(|cx| ConversationView::guest(&session, CONVERSATION_AGENT, &host, window, cx));
+            let conversation = cx.new(|cx| ConversationView::guest(&self.joined, &session, CONVERSATION_AGENT, &host, window, cx));
             self._conversation = Some(cx.subscribe_in(&conversation, window, |this: &mut Self, _, event: &ConversationViewEvent, window, cx| match event {
                 ConversationViewEvent::WithdrawProposal { proposal } => cx.emit(GuestViewEvent::Withdraw { joined: this.joined.clone(), proposal: proposal.clone() }),
                 ConversationViewEvent::EditProposal { text } => this.composer.update(cx, |composer, cx| composer.bring_back(text, window, cx)),
@@ -271,6 +271,7 @@ impl Render for GuestView {
 #[cfg(test)]
 mod tests {
     use super::{GuestView, GuestViewEvent};
+    use crate::conversation_image::Loaded;
     use crate::daemon;
     use gpui::{AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div, px};
     use serde_json::{Value, json};
@@ -527,6 +528,29 @@ mod tests {
         let ended = cx.debug_bounds("guest-ended").unwrap();
         assert_eq!((ended.size.height, ended.origin.y), (info.size.height, info.origin.y), "the same slot, the same height");
         assert_eq!(cx.debug_bounds("guest-transcript"), Some(transcript), "the transcript does not move");
+    }
+
+    #[gpui::test]
+    fn a_failed_image_is_asked_for_again_once_the_host_has_sent_it(cx: &mut TestAppContext) {
+        let with_image = |available: bool| {
+            let mut row = message("m1", "user", "look");
+            row["images"] = json!([{ "id": "img-1", "name": "shot.png", "media_type": "image/png", "available": available }]);
+            row
+        };
+        let loaded = |host: &Entity<Host>, cx: &mut VisualTestContext| {
+            let view = cx.read(|cx| host.read(cx).view.clone());
+            cx.read(|cx| view.read(cx).conversation.clone().map(|c| c.read(cx).image_loaded("img-1").cloned()))
+        };
+        let id = hold("sj-image", "live", json!({ "revision": 1 }), vec![with_image(true)]);
+        let (host, cx) = open(cx, &id);
+        draw(cx);
+        assert!(matches!(loaded(&host, cx), Some(Some(Loaded::Failed))), "no daemon under test: the load failed");
+        hold("sj-image", "live", json!({ "revision": 2 }), vec![with_image(false)]);
+        sync(&host, cx);
+        assert!(matches!(loaded(&host, cx), Some(None)), "an image that is not available again forgets its failed load");
+        hold("sj-image", "live", json!({ "revision": 3 }), vec![with_image(true)]);
+        sync(&host, cx);
+        assert!(matches!(loaded(&host, cx), Some(Some(Loaded::Failed | Loaded::Loading))), "the image is asked for again");
     }
 
     #[test]

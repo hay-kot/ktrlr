@@ -76923,7 +76923,7 @@
     },
     {
       "effect": "read",
-      "guidance": "The joined share and its rows, oldest first, as conversation items: text, kind, tool call, event, streaming, parent. Nothing else of the host's conversation: no images, files or paths. A daemon holds at most 5000 rows and 32 MiB of them per joined share and drops the oldest first. revision rises each time the host sends the whole conversation again; read the rows again then, and apply share.row events (replace by id) between.",
+      "guidance": "The joined share and its rows, oldest first, as conversation items: text, kind, tool call, event, streaming, parent. Images are listed with their availability; share.joined_image reads their bytes. Nothing else of the host's conversation: no files or paths. A daemon holds at most 5000 rows and 32 MiB of them per joined share and drops the oldest first. revision rises each time the host sends the whole conversation again; read the rows again then, and apply share.row events (replace by id) between.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -77727,6 +77727,63 @@
         "type": "object"
       },
       "summary": "Show one joined share with the conversation's rows",
+      "toolset": "share"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer the bytes (base64) and media type of an image a row of share.joined names in its images, once the host has sent it. The host sends each image once per link, scaled to at most 512 KiB; a row's image stays available: false until its bytes arrive, or for good with the reason as its name. Fails with kind not_found when this daemon holds no such image.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "image": {
+            "description": "The image's id, from a row's `images`.",
+            "type": "string"
+          },
+          "joined": {
+            "description": "The joined share's id, `sj-1a2b3c4d`, or with its machine, `box/sj-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "joined",
+          "image"
+        ],
+        "title": "JoinedImageIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.joined_image",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "description": "The image's bytes, base64.",
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "joined": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "media_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "joined",
+          "machine",
+          "image",
+          "media_type",
+          "data"
+        ],
+        "title": "JoinedImage",
+        "type": "object"
+      },
+      "summary": "Read an image of a joined share's conversation",
       "toolset": "share"
     },
     {

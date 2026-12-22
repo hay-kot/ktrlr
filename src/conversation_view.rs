@@ -309,6 +309,8 @@ pub struct ConversationView {
     /// A joined share's conversation (a guest reads it): the host's name. It has no composer, header or way to answer the agent, and
     /// its rows come from the joined share, not from a session.
     guest: Option<String>,
+    /// The joined share this guest view reads, with its machine: its images come from `share.joined_image`.
+    joined: Option<String>,
     /// Guests whose Allow or Deny was clicked and has not had time to come back as news: their buttons wait, so a second click is not a second call.
     answering: std::collections::BTreeSet<u8>,
     /// Invite another and +1 hour clicks that have not had time to come back as news: their buttons wait, so a second click does not
@@ -1031,6 +1033,7 @@ impl ConversationView {
             shells: shells::Shells::default(),
             share_open: false,
             guest: props["guest"].as_bool().unwrap_or(false).then(String::new),
+            joined: None,
             answering: std::collections::BTreeSet::new(),
             share_calls: std::collections::BTreeSet::new(),
             share_now: std::time::Instant::now(),
@@ -1072,9 +1075,10 @@ impl ConversationView {
         self.list.scroll_by(by);
     }
 
-    pub fn guest(session: &str, agent: &str, host: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn guest(joined: &str, session: &str, agent: &str, host: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut view = Self::from_props(&json!({ "session": session, "agent": agent, "guest": true }), window, cx);
         view.guest = Some(host.to_owned());
+        view.joined = Some(joined.to_owned());
         view
     }
 
@@ -1734,6 +1738,11 @@ impl ConversationView {
     }
 
     #[cfg(test)]
+    pub fn image_loaded(&self, id: &str) -> Option<&crate::conversation_image::Loaded> {
+        self.images.get(id)
+    }
+
+    #[cfg(test)]
     pub fn holds_file(&self, path: &std::path::Path) -> bool {
         self.files.holds(path)
     }
@@ -2265,14 +2274,21 @@ impl ConversationView {
 
     /// Image `id` as far as it has loaded; the first ask starts the load. The thumbnail's box has a fixed size, so the
     /// result only needs a redraw, not a remeasure.
+    fn image_source(&self) -> crate::conversation_image::ImageOrigin {
+        match &self.joined {
+            Some(joined) => crate::conversation_image::ImageOrigin::Joined(joined.clone()),
+            None => crate::conversation_image::ImageOrigin::Conversation { session: self.session.clone(), agent: self.agent.clone() },
+        }
+    }
+
     fn image(&mut self, id: &str, cx: &mut Context<Self>) -> crate::conversation_image::Loaded {
         if let Some(loaded) = self.images.get(id) {
             return loaded.clone();
         }
         self.images.insert(id.to_owned(), crate::conversation_image::Loaded::Loading);
-        let ((session, agent), image) = (self.key(), id.to_owned());
+        let (source, image) = (self.image_source(), id.to_owned());
         let load = cx.spawn(async move |this, cx| {
-            let result = crate::conversation_image::load_soon(session, agent, image.clone()).await;
+            let result = crate::conversation_image::load_soon(source, image.clone()).await;
             let _ = this.update(cx, |this, cx| {
                 this.images.insert(image, result.map_or(crate::conversation_image::Loaded::Failed, crate::conversation_image::Loaded::Ready));
                 cx.notify();
@@ -2280,6 +2296,13 @@ impl ConversationView {
         });
         self.image_loads.insert(id.to_owned(), load);
         crate::conversation_image::Loaded::Loading
+    }
+
+    fn forget_failed_image(&mut self, id: &str) {
+        if matches!(self.images.get(id), Some(crate::conversation_image::Loaded::Failed)) {
+            self.images.remove(id);
+            self.image_loads.remove(id);
+        }
     }
 
     fn thumbnails(&mut self, owner: &str, images: &[Value], cx: &mut Context<Self>) -> impl IntoElement {
@@ -2295,9 +2318,11 @@ impl ConversationView {
         let tip: SharedString = path.clone().unwrap_or_else(|| name.clone()).into();
         let element_id = SharedString::from(format!("conversation-image-{owner}-{n}"));
         if image["available"] == false {
+            // A guest's image turns available when the host's bytes arrive: a load that failed before must not stick.
+            self.forget_failed_image(&text_owned(image, "id"));
             return div().id(element_id).tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into()).child(ui::chip("Image not available", Some(Icon::Image), ui::Tone::Neutral)).into_any_element();
         }
-        let props = crate::conversation_image::props(&self.session, &self.agent, image);
+        let props = crate::conversation_image::props(&self.image_source(), image);
         let loaded = self.image(&text_owned(image, "id"), cx);
         div()
             .id(element_id)

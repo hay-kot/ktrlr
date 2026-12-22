@@ -5358,6 +5358,21 @@ fn two_machines_share_joined() {
     assert_eq!(c.f.machines.remote.json(&["share", "joined", bare])["state"], "failed", "the read ran on box");
 }
 
+/// The joined share lives on box and holds no image: the words of the refusal are box's.
+#[cfg(unix)]
+#[test]
+fn two_machines_share_joined_image() {
+    let (c, _server, started) = remote_joining();
+    let id = started["id"].as_str().unwrap();
+    test_support::wait_for_some("the joined share fails", || (c.f.machines.local.json(&["share", "joined", id])["state"] == "failed").then_some(()));
+    let refused = c.f.machines.local.run(&["share", "joined_image", id, "img-none"]);
+    assert!(!refused.status.success(), "box holds no such image");
+    assert!(stderr(&refused).contains("holds no image img-none"), "box answered: {}", stderr(&refused));
+    let bare = id.strip_prefix("box/").unwrap();
+    let on_box = c.f.machines.remote.run(&["share", "joined_image", bare, "img-none"]);
+    assert!(stderr(&on_box).contains("holds no image img-none"), "{}", stderr(&on_box));
+}
+
 #[cfg(unix)]
 #[test]
 fn two_machines_share_leave() {

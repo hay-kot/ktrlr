@@ -358,6 +358,7 @@ impl Catalog {
                 info::<agent::share::ShareReject>(),
                 info::<agent::share::ShareJoin>(),
                 info::<agent::share::ShareJoined>(),
+                info::<agent::share::ShareJoinedImage>(),
                 info::<agent::share::ShareLeave>(),
                 info::<agent::share::SharePropose>(),
                 info::<agent::share::ShareWithdraw>(),

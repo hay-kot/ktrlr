@@ -16,8 +16,8 @@ use ::share::wire::{EndReason, GuestMsg, HostMsg, PROTOCOL_VERSION, Proposal, Pr
 use ::share::{Code, EndpointConfig, Link, LinkError, MailboxError, PairError, PeerAddr, ShareEndpoint, Task, WsMailbox, pairing};
 use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, ToolCall, ToolKind, ToolStatus};
 use ktrlr_ops::agent::share::{
-    JoinedEndReason, JoinedEnded, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedView, MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareJoinIn,
-    ShareProposeIn,
+    JoinedEndReason, JoinedEnded, JoinedImage, JoinedImageIn, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedView, MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST,
+    ProposalState, ShareJoinIn, ShareProposeIn,
 };
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde::de::DeserializeOwned;
@@ -682,7 +682,6 @@ impl Shares {
     }
 
     /// The media type and base64 bytes of image `image` in joined share `joined`, or none while they have not come or the host sent a note.
-    #[allow(dead_code)]
     pub(crate) fn joined_image(&self, joined: &str, image: &str) -> Option<(String, Arc<str>)> {
         self.joined.get(own_id(joined))?.transcript.image_data(image)
     }
@@ -794,6 +793,18 @@ pub(super) fn joined_with_rows(inner: &Arc<Inner>, joined: &str) -> Result<Joine
     };
     view.rows = rows.iter().map(|item| Item::clone(item)).collect();
     Ok(view)
+}
+
+/// `share.joined_image`: the bytes of an image the host sent, from this daemon's memory.
+pub(super) fn joined_image(state: &State, input: &JoinedImageIn) -> Result<JoinedImage, RpcError> {
+    let id = own_id(&input.joined);
+    if state.shares.joined_view(id).is_none() {
+        return Err(not_found(id));
+    }
+    let (media_type, data) = state.shares.joined_image(id, &input.image).ok_or_else(|| {
+        RpcError::new(ErrorKind::NotFound, format!("joined share {id} holds no image {}", input.image)).hint("the host sends an image after its row; a row's images say which are available")
+    })?;
+    Ok(JoinedImage { joined: id.to_owned(), machine: sessions::LOCAL_MACHINE.to_owned(), image: input.image.clone(), media_type, data: data.to_string() })
 }
 
 /// `share.leave`: a joined share that is over is forgotten; one that is not says goodbye to the host first.
