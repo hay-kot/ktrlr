@@ -289,6 +289,24 @@ mod tests {
         assert_eq!(opened_by_a_click(cx, "[the docs that explain it](file:///System/Applications/Calculator.app)"), None);
     }
 
+    #[gpui::test]
+    fn an_inline_svg_does_not_read_a_local_file(cx: &mut TestAppContext) {
+        let path = std::env::temp_dir().join(format!("ktrlr-inline-svg-{}.svg", std::process::id()));
+        let red = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#ff0000"/></svg>"##;
+        std::fs::write(&path, red).unwrap();
+        let paints = |href: String, cx: &mut TestAppContext| {
+            let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image href="{href}" width="8" height="8"/></svg>"#);
+            let image = gpui::Image::from_bytes(gpui::ImageFormat::Svg, svg.into_bytes());
+            let drawn = cx.update(|cx| image.to_image_data(cx.svg_renderer())).unwrap();
+            drawn.as_bytes(0).unwrap().iter().any(|byte| *byte != 0)
+        };
+        let inline = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, red);
+        assert!(paints(format!("data:image/svg+xml;base64,{inline}"), cx), "an image inside the SVG itself still draws");
+        let read = paints(path.display().to_string(), cx);
+        std::fs::remove_file(&path).unwrap();
+        assert!(!read, "the file was read");
+    }
+
     #[test]
     fn line_breaks_hold_outside_fences_only() {
         assert_eq!(hard_breaks("a\nb\n\nc"), "a  \nb\n\nc");

@@ -213,6 +213,12 @@ impl SvgRenderer {
                 select_font: font_resolver,
                 select_fallback: fallback_selection,
             },
+            // HERDR: G16. usvg's default reads the local file an `<image>` names. An SVG may
+            // come from someone else (a message, a document), so only data URLs draw.
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+                resolve_string: Box::new(|_, _| None),
+            },
             ..Default::default()
         };
         Self {
