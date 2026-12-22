@@ -370,7 +370,7 @@ pub struct ShareDecision {
     pub proposal: String,
     /// SHA-256 of the text the host decided on, as in `ShareProposal.digest`.
     pub digest: String,
-    /// The text's length in bytes.
+    /// The length in bytes of the text the agent got (`ShareProposal.sent`).
     pub text_len: u64,
     /// `approved` or `rejected`.
     pub decision: ProposalState,
@@ -393,9 +393,14 @@ pub struct ShareProposal {
     /// The guest who proposed it, as in `guests`.
     pub guest: u8,
     pub author_name: String,
-    /// The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.
+    /// The text exactly as the guest wrote it: shown as text. The guest's own screen shows it too.
     pub text: String,
-    /// SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the
+    /// The exact text the agent gets if the host approves, as a plain message: the guest's words in a `<guest name="...">` block that names the
+    /// author as the host's app shows that guest, with `<guest` and `</guest` in the words escaped so a guest cannot forge or stack an author.
+    /// The host approves this text, and `digest` names it. Empty from an older daemon, which sends `text`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sent: String,
+    /// SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the
     /// caller saw.
     pub digest: String,
     /// When the host got it. Milliseconds since the Unix epoch.

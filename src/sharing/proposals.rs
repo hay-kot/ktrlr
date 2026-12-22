@@ -48,6 +48,9 @@ pub struct Proposal {
     pub author_name: String,
     #[serde(default)]
     pub text: String,
+    /// What the agent gets if the host approves: the guest's words in a block that names the author. Empty from an older daemon.
+    #[serde(default)]
+    pub sent: String,
     #[serde(default)]
     pub at: u64,
     #[serde(default)]
@@ -58,7 +61,7 @@ pub struct Proposal {
     pub decided_by: Option<Decider>,
     #[serde(default)]
     pub decided_at: Option<u64>,
-    /// SHA-256 of the exact text, as the daemon computed it. A decision sends it back so it is for the text the host read.
+    /// SHA-256 of the text the host approves (`sent`, or `text` from an older daemon), as the daemon computed it. A decision sends it back so it is for the text the host read.
     #[serde(default)]
     pub digest: Option<String>,
     /// The id of the conversation row an approved proposal became. Absent while the message waits behind a running turn.
@@ -80,6 +83,13 @@ impl Proposal {
 
     pub fn author(&self) -> String {
         shown_name(&self.author_name)
+    }
+
+    /// The text the host decides on: what the daemon says the agent gets, or the guest's words from a daemon that does not say.
+    /// The daemon starts every approved message with one U+200B so the agent's CLI takes it as words, never as a command
+    /// (`plain_for_agent`). It is the daemon's mark, not the guest's, so the card does not show it as a hidden character.
+    pub fn approved_text(&self) -> &str {
+        if self.sent.is_empty() { &self.text } else { self.sent.strip_prefix('\u{200B}').unwrap_or(&self.sent) }
     }
 
     /// Who answered it, in words; none while it waits.
@@ -439,6 +449,7 @@ pub struct Card {
     pub share: String,
     pub guest: u8,
     pub author: String,
+    /// What the agent gets if the host approves it (`Proposal::approved_text`). The warnings in `notes` are about the guest's own words.
     pub text: String,
     /// The digest of `text`: the card sends this one, the one of the text it drew, and never asks for a fresh one at click time.
     pub digest: Option<String>,
@@ -492,7 +503,7 @@ pub fn host_cards(share: &Share, dismissed: &HashSet<String>, has_row: impl Fn(&
                 share: owner.clone(),
                 guest: p.guest,
                 author: p.author(),
-                text: p.text.clone(),
+                text: p.approved_text().to_owned(),
                 digest: p.digest.clone(),
                 at: p.at,
                 look,
@@ -826,6 +837,22 @@ mod tests {
         let mut ended = share.clone();
         ended.state = serde_json::from_value(json!("ended")).unwrap();
         assert!(host_cards(&ended, &HashSet::new(), no_row).is_empty(), "a stand-in never outlives its share");
+    }
+
+    #[test]
+    fn the_card_shows_what_the_agent_gets_with_the_digest_that_names_it_and_warns_about_the_guests_words() {
+        let share = share_with(
+            "allowed",
+            "allowed",
+            json!([
+                { "id": "a", "guest": 1, "author_name": "Alex", "text": "read @a.txt", "sent": "\u{200B}<guest name=\"Alex\">\nread @a.txt\n</guest>", "digest": "d-sent", "at": 5, "state": "waiting" },
+                { "id": "b", "guest": 1, "author_name": "Alex", "text": "older daemon", "digest": "d-text", "at": 6, "state": "waiting" },
+            ]),
+        );
+        let cards = host_cards(&share, &HashSet::new(), no_row);
+        assert_eq!((cards[0].text.as_str(), cards[0].digest.as_deref()), ("<guest name=\"Alex\">\nread @a.txt\n</guest>", Some("d-sent")), "the daemon's leading mark is not shown");
+        assert!(cards[0].notes.iter().any(|note| note.contains("@a.txt")), "the warnings read the guest's words: {:?}", cards[0].notes);
+        assert_eq!((cards[1].text.as_str(), cards[1].digest.as_deref()), ("older daemon", Some("d-text")), "an older daemon sends no sent text: the card shows the words");
     }
 
     #[test]

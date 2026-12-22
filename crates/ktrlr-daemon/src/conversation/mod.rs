@@ -1953,7 +1953,7 @@ const KEEP_PLAIN: char = '\u{200B}';
 /// an agent may take a leading `!` as a shell line; there is no escape for either. Which characters an agent skips before it looks for
 /// the command character is the agent's own business, so the guard does not guess: every approved message gets the character in front,
 /// and a message that has it already is left as it is, so a message sent again does not get a second one.
-fn plain_for_agent(text: &str) -> String {
+pub(crate) fn plain_for_agent(text: &str) -> String {
     if text.starts_with(KEEP_PLAIN) { text.to_owned() } else { format!("{KEEP_PLAIN}{text}") }
 }
 

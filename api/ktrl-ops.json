@@ -72743,7 +72743,7 @@
                 "type": "string"
               },
               "text_len": {
-                "description": "The text's length in bytes.",
+                "description": "The length in bytes of the text the agent got (`ShareProposal.sent`).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -72923,7 +72923,7 @@
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
               },
               "digest": {
-                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
                 "type": "string"
               },
               "from_guest": {
@@ -72948,11 +72948,15 @@
                   "null"
                 ]
               },
+              "sent": {
+                "description": "The exact text the agent gets if the host approves, as a plain message: the guest's words in a `<guest name=\"...\">` block that names the\nauthor as the host's app shows that guest, with `<guest` and `</guest` in the words escaped so a guest cannot forge or stack an author.\nThe host approves this text, and `digest` names it. Empty from an older daemon, which sends `text`.",
+                "type": "string"
+              },
               "state": {
                 "$ref": "#/$defs/ProposalState"
               },
               "text": {
-                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "description": "The text exactly as the guest wrote it: shown as text. The guest's own screen shows it too.",
                 "type": "string"
               }
             },
@@ -73360,7 +73364,7 @@
                 "type": "string"
               },
               "text_len": {
-                "description": "The text's length in bytes.",
+                "description": "The length in bytes of the text the agent got (`ShareProposal.sent`).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -73540,7 +73544,7 @@
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
               },
               "digest": {
-                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
                 "type": "string"
               },
               "from_guest": {
@@ -73565,11 +73569,15 @@
                   "null"
                 ]
               },
+              "sent": {
+                "description": "The exact text the agent gets if the host approves, as a plain message: the guest's words in a `<guest name=\"...\">` block that names the\nauthor as the host's app shows that guest, with `<guest` and `</guest` in the words escaped so a guest cannot forge or stack an author.\nThe host approves this text, and `digest` names it. Empty from an older daemon, which sends `text`.",
+                "type": "string"
+              },
               "state": {
                 "$ref": "#/$defs/ProposalState"
               },
               "text": {
-                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "description": "The text exactly as the guest wrote it: shown as text. The guest's own screen shows it too.",
                 "type": "string"
               }
             },
@@ -73955,7 +73963,7 @@
                 "type": "string"
               },
               "text_len": {
-                "description": "The text's length in bytes.",
+                "description": "The length in bytes of the text the agent got (`ShareProposal.sent`).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -74135,7 +74143,7 @@
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
               },
               "digest": {
-                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
                 "type": "string"
               },
               "from_guest": {
@@ -74160,11 +74168,15 @@
                   "null"
                 ]
               },
+              "sent": {
+                "description": "The exact text the agent gets if the host approves, as a plain message: the guest's words in a `<guest name=\"...\">` block that names the\nauthor as the host's app shows that guest, with `<guest` and `</guest` in the words escaped so a guest cannot forge or stack an author.\nThe host approves this text, and `digest` names it. Empty from an older daemon, which sends `text`.",
+                "type": "string"
+              },
               "state": {
                 "$ref": "#/$defs/ProposalState"
               },
               "text": {
-                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "description": "The text exactly as the guest wrote it: shown as text. The guest's own screen shows it too.",
                 "type": "string"
               }
             },
@@ -74495,7 +74507,7 @@
                 "type": "string"
               },
               "text_len": {
-                "description": "The text's length in bytes.",
+                "description": "The length in bytes of the text the agent got (`ShareProposal.sent`).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -74728,7 +74740,7 @@
                 "type": "string"
               },
               "text_len": {
-                "description": "The text's length in bytes.",
+                "description": "The length in bytes of the text the agent got (`ShareProposal.sent`).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -74908,7 +74920,7 @@
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
               },
               "digest": {
-                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
                 "type": "string"
               },
               "from_guest": {
@@ -74933,11 +74945,15 @@
                   "null"
                 ]
               },
+              "sent": {
+                "description": "The exact text the agent gets if the host approves, as a plain message: the guest's words in a `<guest name=\"...\">` block that names the\nauthor as the host's app shows that guest, with `<guest` and `</guest` in the words escaped so a guest cannot forge or stack an author.\nThe host approves this text, and `digest` names it. Empty from an older daemon, which sends `text`.",
+                "type": "string"
+              },
               "state": {
                 "$ref": "#/$defs/ProposalState"
               },
               "text": {
-                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "description": "The text exactly as the guest wrote it: shown as text. The guest's own screen shows it too.",
                 "type": "string"
               }
             },
@@ -75284,7 +75300,7 @@
                 "type": "string"
               },
               "text_len": {
-                "description": "The text's length in bytes.",
+                "description": "The length in bytes of the text the agent got (`ShareProposal.sent`).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -75464,7 +75480,7 @@
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
               },
               "digest": {
-                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
                 "type": "string"
               },
               "from_guest": {
@@ -75489,11 +75505,15 @@
                   "null"
                 ]
               },
+              "sent": {
+                "description": "The exact text the agent gets if the host approves, as a plain message: the guest's words in a `<guest name=\"...\">` block that names the\nauthor as the host's app shows that guest, with `<guest` and `</guest` in the words escaped so a guest cannot forge or stack an author.\nThe host approves this text, and `digest` names it. Empty from an older daemon, which sends `text`.",
+                "type": "string"
+              },
               "state": {
                 "$ref": "#/$defs/ProposalState"
               },
               "text": {
-                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "description": "The text exactly as the guest wrote it: shown as text. The guest's own screen shows it too.",
                 "type": "string"
               }
             },
@@ -75840,7 +75860,7 @@
                 "type": "string"
               },
               "text_len": {
-                "description": "The text's length in bytes.",
+                "description": "The length in bytes of the text the agent got (`ShareProposal.sent`).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -76020,7 +76040,7 @@
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
               },
               "digest": {
-                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
                 "type": "string"
               },
               "from_guest": {
@@ -76045,11 +76065,15 @@
                   "null"
                 ]
               },
+              "sent": {
+                "description": "The exact text the agent gets if the host approves, as a plain message: the guest's words in a `<guest name=\"...\">` block that names the\nauthor as the host's app shows that guest, with `<guest` and `</guest` in the words escaped so a guest cannot forge or stack an author.\nThe host approves this text, and `digest` names it. Empty from an older daemon, which sends `text`.",
+                "type": "string"
+              },
               "state": {
                 "$ref": "#/$defs/ProposalState"
               },
               "text": {
-                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "description": "The text exactly as the guest wrote it: shown as text. The guest's own screen shows it too.",
                 "type": "string"
               }
             },
@@ -79608,7 +79632,7 @@
                 "type": "string"
               },
               "text_len": {
-                "description": "The text's length in bytes.",
+                "description": "The length in bytes of the text the agent got (`ShareProposal.sent`).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -79788,7 +79812,7 @@
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
               },
               "digest": {
-                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
                 "type": "string"
               },
               "from_guest": {
@@ -79813,11 +79837,15 @@
                   "null"
                 ]
               },
+              "sent": {
+                "description": "The exact text the agent gets if the host approves, as a plain message: the guest's words in a `<guest name=\"...\">` block that names the\nauthor as the host's app shows that guest, with `<guest` and `</guest` in the words escaped so a guest cannot forge or stack an author.\nThe host approves this text, and `digest` names it. Empty from an older daemon, which sends `text`.",
+                "type": "string"
+              },
               "state": {
                 "$ref": "#/$defs/ProposalState"
               },
               "text": {
-                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "description": "The text exactly as the guest wrote it: shown as text. The guest's own screen shows it too.",
                 "type": "string"
               }
             },
@@ -81217,7 +81245,7 @@
                 "type": "string"
               },
               "text_len": {
-                "description": "The text's length in bytes.",
+                "description": "The length in bytes of the text the agent got (`ShareProposal.sent`).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -81397,7 +81425,7 @@
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
               },
               "digest": {
-                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
                 "type": "string"
               },
               "from_guest": {
@@ -81422,11 +81450,15 @@
                   "null"
                 ]
               },
+              "sent": {
+                "description": "The exact text the agent gets if the host approves, as a plain message: the guest's words in a `<guest name=\"...\">` block that names the\nauthor as the host's app shows that guest, with `<guest` and `</guest` in the words escaped so a guest cannot forge or stack an author.\nThe host approves this text, and `digest` names it. Empty from an older daemon, which sends `text`.",
+                "type": "string"
+              },
               "state": {
                 "$ref": "#/$defs/ProposalState"
               },
               "text": {
-                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "description": "The text exactly as the guest wrote it: shown as text. The guest's own screen shows it too.",
                 "type": "string"
               }
             },
@@ -81781,7 +81813,7 @@
                 "type": "string"
               },
               "text_len": {
-                "description": "The text's length in bytes.",
+                "description": "The length in bytes of the text the agent got (`ShareProposal.sent`).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -81961,7 +81993,7 @@
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
               },
               "digest": {
-                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
                 "type": "string"
               },
               "from_guest": {
@@ -81986,11 +82018,15 @@
                   "null"
                 ]
               },
+              "sent": {
+                "description": "The exact text the agent gets if the host approves, as a plain message: the guest's words in a `<guest name=\"...\">` block that names the\nauthor as the host's app shows that guest, with `<guest` and `</guest` in the words escaped so a guest cannot forge or stack an author.\nThe host approves this text, and `digest` names it. Empty from an older daemon, which sends `text`.",
+                "type": "string"
+              },
               "state": {
                 "$ref": "#/$defs/ProposalState"
               },
               "text": {
-                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "description": "The text exactly as the guest wrote it: shown as text. The guest's own screen shows it too.",
                 "type": "string"
               }
             },
@@ -82428,7 +82464,7 @@
                 "type": "string"
               },
               "text_len": {
-                "description": "The text's length in bytes.",
+                "description": "The length in bytes of the text the agent got (`ShareProposal.sent`).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -82608,7 +82644,7 @@
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
               },
               "digest": {
-                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
                 "type": "string"
               },
               "from_guest": {
@@ -82633,11 +82669,15 @@
                   "null"
                 ]
               },
+              "sent": {
+                "description": "The exact text the agent gets if the host approves, as a plain message: the guest's words in a `<guest name=\"...\">` block that names the\nauthor as the host's app shows that guest, with `<guest` and `</guest` in the words escaped so a guest cannot forge or stack an author.\nThe host approves this text, and `digest` names it. Empty from an older daemon, which sends `text`.",
+                "type": "string"
+              },
               "state": {
                 "$ref": "#/$defs/ProposalState"
               },
               "text": {
-                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "description": "The text exactly as the guest wrote it: shown as text. The guest's own screen shows it too.",
                 "type": "string"
               }
             },
@@ -82984,7 +83024,7 @@
                 "type": "string"
               },
               "text_len": {
-                "description": "The text's length in bytes.",
+                "description": "The length in bytes of the text the agent got (`ShareProposal.sent`).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -83164,7 +83204,7 @@
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
               },
               "digest": {
-                "description": "SHA-256 of `text`, as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
                 "type": "string"
               },
               "from_guest": {
@@ -83189,11 +83229,15 @@
                   "null"
                 ]
               },
+              "sent": {
+                "description": "The exact text the agent gets if the host approves, as a plain message: the guest's words in a `<guest name=\"...\">` block that names the\nauthor as the host's app shows that guest, with `<guest` and `</guest` in the words escaped so a guest cannot forge or stack an author.\nThe host approves this text, and `digest` names it. Empty from an older daemon, which sends `text`.",
+                "type": "string"
+              },
               "state": {
                 "$ref": "#/$defs/ProposalState"
               },
               "text": {
-                "description": "The text exactly as the guest wrote it: shown as text, and sent as plain message text if approved.",
+                "description": "The text exactly as the guest wrote it: shown as text. The guest's own screen shows it too.",
                 "type": "string"
               }
             },

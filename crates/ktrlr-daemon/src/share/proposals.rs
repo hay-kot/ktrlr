@@ -62,6 +62,50 @@ fn state_word(state: ProposalState) -> &'static str {
     }
 }
 
+/// Characters that draw nothing or turn the text around them. The same set as `is_invisible` in the app's `sharing/state.rs`: the host's card
+/// and the author line the agent gets must show one name, and the app cannot link this crate (`the_author_name_is_the_one_the_app_shows` holds the two together).
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}'
+        | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+}
+
+/// The name the host's app shows for a guest (`shown_name` in `sharing/state.rs`): no control or invisible characters, at most 40 characters,
+/// trimmed, and "A guest" when nothing is left.
+pub(super) fn shown_name(raw: &str) -> String {
+    let clean: String = raw.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(40).collect();
+    let clean = clean.trim();
+    if clean.is_empty() { "A guest".to_owned() } else { clean.to_owned() }
+}
+
+/// `text` with every `<guest` and `</guest` (any case) turned into `&lt;guest` and `&lt;/guest`, so a guest cannot close its own block or open
+/// another one under a name it chose. Everything else stays as typed.
+fn escape_guest_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        let rest = text.as_bytes()[at + 1..].iter();
+        let opens = |tag: &str| rest.clone().take(tag.len()).map(u8::to_ascii_lowercase).eq(tag.bytes());
+        if c == '<' && (opens("guest") || opens("/guest")) {
+            out.push_str("&lt;");
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn escape_attribute(value: &str) -> String {
+    value.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// The text the agent gets when the host approves a proposal of `author_name`: the guest's words in a block that names the author, as a
+/// plain message. The digest names this text, and the card shows it, so the host approves what the agent reads.
+pub(super) fn sent_text(author_name: &str, text: &str) -> String {
+    let name = escape_attribute(&shown_name(author_name));
+    crate::conversation::plain_for_agent(&format!("<guest name=\"{name}\">\n{}\n</guest>", escape_guest_tags(text)))
+}
+
 /// The digest of a proposal's exact text: SHA-256, in lower-case hex. A host that approves with the digest it was shown can never send other text.
 pub(super) fn digest_of(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
@@ -127,8 +171,9 @@ impl Hosted {
         }
         let author_name = if author.name.is_empty() { UNNAMED.to_owned() } else { author.name.clone() };
         self.used_ids.insert(id.clone(), guest);
-        let digest = digest_of(&text);
-        let view = ShareProposal { id, guest, author_name, text, digest, at: now, state: ProposalState::Waiting, decided_by: None, decided_at: None, item: None, from_guest: true };
+        let sent = sent_text(&author_name, &text);
+        let digest = digest_of(&sent);
+        let view = ShareProposal { id, guest, author_name, text, sent, digest, at: now, state: ProposalState::Waiting, decided_by: None, decided_at: None, item: None, from_guest: true };
         let proposed = Proposed { view, seq: self.next_proposal };
         self.next_proposal += 1;
         self.tell(&proposed);
@@ -146,7 +191,8 @@ impl Hosted {
     fn echo_dropped(&self, now: u64, guest: u8, id: String, text: String) {
         let author_name = self.guests.iter().find(|g| g.id == guest).map_or_else(|| UNNAMED.to_owned(), |g| if g.name.is_empty() { UNNAMED.to_owned() } else { g.name.clone() });
         let digest = digest_of(&text);
-        let view = ShareProposal { id, guest, author_name, text, digest, at: now, state: ProposalState::Dropped, decided_by: None, decided_at: Some(now), item: None, from_guest: true };
+        let view =
+            ShareProposal { id, guest, author_name, text, sent: String::new(), digest, at: now, state: ProposalState::Dropped, decided_by: None, decided_at: Some(now), item: None, from_guest: true };
         self.tell_author(guest, wire_of(&view, guest));
     }
 
@@ -205,7 +251,7 @@ impl Hosted {
     }
 
     /// Turns the waiting proposal `id` to `state` and tells the guests; `approve` and `reject` call it under the state lock. Answers the
-    /// text, which the caller sends only when it approved.
+    /// text the agent gets (`ShareProposal.sent`), which the caller sends only when it approved.
     #[cfg(test)]
     pub(super) fn decide(&mut self, share: &str, id: &str, now: u64, state: ProposalState, by: ShareDecider) -> Result<String, RpcError> {
         self.decide_checked(share, id, None, now, state, by)
@@ -223,20 +269,20 @@ impl Hosted {
         Ok(at)
     }
 
-    /// `decide`, for a call that carries the digest of the text it saw.
+    /// `decide`, for a call that carries the digest of the text it saw (`ShareProposal.sent`).
     pub(super) fn decide_checked(&mut self, share: &str, id: &str, digest: Option<&str>, now: u64, state: ProposalState, by: ShareDecider) -> Result<String, RpcError> {
         let at = self.approvable(share, id, digest)?;
         let view = &mut self.proposals[at].view;
         view.state = state;
         view.decided_by = Some(by);
         view.decided_at = Some(now);
-        let text = view.text.clone();
+        let sent = view.sent.clone();
         self.tell(&self.proposals[at]);
         self.trim_decided();
-        Ok(text)
+        Ok(sent)
     }
 
-    /// The log row for proposal `id`, which `decide_checked` has just settled. It holds the digest and the length of the text, never the text.
+    /// The log row for proposal `id`, which `decide_checked` has just settled. It holds the digest and the length of the text the agent got, never the text.
     pub(super) fn decision_row(&self, id: &str, on_behalf_of: Option<&str>) -> Option<sessions::share_decisions::ShareDecisionRow> {
         let view = &self.proposals.iter().find(|p| p.view.id == id)?.view;
         let by = view.decided_by.as_ref()?;
@@ -250,7 +296,7 @@ impl Hosted {
             guest_name: view.author_name.clone(),
             proposal: view.id.clone(),
             digest: view.digest.clone(),
-            text_len: view.text.len() as u64,
+            text_len: view.sent.len() as u64,
             decision: state_word(view.state).to_owned(),
             decided_kind: by.kind.word().to_owned(),
             decided_by: by.name.clone(),

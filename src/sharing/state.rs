@@ -673,6 +673,27 @@ mod tests {
         assert_eq!(Guest { name: "x".repeat(100), ..guest }.shown_name().chars().count(), NAME_LIMIT);
     }
 
+    /// The daemon's `shown_name` (crates/ktrlr-daemon/src/share/proposals.rs) holds the same table: the author line the agent gets and the name
+    /// on the host's card must be one name.
+    #[test]
+    fn the_name_the_agent_is_told_is_the_one_shown_here() {
+        for (raw, shown) in [
+            ("Alex Kim", "Alex Kim"),
+            ("  Alex  ", "Alex"),
+            ("A\u{200B}l\u{FEFF}ex", "Alex"),
+            ("\u{202E}Alex", "Alex"),
+            ("Al\tex", "Alex"),
+            ("\u{200B}\u{2060}", "A guest"),
+            ("", "A guest"),
+            ("   ", "A guest"),
+            ("a guest", "a guest"),
+            ("\u{E0041}Zoe", "Zoe"),
+            ("x".repeat(41).as_str(), "x".repeat(40).as_str()),
+        ] {
+            assert_eq!(shown_name(raw), shown, "{raw:?}");
+        }
+    }
+
     fn with_guests(id: &str, state: &str, guests: &[(u8, &str)]) -> Value {
         let guests: Vec<Value> = guests.iter().map(|(n, s)| json!({ "id": n, "name": format!("Guest {n}"), "state": s })).collect();
         let mut raw = view(id, "local", "s-1", json!(guests));
