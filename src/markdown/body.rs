@@ -255,7 +255,39 @@ pub fn hard_breaks(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::hard_breaks;
+    use super::{Body, hard_breaks};
+    use gpui::{Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, Window, div, point, px};
+
+    struct Words(&'static str);
+
+    impl Render for Words {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(Body::new("words", self.0))
+        }
+    }
+
+    fn opened_by_a_click(cx: &mut TestAppContext, source: &'static str) -> Option<String> {
+        cx.update(gpui_base::init);
+        let (_, cx) = cx.add_window_view(|_, _| Words(source));
+        // The Markdown parses in the background, then the next draw lays it out.
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        cx.simulate_click(point(px(20.0), px(10.0)), Modifiers::none());
+        cx.run_until_parked();
+        cx.opened_url()
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_web_link_opens_it(cx: &mut TestAppContext) {
+        assert_eq!(opened_by_a_click(cx, "[the docs that explain it](https://example.com/docs)").as_deref(), Some("https://example.com/docs"));
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_link_to_a_file_or_an_app_opens_nothing(cx: &mut TestAppContext) {
+        assert_eq!(opened_by_a_click(cx, "[the docs that explain it](file:///System/Applications/Calculator.app)"), None);
+    }
 
     #[test]
     fn line_breaks_hold_outside_fences_only() {

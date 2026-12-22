@@ -480,12 +480,28 @@ pub fn remote_loopback(url: &str, machine: Option<&str>) -> Option<(Loopback, St
     Some((Loopback::parse(url)?, machine.to_owned()))
 }
 
-/// Opens a web link that `machine` showed (in its terminal, a conversation, a document). A loopback link of another
-/// machine names that machine's port: it is forwarded here first and opened on the forward. Anything else opens as it is.
+/// Whether `url` is one the system may open from text someone else wrote: http, https or mailto. Any other scheme starts a program
+/// or opens a file on this computer, and a link's text need not say so.
+pub fn is_page(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| ["http", "https", "mailto"].iter().any(|page| scheme.eq_ignore_ascii_case(page)))
+}
+
+/// Opens a link that `machine` showed in a conversation or a document. A loopback link of another machine names that machine's
+/// port: it is forwarded here first and opened on the forward. A `ktrlr://file` link opens in this app's own reader. Of the rest
+/// only a page opens (`is_page`); a toast names what did not.
 pub fn open_url_from(url: &str, machine: Option<&str>, cx: &mut gpui::App) {
-    match remote_loopback(url, machine) {
-        Some((loopback, machine)) => open_forwarded(loopback, machine, None, cx),
-        None => cx.open_url(url),
+    if let Some((loopback, machine)) = remote_loopback(url, machine) {
+        open_forwarded(loopback, machine, None, cx);
+    } else if is_page(url) {
+        cx.open_url(url);
+    } else if crate::file_link::FileLink::parse(url).is_ok() {
+        open(&Target::Url(url.to_owned()));
+    } else if !url.starts_with('#') {
+        let shown: String = url.chars().take(200).collect();
+        crate::mods::request(crate::mods::Request::OpenOverlay {
+            id: crate::mods::new_overlay_id(),
+            spec: json!({ "kind": "toast", "notification": { "title": "Link not opened", "body": format!("Only web and mail links open from here: {shown}"), "level": "info" } }),
+        });
     }
 }
 
@@ -673,7 +689,17 @@ fn run_opener(command: &mut std::process::Command) {
 
 #[cfg(test)]
 mod loopback_tests {
-    use super::{Loopback, remote_loopback};
+    use super::{Loopback, is_page, remote_loopback};
+
+    #[test]
+    fn only_web_and_mail_addresses_are_pages() {
+        for page in ["https://example.com", "HTTP://example.com/a b", "mailto:a@example.com"] {
+            assert!(is_page(page), "{page}");
+        }
+        for other in ["file:///tmp/a.app", "smb://host/share", "vscode://file/x", "ktrlr://join#a", "javascript:alert(1)", " https://example.com", "//example.com", "notes.md", ""] {
+            assert!(!is_page(other), "{other}");
+        }
+    }
 
     #[test]
     fn only_a_loopback_link_from_another_machine_needs_a_forward() {

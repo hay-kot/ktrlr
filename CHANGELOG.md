@@ -9,6 +9,12 @@
 - A machine you reach with `--via` can no longer affect the command this computer uses to link to it.
 - "Open" on a plugin of another machine opens only a workspace or a workflow of that machine.
 
+### Chats
+
+#### Fixes
+
+- A link in a message, a document or a pull request card opens only web and mail addresses, and `ktrlr://file` links in Ktrlr's own reader. Any other link shows a toast with its address instead.
+
 ### Cloud
 
 #### Fixes

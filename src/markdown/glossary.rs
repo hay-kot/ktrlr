@@ -187,7 +187,7 @@ pub fn wire(view: TextView, tips: HashMap<String, String>) -> TextView {
         })
         .on_link_click(|url, _, _, cx| {
             if !is_term_url(url) {
-                cx.open_url(url);
+                crate::links::open_url_from(url, None, cx);
             }
         })
 }

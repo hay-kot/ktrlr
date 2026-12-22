@@ -583,9 +583,9 @@ fn more_row(depth: usize, more: u32) -> Div {
 
 // ---- forge ----
 
-/// Where a card links: its `url`, else the GitHub-style address on its host.
+/// Where a card links: its `url` when that is a page, else the GitHub-style address on its host.
 pub fn forge_url(item: &ForgeItem, host: Option<&str>) -> Option<String> {
-    if let Some(url) = &item.url {
+    if let Some(url) = item.url.as_ref().filter(|url| crate::links::is_page(url)) {
         return Some(url.clone());
     }
     let (repo, number) = item.reference.split_once('#')?;
@@ -875,6 +875,9 @@ pub(crate) mod tests {
         assert_eq!(forge_url(&forge.items[0], None).as_deref(), Some("https://github.com/acme/api/issues/412"));
         assert_eq!(forge_url(&forge.items[1], None).as_deref(), Some("https://gitea.example.com/infra/deploy/pulls/212"));
         assert_eq!(forge.items[1].checks.as_deref(), Some("6/6"));
+        let mut item = forge.items[1].clone();
+        item.url = Some("file:///Applications/Calculator.app".into());
+        assert_eq!(forge_url(&item, None).as_deref(), Some("https://github.com/infra/deploy/pull/212"), "a card never links to a file or an app");
     }
 
     #[test]

@@ -153,8 +153,7 @@ pub fn check_inputs(inputs: &[Input], values: &[(String, String)]) -> Result<Map
 /// the same, but the answer may come from another machine's daemon, and a `file:` or app link must never open from it.
 pub fn page_to_open(reply: &Value) -> Option<&str> {
     let url = reply["url"].as_str()?.trim();
-    let scheme = url.split_once(':')?.0.to_ascii_lowercase();
-    (["http", "https", "mailto"].contains(&scheme.as_str()) && !url.contains(char::is_whitespace)).then_some(url)
+    (crate::links::is_page(url) && !url.contains(char::is_whitespace)).then_some(url)
 }
 
 /// The `action.run` call: `run_on` only for a session launch on another machine than this one. A session's call needs no
