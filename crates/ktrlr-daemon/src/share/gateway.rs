@@ -255,6 +255,19 @@ pub(crate) fn serve(runtime: &ShareRuntime, share: &str, guest: u8, link: GuestL
     outbox
 }
 
+/// Sends `last` on a link that no writer task serves, then closes it with `why`: the goodbye of a hello that is refused for good.
+/// It waits as long as a writer does after its last frame, so the guest can read the frame before the close.
+pub(crate) fn refuse_with(runtime: &ShareRuntime, link: GuestLink, why: &'static str, last: HostMsg, timing: Timing, guard: Guard) {
+    runtime.spawn(async move {
+        let _guard = guard;
+        let GuestLink { handle, mut writer, reader: _reader } = link;
+        if send_frame(&mut writer, &last, timing.finish_wait).await.is_ok() {
+            let _ = timeout(timing.linger, handle.closed()).await;
+        }
+        handle.close(why);
+    });
+}
+
 /// A snapshot as frames that each fit: the first rows that stay under `SNAPSHOT_BUDGET` in a snapshot, the rest as row frames in order.
 fn snapshot_frames(rows: Vec<Row>, status: Status) -> Vec<HostMsg> {
     let mut first = Vec::new();
@@ -428,10 +441,14 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
             }
             Err(error) => matches!(error, LinkError::Decode(_) | LinkError::FrameTooLarge(_)),
         };
+        report_in_order(&reports, Report::LinkEnded { share, guest, broke }).await;
         if broke {
+            // The link stays open so the writer can send the guest its `Ended` frame (the daemon thread queues it on this report).
+            // Closing here would cut that frame off and the guest would redial for two minutes. The wait is the writer's own
+            // worst case, so a broken guest holds its link no longer than any other end does.
+            let _ = timeout(timing.finish_wait + timing.linger, handle.closed()).await;
             handle.close("a message the protocol does not allow");
         }
-        report_in_order(&reports, Report::LinkEnded { share, guest, broke }).await;
         return;
     }
 }

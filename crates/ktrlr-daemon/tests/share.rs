@@ -715,7 +715,8 @@ fn a_guest_message_the_protocol_does_not_allow_closes_that_guests_link_and_nothi
 
     guest.send(GuestMsg::Propose { id: String::new(), text: "smuggled words".into() });
     wait_for("the host drops the guest", || guest_state(&mut conn, &share, gid) == "left");
-    assert!(guest.heard_to_the_end().is_empty());
+    let heard = guest.heard_to_the_end();
+    assert!(matches!(heard.as_slice(), [HostMsg::Ended { reason: EndReason::Other, .. }]), "the guest hears its place ended: {heard:?}");
     let view = conn.call("share.show", json!({"share": share})).unwrap();
     assert_eq!(view["state"], "pending", "a guest that broke the protocol holds no place, so no guest is in: {view}");
     h.answer(&mut conn, &shared);
@@ -2332,4 +2333,34 @@ fn a_guest_reads_a_fast_stream_proposes_and_the_host_approves_through_cloud_code
     hconn.call("share.approve", json!({"share": share, "proposal": proposal})).unwrap();
     test_support::wait_for("the agent reads the approved text", || host.agent_messages().contains(&"\u{200B}please add tests".to_owned()));
     joined_until(&mut gconn, &id, |v| listed(v).iter().any(|p| p["id"] == proposal.as_str() && p["state"] == "approved"));
+}
+
+#[test]
+fn deleting_a_session_tells_a_live_guest_the_conversation_closed() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    let (mut guest, gid) = h.join(&mut conn, &created, "Alex Kim");
+    conn.call("share.allow", json!({"share": created["id"], "guest": gid})).unwrap();
+    guest.welcomed_and_snapshot();
+
+    conn.call("session.delete", json!({"session": shared})).unwrap();
+    let heard = guest.heard_to_the_end();
+    assert!(matches!(heard.as_slice(), [HostMsg::Ended { reason: EndReason::ConversationClosed, .. }]), "{heard:?}");
+}
+
+#[test]
+fn stopping_the_host_daemon_tells_a_live_guest_the_host_shut_down() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    let (mut guest, gid) = h.join(&mut conn, &created, "Alex Kim");
+    conn.call("share.allow", json!({"share": created["id"], "guest": gid})).unwrap();
+    guest.welcomed_and_snapshot();
+
+    h.daemon.stop();
+    let heard = guest.heard_to_the_end();
+    assert!(matches!(heard.as_slice(), [HostMsg::Ended { reason: EndReason::HostShutdown, .. }]), "{heard:?}");
 }

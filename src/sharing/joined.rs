@@ -424,18 +424,30 @@ mod tests {
         assert_eq!(view.ends_in_words(60_000).as_deref(), Some("ends in 59 min"));
         view.path = Some(Path { direct: false, rtt_ms: 80 });
         assert_eq!(view.path_words().as_deref(), Some("relayed"));
+        view.host = None;
+        assert_eq!(view.host_name(), "the host");
+    }
+
+    #[test]
+    fn every_end_reason_has_its_own_words() {
+        let mut view: JoinedView = serde_json::from_value(json!({ "id": "sj-1", "machine": "local", "state": "ended", "host": "Priya", "agent": "claude" })).unwrap();
         let clock = |_: u64| "10:41".to_owned();
-        for (reason, words) in [
+        let table = [
             (EndReason::Stopped, "Priya stopped sharing at 10:41"),
             (EndReason::Denied, "Priya didn't let you in"),
             (EndReason::HostUnreachable, "Lost the connection to Priya at 10:41"),
             (EndReason::Left, "You left at 10:41"),
+            (EndReason::Expired, "The share ran out of time at 10:41"),
+            (EndReason::ConversationClosed, "Priya closed the conversation at 10:41"),
+            (EndReason::SharingOff, "Priya turned sharing off at 10:41"),
+            (EndReason::HostShutdown, "Priya stopped ktrlr at 10:41"),
             (EndReason::Removed, "Priya removed you at 10:41"),
-        ] {
+            (EndReason::Other, "The share ended at 10:41"),
+        ];
+        assert_eq!(table.len(), 10);
+        for (reason, words) in table {
             view.ended = Some(Ended { reason, at: 1 });
             assert_eq!(view.ended_words(clock).as_deref(), Some(words));
         }
-        view.host = None;
-        assert_eq!(view.host_name(), "the host");
     }
 }

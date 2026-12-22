@@ -1508,6 +1508,19 @@ mod tests {
     }
 
     #[test]
+    fn a_host_that_sends_an_other_end_and_closes_ends_the_share_for_good() {
+        let rig = Rig::start(true, fast(), |host, _guest| async move {
+            let mut link = accepted(&host).await;
+            link.send(&welcome()).await.unwrap();
+            link.send(&HostMsg::Ended { reason: EndReason::Other, at: 5 }).await.unwrap();
+            until_the_guest_closes(link).await;
+        });
+        assert!(matches!(rig.event(), Event::Welcomed { .. }));
+        assert!(matches!(rig.event(), Event::Ended(JoinedEndReason::Other)));
+        assert!(matches!(*rig.finale.lock().unwrap(), Some(Event::Ended(JoinedEndReason::Other))));
+    }
+
+    #[test]
     fn a_denied_guest_ends_as_denied() {
         let rig = Rig::start(true, fast(), |host, _guest| async move {
             let mut link = accepted(&host).await;

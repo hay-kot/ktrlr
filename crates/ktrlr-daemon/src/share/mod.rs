@@ -210,7 +210,12 @@ struct Conversation {
 
 enum ReturnGate {
     Go,
-    Refuse { why: &'static str, changed: Vec<String> },
+    /// `ended_at` is set when the refusal ends the guest's place, so the guest is told and does not redial.
+    Refuse {
+        why: &'static str,
+        changed: Vec<String>,
+        ended_at: Option<u64>,
+    },
 }
 
 struct Guest {
@@ -706,11 +711,16 @@ impl Shares {
                 if broke {
                     tracing::info!(share = %share, guest = guest.id, "a guest's link ended on a frame the protocol does not allow");
                 }
-                guest.out = None;
+                let mut out = guest.out.take();
                 if !matches!(guest.state, ShareGuestState::Requesting | ShareGuestState::Allowed) {
                     return Vec::new();
                 }
                 if broke {
+                    // The read task leaves the link open for this frame: the guest must hear that its place ended, or it redials for two
+                    // minutes and reports a lost connection. The writer sends it, then closes the link after its usual linger.
+                    if let Some(out) = &mut out {
+                        out.finish(Some(HostMsg::Ended { reason: EndReason::Other, at: now }));
+                    }
                     // A guest that broke the protocol is gone, as a removed one is: it holds no place and its redial is refused at the handshake.
                     guest.state = ShareGuestState::Left;
                     if std::mem::take(&mut guest.held)
@@ -784,6 +794,17 @@ impl Shares {
         self.active().filter(|h| share.is_none_or(|share| h.id == share) && h.guests.iter().any(|g| g.can_return(endpoint, now))).collect()
     }
 
+    /// Turns a hello away. When the refusal ends the guest's place (`ended_at`), the guest is told first, so it stops redialing; a refusal
+    /// without it is temporary and closes bare, as a lost network does, so the guest tries again.
+    fn refuse(&self, link: GuestLink, why: &'static str, ended_at: Option<u64>) {
+        let engine = self.engine.as_ref();
+        let (Some(at), Some(engine), Some(guard)) = (ended_at, engine, engine.and_then(|e| e.guard())) else {
+            link.close(why);
+            return;
+        };
+        gateway::refuse_with(&engine.runtime, link, why, HostMsg::Ended { reason: EndReason::Other, at }, engine.timing, guard);
+    }
+
     /// Decides, before any conversation is read, whether a hello from a lost guest may return. A guest that redials faster than
     /// `MIN_RETURN_GAP_MS` is turned away and stays lost. One that returned `MAX_RETURNS_IN_WINDOW` times in the window leaves.
     fn gate_return(&mut self, endpoint: EndpointId, share: Option<&str>) -> ReturnGate {
@@ -796,7 +817,7 @@ impl Shares {
         let returns = hosted.returns.entry(guest).or_default();
         returns.retain(|at| now.saturating_sub(*at) < RETURN_WINDOW_MS);
         if returns.last().is_some_and(|last| now.saturating_sub(*last) < MIN_RETURN_GAP_MS) {
-            return ReturnGate::Refuse { why: "redialing too fast", changed: Vec::new() };
+            return ReturnGate::Refuse { why: "redialing too fast", changed: Vec::new(), ended_at: None };
         }
         if returns.len() >= MAX_RETURNS_IN_WINDOW {
             let found = hosted.guests.iter_mut().find(|g| g.id == guest).expect("the guest was just found");
@@ -808,7 +829,7 @@ impl Shares {
                 engine.forget(found.endpoint);
             }
             hosted.settle_waiting(now, |p| p.guest == guest, ProposalState::Dropped, true);
-            return ReturnGate::Refuse { why: "too many returns", changed: vec![hosted.id.clone()] };
+            return ReturnGate::Refuse { why: "too many returns", changed: vec![hosted.id.clone()], ended_at: Some(now) };
         }
         returns.push(now);
         ReturnGate::Go
@@ -1059,8 +1080,8 @@ fn apply_one(state: &mut State, report: Report, joined: &mut Vec<String>) -> Vec
         Report::Hello { endpoint, share, link } => {
             match state.shares.gate_return(endpoint, share.as_deref()) {
                 ReturnGate::Go => {}
-                ReturnGate::Refuse { why, changed } => {
-                    link.close(why);
+                ReturnGate::Refuse { why, changed, ended_at } => {
+                    state.shares.refuse(link, why, ended_at);
                     return changed;
                 }
             }
@@ -1353,6 +1374,18 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_whose_link_broke_the_protocol_is_sent_an_other_end_before_its_outbox_is_dropped_and_a_lost_link_is_not() {
+        let (mut shares, _key, mut queue) = shares_with_a_late_guest();
+        shares.apply(Report::LinkEnded { share: "sh-1".into(), guest: 1, broke: true });
+        assert!(matches!(queue.last.try_recv(), Ok(Some(HostMsg::Ended { reason: EndReason::Other, .. }))), "the guest hears its place ended");
+        assert!(shares.hosted["sh-1"].guests[0].out.is_none());
+
+        let (mut shares, _key, mut queue) = shares_with_a_late_guest();
+        shares.apply(Report::LinkEnded { share: "sh-1".into(), guest: 1, broke: false });
+        assert!(queue.last.try_recv().is_err(), "a lost link closes with no goodbye, so the guest redials");
+    }
+
+    #[test]
     fn a_guest_that_was_turned_away_or_left_has_its_waiting_proposals_dropped_and_only_a_withdraw_makes_withdrawn() {
         let (mut shares, ..) = shares_with_a_late_guest();
         proposed(&mut shares, "p1", "one");
@@ -1487,10 +1520,26 @@ mod tests {
             assert!(matches!(shares.gate_return(ep, None), ReturnGate::Go), "return {n} is within the count");
         }
         clock.store(1_000 + MAX_RETURNS_IN_WINDOW as u64 * MIN_RETURN_GAP_MS, Ordering::SeqCst);
-        let ReturnGate::Refuse { why, changed } = shares.gate_return(ep, None) else { panic!("the eleventh return in a minute must be refused") };
-        assert_eq!((why, changed), ("too many returns", vec!["sh-1".to_string()]));
+        let ReturnGate::Refuse { why, changed, ended_at } = shares.gate_return(ep, None) else { panic!("the eleventh return in a minute must be refused") };
+        assert_eq!((why, changed, ended_at), ("too many returns", vec!["sh-1".to_string()], Some(clock.load(Ordering::SeqCst))));
         assert_eq!(shares.hosted["sh-1"].guests[0].state, ShareGuestState::Left);
         assert!(matches!(shares.gate_return(ep, None), ReturnGate::Go), "a guest that left has nothing to gate");
+    }
+
+    #[test]
+    fn a_refusal_that_ends_a_guests_place_sends_it_an_other_end_and_a_temporary_one_closes_bare() {
+        let host = Loop::start();
+        let mut shares = Shares::new(None);
+        shares.engine = Some(host.engine.clone());
+
+        let (link, mut dialed) = host.link();
+        shares.refuse(link, "too many returns", Some(7));
+        assert!(matches!(host.next_frame(&mut dialed), HostMsg::Ended { reason: EndReason::Other, at: 7 }));
+        assert!(host.is_closed(&mut dialed));
+
+        let (link, mut dialed) = host.link();
+        shares.refuse(link, "redialing too fast", None);
+        assert!(host.is_closed(&mut dialed), "the guest sees a lost link and tries again");
     }
 
     /// A host endpoint on an engine, and one guest endpoint that dials it over loopback.
