@@ -13,7 +13,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs};
 use tokio_websockets::{ClientBuilder, Connector, Limits, MaybeTlsStream, Message, WebSocketStream};
 
-use crate::mailbox::proto::{ClientMsg, MAX_FRAME, ServerMsg};
+use crate::mailbox::proto::{ClientMsg, MAX_CONTROL_FRAMES, MAX_FRAME, ServerMsg};
 use crate::mailbox::{Envelope, Mailbox, MailboxChannel, MailboxError, Mood, Nameplate, Phase};
 
 /// Connecting and the server's first answer, for `allocate` and `open`.
@@ -33,6 +33,8 @@ pub struct WsChannel {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     /// The first server error: the server closes after it, so every later `recv` repeats it.
     failed: Option<MailboxError>,
+    /// Frames without a message the server sent so far, capped as the server caps ours.
+    control_frames: usize,
 }
 
 impl WsMailbox {
@@ -48,7 +50,7 @@ impl WsMailbox {
             None => builder,
         };
         let (ws, _) = builder.connect().await.map_err(refused)?;
-        Ok(WsChannel { ws, failed: None })
+        Ok(WsChannel { ws, failed: None, control_frames: 0 })
     }
 }
 
@@ -131,7 +133,13 @@ impl WsChannel {
                 Some(Err(error)) => break Err(unreachable(error)),
                 Some(Ok(frame)) if frame.is_close() => break Err(MailboxError::Closed),
                 Some(Ok(frame)) => {
-                    let Some(text) = frame.as_text() else { continue };
+                    let Some(text) = frame.as_text() else {
+                        self.control_frames += 1;
+                        if self.control_frames > MAX_CONTROL_FRAMES {
+                            break Err(unreachable("the code server sent too many frames without a message"));
+                        }
+                        continue;
+                    };
                     match serde_json::from_str(text) {
                         Ok(ServerMsg::Error { error }) => break Err(error.into()),
                         Ok(msg) => return Ok(msg),

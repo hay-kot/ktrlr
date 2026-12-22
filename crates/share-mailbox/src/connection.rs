@@ -10,7 +10,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use tokio_websockets::{Message, WebSocketStream};
 
 use crate::plates::{AllocateLimits, Claim};
-use crate::proto::{ClientMsg, ErrorKind, ServerMsg};
+use crate::proto::{ClientMsg, ErrorKind, MAX_CONTROL_FRAMES, ServerMsg};
 use crate::rate::RateKey;
 use crate::{Admission, Shared, locked};
 
@@ -20,7 +20,7 @@ const CLOSE_GRACE: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(ws: WebSocketStream<S>, shared: Arc<Shared>, admission: Admission) {
-    let connection = Connection { ws, key: admission.key(), handshake_deadline: admission.handshake_deadline(), shared, claim: None };
+    let connection = Connection { ws, key: admission.key(), handshake_deadline: admission.handshake_deadline(), shared, claim: None, control_frames: 0 };
     connection.run().await;
     drop(admission);
 }
@@ -31,6 +31,8 @@ struct Connection<S> {
     handshake_deadline: Instant,
     shared: Arc<Shared>,
     claim: Option<Claim>,
+    /// Pings and pongs the client sent so far.
+    control_frames: usize,
 }
 
 enum Next {
@@ -51,7 +53,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         if let Some(claim) = self.claim {
             locked(&self.shared.plates).kill(&claim, ErrorKind::Closed, false);
         }
-        let _ = timeout(CLOSE_GRACE, self.ws.close()).await;
+        // A close waits for the other end and reads on meanwhile; a client past the cap gets no such time.
+        if self.control_frames <= MAX_CONTROL_FRAMES {
+            let _ = timeout(CLOSE_GRACE, self.ws.close()).await;
+        }
     }
 
     /// Reads and answers until the connection leaves. The error to tell the client on the way out, if any.
@@ -64,7 +69,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                         Ok(msg) => self.handle(msg, tx),
                         Err(_) => Next::Leave(None),
                     },
-                    Some(Ok(frame)) if frame.is_ping() || frame.is_pong() => Next::Continue,
+                    Some(Ok(frame)) if frame.is_ping() || frame.is_pong() => {
+                        self.control_frames += 1;
+                        if self.control_frames > MAX_CONTROL_FRAMES { Next::Leave(None) } else { Next::Continue }
+                    }
                     _ => Next::Leave(None),
                 },
                 Some(msg) = rx.recv() => {

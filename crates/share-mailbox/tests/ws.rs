@@ -7,13 +7,16 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use futures_util::SinkExt;
 use share::mailbox::{Mood, Phase, Side};
 use share::{Mailbox, MailboxChannel, MailboxError, Nameplate, WsMailbox};
+use share_mailbox::proto::MAX_CONTROL_FRAMES;
 use share_mailbox::{MailboxConfig, MailboxServer, RateKey, RateLimit, Refused, websocket_builder};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::timeout_at;
+use tokio_websockets::Message;
 
 /// A paused tokio clock jumps to the next timer whenever the runtime is idle, and a socket that is still connecting or
 /// reading looks idle. A task that never waits keeps the runtime busy, so the clock moves only when a test advances it.
@@ -326,4 +329,66 @@ fn admission_counts_the_server_and_each_key_and_gives_its_place_back() {
     assert_eq!(server.admit(b).err(), Some(Refused::ServerFull), "the server is full before b's own cap");
     drop(first);
     assert!(server.admit(b).is_ok());
+}
+
+/// A masked client ping without a payload, as raw bytes.
+const PING: [u8; 6] = [0x89, 0x80, 0, 0, 0, 0];
+
+/// The client asks for a nameplate first, so only the cap ends the connection and not the handshake deadline.
+async fn allocated(addr: SocketAddr) -> TcpStream {
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    upgrade(&mut client).await;
+    let allocate = br#"{"type":"allocate"}"#;
+    let mut frame = vec![0x81, 0x80 | allocate.len() as u8, 0, 0, 0, 0];
+    frame.extend_from_slice(allocate);
+    client.write_all(&frame).await.unwrap();
+    let (opcode, answer) = read_frame(&mut client).await;
+    assert!(opcode == 1 && answer.starts_with(br#"{"type":"allocated""#), "{answer:?}");
+    client
+}
+
+/// The next server frame's opcode and payload. The server's frames here are all short.
+async fn read_frame(client: &mut TcpStream) -> (u8, Vec<u8>) {
+    let opcode = client.read_u8().await.unwrap() & 0x0f;
+    let mut payload = vec![0; usize::from(client.read_u8().await.unwrap())];
+    client.read_exact(&mut payload).await.unwrap();
+    (opcode, payload)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_pings_and_never_reads_is_dropped() {
+    let mut client = allocated(start_at(roomy()).await).await;
+    let pings = PING.repeat(16 * 1024);
+    let mut sent = 0usize;
+    while sent < 24 << 20 && client.write_all(&pings).await.is_ok() {
+        sent += pings.len();
+    }
+    assert!(sent < 24 << 20, "the server took {} MiB of pings", sent >> 20);
+}
+
+#[tokio::test]
+async fn a_few_keepalive_pings_are_answered_and_the_connection_stays() {
+    let mut client = allocated(start_at(roomy()).await).await;
+    for _ in 0..MAX_CONTROL_FRAMES {
+        client.write_all(&PING).await.unwrap();
+        assert_eq!(read_frame(&mut client).await.0, 0x0a, "a pong");
+    }
+    client.write_all(&PING).await.unwrap();
+    let mut rest = Vec::new();
+    let _ = client.read_to_end(&mut rest).await;
+    assert!(rest.len() <= 2, "one ping past the cap ends the connection with at most its pong: {rest:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_leaves_a_server_that_only_pings() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (_, mut ws) = websocket_builder().accept(stream).await.unwrap();
+        ws.send(Message::text(r#"{"type":"allocated","nameplate":7}"#)).await.unwrap();
+        while ws.send(Message::ping("")).await.is_ok() {}
+    });
+    let (_, mut channel) = WsMailbox::new(format!("ws://{addr}")).allocate().await.unwrap();
+    assert!(matches!(channel.recv().await, Err(MailboxError::Unreachable(_))));
 }

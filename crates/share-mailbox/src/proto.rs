@@ -11,6 +11,10 @@ pub const MAX_BODY: usize = 4096;
 /// The most bytes one WebSocket frame may carry: a body in base64 plus its JSON. The server cuts off anything larger
 /// before it reads it, and a client sets the same limit on what it reads.
 pub const MAX_FRAME: usize = 16 * 1024;
+/// The most frames that carry no message (pings, pongs) one connection may send in its life. The WebSocket library queues an
+/// answer to every ping with no limit of its own, so an end that pings and never reads would grow the other end's memory. Neither
+/// end of ours pings; a proxy's keepalive every 5 seconds for a nameplate's ten minutes fits.
+pub const MAX_CONTROL_FRAMES: usize = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

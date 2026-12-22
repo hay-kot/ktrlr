@@ -9,6 +9,12 @@
 - A machine you reach with `--via` can no longer affect the command this computer uses to link to it.
 - "Open" on a plugin of another machine opens only a workspace or a workflow of that machine.
 
+### Cloud
+
+#### Fixes
+
+- The code server for shared conversations now limits what one connection may use.
+
 ## [0.1.335] - 2026-12-22
 
 ### Sessions
