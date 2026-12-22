@@ -20975,6 +20975,11 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
         };
         let drawn = |cx: &mut gpui::VisualTestContext, id: &'static str| cx.debug_bounds(id).is_some();
+        let question_cancel = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            let question = view.update(cx, |this, _| this.question.as_ref().expect("Stop all asks first").0.clone());
+            question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Cancel));
+            cx.run_until_parked();
+        };
         let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
             let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is not drawn")).center();
             cx.simulate_click(at, gpui::Modifiers::none());
@@ -21008,6 +21013,39 @@ mod tests {
         assert!(drawn(cx, "share-popover-count-0") && drawn(cx, "share-popover-count-1"), "each row counts what waits on it");
         assert!(drawn(cx, "share-popover-joined-0") && drawn(cx, "share-popover-leave-0"), "the joined share has its row and Leave");
         assert!(drawn(cx, "share-popover-strip"), "lab did not answer: the strip says so");
+        let popover = view.update(cx, |this, _| this.share_popover.as_ref().expect("open").0.clone());
+        let cursor = |cx: &mut gpui::VisualTestContext| popover.read_with(cx, |p, _| p.cursor());
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::<SharePopoverEvent>::new()));
+        let seen = events.clone();
+        cx.update(|_, cx| cx.subscribe(&popover, move |_, event: &SharePopoverEvent, _| seen.borrow_mut().push(event.clone())).detach());
+        assert_eq!(cursor(cx), None, "no cursor until a key moves it");
+        cx.simulate_keystrokes("end");
+        assert_eq!(cursor(cx), Some(5), "End goes to Stop all");
+        cx.simulate_keystrokes("up up");
+        assert_eq!(cursor(cx), Some(2), "Up passes over the faded Share this pane to the joined row");
+        cx.simulate_keystrokes("down down");
+        assert_eq!(cursor(cx), Some(5), "Down passes over it too");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(events.borrow().last(), Some(&SharePopoverEvent::StopAll), "End then Enter runs the last enabled action");
+        question_cancel(&view, cx);
+
+        for keys in ["down enter", "escape"] {
+            view.update_in(cx, |this, window, cx| this.run("share.popover.open", json!({}), window, cx));
+            draw(cx);
+            let popover = view.update(cx, |this, _| this.share_popover.as_ref().expect("open").0.clone());
+            let seen = events.clone();
+            cx.update(|_, cx| cx.subscribe(&popover, move |_, event: &SharePopoverEvent, _| seen.borrow_mut().push(event.clone())).detach());
+            cx.simulate_keystrokes(keys);
+            assert!(view.update(cx, |this, _| this.share_popover.is_none()), "{keys} closes the popover");
+        }
+        assert_eq!(
+            events.borrow()[1..],
+            [SharePopoverEvent::ShowShare { session: "box/s-9".to_owned(), agent: "claude".to_owned() }, SharePopoverEvent::Dismiss],
+            "Down then Enter shows the first hosted share; Escape dismisses"
+        );
+
+        view.update_in(cx, |this, window, cx| this.run("share.popover.open", json!({}), window, cx));
+        draw(cx);
         click(cx, "share-popover-share-pane");
         assert!(view.update(cx, |this, _| this.share_popover.is_some() && this.share_dialog.is_none()), "no conversation has the keyboard: Share this pane is faded and does nothing");
         click(cx, "share-popover-leave-0");

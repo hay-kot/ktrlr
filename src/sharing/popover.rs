@@ -12,6 +12,7 @@ use crate::settings::{color as c, z};
 use crate::sharing::joined::JoinedState;
 use crate::sharing::state::{GuestState, Share, ShareState, Shares};
 use crate::sharing::{Joined, JoinedView};
+use crate::ui::list_nav::{self, Edge, Nav, NavItem, NavKey};
 use crate::ui::{self, Button, ButtonKind, Icon, MenuAt, connection_strip, popover, sidebar_icons, tokens};
 
 /// Tiles a hosted row draws before the rest become "+n".
@@ -25,6 +26,9 @@ const LINE: f32 = tokens::text::DETAIL * 1.4;
 
 pub const NOT_A_CONVERSATION: &str = "Focus a conversation to share it";
 pub const NOTHING_SHARED: &str = "Nothing is shared";
+const SHARE_PANE: &str = "Share this pane...";
+const JOIN: &str = "Join with a code...";
+const STOP_ALL: &str = "Stop all";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tile {
@@ -124,18 +128,111 @@ pub enum SharePopoverEvent {
 
 impl EventEmitter<SharePopoverEvent> for SharePopover {}
 
+/// One row the keyboard cursor can stand on: hosted rows, joined rows, then the three actions, in the order they draw.
+#[derive(Clone, Debug, PartialEq)]
+struct NavRow {
+    label: String,
+    /// What Enter does, or why the row is faded and cannot act.
+    event: Result<SharePopoverEvent, &'static str>,
+}
+
+impl NavItem for NavRow {
+    fn skip(&self) -> bool {
+        self.event.is_err()
+    }
+}
+
+fn nav_rows(model: &Model, focused: &Option<(String, String)>) -> Vec<NavRow> {
+    let hosted = model.hosted.iter().map(|row| NavRow { label: row.agent.clone(), event: Ok(SharePopoverEvent::ShowShare { session: row.session.clone(), agent: row.agent.clone() }) });
+    let joined = model.joined.iter().map(|row| NavRow { label: row.host.clone(), event: Ok(SharePopoverEvent::ShowJoined { joined: row.id.clone() }) });
+    let share_pane = NavRow { label: SHARE_PANE.to_owned(), event: focused.clone().map(|(session, agent)| SharePopoverEvent::ShareThisPane { session, agent }).ok_or(NOT_A_CONVERSATION) };
+    let join = NavRow { label: JOIN.to_owned(), event: Ok(SharePopoverEvent::Join) };
+    let stop_all = NavRow { label: STOP_ALL.to_owned(), event: if model.hosted.is_empty() { Err(NOTHING_SHARED) } else { Ok(SharePopoverEvent::StopAll) } };
+    hosted.chain(joined).chain([share_pane, join, stop_all]).collect()
+}
+
+/// Keeps a cursor valid after the rows changed under it: past the end it sits on the last row, and on a row that cannot act any more it clears.
+fn settle(cursor: Option<usize>, rows: &[NavRow]) -> Option<usize> {
+    let at = cursor?.min(rows.len().checked_sub(1)?);
+    (!rows[at].skip()).then_some(at)
+}
+
+fn moved(cursor: Option<usize>, key: NavKey, rows: &[NavRow]) -> Option<usize> {
+    // With no cursor yet `step` places it on the first row for any key, so End looks the last one up itself.
+    if cursor.is_none() && key == NavKey::End {
+        return rows.iter().rposition(|row| !row.skip());
+    }
+    match list_nav::step(cursor, key, rows, list_nav::PAGE, Edge::Wrap) {
+        Nav::Move(to) => Some(to),
+        _ => cursor,
+    }
+}
+
+fn letter_of(keystroke: &Keystroke) -> Option<char> {
+    let mut chars = keystroke.key_char.as_deref()?.chars();
+    let letter = chars.next().filter(|ch| ch.is_alphanumeric())?;
+    chars.next().is_none().then_some(letter)
+}
+
+/// The next row after the cursor, wrapping, whose label starts with `letter`, as a menu's letter jump does.
+fn next_starting_with(cursor: Option<usize>, letter: char, rows: &[NavRow]) -> Option<usize> {
+    let after = cursor.map_or(0, |at| at + 1).min(rows.len());
+    let starts = |row: &NavRow| !row.skip() && row.label.chars().next().is_some_and(|first| first.to_lowercase().eq(letter.to_lowercase()));
+    (after..rows.len()).chain(0..after).find(|&i| starts(&rows[i]))
+}
+
 pub struct SharePopover {
     at: MenuAt,
     /// The conversation the focused pane shows, as its session and agent; none when the focused pane is something else.
     focused: Option<(String, String)>,
     focus: FocusHandle,
+    /// The row a key moved to, as an index into `nav_rows`. None until a key moves it, so pointer users see no cursor.
+    cursor: Option<usize>,
 }
 
 impl SharePopover {
     pub fn new(at: MenuAt, focused: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        SharePopover { at, focused, focus }
+        SharePopover { at, focused, focus, cursor: None }
+    }
+
+    #[cfg(test)]
+    pub fn cursor(&self) -> Option<usize> {
+        self.cursor
+    }
+
+    fn key_down(&mut self, keystroke: &Keystroke, window: &Window, cx: &mut Context<Self>) {
+        let modifiers = keystroke.modifiers;
+        if keystroke.key == "escape" && !modifiers.modified() {
+            cx.emit(SharePopoverEvent::Dismiss);
+            cx.stop_propagation();
+            return;
+        }
+        if modifiers.platform || modifiers.control || modifiers.alt || modifiers.function {
+            return;
+        }
+        let rows = nav_rows(&self.model(), &self.focused);
+        let at = settle(self.cursor, &rows);
+        if let Some(letter) = letter_of(keystroke) {
+            self.cursor = next_starting_with(at, letter, &rows).or(at);
+        } else if modifiers.shift {
+            return;
+        } else {
+            match list_nav::nav_key(&keystroke.key) {
+                None | Some(NavKey::Left | NavKey::Right) => return,
+                // A focused Stop or Leave button takes its own Enter and Space.
+                Some(NavKey::Enter) if !self.focus.is_focused(window) => return,
+                Some(NavKey::Enter) => {
+                    if let Some(Ok(event)) = at.map(|at| &rows[at].event) {
+                        cx.emit(event.clone());
+                    }
+                }
+                Some(key) => self.cursor = moved(at, key, &rows),
+            }
+        }
+        cx.notify();
+        cx.stop_propagation();
     }
 
     pub fn model(&self) -> Model {
@@ -153,7 +250,7 @@ impl SharePopover {
         div().min_h(z(tokens::size::MENU_ROW)).px(z(space::ROW)).flex().items_center().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(text)
     }
 
-    fn hosted_row(&self, n: usize, row: &HostedRow, cx: &mut Context<Self>) -> AnyElement {
+    fn hosted_row(&self, n: usize, row: &HostedRow, selected: bool, cx: &mut Context<Self>) -> AnyElement {
         let (session, agent) = (row.session.clone(), row.agent.clone());
         let share = row.id.clone();
         let shown: Vec<AnyElement> = row.guests.iter().take(TILES).map(|g| tile(&g.initials, ("share-popover-tile", n * 10 + usize::from(g.id))).into_any_element()).collect();
@@ -169,6 +266,7 @@ impl SharePopover {
             .h(z(ROW_LINES * LINE))
             .cursor_pointer()
             .rounded(z(tokens::radius::CONTROL_SM))
+            .when(selected, |d| d.bg(c("selected")))
             .hover(|s| s.bg(c("row_step")))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(SharePopoverEvent::ShowShare { session: session.clone(), agent: agent.clone() })))
             .child(
@@ -218,7 +316,7 @@ impl SharePopover {
             .into_any_element()
     }
 
-    fn joined_row(&self, n: usize, row: &JoinedRow, cx: &mut Context<Self>) -> AnyElement {
+    fn joined_row(&self, n: usize, row: &JoinedRow, selected: bool, cx: &mut Context<Self>) -> AnyElement {
         let joined = row.id.clone();
         let leave = row.id.clone();
         let second = [Some(row.agent.clone()), row.path.clone().or_else(|| row.reconnecting.then(|| "reconnecting".to_owned()))].into_iter().flatten().collect::<Vec<_>>().join(" / ");
@@ -239,6 +337,7 @@ impl SharePopover {
                     .h(z(ROW_LINES * LINE))
                     .cursor_pointer()
                     .rounded(z(tokens::radius::CONTROL_SM))
+                    .when(selected, |d| d.bg(c("selected")))
                     .hover(|s| s.bg(c("row_step")))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(SharePopoverEvent::ShowJoined { joined: joined.clone() })))
                     .child(div().truncate().text_color(c("foreground")).child(row.host.clone()))
@@ -254,17 +353,9 @@ impl SharePopover {
     }
 
     /// A menu row that fades in place, with its reason as the tooltip, when it cannot act.
-    fn action(
-        id: &'static str,
-        glyph: Icon,
-        label: &'static str,
-        off: Option<&'static str>,
-        danger: bool,
-        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn action(id: &'static str, glyph: Icon, danger: bool, row: &NavRow, selected: bool, cx: &mut Context<Self>) -> AnyElement {
         let ink = if danger { ui::danger() } else { c("foreground") };
-        let row = div()
+        let line = div()
             .id(id)
             .debug_selector(move || id.into())
             .flex()
@@ -276,10 +367,13 @@ impl SharePopover {
             .text_size(z(tokens::text::BODY))
             .text_color(ink)
             .child(ui::icon(glyph, sidebar_icons::ROW_ICON, ink))
-            .child(label);
-        match off {
-            Some(why) => row.opacity(tokens::fade::DISABLED).tooltip(ui::tip(why)).into_any_element(),
-            None => row.cursor_pointer().hover(|s| s.bg(c("row_step"))).on_click(cx.listener(move |this, _, _, cx| on_click(this, cx))).into_any_element(),
+            .child(row.label.clone());
+        match &row.event {
+            Err(why) => line.opacity(tokens::fade::DISABLED).tooltip(ui::tip(*why)).into_any_element(),
+            Ok(event) => {
+                let event = event.clone();
+                line.cursor_pointer().when(selected, |d| d.bg(c("selected"))).hover(|s| s.bg(c("row_step"))).on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone()))).into_any_element()
+            }
         }
     }
 }
@@ -310,11 +404,14 @@ impl Render for SharePopover {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model();
         let this = cx.entity().downgrade();
-        let hosted: Vec<AnyElement> = model.hosted.iter().enumerate().map(|(n, row)| self.hosted_row(n, row, cx)).collect();
-        let joined: Vec<AnyElement> = model.joined.iter().enumerate().map(|(n, row)| self.joined_row(n, row, cx)).collect();
-        let share_pane = self.focused.clone();
-        let share_off = share_pane.is_none().then_some(NOT_A_CONVERSATION);
-        let stop_off = model.hosted.is_empty().then_some(NOTHING_SHARED);
+        let rows = nav_rows(&model, &self.focused);
+        self.cursor = settle(self.cursor, &rows);
+        let cursor = self.cursor;
+        let joined_at = model.hosted.len();
+        let actions_at = joined_at + model.joined.len();
+        let hosted: Vec<AnyElement> = model.hosted.iter().enumerate().map(|(n, row)| self.hosted_row(n, row, cursor == Some(n), cx)).collect();
+        let joined: Vec<AnyElement> = model.joined.iter().enumerate().map(|(n, row)| self.joined_row(n, row, cursor == Some(joined_at + n), cx)).collect();
+        let [share_pane, join, stop_all] = [0, 1, 2].map(|k| (&rows[actions_at + k], cursor == Some(actions_at + k)));
         let strip = connection_strip::strip("share-popover-strip", model.problems.clone());
         let body = div()
             .id("share-popover")
@@ -332,12 +429,7 @@ impl Render for SharePopover {
             .bg(c("popover"))
             .shadow_lg()
             .text_size(z(tokens::text::BODY))
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                    cx.emit(SharePopoverEvent::Dismiss);
-                    cx.stop_propagation();
-                }
-            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.key_down(&event.keystroke, window, cx)))
             .on_mouse_down_out(move |_, _, cx| {
                 let _ = this.update(cx, |_, cx| cx.emit(SharePopoverEvent::Dismiss));
             })
@@ -355,21 +447,9 @@ impl Render for SharePopover {
                     .border_color(c("border"))
                     .flex()
                     .flex_col()
-                    .child(Self::action(
-                        "share-popover-share-pane",
-                        Icon::Share,
-                        "Share this pane...",
-                        share_off,
-                        false,
-                        move |_, cx| {
-                            if let Some((session, agent)) = share_pane.clone() {
-                                cx.emit(SharePopoverEvent::ShareThisPane { session, agent });
-                            }
-                        },
-                        cx,
-                    ))
-                    .child(Self::action("share-popover-join", Icon::Plus, "Join with a code...", None, false, |_, cx| cx.emit(SharePopoverEvent::Join), cx))
-                    .child(Self::action("share-popover-stop-all", Icon::Stop, "Stop all", stop_off, true, |_, cx| cx.emit(SharePopoverEvent::StopAll), cx)),
+                    .child(Self::action("share-popover-share-pane", Icon::Share, false, share_pane.0, share_pane.1, cx))
+                    .child(Self::action("share-popover-join", Icon::Plus, false, join.0, join.1, cx))
+                    .child(Self::action("share-popover-stop-all", Icon::Stop, true, stop_all.0, stop_all.1, cx)),
             )
             .children(strip);
         deferred(popover::place(self.at).child(body)).with_priority(2)
@@ -380,7 +460,7 @@ impl Render for SharePopover {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Joined, Model, Shares, Tile};
+    use super::{Joined, Model, NavKey, NavRow, SharePopoverEvent, Shares, Tile, moved, next_starting_with, settle};
 
     fn share(id: &str, machine: &str, session: &str, extra: &str) -> Value {
         let mut raw = json!({ "id": id, "machine": machine, "session": session, "agent": "claude", "state": "live", "created_at": 5, "guests": [] });
@@ -426,5 +506,42 @@ mod tests {
         let joined_rows: Vec<(&str, &str, &str, Option<&str>, bool)> = model.joined.iter().map(|r| (r.id.as_str(), r.host.as_str(), r.agent.as_str(), r.path.as_deref(), r.reconnecting)).collect();
         assert_eq!(joined_rows, [("box/sj-2", "Jo", "claude", None, true), ("local/sj-1", "Priya", "codex", Some("relayed"), false)], "open joined shares only");
         assert_eq!(model.problems, ["Couldn't connect to lab: ssh: timed out"], "the machine that did not answer, with its error for the hover");
+    }
+
+    /// 0 and 1 hosted, 2 joined, 3 a faded action, 4 and 5 actions.
+    fn rows(len: usize) -> Vec<NavRow> {
+        let row = |label: &str, off: bool| NavRow { label: label.to_owned(), event: if off { Err("why") } else { Ok(SharePopoverEvent::Join) } };
+        [row("claude", false), row("codex", false), row("Priya", false), row("Share this pane...", true), row("Join with a code...", false), row("Stop all", false)].into_iter().take(len).collect()
+    }
+
+    #[test]
+    fn the_cursor_steps_over_a_faded_row_wraps_and_starts_at_either_end() {
+        let rows = rows(6);
+        assert_eq!(moved(None, NavKey::Down, &rows), Some(0), "the first key places the cursor on the first row");
+        assert_eq!(moved(None, NavKey::End, &rows), Some(5));
+        assert_eq!(moved(Some(2), NavKey::Down, &rows), Some(4), "the faded action is skipped going down");
+        assert_eq!(moved(Some(4), NavKey::Up, &rows), Some(2), "and going up");
+        assert_eq!(moved(Some(5), NavKey::Down, &rows), Some(0), "Down on the last row wraps");
+        assert_eq!(moved(Some(0), NavKey::Up, &rows), Some(5), "Up on the first row wraps");
+        assert_eq!(moved(Some(4), NavKey::Home, &rows), Some(0));
+    }
+
+    #[test]
+    fn a_letter_jumps_to_the_next_enabled_row_that_starts_with_it() {
+        let rows = rows(6);
+        assert_eq!(next_starting_with(None, 'j', &rows), Some(4));
+        assert_eq!(next_starting_with(Some(4), 'J', &rows), Some(4), "the only match is the cursor's own row");
+        assert_eq!(next_starting_with(Some(0), 'c', &rows), Some(1), "after the cursor");
+        assert_eq!(next_starting_with(Some(1), 'c', &rows), Some(0), "then round");
+        assert_eq!(next_starting_with(None, 's', &rows), Some(5), "the faded Share this pane is no target");
+    }
+
+    #[test]
+    fn a_cursor_clamps_when_rows_go_and_clears_on_a_row_that_cannot_act() {
+        assert_eq!(settle(None, &rows(6)), None);
+        assert_eq!(settle(Some(5), &rows(6)), Some(5));
+        assert_eq!(settle(Some(5), &rows(3)), Some(2), "rows that went leave the cursor on the last one");
+        assert_eq!(settle(Some(3), &rows(6)), None, "a row that became faded loses it");
+        assert_eq!(settle(Some(1), &[]), None, "no rows, no cursor");
     }
 }
