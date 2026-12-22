@@ -9155,7 +9155,7 @@ impl AppWindow {
         }
     }
 
-    /// The guest tab of a joined share: the one that shows it already, else a new one in the shown space.
+    /// The guest tab of a joined share: the one that shows it already, else a new one in the share's own space.
     ///
     /// One window owns a joined share's tab (`sharing::owners`): another window's claim is an error here.
     fn open_guest_tab(&mut self, joined: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
@@ -9173,24 +9173,8 @@ impl AppWindow {
 
     fn place_guest_tab(&mut self, joined: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         use crate::sharing::guest_view::VIEW;
-        let shown = self.model.tabs().find_map(|t| {
-            let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == VIEW && props["joined"] == joined))?;
-            Some((t.id.clone(), pane.id.clone()))
-        });
-        if let Some((tab, pane)) = shown {
-            self.model.select_tab(&tab);
-            return Ok(json!({ "tab": tab, "pane": pane }));
-        }
         let name = crate::daemon::with_joined(|j| j.get(joined).map(|v| format!("{} / {}", v.host_name(), v.agent_name()))).ok_or_else(|| "The shared conversation is gone.".to_owned())?;
-        let space = self.tab_target(None)?;
-        let machine = self.machine_of(&space);
-        self.require_document(machine.as_deref())?;
-        let (tab, pane) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
-        let content = Content::View { view: VIEW.to_owned(), props: json!({ "joined": joined }) };
-        let folder = self.folder_for(&space);
-        self.model.place_tab(&space, Tab::with_pane(&tab, &name, Node::block(pane.clone(), content)), &folder, true);
-        self.sync_pane_views(window, cx);
-        Ok(json!({ "space": space, "tab": tab, "pane": pane }))
+        self.open_in_own_space(VIEW, "joined", joined, &model::shared_space(joined), &name, window, cx)
     }
 
     /// Builds the guest view of each `shared-conversation` pane and drops the ones whose pane is gone. A pane that goes any way but the
@@ -9262,8 +9246,7 @@ impl AppWindow {
     }
 
     /// A live or reconnecting joined share with no guest tab in this window gets one again. It looks only when a joined share, an owner,
-    /// the open windows or this window's tabs changed, so a share that cannot open (no document yet) is tried again when that moves, not
-    /// on every look.
+    /// the open windows or this window's tabs changed, so a share that cannot open is tried again when that moves, not on every look.
     fn reopen_guest_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let look = self.guest_look(cx);
         if look == self.guest_seen {
@@ -20822,6 +20805,15 @@ mod tests {
         reply["rows"] = json!([{ "id": "m1", "kind": "user", "text": "hi" }]);
         crate::daemon::apply_joined_for_test("local", reply.clone());
         crate::daemon::hold_joined_for_test("local/sj-w1", reply);
+        view.update(cx, |this, _| {
+            let content = crate::layout::Content::View { view: "session-stand-in".to_owned(), props: json!({}) };
+            let space = crate::model::terminals_space(None);
+            assert!(this.model.place_tab(&space, crate::model::Tab::with_pane("tb-s", "Shell", crate::layout::Node::block("p-s", content)), "", true));
+        });
+        let session_tabs = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| this.model.spaces.iter().filter(|s| !s.is_window_space()).map(|s| s.tabs.len()).sum::<usize>())
+        };
+        let others = session_tabs(&view, cx);
         let dialog = view.update(cx, |this, _| this.join_dialog.as_ref().expect("the dialog is open").0.clone());
         dialog.update(cx, |_, cx| cx.emit(JoinDialogEvent::Live("local/sj-w1".to_owned())));
         cx.run_until_parked();
@@ -20837,6 +20829,24 @@ mod tests {
         });
         view.update_in(cx, |this, window, cx| this.open_guest_tab("local/sj-w1", window, cx).unwrap());
         assert_eq!(view.update(cx, |this, _| this.guest_views.len()), 1, "a share has one tab");
+        view.update(cx, |this, _| {
+            let share = this.model.space(&crate::model::shared_space("local/sj-w1")).expect("the share has its own space");
+            assert_eq!(share.tabs.len(), 1);
+            assert_eq!(this.model.active.as_deref(), Some(share.id.as_str()), "the join focuses the share's space");
+            assert_eq!(share.active_tab().map(|t| t.id.clone()), Some(tab_of(this, "local/sj-w1")), "and its tab");
+            assert_eq!(share.active_tab().map(|t| t.name.clone()).as_deref(), Some("Priya / claude"));
+        });
+
+        view.update(cx, |this, _| {
+            let session = this.model.spaces.iter().find(|s| !s.is_window_space()).expect("a session space").id.clone();
+            this.model.active = Some(session);
+        });
+        let again = view.update_in(cx, |this, window, cx| this.open_guest_tab("local/sj-w1", window, cx)).unwrap();
+        view.update(cx, |this, _| {
+            assert_eq!(again["tab"].as_str(), Some(tab_of(this, "local/sj-w1").as_str()), "a second open selects the same tab");
+            assert_eq!(this.model.active.as_deref(), Some(crate::model::shared_space("local/sj-w1").as_str()), "and shows the share's space");
+        });
+        assert_eq!(session_tabs(&view, cx), others, "a session's tab count never changes for a share");
 
         let guest = view.update(cx, |this, _| this.guest_views.values().next().expect("a guest view").0.clone());
         guest.update(cx, |_, cx| cx.emit(GuestViewEvent::Leave("local/sj-w1".to_owned())));
@@ -20934,12 +20944,8 @@ mod tests {
         crate::daemon::apply_joined_for_test("local", live("live", json!({ "id": "sj-w5" })));
         view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = false);
         view.update_in(cx, |this, window, cx| this.reopen_guest_tabs(window, cx));
-        assert_eq!(tabs_of(&view, cx, "local/sj-w5"), 0, "no document: the tab cannot open");
-        let tried = view.update_in(cx, |this, _, cx| this.guest_look(cx));
-        assert_eq!(view.update(cx, |this, _| this.guest_seen), tried, "a failed open is not retried while nothing changed");
-        view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = true);
-        view.update_in(cx, |this, window, cx| this.reopen_guest_tabs(window, cx));
-        assert_eq!(tabs_of(&view, cx, "local/sj-w5"), 1, "the document came: the look runs again and opens it");
+        assert_eq!(tabs_of(&view, cx, "local/sj-w5"), 1, "the tab lives in the window's own space, so a machine without a document does not stop it");
+        view.update(cx, |this, _| assert!(this.model.space(&crate::model::shared_space("local/sj-w5")).is_some()));
     }
 
     fn tab_of(window: &super::AppWindow, joined: &str) -> String {

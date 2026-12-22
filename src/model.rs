@@ -87,6 +87,8 @@ const INBOX_SPACE_PREFIX: &str = "inbox:";
 
 const WORKFLOW_SPACE_PREFIX: &str = "workflow:";
 
+const SHARED_SPACE_PREFIX: &str = "shared:";
+
 /// The space an inbox's tab lives in, so it sits beside the sessions instead of inside whichever
 /// one is active. `inbox` is the inbox id, which already names its machine. Window view state like
 /// a page space: never a session, never in a machine's document.
@@ -108,6 +110,16 @@ pub fn is_workflow_space(id: &str) -> bool {
     id.starts_with(WORKFLOW_SPACE_PREFIX)
 }
 
+/// The space a joined share's tab lives in, so a join opens a tab of its own instead of landing in
+/// whichever session is shown. `joined` is the joined share's id, which already names its machine.
+pub fn shared_space(joined: &str) -> String {
+    format!("{SHARED_SPACE_PREFIX}{joined}")
+}
+
+pub fn is_shared_space(id: &str) -> bool {
+    id.starts_with(SHARED_SPACE_PREFIX)
+}
+
 /// The view kind a window space exists to hold (`workflow`, `inbox`), named by its id's prefix.
 pub fn window_space_kind(id: &str) -> Option<&'static str> {
     if is_inbox_space(id) {
@@ -121,7 +133,7 @@ pub fn window_space_kind(id: &str) -> Option<&'static str> {
 
 /// A space that exists only in this window and is no session.
 pub fn is_window_space(id: &str) -> bool {
-    is_page_space(id) || is_inbox_space(id) || is_workflow_space(id)
+    is_page_space(id) || is_inbox_space(id) || is_workflow_space(id) || is_shared_space(id)
 }
 
 impl Space {
@@ -406,6 +418,8 @@ impl Model {
                 "Inbox"
             } else if is_workflow_space(space) {
                 "Workflow"
+            } else if is_shared_space(space) {
+                "Shared"
             } else {
                 return false;
             };
