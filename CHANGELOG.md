@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- Pin a page tab: right-click it and pick **Pin tab**. Pinned tabs stay together at the left of the page bar, in their own order, and do not close until you unpin them. `ktrlr do page.pin` and `page.unpin` do the same.
+
 ## [0.1.336] - 2026-12-22
 
 ### Machines

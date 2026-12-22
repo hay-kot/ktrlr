@@ -774,7 +774,13 @@ pub const COMMANDS: &[Command] = &[
         "Show a page of a kind (pageKinds(): code, tasks, ...): the active tab when it is that kind, else its first tab, else a new one. new: true opens another tab of a kind that allows several (the page menu).",
     ),
     cmd("page.select", &[req("id")], "Show the page tab with this id (pages())."),
-    cmd("page.move", &[opt("id"), opt("index"), opt("by")], "Move a page tab (the shown one if no id) to a position (1 = first), or `by` places left (-) or right (+), wrapping."),
+    cmd(
+        "page.move",
+        &[opt("id"), opt("index"), opt("by")],
+        "Move a page tab (the shown one if no id) to a position (1 = first), or `by` places left (-) or right (+), wrapping. It stays in its group: the pinned tabs, or the rest.",
+    ),
+    cmd("page.pin", &[opt("id")], "Pin a page tab (default: the shown one): it joins the end of the pinned group at the left of the bar, and does not close until page.unpin."),
+    cmd("page.unpin", &[opt("id")], "Unpin a page tab (default: the shown one): it becomes the first tab after the pinned ones."),
     cmd("page.rename", &[opt("id"), req("name")], "Rename a page tab (default: the shown one). An empty name gives it back its page's own name."),
     cmd(
         "page.filter",
@@ -852,7 +858,11 @@ pub const COMMANDS: &[Command] = &[
         &[opt("machine")],
         "Set the window's machine scope: one machine (local: this computer), whose items alone every view lists, or every machine without machine. Kept across restarts. A page tab's machine: filter terms narrow inside it. New sessions, terminals and launchers start on the scoped machine; with every machine, on this computer. The machine picker runs it.",
     ),
-    cmd("page.duplicate", &[opt("id")], "Open a copy of a page tab (default: the shown one), with its name, view and query, right after it."),
+    cmd(
+        "page.duplicate",
+        &[opt("id")],
+        "Open a copy of a page tab (default: the shown one), with its name, view and query, right after it. A copy of a pinned tab is not pinned and opens after the pinned ones.",
+    ),
     cmd(
         "link.open",
         &[req("url")],
@@ -878,9 +888,9 @@ pub const COMMANDS: &[Command] = &[
         "Set the icon on the tabs of a page tab's view (default: the shown tab): one of code, chats, inbox, tasks, board, drive, terminal, runs, flow, diff, conversation; null puts the page's own back. A tab with no view saves one first. From a menu, no icon opens the picker.",
     ),
     cmd("saved_view.delete", &[req("kind"), req("id")], "Delete a saved view. Its tabs stay open with their queries and go back to their page's own title."),
-    cmd("page.close", &[req("id")], "Close a page tab. Any page closes; closing the last one leaves Code."),
-    cmd("page.close_others", &[opt("id")], "Close every other page tab (default: the shown one) and show it; tab.reopen brings them back one by one."),
-    cmd("page.close_right", &[opt("id")], "Close the page tabs after one (default: the shown one)."),
+    cmd("page.close", &[req("id")], "Close a page tab. Any page closes; closing the last one leaves Code. A pinned tab is refused: page.unpin it first."),
+    cmd("page.close_others", &[opt("id")], "Close every other page tab but the pinned ones (default: the shown one) and show it; tab.reopen brings them back one by one."),
+    cmd("page.close_right", &[opt("id")], "Close the page tabs after one (default: the shown one), but not the pinned ones."),
     cmd(
         "tasks.open",
         &[opt("id"), opt("view"), opt("query"), opt("group"), opt("show_empty")],

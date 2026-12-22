@@ -653,6 +653,8 @@ export interface Page extends PageKind {
   active: boolean;
   /** The name someone gave it (`page.rename`), not the kind's title. */
   named: boolean;
+  /** In the group at the left of the bar (`page.pin`, `page.unpin`): it does not close. */
+  pinned: boolean;
   /** What it lists: a Code tab's sidebar filter, a Tasks tab's search (`page.filter`). */
   query: string | null;
   /** A Tasks tab's "board"; null: the list. */
@@ -684,7 +686,7 @@ export function views(): { code: SavedView[]; tasks: SavedView[] };
  *  shows them in this order. */
 export function pageKinds(): PageKind[];
 
-/** The open page tabs, in the person's order (a new window has only Code;
+/** The open page tabs, pinned ones first, each group in the person's order (a new window has only Code;
  *  `page.move` and dragging reorder them). Never empty: closing the last
  *  leaves Code. A second tab of a kind is titled "Tasks 2". */
 export function pages(): Page[];

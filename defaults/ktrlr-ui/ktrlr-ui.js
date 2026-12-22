@@ -138,13 +138,14 @@ export class Reorder {
     cx.notify();
   }
 
-  // On the bar's on_window_mouse_up. True when a drag ended (not a click).
-  up(ids, gap, cx) {
+  // On the bar's on_window_mouse_up. True when a drag ended (not a click). `first`: how many tabs
+  // stand before `ids`, for a bar whose tabs move only inside a group.
+  up(ids, gap, cx, first = 0) {
     const plan = this.plan(ids, gap);
     const dragged = Boolean(this.drag);
     this.press = null;
     this.drag = null;
-    if (plan && plan.to !== plan.from) run(this.command, { id: ids[plan.from], index: plan.to + 1 });
+    if (plan && plan.to !== plan.from) run(this.command, { id: ids[plan.from], index: first + plan.to + 1 });
     if (dragged) cx.notify();
     return dragged;
   }

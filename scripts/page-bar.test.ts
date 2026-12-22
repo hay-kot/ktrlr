@@ -77,6 +77,41 @@ test("every page tab has an X, shown on the shown tab and on hover, that closes 
   expect(bar.ran).toEqual([["page.close", { id: "code" }], ["page.close", { id: "tasks-1" }]]);
 });
 
+const pinnedTabs = [
+  { id: "code", layout: "code", title: "Code", icon: "code", single: true, active: true, pinned: true },
+  { id: "tasks-1", layout: "tasks", title: "Tasks", icon: "tasks", single: false, active: false, pinned: true },
+  { id: "tasks-2", layout: "tasks", title: "Tasks 2", icon: "tasks", single: false, active: false, pinned: false },
+  { id: "tasks-3", layout: "tasks", title: "Tasks 3", icon: "tasks", single: false, active: false, pinned: false },
+];
+
+test("a pinned tab keeps its label, has no X and does not close on a middle click", async () => {
+  const bar = await pageBar(pinnedTabs);
+  const row = bar.render();
+  expect(row.findById("page-code")!.text()).toContain("Code");
+  expect(row.ids("page-close-")).toEqual(["page-close-tasks-2", "page-close-tasks-3"]);
+  expect(row.findById("page-pins-end")).toBeDefined();
+  (row.findById("page-code")!.calls["on_mouse_down:middle"][0] as (e: unknown, cx: unknown) => void)({}, cx);
+  expect(bar.ran).toEqual([]);
+  expect((await pageBar(tabs)).render().findById("page-pins-end")).toBeUndefined();
+});
+
+test("a dragged tab lands inside its own group", async () => {
+  const { Reorder } = await loadUi({ run: (...args: unknown[]) => ran.push(args), theme: () => ({}) });
+  const ran: unknown[][] = [];
+  const bar = await pageBar(pinnedTabs);
+  const reorder = (bar.view as { reorder: unknown }).reorder = new Reorder("page.move");
+  const drag = (id: string, dx: number) => {
+    const row = bar.render();
+    for (const p of pinnedTabs) (row.findById(`page-${p.id}`)!.calls.on_size_change[0] as (s: { width: number }) => void)({ width: 100 });
+    press(row.findById(`page-${id}`)!, "left");
+    reorder.move({ pressed_button: "left", position: { x: dx, y: 0 } }, cx);
+    (bar.render().calls.on_window_mouse_up[1] as (e: unknown, cx: unknown) => void)({}, cx);
+  };
+  drag("code", 900);
+  drag("tasks-3", -900);
+  expect(ran).toEqual([["page.move", { id: "code", index: 2 }], ["page.move", { id: "tasks-3", index: 3 }]]);
+});
+
 test("a double-click renames a page tab in place; Enter saves, and an empty name resets it", async () => {
   const bar = await pageBar(tabs);
   press(bar.render().findById("page-tasks-1")!, "left", 2);

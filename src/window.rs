@@ -11134,6 +11134,18 @@ impl AppWindow {
                 crate::pages::save(&tabs);
                 return;
             }
+            "page.pin" | "page.unpin" => {
+                let kinds = crate::pages::kinds();
+                let mut tabs = crate::pages::load(&kinds);
+                let Some(id) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else {
+                    return self.fail(format!("no page to {}", name.trim_start_matches("page.")));
+                };
+                if let Err(e) = tabs.set_pinned(&id, name == "page.pin") {
+                    return self.fail(e);
+                }
+                crate::pages::save(&tabs);
+                return;
+            }
             "page.close_others" | "page.close_right" => {
                 let kinds = crate::pages::kinds();
                 let tabs = crate::pages::load(&kinds);
@@ -11190,12 +11202,12 @@ impl AppWindow {
                     _ => {
                         let id = Self::arg(a, "id").unwrap_or_default();
                         let key = tabs.get(id).map(tab_state_key);
-                        if let Some(at) = tabs.open.iter().position(|t| t.id == id) {
-                            let tab = tabs.open[at].clone();
-                            self.record_closed_page(&tab, at);
-                        }
+                        let closed = tabs.open.iter().position(|t| t.id == id).map(|at| (tabs.open[at].clone(), at));
                         match tabs.close(id, &kinds) {
                             Ok(next) => {
+                                if let Some((tab, at)) = closed {
+                                    self.record_closed_page(&tab, at);
+                                }
                                 self.model.remove_space(&model::page_space(id));
                                 if let Some(key) = key.filter(|k| k.contains('@')) {
                                     layout_files::set_clicks(&key, None);
@@ -16308,6 +16320,43 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(core, requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    #[test]
+    fn a_pinned_page_tab_stays_at_the_left_and_refuses_every_close() {
+        in_own_process("page_tab_pins");
+    }
+
+    /// t-o7qq8p2d: the commands keep the pins together, and no close, one tab or many, takes a pinned one.
+    #[gpui::test]
+    fn page_tab_pins(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("page_tab_pins") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"column", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let ids = || crate::pages::load(&crate::pages::kinds()).open.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        let first = ids()[0].clone();
+        view.update_in(cx, |this, window, cx| {
+            let two = this.run_as("page.duplicate", json!({ "id": first }), false, window, cx)["id"].as_str().expect("a copy").to_owned();
+            let three = this.run_as("page.duplicate", json!({ "id": two }), false, window, cx)["id"].as_str().expect("a copy").to_owned();
+            assert_eq!(ids(), [first.clone(), two.clone(), three.clone()]);
+            assert!(this.run_as("page.pin", json!({}), false, window, cx).get("error").is_none(), "no id: the shown tab");
+            assert_eq!(ids(), [three.clone(), first.clone(), two.clone()]);
+
+            this.run_as("page.move", json!({ "id": first, "index": 1 }), false, window, cx);
+            assert_eq!(ids(), [three.clone(), first.clone(), two.clone()], "no tab moves before a pin");
+            let refused = this.run_as("page.close", json!({ "id": three }), false, window, cx);
+            assert!(refused["error"].as_str().is_some_and(|e| e.contains("pinned")), "{refused}");
+            assert!(this.run_as("tab.reopen", json!({}), false, window, cx)["error"].is_string(), "a refused close records nothing to reopen");
+            this.run_as("page.close_others", json!({ "id": two }), false, window, cx);
+            assert_eq!(ids(), [three.clone(), two.clone()], "Close other tabs leaves the pin");
+
+            this.run_as("page.unpin", json!({ "id": three }), false, window, cx);
+            assert!(this.run_as("page.close", json!({ "id": three }), false, window, cx).get("error").is_none());
+            assert_eq!(ids(), [two]);
+        });
     }
 
     #[test]

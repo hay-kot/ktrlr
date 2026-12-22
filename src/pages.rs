@@ -4,7 +4,9 @@
 //! has Code, the page menu opens any kind, and every tab closes. A single kind
 //! (Inbox, Runs) has at most one tab; others (Code, Tasks) open a new tab each time,
 //! so two Tasks tabs keep their own view state. The bar never ends empty:
-//! closing the last tab leaves Code.
+//! closing the last tab leaves Code. Pinned tabs are one group at the left:
+//! a tab moves inside its group, a new one opens after the pins, and a pin
+//! closes only once it is unpinned.
 //!
 //! The window owns this list (saved with the window state), not a layout
 //! file: which pages are open is about the window, and the layouts stay
@@ -21,6 +23,9 @@ pub struct PageTab {
     /// A name the person gave it; None: the kind's title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Kept in the group at the left of the bar, and not closed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     /// The saved view it opened from (`views.<kind>[].id` in settings.json). It only labels the
     /// tab: `query` and `mode` are the tab's own copy, and they are what it shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,7 +133,7 @@ impl Tabs {
                 }
                 let first = !has_new;
                 if first {
-                    *tab = PageTab { id: (*new).to_owned(), kind: (*new).to_owned(), ..PageTab::default() };
+                    *tab = PageTab { id: (*new).to_owned(), kind: (*new).to_owned(), pinned: tab.pinned, ..PageTab::default() };
                     has_new = true;
                 }
                 first
@@ -163,6 +168,7 @@ impl Tabs {
             keep
         });
         open.dedup_by(|a, b| a.id == b.id);
+        pins_first(&mut open);
         self.parked = parked;
         if open.is_empty()
             && let Some(first) = kinds.first()
@@ -190,13 +196,29 @@ impl Tabs {
         (1..).map(|n| format!("{}-{n}", kind.layout)).find(|id| !taken(id)).expect("unbounded")
     }
 
-    /// Moves a tab to `index` (0 = first), or `by` places, wrapping.
+    fn pins(&self) -> usize {
+        self.open.iter().filter(|t| t.pinned).count()
+    }
+
+    /// Pins a tab at the end of the pinned group, or unpins it to the start of the rest.
+    pub fn set_pinned(&mut self, id: &str, pinned: bool) -> Result<(), String> {
+        let at = self.open.iter().position(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
+        if self.open[at].pinned != pinned {
+            let mut tab = self.open.remove(at);
+            tab.pinned = pinned;
+            self.open.insert(self.pins(), tab);
+        }
+        Ok(())
+    }
+
+    /// Moves a tab to `index` (0 = first), or `by` places, wrapping. It stays in its group, the pinned tabs or the rest.
     pub fn move_tab(&mut self, id: &str, index: Option<usize>, by: Option<i64>) -> Result<(), String> {
         let at = self.open.iter().position(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
-        let n = self.open.len() as i64;
+        let pins = self.pins();
+        let (first, end) = if self.open[at].pinned { (0, pins) } else { (pins, self.open.len()) };
         let to = match (index, by) {
-            (Some(i), _) => i.min(self.open.len() - 1),
-            (None, Some(by)) => (at as i64 + by).rem_euclid(n) as usize,
+            (Some(i), _) => i.clamp(first, end - 1),
+            (None, Some(by)) => first + ((at - first) as i64 + by).rem_euclid((end - first) as i64) as usize,
             (None, None) => return Err("page.move needs index or by".into()),
         };
         let tab = self.open.remove(at);
@@ -231,16 +253,17 @@ impl Tabs {
 
     /// A copy of a tab (its name, view, query and mode) right after it, shown. A single
     /// kind has one tab, so it has no copy. The copy shows nothing of the source's pane area:
-    /// every tab owns its own (t-f7r1jv7g).
+    /// every tab owns its own (t-f7r1jv7g). A copy of a pinned tab is not pinned.
     pub fn duplicate(&mut self, id: &str, kinds: &[Kind]) -> Result<String, String> {
         let at = self.open.iter().position(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
         let k = kinds.iter().find(|k| k.layout == self.open[at].kind).ok_or("its page kind is gone")?;
         if k.single {
             return Err(format!("{} has one tab only", k.title));
         }
-        let copy = PageTab { id: self.new_id(k), space: None, ..self.open[at].clone() };
+        let copy = PageTab { id: self.new_id(k), space: None, pinned: false, ..self.open[at].clone() };
         let new = copy.id.clone();
         self.open.insert(at + 1, copy);
+        pins_first(&mut self.open);
         self.active = Some(new.clone());
         Ok(new)
     }
@@ -297,9 +320,12 @@ impl Tabs {
 
     /// Closes a tab. Returns the tab that is active afterwards when the
     /// closed one was active: the one to its left, as browsers do, or Code
-    /// when it was the last.
+    /// when it was the last. A pinned tab does not close.
     pub fn close(&mut self, id: &str, kinds: &[Kind]) -> Result<Option<String>, String> {
         let at = self.open.iter().position(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
+        if self.open[at].pinned {
+            return Err(PINNED.to_owned());
+        }
         self.open.remove(at);
         let was_active = self.active.as_deref() == Some(id);
         if was_active {
@@ -322,14 +348,15 @@ impl Tabs {
         }
         let id = tab.id.clone();
         self.open.insert(at.min(self.open.len()), tab);
+        pins_first(&mut self.open);
         self.active = Some(id.clone());
         Some(id)
     }
 
-    /// The ids of the tabs `close_others` (all but `id`) or `close_right` (those after it) closes, in bar order.
+    /// The ids of the tabs `close_others` (all but `id`) or `close_right` (those after it) closes, in bar order: never a pinned one.
     pub fn others(&self, id: &str, right_only: bool) -> Result<Vec<String>, String> {
         let at = self.open.iter().position(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
-        Ok(self.open.iter().enumerate().filter(|(i, _)| *i != at && (!right_only || *i > at)).map(|(_, t)| t.id.clone()).collect())
+        Ok(self.open.iter().enumerate().filter(|(i, t)| *i != at && !t.pinned && (!right_only || *i > at)).map(|(_, t)| t.id.clone()).collect())
     }
 
     /// Opens a new tab of a view's kind showing that view, after the active tab's kind's last tab.
@@ -354,6 +381,7 @@ impl Tabs {
                 ..PageTab::default()
             },
         );
+        pins_first(&mut self.open);
         self.active = Some(id.clone());
         Ok(id)
     }
@@ -417,7 +445,7 @@ impl Tabs {
                     None => k.title.clone(),
                 };
                 Some(json!({
-                    "id": t.id, "layout": k.layout, "title": t.name.clone().unwrap_or_else(|| default.clone()), "named": t.name.is_some(), "query": t.query, "mode": t.mode,
+                    "id": t.id, "layout": k.layout, "title": t.name.clone().unwrap_or_else(|| default.clone()), "named": t.name.is_some(), "pinned": t.pinned, "query": t.query, "mode": t.mode,
                     "view": view.map(|v| json!({ "id": v.id, "name": v.name, "edited": edited(t, v) })),
                     "icon": view.and_then(|v| v.icon.clone()).unwrap_or_else(|| k.icon.clone()),
                     "feature": k.feature, "single": k.single, "active": self.active.as_deref() == Some(&t.id),
@@ -425,6 +453,14 @@ impl Tabs {
             })
             .collect()
     }
+}
+
+/// Why `Tabs::close` leaves a pinned tab open.
+const PINNED: &str = "the tab is pinned: unpin it first (page.unpin)";
+
+/// Puts the pinned tabs before the rest, each group in the order it has.
+fn pins_first(open: &mut [PageTab]) {
+    open.sort_by_key(|t| !t.pinned);
 }
 
 /// Whether a tab's query, board or list display differs from the view it came from. Folds are not part of a view.
@@ -732,6 +768,98 @@ mod tests {
         loaded.sync(&kinds);
         assert_eq!(ids(&loaded), ["tasks-1", "inbox", "code"], "a reload keeps the open tabs and their order");
         assert!(t.move_tab("nope", Some(0), None).is_err());
+    }
+
+    /// Code, tasks-1, tasks-2 and inbox, with `pinned` pinned in that order.
+    fn pinned(pinned: &[&str]) -> Tabs {
+        let kinds = kinds();
+        let mut t = Tabs::default();
+        t.sync(&kinds);
+        t.open("tasks", &kinds);
+        t.open("tasks", &kinds);
+        t.open("inbox", &kinds);
+        for id in pinned {
+            t.set_pinned(id, true).unwrap();
+        }
+        t
+    }
+
+    #[test]
+    fn a_pinned_tab_joins_the_end_of_the_group_and_an_unpinned_one_starts_the_rest() {
+        let mut t = pinned(&["inbox", "tasks-1"]);
+        assert_eq!(ids(&t), ["inbox", "tasks-1", "code", "tasks-2"]);
+        t.set_pinned("inbox", true).unwrap();
+        assert_eq!(ids(&t), ["inbox", "tasks-1", "code", "tasks-2"], "pinning a pinned tab moves nothing");
+        t.set_pinned("inbox", false).unwrap();
+        assert_eq!(ids(&t), ["tasks-1", "inbox", "code", "tasks-2"]);
+        assert_eq!(t.shown(&kinds()).iter().map(|p| p["pinned"].as_bool().unwrap()).collect::<Vec<_>>(), [true, false, false, false]);
+        assert!(t.set_pinned("nope", true).is_err());
+    }
+
+    #[test]
+    fn a_tab_moves_only_inside_its_group() {
+        let mut t = pinned(&["code", "tasks-1"]);
+        t.move_tab("code", Some(3), None).unwrap();
+        assert_eq!(ids(&t), ["tasks-1", "code", "tasks-2", "inbox"], "a pin stops at the end of the pins");
+        t.move_tab("inbox", Some(0), None).unwrap();
+        assert_eq!(ids(&t), ["tasks-1", "code", "inbox", "tasks-2"], "another tab stops after them");
+        t.move_tab("inbox", None, Some(-1)).unwrap();
+        assert_eq!(ids(&t), ["tasks-1", "code", "tasks-2", "inbox"], "left from the first of the rest wraps to the end");
+        t.move_tab("code", None, Some(1)).unwrap();
+        assert_eq!(ids(&t), ["code", "tasks-1", "tasks-2", "inbox"], "and right from the last pin to the first");
+    }
+
+    #[test]
+    fn a_new_tab_never_lands_among_the_pins() {
+        let all = kinds();
+        let mut t = pinned(&["tasks-1", "tasks-2", "code"]);
+        let view = crate::views::View { id: "v".into(), name: "V".into(), ..Default::default() };
+        assert_eq!(t.open_view("tasks", &view, &all).as_deref(), Ok("tasks-3"));
+        assert_eq!(ids(&t), ["tasks-1", "tasks-2", "code", "tasks-3", "inbox"]);
+        assert_eq!(t.duplicate("tasks-1", &all).as_deref(), Ok("tasks-4"));
+        assert_eq!(ids(&t), ["tasks-1", "tasks-2", "code", "tasks-4", "tasks-3", "inbox"]);
+        assert!(!t.get("tasks-4").unwrap().pinned, "a copy is not pinned");
+        t.open("tasks", &all);
+        assert_eq!(ids(&t).last(), Some(&"tasks-5"));
+        let closed = t.get("tasks-5").unwrap().clone();
+        t.close("tasks-5", &all).unwrap();
+        t.reopen(closed, 0, &all);
+        assert_eq!(ids(&t), ["tasks-1", "tasks-2", "code", "tasks-5", "tasks-4", "tasks-3", "inbox"]);
+    }
+
+    #[test]
+    fn a_pinned_tab_does_not_close_until_it_is_unpinned() {
+        let all = kinds();
+        let mut t = pinned(&["code", "tasks-1"]);
+        assert!(t.close("code", &all).unwrap_err().contains("unpin it first"));
+        assert_eq!(ids(&t), ["code", "tasks-1", "tasks-2", "inbox"]);
+        assert_eq!(t.others("tasks-2", false).unwrap(), ["inbox"], "Close other tabs passes over the pins");
+        assert_eq!(t.others("code", true).unwrap(), ["tasks-2", "inbox"], "and so does Close tabs to the right");
+        t.set_pinned("code", false).unwrap();
+        t.close("code", &all).unwrap();
+        assert_eq!(ids(&t), ["tasks-1", "tasks-2", "inbox"]);
+    }
+
+    #[test]
+    fn pins_and_their_order_survive_a_reload_and_a_time_parked() {
+        let all = kinds();
+        let without_tasks: Vec<Kind> = all.iter().filter(|k| k.layout != "tasks").cloned().collect();
+        let mut t = pinned(&["tasks-2", "inbox"]);
+        t.sync(&without_tasks);
+        assert_eq!(ids(&t), ["inbox", "code"]);
+        t.set_pinned("code", true).unwrap();
+        let mut loaded: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+        loaded.sync(&all);
+        assert_eq!(ids(&loaded), ["tasks-2", "inbox", "code", "tasks-1"]);
+        assert_eq!(loaded.open.iter().map(|t| t.pinned).collect::<Vec<_>>(), [true, true, true, false]);
+    }
+
+    #[test]
+    fn tabs_saved_before_pins_load_unchanged_and_write_no_pin() {
+        let old = json!({ "open": [{ "id": "code", "kind": "code" }, { "id": "tasks-1", "kind": "tasks", "name": "Mine" }], "active": "tasks-1" });
+        let mut t = saved(old.clone());
+        t.sync(&kinds());
+        assert_eq!(serde_json::to_value(&t).unwrap(), old);
     }
 
     #[test]

@@ -1943,13 +1943,29 @@ Show the page tab with this id (pages()).
 
 ## `page.move`
 
-Move a page tab (the shown one if no id) to a position (1 = first), or `by` places left (-) or right (+), wrapping.
+Move a page tab (the shown one if no id) to a position (1 = first), or `by` places left (-) or right (+), wrapping. It stays in its group: the pinned tabs, or the rest.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
 | `index` | no |
 | `by` | no |
+
+## `page.pin`
+
+Pin a page tab (default: the shown one): it joins the end of the pinned group at the left of the bar, and does not close until page.unpin.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
+## `page.unpin`
+
+Unpin a page tab (default: the shown one): it becomes the first tab after the pinned ones.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
 
 ## `page.rename`
 
@@ -2126,7 +2142,7 @@ Set the window's machine scope: one machine (local: this computer), whose items 
 
 ## `page.duplicate`
 
-Open a copy of a page tab (default: the shown one), with its name, view and query, right after it.
+Open a copy of a page tab (default: the shown one), with its name, view and query, right after it. A copy of a pinned tab is not pinned and opens after the pinned ones.
 
 | Argument | Required |
 |---|---|
@@ -2214,7 +2230,7 @@ Delete a saved view. Its tabs stay open with their queries and go back to their 
 
 ## `page.close`
 
-Close a page tab. Any page closes; closing the last one leaves Code.
+Close a page tab. Any page closes; closing the last one leaves Code. A pinned tab is refused: page.unpin it first.
 
 | Argument | Required |
 |---|---|
@@ -2222,7 +2238,7 @@ Close a page tab. Any page closes; closing the last one leaves Code.
 
 ## `page.close_others`
 
-Close every other page tab (default: the shown one) and show it; tab.reopen brings them back one by one.
+Close every other page tab but the pinned ones (default: the shown one) and show it; tab.reopen brings them back one by one.
 
 | Argument | Required |
 |---|---|
@@ -2230,7 +2246,7 @@ Close every other page tab (default: the shown one) and show it; tab.reopen brin
 
 ## `page.close_right`
 
-Close the page tabs after one (default: the shown one).
+Close the page tabs after one (default: the shown one), but not the pinned ones.
 
 | Argument | Required |
 |---|---|

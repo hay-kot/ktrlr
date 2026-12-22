@@ -100,8 +100,11 @@ export default class PageBar extends View {
     const t = theme(), w = window(), root = layout();
     // pages() reads the layout files; a drag re-renders on every pointer move.
     const tabs = this.reorder.dragging && this.tabs ? this.tabs : (this.tabs = pages());
-    const ids = tabs.map(p => p.id);
-    const plan = this.reorder.plan(ids, GAP);
+    // A tab drags only inside its group: the pinned tabs, or the rest.
+    const pins = tabs.filter(p => p.pinned).map(p => p.id);
+    const rest = tabs.filter(p => !p.pinned).map(p => p.id);
+    const plan = this.reorder.plan(pins, GAP) ?? this.reorder.plan(rest, GAP);
+    const drop = cx => pins.some(id => this.reorder.held(id)) ? this.reorder.up(pins, GAP, cx) : this.reorder.up(rest, GAP, cx, pins.length);
     const open = new Set(tabs.map(p => p.id));
     const h = history(tabs.find(p => p.active)?.id);
     const stop = (_e, cx) => cx.stop_propagation();
@@ -116,7 +119,7 @@ export default class PageBar extends View {
       .on_mouse_down("left", stop).on_click(() => { if (enabled) action(); })
       .child(svg(path).size(15));
 
-    // Every tab keeps its X's place; it shows on the shown tab and on hover, so hovering never shifts the bar.
+    // Every tab but a pinned one keeps its X's place; it shows on the shown tab and on hover, so hovering never shifts the bar.
     const hover = id => (over, cx) => {
       if (over) this.hovered = id;
       else if (this.hovered === id) this.hovered = null;
@@ -133,7 +136,7 @@ export default class PageBar extends View {
       const editing = this.rename.editing(p.id);
       // The pane tabs' shape and fill (session-tabs), from the one shell spec.
       const { tab: size } = shell();
-      return this.reorder.tab(h_flex().id(`page-${p.id}`), p.id, plan).h(size.height).pl(10).pr(6).gap(7).flex_none().items_center().rounded(size.radius)
+      return this.reorder.tab(h_flex().id(`page-${p.id}`), p.id, plan).h(size.height).pl(10).pr(p.pinned ? 10 : 6).gap(7).flex_none().items_center().rounded(size.radius)
         .border_1().border_color(this.reorder.held(p.id) ? t.drag : "#00000000").text_size(TEXT.field)
         .text_color(p.active ? t.foreground : t.muted)
         .when(p.active, el => el.bg(t.tab_selected))
@@ -144,7 +147,7 @@ export default class PageBar extends View {
           if (e.click_count === 2) return this.startRename(p, cx);
           this.reorder.down(p.id, e);
         })
-        .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); run("page.close", { id: p.id }); })
+        .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); if (!p.pinned) run("page.close", { id: p.id }); })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "page", target: { id: p.id, single: p.single } } }); })
         .on_hover(hover(p.id))
         .on_click(() => { if (!p.active && !this.rename.active) run("page.select", { id: p.id }); })
@@ -152,8 +155,9 @@ export default class PageBar extends View {
         .child(div().min_w(0).when(!editing, el => el.truncate()).child(editing ? this.rename.field(t) : p.title))
         // A filtered tab says so: its sidebar lists only part of what there is.
         .when(Boolean(p.query), el => el.child(div().flex_none().tooltip(`Filtered: ${p.query}`).child(svg("mods/page-bar/filter.svg").size(11).text_color(t.accent))))
-        .child(close(p));
+        .when(!p.pinned, el => el.child(close(p)));
     };
+    const rule = () => div().id("page-pins-end").w(1).h(16).mx(4).flex_none().bg(t.border);
 
     const sidebar = findNode(root, "sidebar");
     const page = findNode(root, "page")?.children ?? [];
@@ -192,12 +196,14 @@ export default class PageBar extends View {
     const caption = (id, name, label, command) => button(id, `icons/ui/win-${name}.svg`, label, () => run(command));
     return h_flex().id("page-bar-row").size_full().pl(lights).pr(8).gap(1).items_center()
       .on_window_mouse_move((e, cx) => this.reorder.move(e, cx))
-      .on_window_mouse_up("left", (_e, cx) => this.reorder.up(ids, GAP, cx))
+      .on_window_mouse_up("left", (_e, cx) => drop(cx))
       .when(!sidebarRight, el => el.child(sidebarButton()))
       .child(button("page-back", "mods/page-bar/back.svg", "Back", () => go(h, -1, open), h.list.slice(0, h.at).some(id => open.has(id))))
       .child(button("page-forward", "mods/page-bar/forward.svg", "Forward", () => go(h, 1, open), h.list.slice(h.at + 1).some(id => open.has(id))))
       .child(h_flex().flex_1().min_w(0).pl(8).gap(GAP).items_center().overflow_hidden()
-        .children(tabs.map(tab))
+        .children(tabs.filter(p => p.pinned).map(tab))
+        .when(pins.length > 0 && rest.length > 0, el => el.child(rule()))
+        .children(tabs.filter(p => !p.pinned).map(tab))
         .child(button("page-add", "mods/page-bar/plus.svg", "Open a page", () => openOverlay({ mod: "page-menu", kind: "popup", width: 280 }))))
       .when(Boolean(w?.dev), el => el.child(devChip(w.dev)))
       .child(div().flex_none().ml(8).child(share()))

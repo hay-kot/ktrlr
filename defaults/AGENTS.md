@@ -2835,12 +2835,16 @@ when the feature is on again; only closing a tab removes it.
   drag picks up); `layout()` tells it whether its block is `collapsed`. A mod that
   wants auto height measures the part above its rows and the rows (not the scroll box
   they sit in) with `on_size_change` and calls `setSectionHeight(total)`.
+- `page.pin {"id": ...}` pins a tab (Pin tab in its right-click menu): the
+  pinned tabs are one group at the left of the bar, in their own order. A new tab
+  opens after them. A pinned tab has no ×, and `page.close` refuses it until
+  `page.unpin {"id": ...}`; `page.close_others` and `page.close_right` pass over it.
 - `page.move {"id": ..., "index": 1}` or `{"by": -1}` reorders them, as
-  dragging a tab does. The order is yours and stays. Session tabs drag the
+  dragging a tab does. A tab stays in its group, the pinned tabs or the rest. The order is yours and stays. Session tabs drag the
   same way (`tab.move`; Cmd+Alt+Shift+[ and ] on a Mac, Alt+Shift+[ and ]
   elsewhere).
 - Mods read the open tabs with `pages()` (`id`, `layout`, `title`, `icon`,
-  `single`, `active`) and the kinds there are with `pageKinds()`.
+  `single`, `active`, `pinned`) and the kinds there are with `pageKinds()`.
 
 The shipped kinds are `code` (sessions: the sidebar of `main`, the space's
 tabs in `session-tabs`, and the tab's panes), `tasks` (the tasks view), and
