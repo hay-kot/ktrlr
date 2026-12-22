@@ -623,6 +623,28 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_that_did_not_answer_keeps_its_deadlines_and_a_later_answer_starts_them_again() {
+        let machine_view = || {
+            let mut v = view("box/sh-1", "box", "box/s-1", json!([{ "id": 1, "name": "Sam", "state": "lost", "words": ["a", "b"], "back_within_ms": 60_000 }]));
+            v["ends_in_ms"] = json!(3_600_000);
+            v
+        };
+        let mut shares = Shares::default();
+        shares.replace(&json!({ "shares": [machine_view()], "machines": [{ "name": "box", "state": "connected" }] }));
+        let held = shares.get("box/sh-1").unwrap().clone();
+        let (ends, lost) = (held.ends_deadline.unwrap(), held.guests[0].lost_deadline.unwrap());
+
+        shares.replace(&json!({ "shares": [], "machines": [{ "name": "box", "state": "offline", "error": "gone" }] }));
+        let kept = shares.get("box/sh-1").expect("the machine did not answer: its share stays");
+        assert_eq!((kept.ends_deadline, kept.guests[0].lost_deadline), (Some(ends), Some(lost)), "nothing is anchored again without an answer");
+
+        std::thread::sleep(Duration::from_millis(5)); // timing: the new anchor must be later than the old one
+        shares.replace(&json!({ "shares": [machine_view()], "machines": [{ "name": "box", "state": "connected" }] }));
+        let again = shares.get("box/sh-1").unwrap();
+        assert!(again.ends_deadline.unwrap() > ends && again.guests[0].lost_deadline.unwrap() > lost, "the answer counts its deadlines from its arrival");
+    }
+
+    #[test]
     fn sharing_is_announced_only_when_it_is_on_somewhere_or_something_is_shared_or_joined() {
         let mut shares = Shares::default();
         assert!(!shares.is_announced(false), "never turned on: nothing shows");

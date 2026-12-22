@@ -296,7 +296,6 @@ struct RowFacts {
 
 fn guest_row(share: &str, guest: &Guest, facts: RowFacts, cx: &mut Context<ConversationView>) -> AnyElement {
     let asking = guest.state == GuestState::Requesting;
-    let lost = guest.state == GuestState::Lost;
     let (id, share) = (guest.id, share.to_owned());
     let name = div().truncate().text_color(c("foreground")).child(guest.shown_name());
     let who = div()
@@ -305,7 +304,7 @@ fn guest_row(share: &str, guest: &Guest, facts: RowFacts, cx: &mut Context<Conve
         .gap(z(space::ROW))
         .flex_1()
         .min_w_0()
-        .when(lost, |d| d.opacity(tokens::fade::INACTIVE))
+        .when_some(guest_fade(guest.state), |d, fade| d.opacity(fade))
         .child(guest_avatar(guest.initials(), Some(id), ("conversation-share-guest", usize::from(id))))
         .child(div().flex().flex_col().flex_1().min_w_0().child(name).child(if asking { check_words(guest).into_any_element() } else { detail_line(guest, &facts).into_any_element() }));
     let trailing: Vec<AnyElement> = if asking {
@@ -332,6 +331,11 @@ fn guest_row(share: &str, guest: &Guest, facts: RowFacts, cx: &mut Context<Conve
         .child(who)
         .children(trailing)
         .into_any_element()
+}
+
+/// A lost guest fades like any inactive row; the others draw at full opacity.
+fn guest_fade(state: GuestState) -> Option<f32> {
+    (state == GuestState::Lost).then_some(tokens::fade::INACTIVE)
 }
 
 /// The words under a guest who is in or lost: the path and what waits, or how long a lost guest has to come back.
@@ -379,7 +383,7 @@ fn check_words(guest: &Guest) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{heading, shown_guest};
+    use super::{guest_fade, heading, shown_guest};
     use crate::conversation_view::{ConversationView, ConversationViewEvent};
     use crate::sharing::{GuestState, Share};
     use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div};
@@ -633,6 +637,13 @@ mod tests {
         assert_eq!(lines(cx)[0], (1, "1 message waiting".to_owned()), "no path known: only what waits, in the singular");
         click(cx, "conversation-share-remove-1");
         assert_eq!(asked(&host, cx), ["remove local/sh-rows 1 Alex Kim"], "Remove asks the window, which asks the person first");
+    }
+
+    #[test]
+    fn only_a_lost_guest_row_fades_and_to_the_inactive_level() {
+        assert_eq!(guest_fade(GuestState::Lost), Some(crate::ui::tokens::fade::INACTIVE));
+        assert_eq!(guest_fade(GuestState::Allowed), None);
+        assert_eq!(guest_fade(GuestState::Requesting), None);
     }
 
     #[gpui::test]

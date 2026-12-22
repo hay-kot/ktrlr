@@ -2458,10 +2458,15 @@ fn settings_machines(listed: &Value) -> std::collections::BTreeSet<String> {
 /// Runs on the share loop's thread.
 fn sharing_settings(machines: &std::collections::BTreeSet<String>) -> std::collections::BTreeMap<String, bool> {
     let Ok(mut client) = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()) else { return Default::default() };
+    read_sharing_settings(machines, |op, params| client.call(op, params).ok())
+}
+
+/// `call` answers one daemon op, or nothing when it failed.
+fn read_sharing_settings(machines: &std::collections::BTreeSet<String>, mut call: impl FnMut(&str, Value) -> Option<Value>) -> std::collections::BTreeMap<String, bool> {
     machines
         .iter()
         .filter_map(|machine| {
-            let reply = client.call("share.settings", json!({ "machine": machine })).ok()?;
+            let reply = call("share.settings", json!({ "machine": machine }))?;
             Some((machine.clone(), reply["enabled"].as_bool()?))
         })
         .collect()
@@ -3778,6 +3783,25 @@ mod tests {
         assert_eq!(runs.catch_up_after("r-1"), 6);
         runs.replace(LOCAL_MACHINE, 8, vec![detail("running", "Add worktree")]);
         assert_eq!(runs.catch_up_after("r-1"), 5, "what was written while the stream was away came in no event");
+    }
+
+    #[test]
+    fn one_share_loop_pass_keeps_a_failed_read_and_turns_off_a_machine_that_says_false() {
+        let machines: std::collections::BTreeSet<String> = [LOCAL_MACHINE, "box"].map(str::to_owned).into();
+        let mut shares = crate::sharing::Shares::default();
+        let mut pass = |local: Option<bool>, other: Option<bool>| {
+            let answers = read_sharing_settings(&machines, |op, params| {
+                assert_eq!(op, "share.settings");
+                let answer = if params["machine"] == LOCAL_MACHINE { local } else { other };
+                answer.map(|enabled| json!({ "enabled": enabled }))
+            });
+            shares.set_enabled(&machines, &answers);
+            (answers.len(), shares.is_announced(false))
+        };
+        assert_eq!(pass(Some(false), Some(true)), (2, true), "box says on");
+        assert_eq!(pass(Some(false), None), (1, true), "box failed: the last value stays and local still answers");
+        assert_eq!(pass(None, None), (0, true), "every read failed: nothing changes");
+        assert_eq!(pass(Some(false), Some(false)), (2, false), "false turns the machine off");
     }
 
     #[test]
