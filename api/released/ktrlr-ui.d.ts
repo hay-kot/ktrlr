@@ -31,8 +31,9 @@ export class Reorder {
   down(id: string, e: { position?: { x: number; y: number } }): void;
   /** On the bar's `on_window_mouse_move`. */
   move(e: MouseMoveEvent, cx: Context): void;
-  /** On the bar's `on_window_mouse_up`. True when a drag ended (not a click). */
-  up(ids: string[], gap: number, cx: Context): boolean;
+  /** On the bar's `on_window_mouse_up`. True when a drag ended (not a click). `first` (default 0):
+   *  how many tabs stand before `ids`, for a bar whose tabs move only inside a group. */
+  up(ids: string[], gap: number, cx: Context, first?: number): boolean;
   cancel(cx: Context): void;
   held(id: string): boolean;
 }
