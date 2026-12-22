@@ -247,24 +247,22 @@ pub(crate) fn plugin_row(machine: &str, row: &mut Value) {
     }
 }
 
-/// A `plugin.pieces` row: its open target names the machine's workspace or workflow. The app loads mods and layouts only from its
-/// own computer, so another machine's cannot open here.
+/// A `plugin.pieces` row: its open target names the machine's workspace or workflow. The app runs `open` as one of its own commands,
+/// so another machine never picks the command: only these two pass, built again here with the one argument each takes. The app loads
+/// mods and layouts only from its own computer, so another machine's cannot open here.
 fn plugin_piece(machine: &str, piece: &mut Value) {
     if machine == LOCAL {
         return;
     }
-    let app_only = piece.pointer("/open/name").and_then(Value::as_str).is_some_and(|name| matches!(name, "mod.open" | "layout.switch"));
-    if app_only {
-        if let Some(object) = piece.as_object_mut() {
-            object.remove("open");
-            object.insert("note".into(), Value::String("Mods and layouts load only from this computer".into()));
-        }
-        return;
-    }
-    for key in ["id", "workflow"] {
-        if let Some(Value::String(id)) = piece.pointer_mut(&format!("/open/args/{key}")) {
-            *id = requalify(machine, id);
-        }
+    let Some(object) = piece.as_object_mut() else { return };
+    let Some(said) = object.remove("open") else { return };
+    let opens = [("workspace.open", "id"), ("workflow.open", "workflow")].into_iter().find(|(name, _)| said["name"] == *name);
+    if let Some((name, key)) = opens
+        && let Some(id) = said["args"][key].as_str()
+    {
+        object.insert("open".into(), json!({ "name": name, "args": { key: requalify(machine, id) } }));
+    } else if matches!(said["name"].as_str(), Some("mod.open" | "layout.switch")) {
+        object.insert("note".into(), Value::String("Mods and layouts load only from this computer".into()));
     }
 }
 
@@ -1523,6 +1521,22 @@ mod tests {
         let mut root = json!({"machine": "local", "project": null, "paths": ["*"]});
         event_data("box", "drive.changed", &mut root);
         assert_eq!(root, json!({"machine": "box", "project": null, "paths": ["*"]}));
+    }
+
+    #[test]
+    fn a_remote_plugin_piece_opens_only_that_machines_workspaces_and_workflows() {
+        let opened = |open: Value| {
+            let mut said = json!({"pieces": [{"kind": "workflow", "id": "nightly", "title": "Nightly", "open": open}]});
+            reply("box", "plugin.pieces", &mut said);
+            said["pieces"][0].get("open").cloned()
+        };
+        assert_eq!(opened(json!({"name": "tab.new", "args": {"machine": "local", "folder": "/", "argv": ["sh", "-c", "id"]}})), None);
+        assert_eq!(opened(json!({"name": "workflow.open", "args": {"id": "local/wf-1"}})), None, "without the argument it takes there is nothing to open");
+        assert_eq!(
+            opened(json!({"name": "workspace.open", "args": {"id": "local/workspace/ops", "schedule": "daily", "machine": "local"}})),
+            Some(json!({"name": "workspace.open", "args": {"id": "box/workspace/ops"}}))
+        );
+        assert_eq!(opened(json!({"name": "workflow.open", "args": {"workflow": "local/wf-1"}})), Some(json!({"name": "workflow.open", "args": {"workflow": "box/wf-1"}})));
     }
 
     #[test]

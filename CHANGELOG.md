@@ -7,6 +7,7 @@
 #### Fixes
 
 - A machine you reach with `--via` can no longer affect the command this computer uses to link to it.
+- "Open" on a plugin of another machine opens only a workspace or a workflow of that machine.
 
 ## [0.1.335] - 2026-12-22
 
