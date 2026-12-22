@@ -507,6 +507,22 @@ fn decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDe
     (ShareDecider { kind: ShareDeciderKind::Person, name: if author.user.is_empty() { crate::memories::label(&author) } else { author.user } }, None)
 }
 
+/// The `on_behalf_of` a hub sends with a `share.approve` or `share.reject` it forwards: the remote cannot see this daemon's caller and would
+/// record a person. The hub says who it is by the rule `decider` applies to the same call here, with this machine's name added to the
+/// agents it vouches for. A name the app gave is passed on as it is, as the hub would have recorded it. A person is none: the remote records one.
+///
+/// An unverified claim goes as an agent named `unverified <session> (<hub>)`: the remote has no way to read a claim, so it records an agent.
+pub(crate) fn forwarded_decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDecider>, hub: &str) -> Option<ShareDecider> {
+    let (by, given) = decider(state, caller, on_behalf_of);
+    let name = match (by.kind, given) {
+        (ShareDeciderKind::Person, _) => return None,
+        (ShareDeciderKind::Agent, Some(given)) => given,
+        (ShareDeciderKind::Agent, None) => clean_decider_name(&format!("{} ({hub})", by.name)).unwrap_or_else(|| format!("agent ({hub})")),
+        (ShareDeciderKind::Unverified, _) => clean_decider_name(&format!("unverified {} ({hub})", by.name)).unwrap_or_else(|| format!("unverified ({hub})")),
+    };
+    Some(ShareDecider { kind: ShareDeciderKind::Agent, name })
+}
+
 /// A name a call gives for the agent it acts for, as the log may keep it: cut to the guest-name limit, and none when it holds nothing or
 /// characters that restyle the line it is shown on.
 fn clean_decider_name(name: &str) -> Option<String> {
@@ -618,6 +634,31 @@ mod tests {
         assert_eq!((by.kind, logged), (ShareDeciderKind::Person, None));
         let (by, logged) = who(None, agent_named("   "));
         assert_eq!((by.kind, logged), (ShareDeciderKind::Person, None));
+    }
+
+    fn forwarded(caller: Option<&Caller>, on_behalf_of: Option<ShareDecider>) -> Option<(ShareDeciderKind, String)> {
+        let state = State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());
+        forwarded_decider(&state, caller, on_behalf_of.as_ref(), "mac").map(|by| (by.kind, by.name))
+    }
+
+    #[test]
+    fn a_hub_says_who_its_caller_is_to_a_remote_that_sees_none() {
+        let verified = Caller { verified: true, ..Caller::free("s-1") };
+        let (kind, name) = forwarded(Some(&verified), None).expect("a verified session is an agent");
+        assert_eq!(kind, ShareDeciderKind::Agent);
+        assert!(name.ends_with(" (mac)") && name.contains("s-1"), "{name}");
+
+        let (_, name) = forwarded(Some(&verified), agent_named("somebody-else")).unwrap();
+        assert!(!name.contains("somebody-else"), "a verified session is itself, as decider records it: {name}");
+
+        let (kind, name) = forwarded(Some(&Caller::free("s-2")), agent_named("claude")).unwrap();
+        assert_eq!((kind, name.as_str()), (ShareDeciderKind::Agent, "unverified s-2 (mac)"), "the remote cannot read a claim, so it is an agent named as one");
+
+        let (kind, name) = forwarded(None, agent_named(" claude ")).unwrap();
+        assert_eq!((kind, name.as_str()), (ShareDeciderKind::Agent, "claude"), "the app's agent is passed on as the hub would record it");
+
+        assert_eq!(forwarded(None, None), None, "a person stays a person on the remote");
+        assert_eq!(forwarded(None, agent_named("  ")), None);
     }
 
     #[test]

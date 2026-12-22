@@ -24,7 +24,7 @@ use ktrlr_proto::Topic;
 use serde_json::json;
 
 use self::gateway::{Allowlist, Guard, GuestLink, Outbox, Report, Reports, Timing};
-pub(crate) use self::ops::share_handlers;
+pub(crate) use self::ops::{forwarded_decider, share_handlers};
 use self::proposals::Proposed;
 use crate::conversation::ConvKey;
 use crate::conversation::images::Source;

@@ -257,6 +257,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "action.list" => by_machine(inner, method, params),
         "action.run" => action_run(inner, params),
         _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
+        "share.approve" | "share.reject" => share_decision(inner, caller, method, params),
         _ if BY_SHARE.contains(&method) => by_reference(inner, method, "share", params),
         _ if BY_JOINED.contains(&method) => by_reference(inner, method, "joined", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
@@ -317,6 +318,30 @@ fn by_reference(inner: &Arc<Inner>, method: &str, key: &str, mut params: Value) 
             Routed::Done(forward(inner, &machine, method, params, wait))
         }
     }
+}
+
+/// `share.approve` and `share.reject` of another machine's share: the hub's link carries no caller, so the hub names its own in `on_behalf_of`,
+/// when that machine takes the field. An older one gets the call as it was, and records a person.
+fn share_decision(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: Value) -> Routed {
+    let remote = params.get("share").and_then(Value::as_str).and_then(|reference| match split(inner, reference) {
+        (Target::There(machine), _) => Some(machine),
+        _ => None,
+    });
+    if let Some(machine) = remote
+        && inner.machines.conn(&machine).is_some_and(|conn| conn.takes(method, "on_behalf_of"))
+    {
+        let given = params.get("on_behalf_of").and_then(|by| serde_json::from_value(by.clone()).ok());
+        let filled = crate::share::forwarded_decider(&inner.state(), caller, given.as_ref(), &crate::cloud::host_name());
+        match filled {
+            Some(by) => params["on_behalf_of"] = json!(by),
+            None => {
+                if let Some(map) = params.as_object_mut() {
+                    map.remove("on_behalf_of");
+                }
+            }
+        }
+    }
+    by_reference(inner, method, "share", params)
 }
 
 /// `drive.show` names its project by the machine's name here (`box/drive/x`); the session's machine knows itself as `local`.
