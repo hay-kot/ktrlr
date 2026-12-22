@@ -80,19 +80,30 @@ pub(super) fn shown_name(raw: &str) -> String {
 }
 
 /// `text` with every `<guest` and `</guest` (any case) turned into `&lt;guest` and `&lt;/guest`, so a guest cannot close its own block or open
-/// another one under a name it chose. Everything else stays as typed.
-fn escape_guest_tags(text: &str) -> String {
+/// another one under a name it chose. A fullwidth `<` (U+FF1C) counts as `<`, and invisible characters between the parts do not hide a tag:
+/// the agent reads the text without them. Everything else stays as typed.
+pub(super) fn escape_guest_tags(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
-    for (at, c) in text.char_indices() {
-        let rest = text.as_bytes()[at + 1..].iter();
-        let opens = |tag: &str| rest.clone().take(tag.len()).map(u8::to_ascii_lowercase).eq(tag.bytes());
-        if c == '<' && (opens("guest") || opens("/guest")) {
+    for (at, &c) in chars.iter().enumerate() {
+        if (c == '<' || c == '\u{FF1C}') && starts_guest_tag(&chars[at + 1..]) {
             out.push_str("&lt;");
         } else {
             out.push(c);
         }
     }
     out
+}
+
+/// Whether `after` (the characters after a `<`) reads `guest` or `/guest`, skipping invisible characters, in any case.
+fn starts_guest_tag(after: &[char]) -> bool {
+    let mut visible = after.iter().filter(|c| !is_invisible(**c));
+    let mut next = visible.clone().next();
+    if next == Some(&'/') {
+        visible.next();
+        next = visible.clone().next();
+    }
+    next.is_some() && visible.take(5).map(char::to_ascii_lowercase).eq("guest".chars())
 }
 
 fn escape_attribute(value: &str) -> String {

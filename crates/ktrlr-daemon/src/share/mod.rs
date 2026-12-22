@@ -2055,6 +2055,45 @@ mod tests {
     }
 
     #[test]
+    fn an_invisible_or_fullwidth_lookalike_does_not_hide_a_guest_tag() {
+        let escape = proposals::escape_guest_tags;
+        assert_eq!(escape("<\u{200B}guest"), "&lt;\u{200B}guest");
+        assert_eq!(escape("</\u{200B}guest>"), "&lt;/\u{200B}guest>");
+        assert_eq!(escape("<\u{200B}/\u{2060}GuEst"), "&lt;\u{200B}/\u{2060}GuEst");
+        assert_eq!(escape("\u{FF1C}guest"), "&lt;guest");
+        assert_eq!(escape("\u{FF1C}/guest"), "&lt;/guest");
+        assert_eq!(escape("\u{FF1C}\u{200B}/guest"), "&lt;\u{200B}/guest");
+        assert_eq!(escape("a < b \u{FF1C} c </ \u{200B}x <\u{200B}"), "a < b \u{FF1C} c </ \u{200B}x <\u{200B}", "other text stays as typed");
+    }
+
+    #[test]
+    fn the_two_copies_of_the_invisible_character_set_are_the_same() {
+        fn set(source: &str) -> String {
+            let from = source.find("fn is_invisible").expect("the source defines is_invisible");
+            let body = &source[from..];
+            let open = from + body.find("matches!(").expect("is_invisible is a matches!") + "matches!".len();
+            let mut depth = 0usize;
+            let close = source[open..]
+                .char_indices()
+                .find_map(|(at, c)| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    (depth == 0).then_some(open + at)
+                })
+                .expect("the matches! closes");
+            source[open..=close].split_whitespace().collect()
+        }
+        assert_eq!(
+            set(include_str!("proposals.rs")),
+            set(include_str!("../../../../src/sharing/state.rs")),
+            "is_invisible in crates/ktrlr-daemon/src/share/proposals.rs and in src/sharing/state.rs must list the same characters: change both together"
+        );
+    }
+
+    #[test]
     fn the_author_name_is_the_one_the_app_shows() {
         for (raw, shown) in [
             ("Alex Kim", "Alex Kim"),
