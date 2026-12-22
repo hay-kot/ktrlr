@@ -1013,6 +1013,7 @@ export default class Settings extends View {
     if (this.section === "config") this.loadConfig(this.configMachine, cx);
     if (this.section === "agents") this.loadAgentViews(this.agentsMachine, cx);
     if (this.section === "sharing") this.loadSharing(this.sharingMachine, cx);
+    if (this.section === "features") this.loadSharing("local", cx);
     if (this.section === "updates") this.loadReleaseNotes(cx);
     // The nav lists plugins on every page, so they are read whatever page Settings opened on.
     this.loadPlugins(cx);
@@ -2832,7 +2833,7 @@ export default class Settings extends View {
     switch (this.section) {
       case "setup": return this.setupBlocks(t, cx);
       case "look": return this.lookBlocks(t, cx);
-      case "features": return [["features", this.featureToggles(t)]];
+      case "features": return [["features", this.featureToggles(t, cx)]];
       case "drive": return this.driveBlocks(t);
       case "plugins": {
         if (!this.pluginData) return Object.assign([[null, this.pluginsSection(t, cx)]], { loading: true });
@@ -3183,7 +3184,7 @@ export default class Settings extends View {
       .child(div().w(12).h(12).flex_none().when(loading, (el) => el.child(svg("icons/ui/spinner.svg").size(12).text_color(t.working).spin(900))));
     const rows = settings
       ? [
-        this.row(t, `Allow sharing from ${place}`,
+        this.row(t, this.experimentalTitle(t, "sharing", `Allow sharing from ${place}`),
           `Off: ${place} accepts no connections. On: while a share is waiting or live, ktrlr opens an encrypted connection point for the guests you let in, and closes it when the last share ends.`,
           this.toggle(t, "st-sharing-enabled", enabled, (_e, cx) => this.writeSharing(machine, { enabled: !enabled }, cx), Boolean(state?.pending))),
         this.row(t, "Relay server", "Carries encrypted traffic when two computers can't connect directly. It can't read it.",
@@ -3910,33 +3911,47 @@ export default class Settings extends View {
 
   // Features -------------------------------------------------------------
 
-  featureToggles(t) {
-    // Experimental features will change: the badge says so next to the name.
-    const named = (f) =>
-      !f.experimental
-        ? f.title
-        : h_flex()
-            .gap(8)
-            .items_center()
-            .child(f.title)
-            .child(
-              div()
-                .id(`st-experimental-${f.id}`)
-                .flex_none()
-                .px(7)
-                .h(20)
-                .flex()
-                .items_center()
-                .rounded(RADIUS.md)
-                .border_1()
-                .border_color(t.border)
-                .text_size(TEXT.detail)
-                .text_color(t.muted)
-                .child("Experimental"),
-            );
+  // Experimental features will change: the badge says so next to the name.
+  experimentalTitle(t, id, title) {
+    return h_flex()
+      .gap(8)
+      .items_center()
+      .child(title)
+      .child(
+        div()
+          .id(`st-experimental-${id}`)
+          .flex_none()
+          .px(7)
+          .h(20)
+          .flex()
+          .items_center()
+          .rounded(RADIUS.md)
+          .border_1()
+          .border_color(t.border)
+          .text_size(TEXT.detail)
+          .text_color(t.muted)
+          .child("Experimental"),
+      );
+  }
+
+  // Sharing is a daemon setting of this computer, not a feature record: the switch reads and writes share.enabled like the Sharing page does.
+  sharingFeatureRow(t, cx) {
+    const state = this.sharingState.local;
+    if (!state?.loading && this.sharingSeen !== sharing().changed) this.loadSharing("local", cx);
+    const settings = state?.settings;
+    const unread = !settings;
+    const enabled = state?.pending && "enabled" in state.pending ? state.pending.enabled : settings?.enabled === true;
+    const sw = this.toggle(t, "st-feature-sharing", enabled, (_e, cx) => this.writeSharing("local", { enabled: !enabled }, cx), unread || Boolean(state?.pending));
+    return this.row(t, this.experimentalTitle(t, "sharing", "Session sharing"),
+      "Lets a guest join a conversation on this computer with a one-time code. Other machines: Settings > Sharing.",
+      unread ? sw.opacity(FADE.inactive) : sw);
+  }
+
+  featureToggles(t, cx) {
     const rows = features().map((f) =>
-      this.row(t, named(f), f.about, this.toggle(t, `st-feature-${f.id}`, f.enabled, () => run("feature.set", { id: f.id, enabled: !f.enabled }))),
+      this.row(t, f.experimental ? this.experimentalTitle(t, f.id, f.title) : f.title, f.about, this.toggle(t, `st-feature-${f.id}`, f.enabled, () => run("feature.set", { id: f.id, enabled: !f.enabled }))),
     );
+    rows.push(this.sharingFeatureRow(t, cx));
     return this.group(t, "Features", rows, "Turn on what you use. What a feature adds shows or goes at once; agents can use every feature either way.");
   }
 
@@ -3953,6 +3968,7 @@ export default class Settings extends View {
     if (id === "config") this.loadConfig(this.configMachine, cx);
     if (id === "agents") this.loadAgentViews(this.agentsMachine, cx);
     if (id === "sharing") this.loadSharing(this.sharingMachine, cx);
+    if (id === "features") this.loadSharing("local", cx);
     if (id === "updates") this.loadReleaseNotes(cx);
     if (pluginsShown(id)) {
       this.installConfirm = null;

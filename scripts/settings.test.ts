@@ -603,14 +603,67 @@ test("an experimental feature wears its badge in Settings > Features, and the ot
     { id: "inbox", title: "Inbox", about: "Items.", enabled: false, experimental: true },
   ];
   try {
-    const tree = new Settings().featureToggles({});
+    const view = sharingView();
+    view.sharingSeen = sharingChanged;
+    const tree = view.featureToggles({}, sharingCx);
     const strings = [...renderedItems(tree)].filter((item) => typeof item === "string");
-    expect(strings.filter((s) => s === "Experimental")).toHaveLength(1);
+    expect(strings.filter((s) => s === "Experimental"), "Inbox and Session sharing").toHaveLength(2);
     expect(strings).toContain("Inbox");
     expect(strings).toContain("Tasks");
   } finally {
     record = false;
     featureList = [];
+  }
+});
+
+test("Settings > Features has a Session sharing switch that reads and writes share.enabled and wears the badge, as the Sharing page does", async () => {
+  record = true;
+  daemonList = [];
+  daemonCalls.length = 0;
+  disk.toasts = [];
+  let held = { machine: "local", enabled: false, relay: "r", code_server: "c" };
+  let refuse = false;
+  daemonAnswers["share.settings"] = (input: any) => {
+    const { machine: _m, ...change } = input;
+    if (refuse && "enabled" in change) return { ok: false, error: { message: "daemon.json is read-only" } };
+    held = { ...held, ...change };
+    return { ok: true, result: held };
+  };
+  try {
+    const view = sharingView();
+    view.section = "features";
+    view.sharingSeen = sharingChanged;
+    let tree = view.featureToggles(shareTheme, sharingCx);
+    expect(control(tree, "st-feature-sharing")?.disabled, "not read yet: inert").toBe(true);
+    expect(control(tree, "st-experimental-sharing"), "the badge shows while unread too").toBeDefined();
+
+    await settled((sx: any) => view.loadSharing("local", { ...sharingCx, spawn: sx.spawn }));
+    expect(daemonCalls).toContainEqual(["share.settings", { machine: "local" }]);
+    tree = view.featureToggles(shareTheme, sharingCx);
+    const strings = [...renderedItems(tree)].filter((i) => typeof i === "string");
+    expect(strings).toContain("Session sharing");
+    expect(strings.filter((s) => s === "Experimental")).toHaveLength(1);
+    expect(control(tree, "st-feature-sharing")?.disabled).toBe(false);
+
+    await settled((sx: any) => control(tree, "st-feature-sharing")!.click!({}, { ...sharingCx, spawn: sx.spawn }));
+    expect(daemonCalls.at(-1)).toEqual(["share.settings", { machine: "local", enabled: true }]);
+    expect(held.enabled).toBe(true);
+
+    refuse = true;
+    tree = view.featureToggles(shareTheme, sharingCx);
+    held = { ...held, enabled: false };
+    view.sharingState.local.settings = held;
+    await settled((sx: any) => control(tree, "st-feature-sharing")!.click!({}, { ...sharingCx, spawn: sx.spawn }));
+    expect(disk.toasts).toHaveLength(1);
+    expect(disk.toasts[0].body).toContain("daemon.json is read-only");
+    expect(view.sharingState.local.settings.enabled, "back to what the daemon holds").toBe(false);
+    expect(view.sharingState.local.pending).toBeUndefined();
+
+    const page = view.stacked(view.sharingBlocks(shareTheme, sharingCx));
+    expect(control(page, "st-experimental-sharing"), "the Sharing page wears the badge too").toBeDefined();
+  } finally {
+    record = false;
+    delete daemonAnswers["share.settings"];
   }
 });
 
@@ -2939,7 +2992,7 @@ test("Settings pages draw their groups under the anchors app.settings takes", ()
     Object.assign(view, { section, person: {}, machineBusy: {}, machineResults: {}, ...setup });
     return view.coreBlocks({}, plainCx).map(([anchor]: [string | null]) => anchor).filter(Boolean);
   };
-  expect(anchors("features")).toEqual(["features"]);
+  expect(anchors("features", { sharingState: {}, sharingSeen: sharingChanged })).toEqual(["features"]);
   expect(anchors("keyboard")).toEqual(["option-key"]);
   expect(anchors("drive")).toEqual(["reader"]);
   expect(anchors("alerts")).toEqual(["notifications", "toasts", "sounds"]);
