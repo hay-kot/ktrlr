@@ -421,7 +421,7 @@ impl Shares {
     }
 
     /// Takes what `share.settings` said of `machines`. A machine with no answer (its read failed) keeps what the app knew, so one
-    /// failed read does not hide the Share button; only an answer of false, or the machine leaving `machines`, turns it off.
+    /// failed read does not flip `is_announced`; only an answer of false, or the machine leaving `machines`, turns it off.
     /// Answers whether the set moved.
     pub fn set_enabled(&mut self, machines: &BTreeSet<String>, answers: &BTreeMap<String, bool>) -> bool {
         let next: BTreeSet<String> = machines.iter().filter(|m| answers.get(*m).copied().unwrap_or_else(|| self.enabled.contains(*m))).cloned().collect();
@@ -433,8 +433,7 @@ impl Shares {
         moved
     }
 
-    /// Whether the page bar shows its Share button: sharing is on for a machine, or a share is hosted that has not ended, or the app has
-    /// `open_joined` shares (joining needs no opt-in, so a guest still needs the way to leave).
+    /// Whether sharing is announced: it is on for a machine, or a share is hosted that has not ended, or the app has `open_joined` shares.
     pub fn is_announced(&self, open_joined: bool) -> bool {
         open_joined || !self.enabled.is_empty() || self.items.values().any(|s| !s.is_over())
     }

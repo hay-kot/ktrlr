@@ -175,8 +175,9 @@ test("the Share button is left of the bell, counts what waits for the host and o
   expect(button((await pageBar(tabs)).render()).count).toBe(0);
 
   const off = (await pageBar(tabs, { "test.sharing": false })).render();
-  expect(order(off)).not.toContain("page-share");
-  expect(order(off)).toContain("page-bell");
+  expect(order(off)).toContain("page-share");
+  expect(order(off).indexOf("page-share")).toBeLessThan(order(off).indexOf("page-bell"));
+  expect(button(off).count).toBe(0);
 
   const bar = await pageBar(tabs);
   (bar.render().findById("page-share")!.calls.on_click[0] as () => void)();

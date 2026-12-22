@@ -21091,6 +21091,22 @@ mod tests {
         click(cx, "share-popover-stop-all");
         assert!(view.update(cx, |this, _| this.question.is_none()), "Stop all is faded while nothing is shared");
         assert_eq!(fake.calls.lock().unwrap().len(), before);
+
+        view.update_in(cx, |this, window, cx| {
+            this.close_join_dialog(window, cx);
+            this.share_popover = None;
+        });
+        crate::daemon::apply_joined_for_test(
+            "local",
+            json!({ "id": "sj-p1", "machine": "local", "state": "ended", "ended": { "reason": "left", "at": 5 }, "name": "Me", "host": "Priya", "agent": "claude", "revision": 1, "created_at": 1 }),
+        );
+        crate::mods::publish_sharing(crate::daemon::sharing_changes(), crate::daemon::sharing_waiting(), crate::daemon::sharing_on());
+        assert_eq!(crate::mods::published_sharing()["on"], false, "sharing is off on every machine, nothing is hosted and nothing is joined");
+        view.update_in(cx, |this, window, cx| this.run("share.popover.open", json!({}), window, cx));
+        draw(cx);
+        assert!(drawn(cx, "share-popover-join"), "the popover opens with no sharing at all");
+        click(cx, "share-popover-join");
+        assert!(view.update(cx, |this, _| this.share_popover.is_none() && this.join_dialog.is_some()), "Join with a code works without turning sharing on");
     }
 
     #[test]

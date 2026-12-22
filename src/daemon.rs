@@ -2621,7 +2621,7 @@ pub fn sharing_waiting() -> usize {
     shared().shares.waiting_for_host()
 }
 
-/// Whether the page bar shows its Share button, and mods read it as `sharing().on`.
+/// Whether sharing is announced (on for a machine, a share hosted, or a joined share open), and mods read it as `sharing().on`.
 pub fn sharing_on() -> bool {
     let s = shared();
     s.shares.is_announced(!s.joined.open_ids().is_empty())

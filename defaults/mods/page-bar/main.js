@@ -183,7 +183,7 @@ export default class PageBar extends View {
       .child(BarButton.new("page-bell-button", { icon: "mods/page-bar/bell.svg", label: "Notifications", count: unread }));
     // What waits for the host across every share this app hosts: guests who ask to get in and their messages. No count at 0.
     // The popover is the app's (share.popover.open): it lists and links, and each answer stays where its context is.
-    // Sharing is off by default and not announced: the button shows once it is on for a machine, or a share is hosted or joined.
+    // Always drawn: joining a share needs no opt-in, and the popover is the only way to Join with a code.
     const waiting = sharing().waiting ?? 0;
     const share = () => div().id("page-share").flex_none()
       .on_mouse_down("left", stop).on_click(() => run("share.popover.open"))
@@ -200,8 +200,8 @@ export default class PageBar extends View {
         .children(tabs.map(tab))
         .child(button("page-add", "mods/page-bar/plus.svg", "Open a page", () => openOverlay({ mod: "page-menu", kind: "popup", width: 280 }))))
       .when(Boolean(w?.dev), el => el.child(devChip(w.dev)))
-      .when(sharing().on === true, el => el.child(div().flex_none().ml(8).child(share())))
-      .child(div().flex_none().ml(sharing().on === true ? 2 : 8).child(bell()))
+      .child(div().flex_none().ml(8).child(share()))
+      .child(div().flex_none().ml(2).child(bell()))
       .when(sidebarRight, el => el.child(sidebarButton()))
       .child(div().flex_none().ml(4).child(machineChip(t, stop)))
       .when(Boolean(w?.buttons), el => el.child(h_flex().ml(10).gap(4).flex_none()
