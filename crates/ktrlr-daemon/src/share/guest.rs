@@ -196,7 +196,7 @@ fn word<T: DeserializeOwned>(text: &str) -> Option<T> {
 }
 
 /// A wire row as the conversation item the app already draws. Only what the wire carries: no times, paths, requests or todo
-/// lists. An image is not available until its bytes arrive; one the host gave a note for shows the note as its name. A kind or status this build does not know shows as a notice or a lost call, whose text still reads.
+/// lists. An image is not available until its bytes arrive; one the host gave a note for carries the note and keeps its own name. A kind or status this build does not know shows as a notice or a lost call, whose text still reads.
 pub(super) fn item_of(row: Row) -> Item {
     let kind = match row.kind {
         RowKind::User => ItemKind::User,
@@ -225,7 +225,7 @@ pub(super) fn item_of(row: Row) -> Item {
         background: None,
     });
     let event = row.event.map(|event| HarnessEvent { kind: word::<EventKind>(&event.kind).unwrap_or(EventKind::Message), summary: event.summary, failed: event.failed });
-    let images = row.images.into_iter().map(|image| ImageRef { id: image.id, name: image.note.unwrap_or(image.name), media_type: image.media_type, path: None, available: false }).collect();
+    let images = row.images.into_iter().map(|image| ImageRef { id: image.id, name: image.name, media_type: image.media_type, path: None, available: false, note: image.note }).collect();
     Item { id: row.id, kind, text: row.text, tool, event, images, streaming: row.streaming, started_at: None, ended_at: None, parent: row.parent, not_sent: None }
 }
 
@@ -256,7 +256,7 @@ fn proposal_of(proposal: Proposal) -> Option<JoinedProposal> {
 fn weight(item: &Item) -> usize {
     let tool = item.tool.as_ref().map_or(0, |tool| tool.name.len() + tool.output.len() + tool.input.to_string().len());
     let event = item.event.as_ref().map_or(0, |event| event.summary.len());
-    let images: usize = item.images.iter().map(|image| 64 + image.id.len() + image.name.len() + image.media_type.len()).sum();
+    let images: usize = item.images.iter().map(|image| 64 + image.id.len() + image.name.len() + image.media_type.len() + image.note.as_ref().map_or(0, String::len)).sum();
     128 + item.id.len() + item.text.len() + item.parent.as_ref().map_or(0, String::len) + tool + event + images
 }
 
@@ -281,7 +281,7 @@ impl StoredImage {
 fn settle(images: &HashMap<String, StoredImage>, held: &mut Held) -> bool {
     let differs = |image: &ImageRef| match images.get(&image.id) {
         Some(StoredImage::Bytes { .. }) => !image.available,
-        Some(StoredImage::Missing(note)) => image.available || image.name != *note,
+        Some(StoredImage::Missing(note)) => image.available || image.note.as_ref() != Some(note),
         None => false,
     };
     if !held.item.images.iter().any(differs) {
@@ -292,7 +292,7 @@ fn settle(images: &HashMap<String, StoredImage>, held: &mut Held) -> bool {
             Some(StoredImage::Bytes { .. }) => image.available = true,
             Some(StoredImage::Missing(note)) => {
                 image.available = false;
-                image.name = note.clone();
+                image.note = Some(note.clone());
             }
             None => {}
         }
@@ -1466,20 +1466,20 @@ mod tests {
         Event::Image { id: id.into(), media_type: "image/png".into(), data: data.into(), note: None }
     }
 
-    fn availability(joined: &Joined) -> Vec<(String, bool, String)> {
-        joined.transcript.items().iter().flat_map(|item| item.images.iter().map(|i| (i.id.clone(), i.available, i.name.clone()))).collect()
+    fn availability(joined: &Joined) -> Vec<(String, bool, String, Option<String>)> {
+        joined.transcript.items().iter().flat_map(|item| item.images.iter().map(|i| (i.id.clone(), i.available, i.name.clone(), i.note.clone()))).collect()
     }
 
     #[test]
     fn an_image_row_is_unavailable_until_its_frame_comes_and_then_the_row_is_published_again() {
         let mut joined = welcomed();
         joined.apply(snap(vec![image_row("u1", "img-1")], false), 4);
-        assert_eq!(availability(&joined), [("img-1".to_owned(), false, "shot.png".to_owned())]);
+        assert_eq!(availability(&joined), [("img-1".to_owned(), false, "shot.png".to_owned(), None)]);
         assert_eq!(joined.transcript.image_data("img-1"), None);
 
         let Applied::Rows(rows) = joined.apply(image_event("img-1", "AAAA"), 5) else { panic!("the row that names the image") };
         assert_eq!((rows.len(), rows[0].id.as_str(), rows[0].images[0].available), (1, "u1", true));
-        assert_eq!(availability(&joined), [("img-1".to_owned(), true, "shot.png".to_owned())]);
+        assert_eq!(availability(&joined), [("img-1".to_owned(), true, "shot.png".to_owned(), None)]);
         assert_eq!(joined.transcript.image_data("img-1").map(|(media_type, data)| (media_type, data.to_string())), Some(("image/png".to_owned(), "AAAA".to_owned())));
         assert_eq!(joined.apply(image_event("img-1", "AAAA"), 6), Applied::Ignored, "the same image again changes nothing");
 
@@ -1492,23 +1492,23 @@ mod tests {
     }
 
     #[test]
-    fn an_image_no_held_row_names_is_dropped_and_a_note_replaces_the_name() {
+    fn an_image_no_held_row_names_is_dropped_and_a_note_keeps_the_name() {
         let mut joined = welcomed();
         joined.apply(snap(vec![image_row("u1", "img-1")], false), 4);
         assert_eq!(joined.apply(image_event("other", "AAAA"), 5), Applied::Ignored);
         assert_eq!(joined.transcript.image_bytes, 0);
         let note = Event::Image { id: "img-1".into(), media_type: String::new(), data: String::new(), note: Some("Image not shared: too large".into()) };
         assert!(matches!(joined.apply(note, 6), Applied::Rows(_)));
-        assert_eq!(availability(&joined), [("img-1".to_owned(), false, "Image not shared: too large".to_owned())]);
+        assert_eq!(availability(&joined), [("img-1".to_owned(), false, "shot.png".to_owned(), Some("Image not shared: too large".to_owned()))]);
         assert_eq!(joined.transcript.image_data("img-1"), None);
     }
 
     #[test]
-    fn a_row_the_host_gave_a_note_shows_the_note_as_the_name() {
+    fn a_row_the_host_gave_a_note_carries_it_and_keeps_the_name() {
         let mut row = image_row("u1", "img-1");
         row.images[0].note = Some("Image not available".into());
         let item = item_of(row);
-        assert_eq!((item.images[0].available, item.images[0].name.as_str()), (false, "Image not available"));
+        assert_eq!((item.images[0].available, item.images[0].name.as_str(), item.images[0].note.as_deref()), (false, "shot.png", Some("Image not available")));
     }
 
     #[test]
@@ -1535,7 +1535,7 @@ mod tests {
         joined.apply(snap(vec![image_row("u1", "img-1")], false), 4);
         joined.apply(image_event("img-1", "AAAA"), 5);
         joined.apply(snap(vec![image_row("u1", "img-1"), row("u2", "more")], false), 6);
-        assert_eq!(availability(&joined), [("img-1".to_owned(), true, "shot.png".to_owned())]);
+        assert_eq!(availability(&joined), [("img-1".to_owned(), true, "shot.png".to_owned(), None)]);
         assert!(joined.transcript.image_data("img-1").is_some());
     }
 

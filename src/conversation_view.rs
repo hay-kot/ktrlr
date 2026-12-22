@@ -108,6 +108,30 @@ const DROP_GROUP: &str = "conversation-drop";
 const COMPOSER_ANCHOR: &str = "conversation-composer";
 /// The completions show this many rows' height, then scroll.
 const COMPLETION_HEIGHT: f32 = 8.0 * 36.0 + 8.0;
+/// What an image the daemon cannot answer draws as. A guest's image whose bytes are only on their way has no note and
+/// waits in the thumbnail's own box; the host's note, or "Image not available" on the host's own view, is a chip.
+#[derive(Debug, PartialEq)]
+enum Unavailable {
+    Chip(String),
+    Boxed(Option<String>),
+}
+
+fn unavailable_look(note: Option<&str>, guest: bool) -> Unavailable {
+    let note = note.filter(|note| !note.is_empty()).map(str::to_owned);
+    match (guest, note) {
+        (false, note) => Unavailable::Chip(note.unwrap_or_else(|| "Image not available".to_owned())),
+        (true, note) => Unavailable::Boxed(note),
+    }
+}
+
+fn thumbnail_frame(inside: AnyElement) -> Div {
+    div().flex().items_center().justify_center().w_full().h(z(THUMB_HEIGHT)).overflow_hidden().rounded(z(tokens::radius::MD)).border_1().border_color(c("border")).bg(c("code")).child(inside)
+}
+
+fn thumbnail_caption(name: impl Into<SharedString>) -> Div {
+    div().w_full().truncate().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(name.into())
+}
+
 /// A thumbnail's box, in design px: every image takes the same room, so a row never moves while its images load.
 const THUMB_WIDTH: f32 = 160.0;
 const THUMB_HEIGHT: f32 = 104.0;
@@ -2320,7 +2344,19 @@ impl ConversationView {
         if image["available"] == false {
             // A guest's image turns available when the host's bytes arrive: a load that failed before must not stick.
             self.forget_failed_image(&text_owned(image, "id"));
-            return div().id(element_id).tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into()).child(ui::chip("Image not available", Some(Icon::Image), ui::Tone::Neutral)).into_any_element();
+            let look = unavailable_look(image["note"].as_str(), self.joined.is_some());
+            let base = div().id(element_id).tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into());
+            return match look {
+                Unavailable::Chip(words) => base.child(ui::chip(words, Some(Icon::Image), ui::Tone::Neutral)).into_any_element(),
+                Unavailable::Boxed(words) => {
+                    let inside = match words {
+                        // Words in the box, not a chip: a chip keeps one line and the box would cut the host's longer notes.
+                        Some(words) => div().w_full().px(z(space::STACK)).text_center().text_size(z(tokens::text::CAPTION)).text_color(c("muted")).child(words).into_any_element(),
+                        None => crate::conversation_image::element(&crate::conversation_image::Loaded::Loading, ObjectFit::Cover),
+                    };
+                    base.flex().flex_col().gap(z(space::TIGHT)).w(z(THUMB_WIDTH)).child(thumbnail_frame(inside)).child(thumbnail_caption(name)).into_any_element()
+                }
+            };
         }
         let props = crate::conversation_image::props(&self.image_source(), image);
         let loaded = self.image(&text_owned(image, "id"), cx);
@@ -2333,21 +2369,8 @@ impl ConversationView {
             .cursor_pointer()
             .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into())
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(ConversationViewEvent::OpenImage(props.clone()))))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w_full()
-                    .h(z(THUMB_HEIGHT))
-                    .overflow_hidden()
-                    .rounded(z(tokens::radius::MD))
-                    .border_1()
-                    .border_color(c("border"))
-                    .bg(c("code"))
-                    .child(crate::conversation_image::element(&loaded, ObjectFit::Cover)),
-            )
-            .child(div().w_full().truncate().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(name))
+            .child(thumbnail_frame(crate::conversation_image::element(&loaded, ObjectFit::Cover)))
+            .child(thumbnail_caption(name))
             .into_any_element()
     }
 
@@ -4275,6 +4298,16 @@ pub(crate) fn long_chat_fixture() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unavailable_image_reads_by_who_looks_and_whether_the_host_gave_a_note() {
+        use super::{Unavailable, unavailable_look};
+        assert_eq!(unavailable_look(None, false), Unavailable::Chip("Image not available".to_owned()));
+        assert_eq!(unavailable_look(Some("Image not shared: too large"), true), Unavailable::Boxed(Some("Image not shared: too large".to_owned())));
+        assert_eq!(unavailable_look(Some("Image not shared: too large"), false), Unavailable::Chip("Image not shared: too large".to_owned()));
+        assert_eq!(unavailable_look(None, true), Unavailable::Boxed(None), "bytes on their way wait in the box, with no words");
+        assert_eq!(unavailable_look(Some(""), true), Unavailable::Boxed(None));
+    }
+
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{
         ChipMenu, PlanAnswer, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, feed_scrollbar, gap_before, interrupts_on, is_backspace, is_paste, is_shift_tab,

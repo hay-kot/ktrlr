@@ -1249,7 +1249,7 @@ mod tests {
     }
 
     fn with_image(mut item: Item, id: &str) -> Item {
-        item.images = vec![ktrlr_ops::agent::conversation::ImageRef { id: id.into(), name: format!("{id}.png"), media_type: "image/png".into(), path: None, available: true }];
+        item.images = vec![ktrlr_ops::agent::conversation::ImageRef { id: id.into(), name: format!("{id}.png"), media_type: "image/png".into(), path: None, available: true, note: None }];
         item
     }
 

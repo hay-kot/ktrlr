@@ -230,6 +230,9 @@ pub struct ImageRef {
     pub path: Option<String>,
     /// The daemon can answer its bytes, as far as it knows. False for a file that was gone when the history was read or when `conversation.image` asked for it.
     pub available: bool,
+    /// Why the daemon cannot answer the image's bytes, as words a person reads ("Image not shared: too large"). None while the bytes are only on their way, and always None for a session's own conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

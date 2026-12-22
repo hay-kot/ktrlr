@@ -48,7 +48,7 @@ impl Images {
                 self.inline_bytes -= size;
             }
         }
-        ImageRef { id, name, media_type: media_type.to_owned(), path: None, available: true }
+        ImageRef { id, name, media_type: media_type.to_owned(), path: None, available: true, note: None }
     }
 
     /// An image file the agent named, read when asked for. Never looks at the file: records are applied under the
@@ -57,7 +57,7 @@ impl Images {
         let id = format!("file-{:016x}", hash(path));
         let file = PathBuf::from(path);
         self.by_id.insert(id.clone(), Source::File(file.clone()));
-        ImageRef { id, name: file_name(path), media_type: media_type_of(&file).unwrap_or_default().to_owned(), path: Some(path.to_owned()), available: true }
+        ImageRef { id, name: file_name(path), media_type: media_type_of(&file).unwrap_or_default().to_owned(), path: Some(path.to_owned()), available: true, note: None }
     }
 
     /// Keeps image file `path` under the id an item already names: a reattached daemon restores the person's messages

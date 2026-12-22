@@ -4289,6 +4289,13 @@
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
               },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
                 "type": [
@@ -5444,6 +5451,13 @@
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
               },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
                 "type": [
@@ -6519,6 +6533,13 @@
               "name": {
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
+              },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
@@ -7914,6 +7935,13 @@
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
               },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
                 "type": [
@@ -8989,6 +9017,13 @@
               "name": {
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
+              },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
@@ -10075,6 +10110,13 @@
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
               },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
                 "type": [
@@ -11149,6 +11191,13 @@
               "name": {
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
+              },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
@@ -12414,6 +12463,13 @@
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
               },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
                 "type": [
@@ -13493,6 +13549,13 @@
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
               },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
                 "type": [
@@ -14568,6 +14631,13 @@
               "name": {
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
+              },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
@@ -15649,6 +15719,13 @@
               "name": {
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
+              },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
@@ -16744,6 +16821,13 @@
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
               },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
                 "type": [
@@ -17820,6 +17904,13 @@
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
               },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
                 "type": [
@@ -18890,6 +18981,13 @@
               "name": {
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
+              },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
@@ -19987,6 +20085,13 @@
               "name": {
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
+              },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
@@ -21148,6 +21253,13 @@
               "name": {
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
+              },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
@@ -76316,6 +76428,13 @@
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
               },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
                 "type": [
@@ -77123,6 +77242,13 @@
               "name": {
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
+              },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
@@ -77989,6 +78115,13 @@
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
               },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
                 "type": [
@@ -78796,6 +78929,13 @@
               "name": {
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
+              },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
@@ -80220,6 +80360,13 @@
               "name": {
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
+              },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",
@@ -83417,6 +83564,13 @@
               "name": {
                 "description": "The file name, or the agent's label (`Image #2`).",
                 "type": "string"
+              },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "path": {
                 "description": "Where the image came from on the session's machine, when the agent said.",

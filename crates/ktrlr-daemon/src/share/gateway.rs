@@ -629,8 +629,8 @@ mod tests {
         let mut user = item("u1", ItemKind::User);
         user.text = "make a file".into();
         user.images = vec![
-            ImageRef { id: "img1".into(), name: "shot.png".into(), media_type: "image/png".into(), path: Some("/home/host/shot.png".into()), available: true },
-            ImageRef { id: "img2".into(), name: "gone.png".into(), media_type: "image/png".into(), path: Some("/home/host/gone.png".into()), available: false },
+            ImageRef { id: "img1".into(), name: "shot.png".into(), media_type: "image/png".into(), path: Some("/home/host/shot.png".into()), available: true, note: None },
+            ImageRef { id: "img2".into(), name: "gone.png".into(), media_type: "image/png".into(), path: Some("/home/host/gone.png".into()), available: false, note: None },
         ];
         user.not_sent = Some(NotSent { reason: "the agent stopped".into(), hint: Some("send it again".into()), text: "make a file".into(), attachments: vec!["/home/host/secret.txt".into()] });
         let row = serde_json::to_value(row_of(&user)).unwrap();
@@ -795,7 +795,7 @@ mod tests {
         let mut wired = wired(&rt);
         let outbox = start_with_images(&rt, &mut wired, ImageCache::default());
         let mut user = item("u1", ItemKind::User);
-        user.images = vec![ImageRef { id: "img-a".into(), name: "a.png".into(), media_type: "image/png".into(), path: None, available: true }];
+        user.images = vec![ImageRef { id: "img-a".into(), name: "a.png".into(), media_type: "image/png".into(), path: None, available: true, note: None }];
         let png = inline("image/png", &small_png());
         outbox.push(HostMsg::Row { row: row_of(&user) });
         outbox.push_image("img-a", Some(png.clone()));
