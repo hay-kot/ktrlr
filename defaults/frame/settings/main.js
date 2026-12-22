@@ -3167,6 +3167,9 @@ export default class Settings extends View {
     const settings = state?.settings;
     const place = machine === "local" ? "this computer" : machine;
     const enabled = state?.pending && "enabled" in state.pending ? state.pending.enabled : settings?.enabled === true;
+    const queuedChange = { ...state?.pending, ...state?.queued };
+    // An older daemon's reply has no relay_only: it reads as off.
+    const relayOnly = "relay_only" in queuedChange ? queuedChange.relay_only : settings?.relay_only === true;
     const intro = h_flex().w_full().gap(10).items_center().flex_wrap()
       .child(this.machineTabs(t, "st-sharing-m", machines, machine, (name, cx) => {
         // What was typed belongs to the machine being left: it saves there before the fields show the next machine's.
@@ -3185,6 +3188,10 @@ export default class Settings extends View {
           this.toggle(t, "st-sharing-enabled", enabled, (_e, cx) => this.writeSharing(machine, { enabled: !enabled }, cx), Boolean(state?.pending))),
         this.row(t, "Relay server", "Carries encrypted traffic when two computers can't connect directly. It can't read it.",
           this.sharingField(t, "st-sharing-relay", "relay", this.relayInput, settings, enabled), { below: true }),
+        this.row(t, "Use the relay only",
+          "Every connection goes through the relay server, also when you join someone's share, so nobody sees your LAN or VPN addresses. The link is slower. Applies the next time the connection point opens, not to shares already live.",
+          div().id("st-sharing-relay-only-slot").flex_none().when(!enabled, (el) => el.tooltip("Turn on sharing to change this"))
+            .child(this.toggle(t, "st-sharing-relay-only", relayOnly, (_e, cx) => this.writeSharing(machine, { relay_only: !relayOnly }, cx), !enabled))),
         this.row(t, "Code server", "Where a code finds its host. It sees a number and sealed messages, never the code's words.",
           this.sharingField(t, "st-sharing-code-server", "code_server", this.codeServerInput, settings, enabled), { below: true }),
       ]

@@ -51,6 +51,7 @@ type Rendered = {
   items: (Rendered | string)[];
   id?: string;
   tip?: string;
+  disabled?: boolean;
   click?: (event: unknown, cx: unknown) => void;
 };
 
@@ -66,6 +67,7 @@ function recordElement() {
       if (method === "content") return (item: Rendered) => { node.items.push(item); return proxy; };
       if (method === "children") return (items: Rendered[]) => { node.items.push(...items); return proxy; };
       if (method === "when") return (yes: boolean, build: (el: Rendered) => void) => { if (yes) build(proxy); return proxy; };
+      if (method === "disabled") return (off: boolean) => { node.disabled = off; return proxy; };
       if (method === "tooltip") return (tip: string) => { node.tip = tip; return proxy; };
       if (method === "on_click") return (action: Rendered["click"]) => { node.click = action; return proxy; };
       // A Switch reports its next value; for the tests a flip is a click.
@@ -513,6 +515,81 @@ test("Sharing reads again when sharing() moves, and a refused write tells the pe
     expect(disk.toasts).toHaveLength(1);
     expect(disk.toasts[0].body).toContain("daemon.json is read-only");
     expect(view.sharingState.local.settings.enabled, "the page keeps what the daemon holds").toBe(false);
+  } finally {
+    record = false;
+    delete daemonAnswers["share.settings"];
+  }
+});
+
+test("Sharing's relay-only switch shows the daemon's value, writes the flip, and fades in place while sharing is off", async () => {
+  record = true;
+  daemonList = [];
+  daemonCalls.length = 0;
+  disk.toasts = [];
+  let held: Record<string, any> = { machine: "local", enabled: false, relay: "r", code_server: "c", relay_only: true };
+  daemonAnswers["share.settings"] = (input: any) => {
+    const { machine: _m, ...change } = input;
+    held = { ...held, ...change };
+    return { ok: true, result: held };
+  };
+  const draw = (view: any) => view.stacked(view.sharingBlocks(shareTheme, sharingCx));
+  const face = (tree: any) => control(tree, "st-sharing-relay-only-face") as any;
+  try {
+    const view = sharingView();
+    await settled((sx: any) => view.loadSharing("local", { ...sharingCx, spawn: sx.spawn }));
+    let tree = draw(view);
+    expect([...renderedItems(tree)].filter((i) => typeof i === "string")).toContain("Use the relay only");
+    expect(face(tree).on, "the switch shows the daemon's value").toBe(true);
+    expect(control(tree, "st-sharing-relay-only")?.disabled, "sharing off: inert").toBe(true);
+    expect(control(tree, "st-sharing-relay-only-slot")?.tip, "and says why").toBe("Turn on sharing to change this");
+
+    await settled((sx: any) => control(tree, "st-sharing-enabled")!.click!({}, { ...sharingCx, spawn: sx.spawn }));
+    tree = draw(view);
+    expect(control(tree, "st-sharing-relay-only")?.disabled).toBe(false);
+    expect(Object.hasOwn(control(tree, "st-sharing-relay-only-slot")!, "tip"), "no tooltip once sharing is on").toBe(false);
+
+    await settled((sx: any) => control(tree, "st-sharing-relay-only")!.click!({}, { ...sharingCx, spawn: sx.spawn }));
+    expect(daemonCalls.at(-1)).toEqual(["share.settings", { machine: "local", relay_only: false }]);
+    expect(face(draw(view)).on).toBe(false);
+    expect(disk.toasts).toEqual([]);
+  } finally {
+    record = false;
+    delete daemonAnswers["share.settings"];
+  }
+});
+
+test("Sharing's relay-only switch reads off when the daemon's reply has no relay_only", async () => {
+  record = true;
+  daemonList = [];
+  daemonCalls.length = 0;
+  daemonAnswers["share.settings"] = () => ({ ok: true, result: { machine: "local", enabled: true, relay: "r", code_server: "c" } });
+  try {
+    const view = sharingView();
+    await settled((sx: any) => view.loadSharing("local", { ...sharingCx, spawn: sx.spawn }));
+    expect((control(view.stacked(view.sharingBlocks(shareTheme, sharingCx)), "st-sharing-relay-only-face") as any).on).toBe(false);
+  } finally {
+    record = false;
+    delete daemonAnswers["share.settings"];
+  }
+});
+
+test("a refused relay-only write tells the person and keeps what the daemon holds", async () => {
+  record = true;
+  daemonList = [];
+  daemonCalls.length = 0;
+  disk.toasts = [];
+  const held = { machine: "local", enabled: true, relay: "r", code_server: "c", relay_only: false };
+  daemonAnswers["share.settings"] = (input: any) => "relay_only" in input ? { ok: false, error: { message: "daemon.json is read-only" } } : { ok: true, result: held };
+  try {
+    const view = sharingView();
+    await settled((sx: any) => view.loadSharing("local", { ...sharingCx, spawn: sx.spawn }));
+    const tree = view.stacked(view.sharingBlocks(shareTheme, sharingCx));
+    await settled((sx: any) => control(tree, "st-sharing-relay-only")!.click!({}, { ...sharingCx, spawn: sx.spawn }));
+    expect(daemonCalls.at(-1)).toEqual(["share.settings", { machine: "local", relay_only: true }]);
+    expect(disk.toasts).toHaveLength(1);
+    expect(disk.toasts[0].body).toContain("daemon.json is read-only");
+    expect(view.sharingState.local.settings.relay_only).toBe(false);
+    expect((control(view.stacked(view.sharingBlocks(shareTheme, sharingCx)), "st-sharing-relay-only-face") as any).on).toBe(false);
   } finally {
     record = false;
     delete daemonAnswers["share.settings"];
