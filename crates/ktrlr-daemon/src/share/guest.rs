@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::gateway::{Allowlist, Budget, ByteBucket, Guard, Report, Reports};
+use super::gateway::{Allowlist, Guard, RateBucket, Report, Reports};
 use super::ops::{endpoint_config, own_id};
 use super::{Engine, ShareClock, Shares};
 use crate::{Inner, State, lock};
@@ -87,9 +87,10 @@ pub(crate) struct GuestTiming {
     /// How long a link that got a welcome must stay up before the grace for a lost link starts over, on the share clock. A host
     /// that accepts, sends a frame and closes again must not keep the share alive.
     pub stable_ms: u64,
-    /// Frames the host may send in a burst, and the wait that earns one back. A host that sends more loses its link.
+    /// Frames the host may send in a burst, then per second. Past it the reader waits, which slows the host's sends: a fast stream
+    /// from a real host goes over this rate, so it must slow the host, not end the link.
     pub frame_burst: u32,
-    pub frame_refill: Duration,
+    pub frames_per_sec: u64,
     /// Bytes the host may send per second, after a burst. Past it the reader waits, which slows the host's sends.
     pub read_bytes_per_sec: u64,
     pub read_burst_bytes: u64,
@@ -109,7 +110,7 @@ impl Default for GuestTiming {
             path_every: Duration::from_secs(5),
             stable_ms: 30_000,
             frame_burst: 400,
-            frame_refill: Duration::from_millis(2),
+            frames_per_sec: 500,
             read_bytes_per_sec: 8 << 20,
             read_burst_bytes: 16 << 20,
         }
@@ -1066,14 +1067,15 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
         return Over::Lost;
     }
     progress.link_welcomed_at = None;
-    let mut budget = Budget::with(timing.frame_burst, timing.frame_refill);
     let (tx, mut frames) = mpsc::channel(READ_AHEAD);
-    let mut bytes = ByteBucket::new(timing.read_bytes_per_sec, timing.read_burst_bytes);
+    let mut bytes = RateBucket::new(timing.read_bytes_per_sec, timing.read_burst_bytes);
+    let mut frame_rate = RateBucket::new(timing.frames_per_sec, u64::from(timing.frame_burst));
     let _reader = Reader(tokio::spawn(async move {
         loop {
             let frame = match reader.recv_counted::<Value>().await {
                 Ok((value, size)) => {
-                    tokio::time::sleep(bytes.charge(tokio::time::Instant::now(), size)).await;
+                    let now = tokio::time::Instant::now();
+                    tokio::time::sleep(bytes.charge(now, size).max(frame_rate.charge(now, 1))).await;
                     Ok(value)
                 }
                 Err(e) => Err(e),
@@ -1095,9 +1097,6 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
                     Some(Err(_)) => break Over::Event(unreadable()),
                     Some(Ok(value)) => value,
                 };
-                if !budget.take() {
-                    break Over::Event(Event::Failed("The host sent far too many messages at once, so the link was closed.".to_owned()));
-                }
                 match HostMsg::from_frame(value) {
                     Err(_) => break Over::Event(unreadable()),
                     Ok(None) => {}
@@ -1702,29 +1701,29 @@ mod tests {
     }
 
     #[test]
-    fn a_host_that_floods_frames_past_the_budget_loses_the_link_and_the_share_fails() {
-        let timing = GuestTiming { frame_burst: 20, frame_refill: Duration::from_secs(3600), ..fast() };
+    fn a_host_that_sends_frames_past_the_budget_is_slowed_and_keeps_the_link() {
+        const SENT: usize = 120;
+        let timing = GuestTiming { frame_burst: 20, frames_per_sec: 100, ..fast() };
+        let started = std::time::Instant::now();
         let rig = Rig::start(true, timing, |host, _guest| async move {
             let mut link = accepted(&host).await;
             link.send(&welcome()).await.unwrap();
-            for n in 0..200 {
-                if link.send(&HostMsg::Row { row: row(&format!("r{n}"), "x") }).await.is_err() {
-                    break;
-                }
+            for n in 0..SENT {
+                link.send(&HostMsg::Row { row: row(&format!("r{n}"), "x") }).await.unwrap();
             }
             until_the_guest_closes(link).await;
         });
+        assert!(matches!(rig.event(), Event::Welcomed { .. }));
         let mut rows = 0;
-        let text = loop {
+        while rows < SENT {
             match rig.event() {
-                Event::Welcomed { .. } => {}
                 Event::Row(_) => rows += 1,
-                Event::Failed(text) => break text,
-                other => panic!("{other:?}"),
+                other => panic!("every row arrives on a link that stays up: {other:?}"),
             }
-        };
-        assert!(text.contains("too many"), "{text}");
-        assert!(rows < 20, "{rows} rows got through a budget of 20 frames");
+        }
+        // timing: a lower bound only. Past the burst of 20, 100 more frames at 100 a second take about a second, so the guest
+        // handled no more than the rate allows.
+        assert!(started.elapsed() >= ms(800), "{SENT} frames took {:?}", started.elapsed());
     }
 
     #[test]

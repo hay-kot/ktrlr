@@ -360,7 +360,7 @@ impl Budget {
         Budget::with(timing.burst, timing.refill)
     }
 
-    pub(super) fn with(burst: u32, refill: Duration) -> Budget {
+    fn with(burst: u32, refill: Duration) -> Budget {
         Budget { tokens: f64::from(burst), burst: f64::from(burst), refill, at: Instant::now() }
     }
 
@@ -377,18 +377,18 @@ impl Budget {
     }
 }
 
-/// How many bytes a link may carry: a burst, then `per_sec` more each second. `charge` never refuses; it says how long to wait, so a
-/// fast sender is slowed by backpressure and loses nothing.
-pub(super) struct ByteBucket {
+/// How much a link may carry, in bytes or frames: a burst, then `per_sec` more each second. `charge` never refuses; it says how long
+/// to wait, so a fast sender is slowed by backpressure and loses nothing.
+pub(super) struct RateBucket {
     tokens: f64,
     burst: f64,
     per_sec: f64,
     at: Instant,
 }
 
-impl ByteBucket {
-    pub(super) fn new(per_sec: u64, burst: u64) -> ByteBucket {
-        ByteBucket { tokens: burst as f64, burst: burst as f64, per_sec: (per_sec as f64).max(1.0), at: Instant::now() }
+impl RateBucket {
+    pub(super) fn new(per_sec: u64, burst: u64) -> RateBucket {
+        RateBucket { tokens: burst as f64, burst: burst as f64, per_sec: (per_sec as f64).max(1.0), at: Instant::now() }
     }
 
     pub(super) fn charge(&mut self, now: Instant, bytes: u64) -> Duration {
@@ -562,9 +562,9 @@ mod tests {
     }
 
     #[test]
-    fn a_byte_bucket_lets_a_burst_through_then_asks_for_the_wait_the_rate_needs() {
+    fn a_rate_bucket_lets_a_burst_through_then_asks_for_the_wait_the_rate_needs() {
         let start = Instant::now();
-        let mut bucket = ByteBucket { tokens: 100.0, burst: 100.0, per_sec: 10.0, at: start };
+        let mut bucket = RateBucket { tokens: 100.0, burst: 100.0, per_sec: 10.0, at: start };
         assert_eq!(bucket.charge(start, 100), Duration::ZERO);
         assert_eq!(bucket.charge(start, 50), Duration::from_secs(5));
         assert_eq!(bucket.charge(start + Duration::from_secs(5), 0), Duration::ZERO, "the wait paid the debt");
