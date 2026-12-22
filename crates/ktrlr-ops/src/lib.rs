@@ -347,6 +347,7 @@ impl Catalog {
                 info::<agent::share::ShareCreate>(),
                 info::<agent::share::ShareList>(),
                 info::<agent::share::ShareShow>(),
+                info::<agent::share::ShareDecisions>(),
                 info::<agent::share::ShareAllow>(),
                 info::<agent::share::ShareDeny>(),
                 info::<agent::share::ShareInvite>(),

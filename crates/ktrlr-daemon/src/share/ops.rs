@@ -8,9 +8,9 @@ use ::share::wire::{EndReason, GuestId, HostMsg, PROTOCOL_VERSION, Status};
 use ::share::{Code, EndpointConfig, Mailbox, MailboxChannel, Nameplate, RelayUrl, ShareEndpoint, Task, WsChannel, WsMailbox};
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::share::{
-    ProposalState, ShareAllow, ShareApprove, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDecision, ShareDeny, ShareExtend, ShareGuestIn, ShareGuestState, ShareInvite, ShareJoin,
-    ShareJoined, ShareLeave, ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState,
-    ShareStop, ShareView, ShareWithdraw,
+    ProposalState, ShareAllow, ShareApprove, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDecision, ShareDecisions, ShareDecisionsIn, ShareDecisionsOut, ShareDeny, ShareExtend,
+    ShareGuestIn, ShareGuestState, ShareInvite, ShareJoin, ShareJoined, ShareLeave, ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove, ShareSettings,
+    ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareView, ShareWithdraw,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -64,6 +64,7 @@ pub fn share_handlers(router: &mut Router) {
     router.bind_free::<ShareJoined>(|inner, _, input| guest::joined_with_rows(inner, &input.joined));
     router.bind_free::<ShareLeave>(|inner, _, input| guest::leave(inner, input));
     router.bind::<ShareShow>(|ctx, input| show(ctx.state, &input));
+    router.bind::<ShareDecisions>(|ctx, input| decisions(ctx.state, &input));
     router.bind::<ShareAllow>(|ctx, input| allow(ctx.state, &input));
     router.bind::<ShareDeny>(|ctx, input| deny(ctx.state, &input));
     router.bind_free::<ShareInvite>(|inner, _, input| invite(inner, &input));
@@ -281,6 +282,16 @@ fn show(state: &State, input: &ShareRef) -> Result<ShareView, RpcError> {
     let mut view = state.shares.view(id).ok_or_else(|| not_found(id))?;
     view.decisions = state.sessions.share_decisions(LOCAL, Some(id), None, SHOWN_DECISIONS).unwrap_or_default().into_iter().map(decision_view).collect();
     Ok(view)
+}
+
+/// `share.decisions`: the durable log, so it answers for a share that ended or a daemon that restarted. A store that fails to read is an error: an
+/// empty list would read as "nobody decided anything".
+fn decisions(state: &State, input: &ShareDecisionsIn) -> Result<ShareDecisionsOut, RpcError> {
+    let rows = state
+        .sessions
+        .share_decisions(LOCAL, input.share.as_deref().map(own_id), input.session.as_deref().map(own_id), input.limit())
+        .map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot read the share decision log: {e}")))?;
+    Ok(ShareDecisionsOut { decisions: rows.into_iter().map(decision_view).collect() })
 }
 
 fn decider_kind(word: &str) -> ShareDeciderKind {

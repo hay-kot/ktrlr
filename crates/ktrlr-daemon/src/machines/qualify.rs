@@ -123,13 +123,19 @@ pub(crate) fn share_row(machine: &str, row: &mut Value) {
     qualify_field(machine, row, "session");
     if let Some(Value::Array(decisions)) = row.get_mut("decisions") {
         for decision in decisions {
-            if let Some(slot) = decision.get_mut("machine") {
-                set_machine(slot, machine);
-            }
-            qualify_field(machine, decision, "share");
-            qualify_field(machine, decision, "session");
+            share_decision(machine, decision);
         }
     }
+}
+
+/// A logged decision names its machine, and its share and session are that machine's. Its proposal id is the share's own and `item` a row id of
+/// the conversation, as in a proposal of the share.
+fn share_decision(machine: &str, decision: &mut Value) {
+    if let Some(slot) = decision.get_mut("machine") {
+        set_machine(slot, machine);
+    }
+    qualify_field(machine, decision, "share");
+    qualify_field(machine, decision, "session");
 }
 
 pub(crate) fn tag_row(machine: &str, row: &mut Value) {
@@ -635,6 +641,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "share.create",
     "share.list",
     "share.show",
+    "share.decisions",
     "share.allow",
     "share.deny",
     "share.invite",
@@ -895,6 +902,10 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
             for row in reply.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
                 share_row(machine, row);
             }
+        }
+    } else if method == "share.decisions" {
+        for decision in reply.get_mut("decisions").and_then(Value::as_array_mut).into_iter().flatten() {
+            share_decision(machine, decision);
         }
     } else if method.starts_with("share.") {
         share_row(machine, reply);
@@ -1537,6 +1548,20 @@ mod tests {
             Some(json!({"name": "workspace.open", "args": {"id": "box/workspace/ops"}}))
         );
         assert_eq!(opened(json!({"name": "workflow.open", "args": {"workflow": "local/wf-1"}})), Some(json!({"name": "workflow.open", "args": {"workflow": "box/wf-1"}})));
+    }
+
+    #[test]
+    fn the_decision_log_names_its_machine_on_every_decision() {
+        let mut answer = json!({"decisions": [
+            {"machine": "local", "share": "sh-1", "session": "s-1", "proposal": "p2", "item": "local-7"},
+            {"machine": "local", "share": "sh-1", "session": "s-1", "proposal": "p1"},
+        ]});
+        reply("box", "share.decisions", &mut answer);
+        for decision in answer["decisions"].as_array().unwrap() {
+            assert_eq!((decision["machine"].as_str(), decision["share"].as_str(), decision["session"].as_str()), (Some("box"), Some("box/sh-1"), Some("box/s-1")), "{decision}");
+        }
+        assert_eq!(answer["decisions"][0]["proposal"], "p2", "a proposal id is the share's own and stays bare");
+        assert_eq!(answer["decisions"][0]["item"], "local-7", "an item is a row of the conversation and stays bare");
     }
 
     #[test]

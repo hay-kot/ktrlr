@@ -5381,6 +5381,56 @@ fn two_machines_share_approve() {
     assert!(stderr(&refused).contains("has no proposal pr-none"), "box answered: {}", stderr(&refused));
 }
 
+/// The decision log is box's own store: it answers for a share that ended, with the hub's qualified ids, whichever of `machine` and the share's id names box.
+/// A guest is needed to make a real decision, and these machines have none, so the row is written the way box's daemon writes it.
+#[cfg(unix)]
+#[test]
+fn two_machines_share_decisions() {
+    let (c, _server, made) = shared_on_the_remote();
+    let id = made["id"].as_str().unwrap();
+    let bare = id.strip_prefix("box/").unwrap();
+    c.f.machines.local.json(&["share", "stop", id]);
+    let decision = |proposal: &str, at: u64| sessions::share_decisions::ShareDecisionRow {
+        machine: "local".into(),
+        share: bare.into(),
+        session: SAME_ID.into(),
+        agent: "claude".into(),
+        conversation: None,
+        guest: 1,
+        guest_name: "Alex Kim".into(),
+        proposal: proposal.into(),
+        digest: "ab".repeat(32),
+        text_len: 12,
+        decision: "approved".into(),
+        decided_kind: "person".into(),
+        decided_by: "person".into(),
+        on_behalf_of: None,
+        decided_at: at,
+        item: None,
+    };
+    let store = sessions::SessionStore::open(&c.f.machines.remote.path("data/sessions.db")).unwrap();
+    store.record_share_decision(&decision("pr-1", 10)).unwrap();
+    store.record_share_decision(&decision("pr-2", 20)).unwrap();
+
+    let by_machine = c.f.machines.local.json(&["share", "decisions", "--machine", REMOTE]);
+    let proposals = |answer: &Value| answer["decisions"].as_array().unwrap().iter().map(|d| d["proposal"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(proposals(&by_machine), ["pr-2", "pr-1"], "newest first: {by_machine}");
+    for d in by_machine["decisions"].as_array().unwrap() {
+        assert_eq!((d["machine"].as_str(), d["share"].as_str(), d["session"].as_str()), (Some(REMOTE), Some(id), Some(Fixture::qualified().as_str())), "{d}");
+    }
+
+    let by_share = c.f.machines.local.json(&["share", "decisions", "--share", id, "--limit", "1"]);
+    assert_eq!(proposals(&by_share), ["pr-2"], "the share's machine routes it, and the limit applies: {by_share}");
+    let by_session = c.f.machines.local.json(&["share", "decisions", "--session", &Fixture::qualified()]);
+    assert_eq!(proposals(&by_session), ["pr-2", "pr-1"], "{by_session}");
+    let here = c.f.machines.local.json(&["share", "decisions"]);
+    assert_eq!(here["decisions"], json!([]), "the hub's own log has none: {here}");
+
+    let split = c.f.machines.local.run(&["share", "decisions", "--machine", "local", "--share", id]);
+    assert!(!split.status.success(), "an id of box and the machine local disagree");
+    assert!(stderr(&split).contains("two machines"), "{}", stderr(&split));
+}
+
 #[cfg(unix)]
 #[test]
 fn two_machines_share_reject() {

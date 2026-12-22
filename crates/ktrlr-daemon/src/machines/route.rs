@@ -144,6 +144,7 @@ const READS: &[&str] = &[
     "schedule.preview",
     "share.list",
     "share.show",
+    "share.decisions",
     "share.joined",
     "drive.projects",
     "drive.list",
@@ -204,6 +205,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "ask.wait" | "ask.answer" | "ask.cancel" => by_reference(inner, method, "id", params),
         "run.list" => list_runs(inner, caller, params),
         "share.list" => list_shares(inner, caller, params),
+        "share.decisions" => share_decisions(inner, params),
         "repo.list" => list_repos(inner, caller, params),
         "run.exec" => exec(inner, params),
         "terminal.hc" => terminal_hc(inner, params),
@@ -868,6 +870,28 @@ fn list_shares(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Ro
         Ok(json!({ "shares": shares, "joined": joined, "machines": machines }))
     });
     Routed::Done(result)
+}
+
+/// `share.decisions`: the log of one machine. It is the machine `machine` names, else the one the `share` or `session` id names, else this one; ids that
+/// name different machines are invalid, as is an id of a machine other than `machine`. A bare id belongs to the machine the call is for.
+fn share_decisions(inner: &Arc<Inner>, mut params: Value) -> Routed {
+    let mut named: Vec<String> = params.get("machine").and_then(Value::as_str).map(str::to_owned).into_iter().collect();
+    for key in ["share", "session"] {
+        let Some(reference) = params.get(key).and_then(Value::as_str).map(str::to_owned) else { continue };
+        let (target, id) = split(inner, &reference);
+        match target {
+            Target::There(machine) => named.push(machine),
+            Target::Here if reference.starts_with(&format!("{LOCAL}/")) => named.push(LOCAL.to_owned()),
+            Target::Here => {}
+        }
+        params[key] = json!(id);
+    }
+    if let Some(other) = named.iter().find(|machine| **machine != named[0]) {
+        let message = format!("the filters name two machines, {} and {other}", named[0]);
+        return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, message).hint("a share and its session are on one machine; give ids of one machine")));
+    }
+    params["machine"] = json!(named.first().map_or(LOCAL, String::as_str));
+    by_machine(inner, "share.decisions", params)
 }
 
 /// `repo.list`: the repositories of every machine. Each machine's list is kept for when it is offline.

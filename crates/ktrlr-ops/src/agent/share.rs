@@ -558,6 +558,77 @@ impl Op for ShareShow {
     type Out = ShareView;
 }
 
+/// How many decisions `share.decisions` answers when `limit` is not given.
+pub const DEFAULT_DECISIONS: u32 = 100;
+/// The most decisions one `share.decisions` call answers.
+pub const MAX_DECISIONS: u32 = 500;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ShareDecisionsIn {
+    /// The machine whose log to read. Default: the machine `share` or `session` names, else this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// Only the decisions of this share: `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub share: Option<String>,
+    /// Only the decisions on this session's conversation: `s-1a2b`, or with its machine, `box/s-1a2b`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub session: Option<String>,
+    /// The most decisions to answer, 1 to 500. Default: 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub limit: Option<u32>,
+}
+
+impl ShareDecisionsIn {
+    pub fn limit(&self) -> usize {
+        self.limit.unwrap_or(DEFAULT_DECISIONS) as usize
+    }
+}
+
+impl Validate for ShareDecisionsIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if let Some(limit) = self.limit
+            && !(1..=MAX_DECISIONS).contains(&limit)
+        {
+            return Err(invalid(format!("limit {limit} is out of range: give 1 to {MAX_DECISIONS}")));
+        }
+        for (name, id) in [("share", &self.share), ("session", &self.session)] {
+            if id.as_deref().is_some_and(|id| id.trim().is_empty()) {
+                return Err(invalid(format!("{name} is empty: give an id or leave it out")));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ShareDecisionsOut {
+    /// Newest first. Every share and session id names its machine: `local/sh-1a2b3c4d`, `box/sh-1a2b3c4d`.
+    pub decisions: Vec<ShareDecision>,
+}
+
+pub struct ShareDecisions;
+
+impl Op for ShareDecisions {
+    const SPEC: Spec = Spec {
+        name: "share.decisions",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the approves and rejects the host made on guests' proposals, from the durable log",
+        guidance: "Reads the daemon's durable decision log, not the live share: the decisions stay after the share ends and after a daemon restart, which forget the share itself. \
+                   Newest first, at most limit (default 100, most 500). share and session narrow it to one share or one session's conversation; machine picks the machine, and an id with its machine (box/sh-1a2b3c4d) picks it too. \
+                   A machine named by two of them that differ is invalid. Each decision has the proposal's digest and text length, never its text: a rejected text is kept nowhere. \
+                   A log that cannot be read fails; it is never an empty list. Sharing is off by default and not usable yet.",
+    };
+    type In = ShareDecisionsIn;
+    type Out = ShareDecisionsOut;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct ShareGuestIn {
     /// The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.
@@ -1078,6 +1149,21 @@ mod tests {
         for bad in ["ws://relay.example.com/codes", "ws://127.0.0.1:80@evil.com/codes", "wss://me@relay.example.com", "https://relay.example.com", "ftp://x", "relay.example.com"] {
             assert!(check_code_server_url(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_decision_log_limit_is_one_to_five_hundred_and_an_empty_id_is_refused() {
+        let with = |limit: Option<u32>, share: Option<&str>| ShareDecisionsIn { limit, share: share.map(str::to_owned), ..Default::default() };
+        assert!(with(None, None).validate().is_ok());
+        assert_eq!(with(None, None).limit(), 100);
+        for good in [1, 100, 500] {
+            assert!(with(Some(good), None).validate().is_ok(), "{good}");
+        }
+        for bad in [0, 501, u32::MAX] {
+            assert!(with(Some(bad), None).validate().is_err(), "{bad}");
+        }
+        assert!(with(None, Some(" ")).validate().is_err());
+        assert!(with(None, Some("box/sh-1a2b3c4d")).validate().is_ok());
     }
 
     #[test]

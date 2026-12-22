@@ -74217,6 +74217,215 @@
       "toolset": "share"
     },
     {
+      "effect": "read",
+      "guidance": "Reads the daemon's durable decision log, not the live share: the decisions stay after the share ends and after a daemon restart, which forget the share itself. Newest first, at most limit (default 100, most 500). share and session narrow it to one share or one session's conversation; machine picks the machine, and an id with its machine (box/sh-1a2b3c4d) picks it too. A machine named by two of them that differ is invalid. Each decision has the proposal's digest and text length, never its text: a rejected text is kept nowhere. A log that cannot be read fails; it is never an empty list. Sharing is off by default and not usable yet.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "limit": {
+            "description": "The most decisions to answer, 1 to 500. Default: 100.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine whose log to read. Default: the machine `share` or `session` names, else this one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "Only the decisions on this session's conversation: `s-1a2b`, or with its machine, `box/s-1a2b`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "share": {
+            "description": "Only the decisions of this share: `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "ShareDecisionsIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.decisions",
+      "output_schema": {
+        "$defs": {
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that the call named no session at all (the app, or\na shell outside any session), not that a person clicked. A call that named a session without its token is `unverified`.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "description": "For an agent, a readable label: its program and the session it runs in (`claude in Fix login (s-1a2b3c)`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              },
+              {
+                "const": "unverified",
+                "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareDecision": {
+            "description": "One approve or reject the host made, as the daemon keeps it in its sessions store: it survives a daemon restart and a trimmed proposal.\nIt holds no proposal text, only the digest and the length: a rejected text is kept nowhere, and an approved one is in the conversation.",
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "conversation": {
+                "description": "The agent's conversation id when the share was decided; absent when the agent had not reported one yet.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "decided_at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "decided_by": {
+                "$ref": "#/$defs/ShareDecider"
+              },
+              "decision": {
+                "$ref": "#/$defs/ProposalState",
+                "description": "`approved` or `rejected`."
+              },
+              "digest": {
+                "description": "SHA-256 of the text the host decided on, as in `ShareProposal.digest`.",
+                "type": "string"
+              },
+              "guest": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "guest_name": {
+                "type": "string"
+              },
+              "item": {
+                "description": "The id of the conversation row an approved message became. Absent until it is in the conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "machine": {
+                "description": "The machine that hosts the share.",
+                "type": "string"
+              },
+              "on_behalf_of": {
+                "description": "The agent name the call said it acted for (`on_behalf_of`), when it gave one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "proposal": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              },
+              "share": {
+                "description": "The share's own id, `sh-1a2b3c4d`.",
+                "type": "string"
+              },
+              "text_len": {
+                "description": "The text's length in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "machine",
+              "share",
+              "session",
+              "agent",
+              "guest",
+              "guest_name",
+              "proposal",
+              "digest",
+              "text_len",
+              "decision",
+              "decided_by",
+              "decided_at"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "decisions": {
+            "description": "Newest first. Every share and session id names its machine: `local/sh-1a2b3c4d`, `box/sh-1a2b3c4d`.",
+            "items": {
+              "$ref": "#/$defs/ShareDecision"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "decisions"
+        ],
+        "title": "ShareDecisionsOut",
+        "type": "object"
+      },
+      "summary": "List the approves and rejects the host made on guests' proposals, from the durable log",
+      "toolset": "share"
+    },
+    {
       "effect": "write",
       "guidance": "The guest hears that it was denied and its connection closes. The code was used up when the guest paired, so the guest cannot try again with it. A guest that is not requesting fails with kind conflict.",
       "input_schema": {

@@ -213,6 +213,11 @@ impl Host {
 
         let fake = Arc::new(Fake::default());
         let clock = Arc::new(AtomicU64::new(T0));
+        let daemon = Self::serve(&paths, &fake, &clock, relay.is_some());
+        Host { dir, paths, daemon, fake, clock, world, closed_seen: AtomicUsize::new(0) }
+    }
+
+    fn serve(paths: &Paths, fake: &Arc<Fake>, clock: &Arc<AtomicU64>, over_relay: bool) -> Daemon {
         let mut options = DaemonOptions::new(paths.clone());
         options.terminals = Some(fake.clone());
         options.claude_config_dir = Some(paths.data_home.join("claude"));
@@ -222,13 +227,20 @@ impl Host {
         options.curl_program = paths.data_home.join("fake-curl");
         options.tea_config = paths.data_home.join("tea.yml");
         options.file_events = false;
-        options.share_loopback = relay.is_none();
-        options.share_insecure_relay_tls = relay.is_some();
-        let ticking = Arc::clone(&clock);
+        options.share_loopback = !over_relay;
+        options.share_insecure_relay_tls = over_relay;
+        let ticking = Arc::clone(clock);
         options.share_clock = Some(Arc::new(move || ticking.load(Ordering::SeqCst)));
         let daemon = Daemon::open(options).unwrap();
-        common::serve(&daemon, &paths);
-        Host { dir, paths, daemon, fake, clock, world, closed_seen: AtomicUsize::new(0) }
+        common::serve(&daemon, paths);
+        daemon
+    }
+
+    /// Stops the daemon and starts another on the same home and core, over loopback. Its shares are gone; the sessions store stays.
+    fn restart(&mut self) {
+        self.daemon.stop();
+        std::fs::remove_file(&self.paths.socket).ok();
+        self.daemon = Self::serve(&self.paths, &self.fake, &self.clock, false);
     }
 
     fn conn(&self) -> Conn {
@@ -1562,6 +1574,46 @@ fn every_decision_is_logged_and_a_caller_that_names_a_session_without_its_token_
     assert_eq!((entry["proposal"].as_str(), entry["decision"].as_str(), entry["guest_name"].as_str()), (Some(first.as_str()), Some("rejected"), Some("Alex Kim")), "{shown}");
     assert_eq!((entry["text_len"].as_u64(), entry["digest"].as_str().map(str::len), entry["machine"].as_str()), (Some(3), Some(64), Some("local")), "{shown}");
     assert!(logged.iter().all(|d| d.get("text").is_none()), "the log keeps no proposal text: {shown}");
+}
+
+#[test]
+fn decisions_stay_readable_after_the_share_ends_and_the_daemon_restarts() {
+    let mut p = joined_pair("Alex Kim");
+    p.live("Alex Kim");
+    let (first, second, third) = (p.propose("one"), p.propose("two"), p.propose("three"));
+    p.host_sees(&third, "waiting");
+    p.approve(&first).unwrap();
+    p.reject(&second).unwrap();
+    p.reject(&third).unwrap();
+    p.hconn.call("share.stop", json!({"share": p.share})).unwrap();
+    p.host.restart();
+    let mut conn = p.host.conn();
+    assert_eq!(kind(&conn.call("share.show", json!({"share": p.share})).unwrap_err()), "not_found", "a restart forgets the share itself");
+
+    let proposals = |answer: &Value| answer["decisions"].as_array().unwrap().iter().map(|d| d["proposal"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let all = conn.call("share.decisions", json!({})).unwrap();
+    assert_eq!(proposals(&all), [third.clone(), second.clone(), first.clone()], "newest first: {all}");
+    let newest = &all["decisions"][0];
+    assert_eq!((newest["decision"].as_str(), newest["guest_name"].as_str(), newest["machine"].as_str()), (Some("rejected"), Some("Alex Kim"), Some("local")), "{all}");
+    assert_eq!((newest["share"].as_str(), newest["session"].as_str()), (Some(p.share.as_str()), Some(format!("local/{}", p.shared).as_str())), "{all}");
+    assert_eq!((newest["digest"].as_str().map(str::len), newest["text_len"].as_u64()), (Some(64), Some(5)), "{all}");
+    assert_eq!(all["decisions"][2]["decision"], "approved", "{all}");
+    assert!(all["decisions"].as_array().unwrap().iter().all(|d| d.get("text").is_none()), "the log keeps no proposal text: {all}");
+
+    let by_share = conn.call("share.decisions", json!({"share": p.share})).unwrap();
+    assert_eq!(proposals(&by_share), proposals(&all), "a share id with its machine reads the same: {by_share}");
+    let by_session = conn.call("share.decisions", json!({"session": p.shared, "limit": 2})).unwrap();
+    assert_eq!(proposals(&by_session), [third, second], "the limit keeps the newest: {by_session}");
+    let other = conn.call("share.decisions", json!({"share": "sh-none0000", "session": p.shared})).unwrap();
+    assert_eq!(other["decisions"], json!([]), "{other}");
+    let other_session = conn.call("share.decisions", json!({"share": p.share, "session": "s-none0000"})).unwrap();
+    assert_eq!(other_session["decisions"], json!([]), "{other_session}");
+
+    for limit in [0, 501] {
+        let refused = conn.call("share.decisions", json!({"limit": limit})).unwrap_err();
+        assert_eq!(kind(&refused), "invalid", "limit {limit}: {refused}");
+    }
+    assert_eq!(conn.call("share.decisions", json!({"limit": 500})).unwrap()["decisions"].as_array().unwrap().len(), 3);
 }
 
 /// An ACP agent that has no steer: its turn n lasts until the file `$0.go<n>` exists, and it writes each prompt it reads to `$0.prompts`.
