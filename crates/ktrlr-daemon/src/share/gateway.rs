@@ -249,6 +249,7 @@ impl Outbox {
     }
 
     /// Closes the connection with no goodbye, as a lost network does. The share keeps the guest, which can dial in again.
+    #[cfg(any(test, feature = "test-utils"))]
     pub(crate) fn drop_link(&self, why: &str) {
         if let Some(link) = &self.link {
             link.close(why);
