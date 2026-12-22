@@ -15,6 +15,7 @@ use ktrlr_proto::{Snapshot, SubscribeResult, request};
 use serde_json::json;
 
 use super::conn::Conn;
+use super::install::KtrlVersion;
 use super::relay::{HandshakeError, Input, Line, Relay, Stream, hello, reply_to};
 use super::{Entry, remote, update};
 use crate::config::LinkConfig;
@@ -331,7 +332,7 @@ fn is_news(logged: &mut Option<LinkState>, now: LinkState) -> bool {
 
 /// The newest ktrl on a machine reached the default way (no daemon.json argv), found through core. An older ktrl
 /// links: the hub checks each call against its surface, and the machine shows as outdated with the update offered.
-fn other_ktrl(weak: &Weak<Inner>, name: &str) -> Option<String> {
+fn other_ktrl(weak: &Weak<Inner>, name: &str) -> Option<KtrlVersion> {
     let inner = weak.upgrade()?;
     if super::has_argv_override(&inner, name) {
         return None;
@@ -347,7 +348,7 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
     let mut logged: Option<LinkState> = None;
     let mut show_connecting = true;
     // Another ktrl on the machine, while this version is not installed there (t-1cedxm9p).
-    let mut fallback: Option<String> = None;
+    let mut fallback: Option<KtrlVersion> = None;
     loop {
         if wake.stopped() {
             return;
@@ -355,7 +356,7 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
         let Some(inner) = weak.upgrade() else { return };
         let mut settings = settings(&inner, &name);
         *lock(&argv_in_use) = settings.argv.clone();
-        if let (Some(ktrl), Some(argv)) = (&fallback, &settings.argv) {
+        if let (Some(ktrl), Some(argv)) = (fallback, &settings.argv) {
             settings.argv = Some(super::catalog::with_remote_ktrl(argv, ktrl));
         }
         if show_connecting {

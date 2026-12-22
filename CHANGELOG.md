@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Machines
+
+#### Fixes
+
+- A machine you reach with `--via` can no longer affect the command this computer uses to link to it.
+
 ## [0.1.335] - 2026-12-22
 
 ### Sessions

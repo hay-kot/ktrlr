@@ -28,8 +28,8 @@ pub trait Installer: Send + Sync {
     fn install(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError>;
     /// Removes the `ktrl-<version>` binaries on `machine` that are older than this version and that no process runs. Each removal goes to `log`.
     fn prune(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError>;
-    /// The newest `ktrl-<version>` on `machine`, as a path there, for a link when this version is not installed.
-    fn newest_ktrl(&self, machine: &str) -> Result<Option<String>, RpcError>;
+    /// The newest `ktrl-<version>` on `machine`, for a link when this version is not installed.
+    fn newest_ktrl(&self, machine: &str) -> Result<Option<KtrlVersion>, RpcError>;
 }
 
 /// Where ktrl releases come from, laid out like GitHub Releases (`<base>/download/v<version>/<file>`).
@@ -143,7 +143,7 @@ impl Installer for CoreInstaller {
         self.link_core(machine, log)
     }
 
-    fn newest_ktrl(&self, machine: &str) -> Result<Option<String>, RpcError> {
+    fn newest_ktrl(&self, machine: &str) -> Result<Option<KtrlVersion>, RpcError> {
         let listed = self.sh(machine, LIST_KTRL, None, PROBE_SECS)?;
         if listed.code != Some(0) {
             return Err(install_failed(format!("cannot list ktrl on {machine}: {}", listed.stderr.trim())));
@@ -201,14 +201,25 @@ fn is_older_ktrl(path: &str) -> bool {
     }
 }
 
-/// The path with the highest `ktrl-<version>` name among `paths`; part files and other names don't count.
-fn newest_of<'a>(paths: impl Iterator<Item = &'a str>) -> Option<String> {
-    paths.map(str::trim).filter_map(|path| Some((parse_version(path.rsplit('/').next()?.strip_prefix("ktrl-")?)?, path))).max_by_key(|(version, _)| *version).map(|(_, path)| path.to_owned())
+/// The highest `ktrl-<version>` name among `paths`; part files and other names don't count.
+pub(super) fn newest_of<'a>(paths: impl Iterator<Item = &'a str>) -> Option<KtrlVersion> {
+    paths.filter_map(|path| parse_version(path.trim().rsplit('/').next()?.strip_prefix("ktrl-")?)).max()
 }
 
-fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+/// A ktrl version as numbers. A machine's listing is that machine's text and the link's command line runs in a shell here for a
+/// `--via` machine, so only the numbers leave this file, never the path the machine printed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct KtrlVersion(u64, u64, u64);
+
+impl std::fmt::Display for KtrlVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+    }
+}
+
+fn parse_version(text: &str) -> Option<KtrlVersion> {
     let mut parts = text.split('.');
-    let version = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    let version = KtrlVersion(parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
     parts.next().is_none().then_some(version)
 }
 
@@ -620,8 +631,20 @@ mod tests {
     #[test]
     fn the_newest_ktrl_on_a_machine_is_found_by_version_not_by_name() {
         let installer = CoreInstaller::new(FakeMachine::new("Linux x86_64"), Arc::new(FakeReleases::default()));
-        assert_eq!(installer.newest_ktrl("box").unwrap().as_deref(), Some("/home/can/.local/share/ktrlr/bin/ktrl-0.1.211"), "0.1.211 after 0.1.9; a part file never");
+        assert_eq!(installer.newest_ktrl("box").unwrap(), Some(KtrlVersion(0, 1, 211)), "0.1.211 after 0.1.9; a part file never");
         assert_eq!(newest_of(["/b/ktrl", "/b/ktrl-latest", "/b/ktrl-1.0.0.part-1"].into_iter()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_via_machines_listing_cannot_run_a_command_on_the_hub() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran-on-the-hub");
+        let line = format!("/x'; touch {}; echo '/ktrl-99.0.0", marker.display());
+        let ktrl = newest_of([line.as_str()].into_iter()).expect("the name parses");
+        let argv = super::super::catalog::with_remote_ktrl(&super::super::catalog::transport_argv("true", true), ktrl);
+        spawn::output(&mut super::super::catalog::transport_command(&argv).unwrap()).unwrap();
+        assert!(!marker.exists(), "the machine's listing ran a command on this computer");
     }
 
     #[test]
@@ -632,7 +655,7 @@ mod tests {
         assert!(!is_older_ktrl("/b/ktrl-0.0.1.part-00ff"));
         assert!(!is_older_ktrl("/b/ktrl-latest"));
         assert!(!is_older_ktrl("/b/ktrl"));
-        assert!(is_older_ktrl("/b/ktrl-0.9.99") == (parse_version(VERSION).unwrap() > (0, 9, 99)));
+        assert!(is_older_ktrl("/b/ktrl-0.9.99") == (parse_version(VERSION).unwrap() > KtrlVersion(0, 9, 99)));
     }
 
     // Prune runs sh and ps on the remote machine, which is Linux or macOS: LocalSh stands in for it here.

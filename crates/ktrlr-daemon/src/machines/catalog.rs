@@ -11,6 +11,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use spawn::Drain;
 
+use super::install::KtrlVersion;
+
 /// What `hc` printed and how it ended.
 pub struct HcOutput {
     pub code: i32,
@@ -223,14 +225,18 @@ fn ssh_reason(text: &str) -> Option<&'static str> {
 
 /// Where `ktrl` of this version goes on a machine. The shell on the machine expands `$HOME`, so nothing depends on its PATH.
 pub(crate) fn remote_ktrl() -> String {
-    format!("$HOME/.local/share/ktrlr/bin/ktrl-{}", env!("CARGO_PKG_VERSION"))
+    remote_ktrl_at(env!("CARGO_PKG_VERSION"))
 }
 
-/// `argv` with `ktrl` in place of this version's path on the machine, wherever the transport names it (its own
+fn remote_ktrl_at(version: impl std::fmt::Display) -> String {
+    format!("$HOME/.local/share/ktrlr/bin/ktrl-{version}")
+}
+
+/// `argv` with the path of ktrl `version` in place of this version's path on the machine, wherever the transport names it (its own
 /// argument over ssh, inside the remote line for a via command).
-pub(crate) fn with_remote_ktrl(argv: &[String], ktrl: &str) -> Vec<String> {
-    let ours = remote_ktrl();
-    argv.iter().map(|arg| arg.replace(&ours, ktrl)).collect()
+pub(crate) fn with_remote_ktrl(argv: &[String], version: KtrlVersion) -> Vec<String> {
+    let (ours, theirs) = (remote_ktrl(), remote_ktrl_at(version));
+    argv.iter().map(|arg| arg.replace(&ours, &theirs)).collect()
 }
 
 /// `ssh` with the flags that make it fail instead of ask, up to and including the host. The `--` before the host keeps a target
@@ -360,10 +366,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_link_can_name_another_ktrl_on_the_machine_over_ssh_and_via() {
-        let other = "/home/can/.local/share/ktrlr/bin/ktrl-0.1.9";
-        let ssh = with_remote_ktrl(&transport_argv("can@10.0.0.7", false), other);
+        let version = crate::machines::install::newest_of(["/home/can/.local/share/ktrlr/bin/ktrl-0.1.9"].into_iter()).unwrap();
+        let other = "$HOME/.local/share/ktrlr/bin/ktrl-0.1.9";
+        let ssh = with_remote_ktrl(&transport_argv("can@10.0.0.7", false), version);
         assert_eq!(&ssh[ssh.len() - 3..], [other, "daemon", "stdio"]);
-        let via = with_remote_ktrl(&transport_argv("fly ssh console -a app --pty=false -C", true), other);
+        let via = with_remote_ktrl(&transport_argv("fly ssh console -a app --pty=false -C", true), version);
         assert!(via.last().unwrap().contains(&format!("{other} daemon stdio")), "{via:?}");
     }
 
