@@ -232,8 +232,8 @@ while :; do
 done
 "#;
 
-/// Milliseconds from typing `marker` into `channel` to its echo coming back from core.
-fn echo_ms(core: &core_client::Core, channel: u32, stream: &async_channel::Receiver<core_client::Stream>, marker: &str) -> u128 {
+/// The time from typing `marker` into `channel` to its echo coming back from core.
+fn echo_time(core: &core_client::Core, channel: u32, stream: &async_channel::Receiver<core_client::Stream>, marker: &str) -> std::time::Duration {
     let typed = std::time::Instant::now();
     // A newline each time: a canonical-mode tty stops echoing once a line passes MAX_CANON (1024 bytes on macOS).
     core.input(channel, format!("{marker}\r").as_bytes());
@@ -244,7 +244,7 @@ fn echo_ms(core: &core_client::Core, channel: u32, stream: &async_channel::Recei
                 core.credit(channel, data.len());
                 seen.extend(data);
                 if String::from_utf8_lossy(&seen).contains(marker) {
-                    return typed.elapsed().as_millis();
+                    return typed.elapsed();
                 }
             }
             Ok(_) => {}
@@ -253,10 +253,14 @@ fn echo_ms(core: &core_client::Core, channel: u32, stream: &async_channel::Recei
     }
 }
 
-fn spread(mut ms: Vec<u128>) -> String {
-    ms.sort_unstable();
-    let at = |q: f64| ms[((ms.len() - 1) as f64 * q) as usize];
-    format!("n={} median={} p90={} max={}", ms.len(), at(0.5), at(0.9), at(1.0))
+/// Count, median, p90 and max in milliseconds, to a tenth: a local echo often takes under 1 ms.
+fn spread(mut times: Vec<std::time::Duration>) -> String {
+    if times.is_empty() {
+        return "n=0".into();
+    }
+    times.sort_unstable();
+    let at = |q: f64| times[((times.len() - 1) as f64 * q) as usize].as_secs_f64() * 1000.0;
+    format!("n={} median={:.1} p90={:.1} max={:.1}", times.len(), at(0.5), at(0.9), at(1.0))
 }
 
 /// t-hwy9pclj: a measurement for a person to read, not a check. It times `session read` of an agent that never goes quiet,
@@ -286,9 +290,9 @@ fn measure_reads_beside_typing() {
     let mut n = 0;
     let mut echo = || {
         n += 1;
-        echo_ms(&typer, channel, &stream, &format!("k{n}x"))
+        echo_time(&typer, channel, &stream, &format!("k{n}x"))
     };
-    let baseline: Vec<u128> = (0..30).map(|_| echo()).collect();
+    let baseline: Vec<_> = (0..30).map(|_| echo()).collect();
     eprintln!("echo, nothing else running: {}", spread(baseline));
 
     let reads = std::sync::Mutex::new(Vec::new());
@@ -299,7 +303,7 @@ fn measure_reads_beside_typing() {
             for _ in 0..5 {
                 let at = std::time::Instant::now();
                 run.json(&["session", "read", "busy", "--lines", "50"]);
-                reads.lock().unwrap().push(at.elapsed().as_millis());
+                reads.lock().unwrap().push(at.elapsed());
             }
             done.store(true, std::sync::atomic::Ordering::SeqCst);
         });
@@ -326,7 +330,7 @@ fn measure_reads_beside_typing() {
                 for _ in 0..3 {
                     let at = std::time::Instant::now();
                     reader_core.read(&long, lines).unwrap();
-                    reads.lock().unwrap().push(at.elapsed().as_millis());
+                    reads.lock().unwrap().push(at.elapsed());
                 }
                 done.store(true, std::sync::atomic::Ordering::SeqCst);
             });
@@ -338,4 +342,129 @@ fn measure_reads_beside_typing() {
     }
     let _ = typer.kill(&long);
     let _ = typer.kill(&cat);
+}
+
+#[cfg(unix)]
+/// A full-screen TUI in the shape of Claude Code's: the alternate screen, a whole-screen redraw on each key it reads
+/// (one byte at a time, as a person types) and on a 50 ms spinner. It ignores Enter and keeps the input line, so a
+/// marker stays on screen even when core sends only the latest frame.
+const TUI_PY: &str = r#"import os, select, sys, termios, tty
+tty.setraw(0)
+os.write(1, b'\033[?1049h\033[?25l\033]7501;state=working:app=fake\033\\')
+line, spin = '', 0
+def draw():
+    rows = ['\033[%d;1H%s\033[K' % (r + 1, ('row %d spin %d ' % (r, spin) + '#' * 80)[:80]) for r in range(22)]
+    rows.append('\033[23;1H> %s\033[K' % line[-60:])
+    os.write(1, ''.join(rows).encode())
+draw()
+while True:
+    ready, _, _ = select.select([0], [], [], 0.05)
+    if ready:
+        key = os.read(0, 1)
+        if not key:
+            break
+        if key != b'\r':
+            line += key.decode('latin-1')
+    else:
+        spin += 1
+    draw()
+"#;
+
+#[cfg(unix)]
+/// Busy loops that hold CPUs until dropped, also when the test panics.
+struct Load(Vec<std::process::Child>);
+
+#[cfg(unix)]
+impl Load {
+    fn start(count: usize, nice: u8) -> Self {
+        let spin = |_| Command::new("nice").args(["-n", nice.to_string().as_str(), "yes"]).stdout(std::process::Stdio::null()).spawn().expect("start a load process");
+        Load((0..count).map(spin).collect())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Load {
+    fn drop(&mut self) {
+        for child in &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(unix)]
+fn load_average() -> String {
+    Command::new("sysctl").args(["-n", "vm.loadavg"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
+}
+
+/// t-9c8mt2w9: a measurement for a person to read, not a check. Two late echoes in agent terminals (t-x4g4qo12,
+/// applied_ms 746 and 255 at load 5-6) came while a gate build ran and once beside a slow session.read. This times the
+/// echo of keys typed into a full-screen TUI agent over a connection of its own, as the app types, under each CPU load,
+/// with no reads and then with a session.read loop on that same agent. Late echo with no reads under load points to
+/// CPU starvation; echo that is late only with reads points to the reads. The loads: a few processes at nice 0 (the
+/// load Hayden saw), every CPU at nice 10 (the gate's cargo runs under nice 10), and every CPU at nice 0.
+/// Keys go in at a person's pace, one each 100 ms, so the loads and the reads run the whole time a cell types. Run with
+/// `--ignored --nocapture`; KTRLR_MEASURE_KEYS sets the keys per cell (default 100, about 10 s).
+#[cfg(unix)]
+#[test]
+#[ignore = "a measurement: run by hand with --ignored --nocapture"]
+fn measure_tui_echo_under_load_with_and_without_reads() {
+    let Some(hc) = core_or_skip() else { return };
+    let python = Command::new("python3").args(["-c", "import sys; print(sys.executable)"]).output().expect("python3 to run the TUI");
+    let python = String::from_utf8(python.stdout).unwrap().trim().to_owned();
+    let keys: usize = std::env::var("KTRLR_MEASURE_KEYS").ok().and_then(|n| n.parse().ok()).unwrap_or(100);
+    let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+
+    let scratch = Scratch::new();
+    let core = CoreSession { hc: hc.clone(), name: format!("tkt{}", std::process::id()) };
+    let run = Run { scratch: &scratch, core: &core };
+    let folder = scratch.dir.path().join("work");
+    std::fs::create_dir(&folder).unwrap();
+    test_support::git(&folder, &["init", "-q"]);
+    let tui = scratch.dir.path().join("tui.py");
+    std::fs::write(&tui, TUI_PY).unwrap();
+    let created = run.json(&["session", "create", "tui", "--path", folder.to_str().unwrap(), "--agent", &format!("{python} {}", tui.display()), "--wait"]);
+    let address = created["terminals"][0]["address"].as_str().unwrap().to_owned();
+    wait_for("the TUI's first screen", || run.json(&["session", "read", "tui"])["text"].as_str().unwrap().contains("spin"));
+
+    let mut connect = Command::new(&hc);
+    connect.env("HC_SESSION", &core.name);
+    let typer = core_client::Core::connect(connect, core_client::ConnectOptions::default()).unwrap();
+    let attached = typer.attach(&address, 80, 24, serde_json::json!({}), false).unwrap();
+    let (channel, stream) = (attached.channel, attached.stream);
+    let mut n = 0;
+    let mut echo = || {
+        std::thread::sleep(std::time::Duration::from_millis(100)); // timing: a person's typing pace, not a wait for a state
+        n += 1;
+        echo_time(&typer, channel, &stream, &format!("k{n}x"))
+    };
+    for _ in 0..10 {
+        echo();
+    }
+
+    let loads: [(&str, usize, u8); 4] = [("none", 0, 0), ("6 procs at nice 0", 6, 0), ("every CPU at nice 10", cpus, 10), ("every CPU at nice 0", cpus, 0)];
+    eprintln!("{cpus} CPUs, {keys} keys per cell, one each 100 ms; echo = key typed to its redraw seen, in ms");
+    for (name, count, nice) in loads {
+        let _load = Load::start(count, nice);
+        std::thread::sleep(std::time::Duration::from_secs(1)); // timing: lets the load processes reach their CPUs
+        let quiet: Vec<_> = (0..keys).map(|_| echo()).collect();
+        eprintln!("load {name} [{}], no reads: echo {}", load_average(), spread(quiet));
+
+        let reads = std::sync::Mutex::new(Vec::new());
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let mut during = Vec::new();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    let at = std::time::Instant::now();
+                    run.json(&["session", "read", "tui", "--lines", "50"]);
+                    reads.lock().unwrap().push(at.elapsed());
+                }
+            });
+            during = (0..keys).map(|_| echo()).collect();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        eprintln!("load {name} [{}], session.read loop: echo {}; reads {}", load_average(), spread(during), spread(reads.into_inner().unwrap()));
+    }
+    typer.detach(channel);
 }
