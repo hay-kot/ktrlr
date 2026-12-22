@@ -3942,9 +3942,12 @@ export default class Settings extends View {
     const unread = !settings;
     const enabled = state?.pending && "enabled" in state.pending ? state.pending.enabled : settings?.enabled === true;
     const sw = this.toggle(t, "st-feature-sharing", enabled, (_e, cx) => this.writeSharing("local", { enabled: !enabled }, cx), unread || Boolean(state?.pending));
-    return this.row(t, this.experimentalTitle(t, "sharing", "Session sharing"),
+    const row = this.row(t, this.experimentalTitle(t, "sharing", "Session sharing"),
       "Lets a guest join a conversation on this computer with a one-time code. Other machines: Settings > Sharing.",
       unread ? sw.opacity(FADE.inactive) : sw);
+    if (!(unread && state?.error)) return row;
+    return v_flex().w_full().child(row)
+      .child(div().id("st-feature-sharing-error").px(SETTING.padX).pb(SETTING.padY).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error));
   }
 
   featureToggles(t, cx) {

@@ -667,6 +667,36 @@ test("Settings > Features has a Session sharing switch that reads and writes sha
   }
 });
 
+test("Settings > Features shows why Session sharing is unread when the first share.settings read fails, and reads again when opened", async () => {
+  record = true;
+  daemonList = [];
+  daemonCalls.length = 0;
+  let failing = true;
+  daemonAnswers["share.settings"] = () => failing
+    ? { ok: false, error: { message: "the daemon is busy" } }
+    : { ok: true, result: { machine: "local", enabled: false, relay: "r", code_server: "c" } };
+  try {
+    const view = sharingView();
+    view.section = "features";
+    view.sharingSeen = sharingChanged;
+    await settled((sx: any) => view.loadSharing("local", { ...sharingCx, spawn: sx.spawn }));
+    let tree = view.featureToggles(shareTheme, sharingCx);
+    const strings = [...renderedItems(tree)].filter((i) => typeof i === "string");
+    expect(strings).toContain("the daemon is busy");
+    expect(control(tree, "st-feature-sharing")?.disabled).toBe(true);
+
+    failing = false;
+    view.handle = { focus: () => {} };
+    await settled((sx: any) => view.open("features", { ...sharingCx, spawn: sx.spawn }));
+    tree = view.featureToggles(shareTheme, sharingCx);
+    expect(control(tree, "st-feature-sharing-error")).toBeUndefined();
+    expect(control(tree, "st-feature-sharing")?.disabled).toBe(false);
+  } finally {
+    record = false;
+    delete daemonAnswers["share.settings"];
+  }
+});
+
 test("unavailable positions keep their row, explain why, and cannot be clicked", () => {
   record = true;
   unavailable = {
