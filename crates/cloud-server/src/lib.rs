@@ -14,6 +14,7 @@ pub mod health;
 pub mod http;
 pub mod live;
 pub mod mailer;
+pub mod push;
 pub mod search;
 pub mod server;
 pub mod shares;

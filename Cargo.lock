@@ -4386,6 +4386,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
+ "webpki-roots 1.0.10",
 ]
 
 [[package]]
@@ -5381,12 +5382,14 @@ name = "ktrlr-cloud-server"
 version = "0.1.339"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "clap",
  "futures-util",
  "getrandom 0.3.4",
  "hyper",
+ "hyper-rustls",
  "hyper-util",
  "jiff",
  "ktrlr-cloud-proto",
@@ -5398,6 +5401,8 @@ dependencies = [
  "lettre",
  "memory-serve",
  "rusqlite",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha1_smol",

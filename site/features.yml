@@ -95,6 +95,7 @@ features:
   - { id: send-to-agent, area: Drive, title: Send a document or its comments to an agent, page: guides/annotate.md#send-to-agent, status: verified, media: none, since: 0.1.68 }
   - { id: cloud, area: Cloud, title: Ktrlr Cloud sharing, links and comments, page: guides/cloud.md, status: page, media: none, since: 0.1.163 }
   - { id: cloud-deploy, area: Cloud, title: Run Ktrlr Cloud on your own server, page: docs/cloud-deploy.md, status: page, media: none, since: 0.1.163 }
+  - { id: cloud-push, area: Cloud, title: iPhone push relay on your Ktrlr Cloud server, page: docs/cloud-deploy.md#iphone-push, status: page, media: none, since: 0.1.338 }
 
   # Memory
   - { id: memories, area: Memory, title: Memories, scopes and recall, page: guides/memories.md, status: verified, media: shot, since: 0.1.114 }

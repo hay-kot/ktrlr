@@ -14,6 +14,7 @@ use crate::config::{self, Applied, Config, Reloader};
 use crate::http::{AppState, Limits, router};
 use crate::live::Hub;
 use crate::mailer::Outbox;
+use crate::push::{Apns, Relay};
 use crate::store::Store;
 use crate::usercontent::FrameKey;
 
@@ -45,6 +46,11 @@ impl Server {
     /// `start` with the limits of the `/codes` code server set by the caller. They are no `cloud.json` key: a server
     /// runs the defaults, and tests need shorter deadlines and smaller caps.
     pub async fn start_with(data: &Path, on_log: Option<OnLog>, codes: MailboxConfig) -> anyhow::Result<Server> {
+        Server::start_with_apns(data, on_log, codes, Apns::default()).await
+    }
+
+    /// `start_with` with another Apple for push, which tests need. No `cloud.json` key sets it.
+    pub async fn start_with_apns(data: &Path, on_log: Option<OnLog>, codes: MailboxConfig, apns: Apns) -> anyhow::Result<Server> {
         std::fs::create_dir_all(data).with_context(|| format!("cannot create {}", data.display()))?;
         let config = Arc::new(config::load(data).map_err(anyhow::Error::msg)?);
         for warning in config.warnings() {
@@ -64,6 +70,8 @@ impl Server {
         let live = Hub::default();
         let frames = FrameKey::load_or_create(data)?;
         let codes = MailboxServer::new(codes);
+        let relay = Relay::new(data, apns)?;
+        relay.check(&config);
         let app = router(AppState {
             store: store.clone(),
             config: config_rx.clone(),
@@ -73,9 +81,13 @@ impl Server {
             live: live.clone(),
             frames,
             codes: codes.clone(),
+            relay: relay.clone(),
         });
-        let workers =
-            vec![tokio::spawn(Outbox { auth: auth.clone(), store: store.clone(), config: config_rx.clone(), data: data.to_path_buf(), clock: clock.clone() }.run()), tokio::spawn(sweep(auth.clone()))];
+        let workers = vec![
+            tokio::spawn(Outbox { auth: auth.clone(), store: store.clone(), config: config_rx.clone(), data: data.to_path_buf(), clock: clock.clone() }.run()),
+            tokio::spawn(sweep(auth.clone())),
+            tokio::spawn(check_push(relay, config_rx.clone())),
+        ];
         let task = tokio::spawn(supervise(app, listener, config_rx.clone(), addr_tx, applied_rx, stop_rx, on_log));
         tracing::info!(addr = %*addr_rx.borrow(), data = %data.display(), "ktrlr-cloud serving");
         Ok(Server { addr: addr_rx, config: config_rx, store, auth, stop: Some(stop_tx), live, codes, task, workers, _watcher: watcher })
@@ -114,6 +126,13 @@ impl Server {
         for worker in &self.workers {
             worker.abort();
         }
+    }
+}
+
+async fn check_push(relay: Relay, mut config: watch::Receiver<Arc<Config>>) {
+    while config.changed().await.is_ok() {
+        let edited = config.borrow_and_update().clone();
+        relay.check(&edited);
     }
 }
 

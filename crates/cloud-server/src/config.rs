@@ -43,6 +43,8 @@ pub struct Config {
     /// Write each mail to the log instead of sending it, for development and screenshots. Never on a real server:
     /// anyone who reads the log can sign in as anyone.
     pub dev_log_mail: bool,
+    /// The iPhone push relay. Without it `/push` answers 503.
+    pub push: Option<Push>,
     /// What one account may keep, so no account fills the disk for everyone (audit M6).
     pub quota: Quota,
     /// How long a client may take over a request, so a slow one cannot hold a connection open for ever.
@@ -105,6 +107,50 @@ pub struct Smtp {
     /// so a rotated secret applies without an edit here.
     #[serde(default)]
     pub password_file: Option<String>,
+}
+
+/// What the push relay signs its requests to Apple with. Either environment may be left out.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Push {
+    /// The iPhone app's bundle id.
+    pub topic: String,
+    /// The Apple developer team that owns the keys.
+    pub team_id: String,
+    #[serde(default)]
+    pub production: Option<PushKey>,
+    #[serde(default)]
+    pub sandbox: Option<PushKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushKey {
+    pub key_id: String,
+    /// Apple's `.p8` file, relative to the data folder. Read when used, so a new or replaced file applies without
+    /// an edit here.
+    pub key_file: String,
+}
+
+impl Push {
+    fn validate(&self) -> Result<(), String> {
+        // These go into a header and a signed token, and Apple's are letters, digits, dots and dashes.
+        let word = |name: &str, value: &str| {
+            let ok = !value.is_empty() && value.len() <= 255 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b));
+            ok.then_some(()).ok_or_else(|| format!("push.{name} {value:?} is letters, digits, dots and dashes"))
+        };
+        word("topic", &self.topic)?;
+        word("team_id", &self.team_id)?;
+        for (environment, key) in [("production", &self.production), ("sandbox", &self.sandbox)] {
+            if let Some(key) = key {
+                word(&format!("{environment}.key_id"), &key.key_id)?;
+                if key.key_file.is_empty() {
+                    return Err(format!("push.{environment}.key_file names Apple's .p8 file"));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A group of email addresses and what they may do.
@@ -196,6 +242,7 @@ impl Default for Config {
             direct: false,
             smtp: None,
             dev_log_mail: false,
+            push: None,
             quota: Quota::default(),
             timeouts: Timeouts::default(),
         }
@@ -261,6 +308,9 @@ impl Config {
         }
         if let Some(smtp) = &self.smtp {
             crate::mailer::check_smtp(smtp).map_err(|e| format!("smtp: {e}"))?;
+        }
+        if let Some(push) = &self.push {
+            push.validate()?;
         }
         for (at, policy) in self.policies.iter().enumerate() {
             if policy.name.trim().is_empty() {
@@ -500,6 +550,10 @@ mod tests {
             (r#"{"smtp": {"url": "smtps://u:secret@mail", "from": "a@b.c"}}"#, "password_file"),
             (r#"{"smtp": {"url": "smtps://mail", "from": "not an address"}}"#, "from"),
             (r#"{"smtp": {"url": "smtps://mail"}}"#, "from"),
+            (r#"{"push": {"topic": "app.ktrlr.ios"}}"#, "team_id"),
+            (r#"{"push": {"topic": "app ktrlr", "team_id": "T"}}"#, "push.topic"),
+            (r#"{"push": {"topic": "a", "team_id": "T", "sandbox": {"key_id": "K", "key_file": ""}}}"#, "push.sandbox.key_file"),
+            (r#"{"push": {"topic": "a", "team_id": "T", "url": "https://elsewhere.example"}}"#, "unknown field"),
             (r#"{"policies": [{"name": "", "matches": ["*@*"]}]}"#, "needs a name"),
             (r#"{"policies": [{"name": "team", "matches": ["*example.com"]}]}"#, "needs an @"),
             (r#"{"policies": [{"name": "team", "matches": []}]}"#, "needs at least one"),

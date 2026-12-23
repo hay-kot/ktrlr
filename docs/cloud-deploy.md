@@ -89,6 +89,49 @@ docker compose exec cloud ktrlr-cloud accounts delete someone@example.com --yes
 
 Tokens expire after 90 days unless you pass `--expires` (`1d`, `7d`, `30d`, `90d`, `365d` or `never`); the account page picks 90 days too.
 
+## iPhone push
+
+The server can pass the ktrlr iPhone app's notifications on to Apple, so a phone hears that an agent needs you while the app is closed. A hub sends the server a note that only the phone can open. The server adds the visible text "An agent needs you", signs the request with your Apple key and stores nothing. Phones and hubs need no account for this.
+
+It works only for an app signed by your own Apple developer team, because Apple takes a key only for that team's apps. Without the config below, `/push` answers 503 and the rest of the server runs as usual.
+
+1. In your Apple developer account, make a key with the Apple Push Notifications service (Certificates, Identifiers & Profiles > Keys) and download its `.p8` file. Apple lets you download it once. Note the key id and your team id.
+2. Put the file in the data folder. The server runs as uid 65532, and only that user needs to read it:
+
+    ```sh
+    sudo install -d -o 65532 -g 65532 -m 0700 data/apns
+    sudo install -o 65532 -g 65532 -m 0400 AuthKey_ABC123DEFG.p8 data/apns/
+    ```
+
+3. Add `push` to `data/cloud.json`. `topic` is the app's bundle id. `key_file` is relative to the data folder. `production` serves App Store and TestFlight builds, and `sandbox` serves development builds. Leave out the one you do not need. One key may serve both when Apple made it for both.
+
+    ```json
+    "push": {
+      "topic": "app.ktrlr.ios",
+      "team_id": "TEAMID1234",
+      "production": { "key_id": "ABC123DEFG", "key_file": "apns/AuthKey_ABC123DEFG.p8" },
+      "sandbox": { "key_id": "ABC123DEFG", "key_file": "apns/AuthKey_ABC123DEFG.p8" }
+    }
+    ```
+
+    The edit applies while the server runs. A new or replaced `.p8` file applies with no edit.
+
+4. Check it. A missing or unreadable key file shows as a warning in `docker compose logs cloud` that names the file. Then send to a made-up token, once for each environment you set up:
+
+    ```sh
+    url=https://cloud.example.com
+    handle=$(curl -s $url/push/register -H 'content-type: application/json' -d "{\"token\":\"$(openssl rand -hex 32)\",\"environment\":\"production\"}")
+    curl -i $url/push/send -H 'content-type: application/json' -d "${handle%\}},\"note\":\"dGVzdA==\",\"collapse_id\":\"check\"}"
+    ```
+
+    `410` is the good answer: Apple took your key and said it does not know the token. `502` means Apple refused or cannot be reached, and the log gives Apple's reason (`InvalidProviderToken` is a wrong key id, team id or key). `503` means push is not set up for that environment.
+
+Point your hubs at your server with `push.relay` in their `daemon.json`: `https://cloud.example.com/push`.
+
+The server seals each phone's device token into a handle with `push.key`, which it makes in the data folder with mode `0600`. The hub keeps the handle. When `push.key` is lost or replaced, every old handle is refused and each phone has to register again, so keep it in your backup.
+
+The server limits each client address to 30 registrations and 600 sends an hour, and each phone to 120 sends an hour.
+
 ## Connect ktrlr
 
 Make a token with scope `push` on the cloud's account page, then on the machine that runs your hub:
@@ -105,7 +148,7 @@ The [app guide](../defaults/AGENTS.md) covers `ktrl cloud push`, `share` and the
 
 The server takes care of these itself. Each line says how to check it.
 
-- At every start the data folder becomes `0700` and `cloud.db` with its `-wal` and `-shm` files `0600`, whatever the volume's modes or the umask. The keys `usercontent.key` (frame links) and `signin.key` (sign-in code hashes) are made `0600`. Check: `ls -la data`.
+- At every start the data folder becomes `0700` and `cloud.db` with its `-wal` and `-shm` files `0600`, whatever the volume's modes or the umask. The keys `usercontent.key` (frame links), `signin.key` (sign-in code hashes) and `push.key` (phone handles) are made `0600`. Check: `ls -la data`.
 - `/healthz` answers only `{"ok":true}` or `{"ok":false}` with 503. The reason goes to the log.
 - When `public_url` is https, every app answer carries `Strict-Transport-Security: max-age=31536000`. Every app answer carries a `Permissions-Policy` that turns off camera, microphone, location and the like. Check: `curl -sI https://cloud.example.com/ | grep -iE 'strict|permissions'`.
 - An https `public_url` with an empty `trusted_proxies` is refused at start, and a live edit that makes it so is refused with its reason in `cloud.error` (behind Caddy every client would share one rate-limit budget). A server with no proxy in front of it sets `"direct": true` instead. At start and after each applied edit, the log warns when `dev_log_mail` is on with an https `public_url` (anyone who reads the log could sign in as anyone).
@@ -115,7 +158,7 @@ The server takes care of these itself. Each line says how to check it.
 
 ## Back up and update
 
-Everything the server keeps is in `data/`, including `signin.key` and `usercontent.key`: a backup without them still works, but codes and frame links made before it stop working. Stop it for a consistent copy of the database, or copy while it runs and accept the last few writes may be missing:
+Everything the server keeps is in `data/`, including `signin.key`, `usercontent.key` and `push.key`: a backup without them still works, but codes and frame links made before it stop working, and iPhones have to register for push again. Stop it for a consistent copy of the database, or copy while it runs and accept the last few writes may be missing:
 
 ```sh
 docker compose stop cloud && tar czf cloud-backup.tgz data && docker compose start cloud

@@ -481,3 +481,42 @@ pub struct TextPart {
     #[serde(default)]
     pub hit: bool,
 }
+
+/// Which of Apple's push services knows a device token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PushEnvironment {
+    Sandbox,
+    Production,
+}
+
+/// `POST /push/register`. No push type derives `Debug`, so a token, a handle or a note cannot reach a log by it.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PushRegister {
+    /// The APNs device token in hex.
+    pub token: String,
+    pub environment: PushEnvironment,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PushRegistered {
+    /// The token, sealed so that only this server can open it.
+    pub handle: String,
+}
+
+/// `POST /push/send`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PushSend {
+    pub handle: String,
+    /// The note the phone opens, sealed, in base64. The server cannot read it.
+    pub note: String,
+    /// At most 64 bytes. A later notification with the same id replaces this one on the phone.
+    pub collapse_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushSent {
+    pub sent: bool,
+}

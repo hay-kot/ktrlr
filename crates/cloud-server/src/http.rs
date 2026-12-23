@@ -11,8 +11,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use ktrlr_cloud_proto::{
-    Account, AccountUpdate, ApiError, ApiToken, Comment, CommentBody, DocumentKind, DocumentList, DocumentPush, DocumentPushed, Health, ProjectList, SearchHit, ShareCreate, ShareList, SharedDocument,
-    SignInStart, SignInVerify, Thread, ThreadCreate, ThreadList, ThreadUpdate, TokenCreate, TokenCreated, Version, Viewer,
+    Account, AccountUpdate, ApiError, ApiToken, Comment, CommentBody, DocumentKind, DocumentList, DocumentPush, DocumentPushed, Health, ProjectList, PushRegister, PushRegistered, PushSend, PushSent,
+    SearchHit, ShareCreate, ShareList, SharedDocument, SignInStart, SignInVerify, Thread, ThreadCreate, ThreadList, ThreadUpdate, TokenCreate, TokenCreated, Version, Viewer,
 };
 use memory_serve::CacheControl;
 use share_mailbox::MailboxServer;
@@ -25,6 +25,7 @@ use crate::config::{Config, checked_email};
 use crate::documents::{self, SourceFilter};
 use crate::guard::{Limiter, client_ip, limit_key};
 use crate::live::{Change, Hub};
+use crate::push::{self, Device, Notification, Relay, SendError, Unavailable};
 use crate::search::{DEFAULT_LIMIT, MAX_QUERY};
 use crate::shares;
 use crate::store::{self, PageAt, Store};
@@ -55,6 +56,7 @@ const HOUR_MS: i64 = 60 * 60 * 1000;
 const MAX_DISPLAY_NAME: usize = 64;
 /// The largest sign-in request body: an address of at most 254 bytes and a code, with room for JSON escapes.
 const AUTH_BODY_BYTES: usize = 4 * 1024;
+const PUSH_BODY_BYTES: usize = 4 * 1024;
 
 /// Per-key budgets, after Hive's `core/limits.go`.
 ///
@@ -78,6 +80,10 @@ pub struct Limits {
     reads_per_client: Limiter,
     /// Search costs more than a read and grows with the whole index (audit L3).
     searches_per_account: Limiter,
+    push_registers_per_ip: Limiter,
+    /// A hub sends for every phone it knows, from one address.
+    push_sends_per_ip: Limiter,
+    push_sends_per_device: Limiter,
 }
 
 impl Default for Limits {
@@ -94,6 +100,9 @@ impl Default for Limits {
             comments_per_account: Limiter::new(30, 60 * 1000),
             reads_per_client: Limiter::new(300, 60 * 1000),
             searches_per_account: Limiter::new(60, 60 * 1000),
+            push_registers_per_ip: Limiter::new(30, HOUR_MS),
+            push_sends_per_ip: Limiter::new(600, HOUR_MS),
+            push_sends_per_device: Limiter::new(120, HOUR_MS),
         }
     }
 }
@@ -106,6 +115,7 @@ pub struct AppState {
     pub limits: Arc<Limits>,
     pub clock: Clock,
     pub live: Hub,
+    pub relay: Relay,
     /// Signs the frame URLs of HTML documents (`usercontent`).
     pub frames: FrameKey,
     /// The session sharing code server behind `/codes` (`codes`).
@@ -148,6 +158,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/public/{doc}/threads/{thread}/comments", post(reply_thread))
         .route("/api/v1/documents/{doc}/comments/{comment}", patch(edit_comment).delete(delete_comment))
         .route("/api/v1/public/{doc}/comments/{comment}", patch(edit_comment).delete(delete_comment))
+        .route("/push/register", post(push_register).layer(DefaultBodyLimit::max(PUSH_BODY_BYTES)))
+        .route("/push/send", post(push_send).layer(DefaultBodyLimit::max(PUSH_BODY_BYTES)))
         // Unknown API paths answer as an API, not with the web app's page.
         .route("/api", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
@@ -237,7 +249,7 @@ fn embedded_web_app() -> Router {
 
 async fn security_headers(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    let api = path.starts_with("/api");
+    let api = path.starts_with("/api") || path.starts_with("/push/");
     // A shared link is for the people it was sent to, not for search engines.
     let shared = path.starts_with("/s/") || path.starts_with("/api/v1/public/");
     let mut response = next.run(request).await;
@@ -477,6 +489,64 @@ async fn verify_code(State(state): State<AppState>, ConnectInfo(peer): ConnectIn
     .await?;
     let cookie = state.session_cookie(&headers, &value, SESSION_TTL_MS / 1000);
     Ok(([(header::SET_COOKIE, cookie)], Json(principal.account)).into_response())
+}
+
+/// A push body's rejection in fixed words: the parser's own can quote a token or a handle back.
+fn push_body<T>(body: Result<Json<T>, JsonRejection>) -> ApiResult<T> {
+    match body {
+        Ok(Json(body)) => Ok(body),
+        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(ApiFail::new(StatusCode::PAYLOAD_TOO_LARGE, "the body is over 4 KB")),
+        Err(_) => Err(ApiFail::new(StatusCode::BAD_REQUEST, "the body is not the JSON this route takes")),
+    }
+}
+
+impl From<Unavailable> for ApiFail {
+    fn from(_: Unavailable) -> Self {
+        ApiFail::new(StatusCode::SERVICE_UNAVAILABLE, "push is not set up on this server for this environment")
+    }
+}
+
+impl From<SendError> for ApiFail {
+    fn from(e: SendError) -> Self {
+        match e {
+            SendError::Gone => ApiFail::new(StatusCode::GONE, "Apple says this device token is gone"),
+            SendError::Failed => ApiFail::new(StatusCode::BAD_GATEWAY, "Apple refused the notification or cannot be reached"),
+        }
+    }
+}
+
+impl AppState {
+    fn push_limit(&self, limiter: &Limiter, key: &str) -> ApiResult<()> {
+        limiter.allow(key, self.relay.now()).map_err(ApiFail::limited)
+    }
+}
+
+async fn push_register(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Result<Json<PushRegister>, JsonRejection>,
+) -> ApiResult<Json<PushRegistered>> {
+    state.push_limit(&state.limits.push_registers_per_ip, &state.client(peer, &headers))?;
+    let body = push_body(body)?;
+    let push = state.config.borrow().push.clone().ok_or(Unavailable)?;
+    let token = push::parse_token(&body.token).ok_or_else(|| ApiFail::new(StatusCode::BAD_REQUEST, "token is not an APNs device token in hex"))?;
+    state.relay.signer(&push, body.environment)?;
+    let device = Device { token, topic: push.topic, environment: body.environment };
+    let handle = state.relay.seal(&device).map_err(AuthError::Internal)?;
+    Ok(Json(PushRegistered { handle }))
+}
+
+async fn push_send(State(state): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Result<Json<PushSend>, JsonRejection>) -> ApiResult<Json<PushSent>> {
+    state.push_limit(&state.limits.push_sends_per_ip, &state.client(peer, &headers))?;
+    let body = push_body(body)?;
+    let push = state.config.borrow().push.clone().ok_or(Unavailable)?;
+    let notification = Notification::new(&body.note, &body.collapse_id, body.badge).map_err(|why| ApiFail::new(StatusCode::BAD_REQUEST, why))?;
+    let device = state.relay.open(&body.handle).ok_or_else(|| ApiFail::new(StatusCode::BAD_REQUEST, "handle is not one this server made"))?;
+    state.push_limit(&state.limits.push_sends_per_device, &device.limit_key())?;
+    let signer = state.relay.signer(&push, device.environment)?;
+    state.relay.send(&signer, &device, &notification).await?;
+    Ok(Json(PushSent { sent: true }))
 }
 
 /// Ends the browser's session, if it has one, and clears the cookie either way.

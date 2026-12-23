@@ -27,6 +27,12 @@
 - When several plugins of a source wait and one cannot be installed any more, the others install, and the error names the one that cannot.
 - You can dismiss a waiting plugin after its source folder is gone.
 
+### Cloud
+
+#### Features
+
+- [Backend only] A Ktrlr Cloud server with your Apple push key can pass notifications to the iPhone app. It stores nothing about a phone, and it cannot read what a notification says. The app and `ktrl` do not use it yet.
+
 ## [0.1.339] - 2026-12-24
 
 ### Plugins
