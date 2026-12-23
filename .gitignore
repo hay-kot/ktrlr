@@ -23,6 +23,7 @@
 /ios/KtrlrCore/.build
 /ios/build
 /ios/build-device
+/ios/build-archive
 /ios/.team
 /ios/.bundle-id
 xcuserdata/

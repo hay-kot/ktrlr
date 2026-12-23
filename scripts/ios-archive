@@ -1,0 +1,89 @@
+#!/bin/sh
+# Archives the iPhone app for the App Store and checks the archive. It never uploads.
+#
+#   mise run ios-archive
+#
+# Without a team the archive is unsigned: enough to check a release build. With a team ID in KTRLR_IOS_TEAM or ios/.team (see
+# scripts/ios-device) it signs through Xcode's automatic signing and exports ios/build-archive/export/Ktrlr.ipa. Automatic signing can
+# register the app ID and make a certificate and a profile in that team's account.
+set -eu
+cd "$(dirname "$0")/.."
+
+fail() { echo "ios-archive: $*" >&2; exit 1; }
+
+team=${KTRLR_IOS_TEAM:-}
+[ -n "$team" ] || [ ! -f ios/.team ] || team=$(tr -d '[:space:]' < ios/.team)
+bundle=${KTRLR_IOS_BUNDLE_ID:-}
+[ -n "$bundle" ] || [ ! -f ios/.bundle-id ] || bundle=$(tr -d '[:space:]' < ios/.bundle-id)
+bundle=${bundle:-app.ktrlr.ios}
+
+# The build number is the commit count, so a build names its commit and a later one is always higher.
+[ "$(git rev-parse --is-shallow-repository)" = false ] || fail "this clone is shallow, so its commit count is wrong; run git fetch --unshallow"
+[ -z "$team" ] || [ -z "$(git status --porcelain)" ] || fail "commit your changes first, so the build number names what is in the build"
+build=$(git rev-list --count HEAD)
+
+out=ios/build-archive
+archive=$out/Ktrlr.xcarchive
+rm -rf "$archive" "$out/export"
+mkdir -p "$out"
+
+mise run ios-core
+if [ -n "$team" ]; then
+  set -- -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic
+else
+  set -- CODE_SIGNING_ALLOWED=NO
+fi
+nice -n 10 xcodebuild archive -project ios/Ktrlr.xcodeproj -scheme Ktrlr -configuration Release \
+  -destination "generic/platform=iOS" -derivedDataPath "$out/derived" -archivePath "$archive" \
+  PRODUCT_BUNDLE_IDENTIFIER="$bundle" CURRENT_PROJECT_VERSION="$build" "$@"
+
+app=$archive/Products/Applications/Ktrlr.app
+binary=$app/Ktrlr
+symbols=$archive/dSYMs/Ktrlr.app.dSYM/Contents/Resources/DWARF/Ktrlr
+
+[ "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$build" ] || fail "the app's build number is not $build"
+scripts/ios-privacy-check "$app"
+
+# KTRLR_HC is in the command the hub runs, and the shared core client reads KTRLR_HC_SESSION. The debug hooks have other names.
+hooks=$(xcrun strings - "$binary" | grep -o 'KTRLR_[A-Z_]*' | sort -u | grep -vx -e KTRLR_HC -e KTRLR_HC_SESSION || true)
+[ -z "$hooks" ] || fail "the release binary holds debug hooks: $hooks"
+
+uuid() { xcrun dwarfdump --uuid "$1" | awk '{ print $2 }'; }
+[ -f "$symbols" ] || fail "the archive has no dSYM"
+[ "$(uuid "$binary")" = "$(uuid "$symbols")" ] || fail "the dSYM is not of this binary"
+# Rust's mangled names start with _ZN or _R. The Swift bindings have ktrlr_mobile in their names too.
+address=$(xcrun nm "$symbols" | awk '/ [tT] _+(ZN|R).*ktrlr_mobile/ { print $1; exit }')
+[ -n "$address" ] || fail "the dSYM has no symbol of the Rust core"
+frame=$(xcrun atos -o "$symbols" -arch arm64 "0x$address")
+case $frame in
+  *.rs:[0-9]*) echo "ios-archive: the dSYM names Rust frames, such as $frame" ;;
+  *) fail "the dSYM does not name a Rust frame: $frame" ;;
+esac
+
+if [ -z "$team" ]; then
+  echo "ios-archive: build $build is in $archive, unsigned. Set a team to export a file for the App Store."
+  exit 0
+fi
+
+cat > "$out/ExportOptions.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>method</key>
+	<string>app-store-connect</string>
+	<key>destination</key>
+	<string>export</string>
+	<key>signingStyle</key>
+	<string>automatic</string>
+	<key>teamID</key>
+	<string>$team</string>
+	<key>uploadSymbols</key>
+	<true/>
+	<key>manageAppVersionAndBuildNumber</key>
+	<false/>
+</dict>
+</plist>
+PLIST
+nice -n 10 xcodebuild -exportArchive -archivePath "$archive" -exportPath "$out/export" -exportOptionsPlist "$out/ExportOptions.plist" -allowProvisioningUpdates
+echo "ios-archive: build $build is in $out/export. Nothing was uploaded."

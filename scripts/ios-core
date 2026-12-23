@@ -14,6 +14,8 @@ package=ios/KtrlrCore
 sources=$package/Sources/KtrlrCore
 xcframework=$package/KtrlrMobileCore.xcframework
 work=crates/ktrlr-mobile/target/ios-headers
+# Without it the C code in the crates builds for the newest SDK. The same version as deploymentTarget in ios/project.yml.
+export IPHONEOS_DEPLOYMENT_TARGET=26.0
 device=aarch64-apple-ios
 simulator=aarch64-apple-ios-sim
 

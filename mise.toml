@@ -294,6 +294,11 @@ description = "Build, sign and install the app on a paired iPhone. Needs your te
 raw = true
 run = "sh scripts/ios-device"
 
+[tasks.ios-archive]
+description = "Archive the iPhone app for the App Store and check it. Signs and exports only with a team ID; never uploads"
+raw = true
+run = "sh scripts/ios-archive"
+
 [tasks.ios-poke]
 description = "Run the app on the simulator against your local hub through a localhost bridge. ctrl-c stops the bridge"
 raw = true
