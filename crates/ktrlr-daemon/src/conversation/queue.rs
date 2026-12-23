@@ -10,7 +10,7 @@ use ktrlr_ops::agent::conversation::{
 use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::{QueueState, QueuedPrompt, Timestamp};
 
-use super::{ConvKey, Inner, adapter, agent_word, now_ms, publish_changed, publish_item, publish_restarted, resolve, send_with, slot, take_unsent, unsent, view_of};
+use super::{ConvKey, Inner, Steered, adapter, agent_word, now_ms, publish_changed, publish_item, publish_restarted, resolve, send_with, slot, take_unsent, unsent, view_of};
 use crate::errors::store_error;
 
 /// The id prefix of a message that `hold_until_turn_ends` queued, as opposed to a prompt the person queued.
@@ -120,6 +120,35 @@ pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendI
     }
     publish_changed(&mut state, &key);
     view_of(&state, &key, agent_word(&state, &key), false).map(Some)
+}
+
+/// Puts messages the agent handed back when it was stopped first in the queue, in the order they were sent. A stopped turn does
+/// not start the queue, so they wait there for the person.
+pub(super) fn put_back(state: &mut crate::State, key: &ConvKey, messages: Vec<Steered>) {
+    let Ok(machine) = state.sessions.get(&key.session).map(|session| session.machine) else { return };
+    for steered in messages {
+        let new = QueuedPrompt {
+            id: format!("{STEER_PREFIX}{}", steered.id),
+            machine: machine.clone(),
+            session: key.session.clone(),
+            agent: key.agent.clone(),
+            seq: 0,
+            text: steered.draft.text,
+            attachments: steered.draft.attachments,
+            created_at: stamp(),
+            state: QueueState::Waiting,
+            verbatim: steered.verbatim,
+        };
+        let queued = state.sessions.queue_add(&new).map_err(store_error).and_then(|_| put_first(state, key, &new.id));
+        if let Err(e) = queued {
+            tracing::warn!(conversation = %key.address(), "cannot queue a message the agent handed back: {}", e.message);
+        }
+        let Some(conversation) = state.conversations.by_key.get_mut(key) else { continue };
+        conversation.pending_shell.splice(0..0, steered.runs);
+        if let Some(link) = conversation.process.as_ref().and_then(|p| p.host.as_ref()) {
+            link.note_gone(&steered.id);
+        }
+    }
 }
 
 /// `conversation.queue_move`.

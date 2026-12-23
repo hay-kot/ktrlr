@@ -540,6 +540,11 @@ impl FoldApi for Fold {
                 }
                 (Vec::new(), Signal::None)
             }
+            "response" if record["success"] == true && record["command"] == "clear_queue" => {
+                let texts = record["data"]["steering"].as_array().into_iter().flatten();
+                self.news.handed_back = texts.filter_map(|t| t.as_str().map(str::to_owned)).collect();
+                (Vec::new(), Signal::None)
+            }
             "agent_settled" => {
                 self.running = false;
                 self.streaming = None;
@@ -609,12 +614,14 @@ impl FoldApi for Fold {
         vec![prompt]
     }
 
-    /// The abort, then a cancel for each dialog still open: the abort does not release a dialog pi waits on.
+    /// The queue first, or pi still gives the model a message that waits in it: some in the run that stops, the rest with
+    /// the next prompt. The abort, then a cancel for each dialog still open: the abort does not release a dialog pi waits on.
     fn interrupt(&mut self) -> Vec<Value> {
         self.requests += 1;
+        let clear = json!({ "id": format!("clear-{}", self.requests), "type": "clear_queue" });
         let abort = json!({ "id": format!("abort-{}", self.requests), "type": "abort" });
         let cancels = std::mem::take(&mut self.dialogs).into_iter().map(|id| json!({ "type": "extension_ui_response", "id": id, "cancelled": true }));
-        std::iter::once(abort).chain(cancels).collect()
+        [clear, abort].into_iter().chain(cancels).collect()
     }
 
     /// The response to an extension dialog: the first answer is the pick or the typed text. No answers and no allow
@@ -1212,11 +1219,11 @@ mod tests {
         let mut items = Transcript::default();
         fold.apply(&mut items, &json!({"type":"extension_ui_request","id":"d1","method":"input","title":"Name"}));
         let out = fold.interrupt();
-        assert_eq!(out[0]["type"], "abort");
-        assert_eq!(out[1], json!({"type":"extension_ui_response","id":"d1","cancelled":true}));
+        assert_eq!((&out[0]["type"], &out[1]["type"]), (&json!("clear_queue"), &json!("abort")));
+        assert_eq!(out[2], json!({"type":"extension_ui_response","id":"d1","cancelled":true}));
         fold.apply(&mut items, &json!({"type":"extension_ui_request","id":"d2","method":"input","title":"Name"}));
         fold.apply(&mut items, &json!({"type":"agent_settled","aborted":false}));
-        assert_eq!(fold.interrupt().len(), 1);
+        assert_eq!(fold.interrupt().len(), 2);
     }
 
     #[test]
@@ -1245,7 +1252,16 @@ mod tests {
         assert_eq!(fold.steer(), Steer::Native);
         fold.apply(&mut Transcript::default(), &json!({"type":"agent_settled","aborted":false}));
         assert!(fold.send("third", &Attachments::default())[0].get("streamingBehavior").is_none());
-        assert_eq!(fold.interrupt()[0]["type"], "abort");
+    }
+
+    #[test]
+    fn the_messages_pi_hands_back_are_the_news_and_an_extensions_follow_ups_are_not() {
+        let mut fold = Fold::default();
+        let mut items = Transcript::default();
+        fold.apply(&mut items, &json!({"id":"clear-1","type":"response","command":"clear_queue","success":true,"data":{"steering":["one","two"],"followUp":["from an extension"]}}));
+        assert_eq!(fold.take_news().handed_back, ["one", "two"]);
+        fold.apply(&mut items, &json!({"id":"clear-2","type":"response","command":"clear_queue","success":false,"error":"Unknown command: clear_queue"}));
+        assert!(fold.take_news().handed_back.is_empty(), "a pi without the command");
     }
 
     #[test]

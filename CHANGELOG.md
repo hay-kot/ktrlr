@@ -7,6 +7,7 @@
 #### Fixes
 
 - Cmd-C copies the text you selected in a conversation even when the message box kept the keyboard: a selection dragged in from beside a reply, or one still showing after the keyboard went back to the message box. Before, it copied nothing. Selected text in other views copies the same way, and Cmd-C with nothing selected leaves the clipboard as it was.
+- **Stop** in a pi conversation takes back the messages pi has not read yet. They wait first in the queue above the box. Before, pi could still read them after the stop, or together with your next message.
 
 ## [0.1.339] - 2026-12-24
 

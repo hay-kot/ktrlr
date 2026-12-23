@@ -16622,7 +16622,8 @@ fn a_lost_terminal_of_a_second_agent_comes_back_on_its_own_conversation() {
 
 /// A `pi --mode rpc` for the prompt queue. It answers each prompt with a turn that lasts until the file `$0.go<n>`
 /// exists (n counts its turns), and reads while it waits: a prompt that arrives in the turn is a follow-up that runs next,
-/// and an abort ends the turn. It writes the message of every prompt it reads to `$0.prompts`, so a test sees what the
+/// and an abort ends the turn. `clear_queue` hands back the prompts that wait, unless `$0.old` exists: a pi from before the
+/// command. While `$0.takes` exists it takes a prompt into the turn at once. It writes the message of every prompt it reads to `$0.prompts`, so a test sees what the
 /// daemon wrote and when. While `$0.deaf` exists it reads nothing between turns, and while `$0.cold` exists it says nothing
 /// at its start. It is bash because it needs a read with a timeout (`read -t`), which POSIX sh lacks.
 #[cfg(unix)]
@@ -16656,7 +16657,21 @@ while true; do
         if IFS= read -r -t 1 more; then
           case "$more" in
             *'"type":"abort"'*) aborted=true; break ;;
-            *'"type":"prompt"'*'}') log "$more"; printf '%s\n' "$more" >> "$0.backlog" ;;
+            *'"type":"clear_queue"'*)
+              if [ -e "$0.old" ]; then
+                printf '{"type":"response","command":"clear_queue","success":false,"error":"Unknown command: clear_queue"}\n'
+              else
+                waiting=$(sed -e 's/.*"message":\("[^"]*"\).*/\1/' "$0.backlog" | paste -sd , -)
+                : > "$0.backlog"
+                printf '{"type":"response","command":"clear_queue","success":true,"data":{"steering":[%s],"followUp":[]}}\n' "$waiting"
+              fi ;;
+            *'"type":"prompt"'*'}')
+              log "$more"
+              if [ -e "$0.takes" ]; then
+                printf '{"type":"message_end","message":{"role":"user","content":"echoed","timestamp":%s0}}\n' "$n"
+              else
+                printf '%s\n' "$more" >> "$0.backlog"
+              fi ;;
           esac
         fi
       done
@@ -16849,6 +16864,93 @@ fn a_stopped_turn_keeps_the_queue_until_the_next_turn_ends_by_itself() {
     wait_for_prompts(&pi, &["one", "two", "aye"]);
     end_turn(&pi, 3);
     conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty());
+}
+
+/// A message pi has not given the model yet at a Stop is the person's again: it leaves the feed and waits first in the queue,
+/// in the order it was sent, and the next prompt does not carry it to the model.
+#[cfg(unix)]
+#[test]
+fn a_stop_takes_back_the_messages_still_waiting_in_pi() {
+    let mut h = Harness::start();
+    let (id, pi) = queue_pi(&h, "taken-back");
+    let mut conn = h.conn();
+    let send = |conn: &mut Conn, text: &str| conn.call("conversation.send", json!({"session": id, "text": text})).unwrap();
+    let user_rows = |v: &Value| -> Vec<String> { texts(v).into_iter().filter(|t| t.starts_with("user: ")).collect() };
+    let waiting = |v: &Value| -> Vec<String> { v["queue"].as_array().into_iter().flatten().map(|row| row["text"].as_str().unwrap().to_owned()).collect() };
+    send(&mut conn, "one");
+    wait_for_prompts(&pi, &["one"]);
+    conversation_until(&mut conn, &id, |v| v["status"] == "working");
+    queue_up(&mut conn, &id, "q-a", "aye");
+    send(&mut conn, "two");
+    send(&mut conn, "three");
+    wait_for_prompts(&pi, &["one", "two", "three"]);
+
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert_eq!(waiting(&stopped), ["two", "three", "aye"], "{stopped}");
+    assert_eq!(user_rows(&stopped), ["user: one"], "{stopped}");
+    assert!(unsent(&stopped).is_empty(), "{stopped}");
+
+    send(&mut conn, "next");
+    wait_for_prompts(&pi, &["one", "two", "three", "next"]);
+    h.restart();
+    let mut conn = h.conn();
+    let after = conversation_until(&mut conn, &id, |v| v["status"] == "working" && texts(v).contains(&"user: next".to_owned()));
+    assert_eq!(waiting(&after), ["two", "three", "aye"], "a replay of the stop queues nothing twice: {after}");
+    assert_eq!(user_rows(&after), ["user: one", "user: next"], "{after}");
+    end_turn(&pi, 2);
+    wait_for_prompts(&pi, &["one", "two", "three", "next", "two"]);
+    end_turn(&pi, 3);
+    end_turn(&pi, 4);
+    end_turn(&pi, 5);
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty() && texts(v).contains(&"assistant: done 5".to_owned()));
+    assert_eq!(user_rows(&done), ["user: one", "user: next", "user: two", "user: three", "user: aye"], "each once: {done}");
+}
+
+/// Only what pi hands back leaves the feed, also when the person sent the same words twice.
+#[cfg(unix)]
+#[test]
+fn a_stop_leaves_the_messages_pi_already_took_in_the_feed() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "took-one");
+    let mut conn = h.conn();
+    let takes = format!("{}.takes", pi.display());
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+    conversation_until(&mut conn, &id, |v| v["status"] == "working");
+    std::fs::write(&takes, "").unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "again"})).unwrap();
+    wait_for_prompts(&pi, &["one", "again"]);
+    let taken = conversation_until(&mut conn, &id, |v| texts(v).contains(&"user: again".to_owned()));
+    let first = taken["items"].as_array().unwrap().iter().find(|item| item["text"] == "again").unwrap()["id"].clone();
+    end_turn(&pi, 1);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    std::fs::remove_file(&takes).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "more"})).unwrap();
+    wait_for_prompts(&pi, &["one", "again", "more"]);
+    conn.call("conversation.send", json!({"session": id, "text": "again"})).unwrap();
+    wait_for_prompts(&pi, &["one", "again", "more", "again"]);
+
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && !queued(v).is_empty());
+    let left: Vec<&Value> = stopped["items"].as_array().unwrap().iter().filter(|item| item["text"] == "again").map(|item| &item["id"]).collect();
+    assert_eq!(left, [&first], "{stopped}");
+}
+
+/// A pi that has no `clear_queue` refuses it, and the stop still ends the turn.
+#[cfg(unix)]
+#[test]
+fn a_stop_ends_the_turn_of_a_pi_without_clear_queue() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "old-pi");
+    let mut conn = h.conn();
+    std::fs::write(format!("{}.old", pi.display()), "").unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert!(stopped["error"].is_null() && queued(&stopped).is_empty(), "{stopped}");
+    assert_eq!(std::fs::read_to_string(format!("{}.args", pi.display())).unwrap().lines().count(), 1, "the same pi goes on");
 }
 
 /// The queue is on disk: a daemon that restarts mid-turn still has it, in its order, and writes it when the turn ends. A

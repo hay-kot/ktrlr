@@ -1500,6 +1500,7 @@ impl Op for ConversationInterrupt {
         summary: "Stop the agent's current turn in the conversation view (experimental)",
         guidance: "Ask the agent to stop its turn; the process keeps the conversation. An agent that does not take the stop in 3 seconds, or does not end its turn in 10, has its process ended: \
                    the conversation stays, and the next message starts the agent again where it left off. The call answers at once, with activity Stopping until the turn ends. A running conversation.shell command is stopped instead, and the turn keeps going. \
+                   A message pi has not read yet leaves the transcript and goes first in the view's queue; other agents keep theirs. \
                    Does nothing when neither runs. Answers the conversation view without items.",
     };
     type In = ConversationRef;

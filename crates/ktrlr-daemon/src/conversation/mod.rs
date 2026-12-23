@@ -167,6 +167,8 @@ pub(crate) struct ModelNews {
     pub(crate) conversation_left: Option<Left>,
     /// The conversation the agent now runs, when it moved to another one (claude's first turn after `/clear`).
     pub(crate) conversation: Option<String>,
+    /// The texts of the messages that still waited in the agent when it was stopped, in the order it held them.
+    pub(crate) handed_back: Vec<String>,
 }
 
 /// Why an agent left its conversation.
@@ -390,6 +392,16 @@ struct Pending {
     way: Way,
 }
 
+/// A message sent into a running turn. The agent may still hold it when the person stops the turn, and then hands back only
+/// its text (`ModelNews::handed_back`).
+struct Steered {
+    /// Its item.
+    id: String,
+    draft: Draft,
+    runs: Vec<shell::Run>,
+    verbatim: bool,
+}
+
 enum Way {
     /// The fold holds it until the agent is ready for messages (codex, ACP).
     Held,
@@ -481,6 +493,10 @@ struct Conversation {
     pending_shell: Vec<shell::Run>,
     /// Messages the agent may not have yet.
     pending: Vec<Pending>,
+    /// The messages that joined the running turn, in the order they were sent.
+    steered: Vec<Steered>,
+    /// Messages a replay showed the agent handed back, until it catches up: the earlier daemon may have queued them already.
+    handed_back: Vec<Steered>,
     /// Messages the agent never took, as items with `not_sent`. Apart from the transcript, which is what the agent knows;
     /// a file keeps them across a restart of the agent or the daemon (`unsent`).
     not_sent: Vec<Item>,
@@ -540,6 +556,28 @@ impl Conversation {
         self.activity = None;
         self.stopping = None;
         self.unbegun = false;
+        self.steered.clear();
+    }
+
+    /// Takes the messages whose `texts` the agent handed back out of the transcript. The texts are the end of what it was sent, so
+    /// both are walked from the end: an earlier message with the same words did reach the agent. What went out can hold more than
+    /// the person typed (attachments, `!command` runs), and the agent writes out a template, so a `/` message matches by its place.
+    fn take_handed_back(&mut self, texts: &[String]) -> Vec<Steered> {
+        let mut back = Vec::new();
+        let mut end = self.steered.len();
+        for text in texts.iter().rev() {
+            let typed = |s: &Steered| !s.draft.text.is_empty() && text.contains(&s.draft.text);
+            let rewritten = |s: &Steered| s.draft.text.is_empty() || s.draft.text.starts_with('/');
+            let sent = &self.steered[..end];
+            let Some(at) = sent.iter().rposition(typed).or_else(|| sent.iter().rposition(rewritten)) else { continue };
+            back.insert(0, self.steered.remove(at));
+            end = at;
+        }
+        for steered in &back {
+            self.pending.retain(|p| p.id != steered.id);
+            self.transcript.retain(|item| item.id != steered.id);
+        }
+        back
     }
 
     /// Ends the turn and gives back the messages on their way, when the process is gone. Answers the status before, and
@@ -2117,6 +2155,9 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> R
         }
         let last = records.len().saturating_sub(1);
         let tickets: Vec<Ticket> = records.iter().enumerate().map(|(n, record)| stdin.push(record, (n == last).then_some(id.as_str()))).collect();
+        if !began {
+            conversation.steered.push(Steered { id: id.clone(), draft: draft.clone(), runs: runs.clone(), verbatim });
+        }
         conversation.pending.push(Pending { id: id.clone(), began, draft, runs, way: tickets.last().cloned().map_or(Way::Held, Way::Sent) });
         // The agent says that it left only once the command ran, and a message sent before that goes to the new conversation.
         if leaves {
@@ -2963,6 +3004,9 @@ fn restore_item(inner: &Arc<Inner>, key: &ConvKey, generation: u64, item: &Item,
     if let Some(draft) = draft {
         conversation.sent_to_leave(&item.id, &draft.text);
         let began = !in_turn(conversation.status);
+        if !began {
+            conversation.steered.push(Steered { id: item.id.clone(), draft: draft.clone(), runs: Vec::new(), verbatim: draft.text.starts_with(KEEP_PLAIN) });
+        }
         conversation.pending.push(Pending { id: item.id.clone(), began, draft: draft.clone(), runs: Vec::new(), way: Way::Replayed });
     }
     conversation.transcript.entry(&item.id, || item.clone());
@@ -3000,6 +3044,8 @@ fn message_gone(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str) {
     let began = conversation.pending.iter().any(|p| p.id == id && p.began);
     conversation.leaving.lost(id);
     conversation.pending.retain(|p| p.id != id);
+    conversation.steered.retain(|s| s.id != id);
+    conversation.handed_back.retain(|s| s.id != id);
     conversation.transcript.retain(|item| item.id != id);
     if began && in_turn(conversation.status) {
         conversation.status = ConversationStatus::Idle;
@@ -3050,6 +3096,8 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
         }
     }
     conversation.refresh_activity();
+    let handed_back = std::mem::take(&mut conversation.handed_back);
+    queue::put_back(&mut state, key, handed_back);
     if !lost.is_empty() {
         unsent::keep(inner, &state, key);
         turn_changes::keep(inner, &state, key);
@@ -3113,6 +3161,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         conversation.leaving = leaving;
     }
     let waited = conversation.waits_to_leave();
+    let mut handed_back = conversation.take_handed_back(&news.handed_back);
+    if conversation.replaying {
+        conversation.handed_back.append(&mut handed_back);
+    }
     status_moved |= keep_news(conversation, news);
     // A command sent as the person's own can turn out to be the agent's, when the person deletes theirs before it runs.
     let will_leave = !waited && conversation.waits_to_leave();
@@ -3203,6 +3255,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     conversation.unsent.extend(held);
     let flush = !replaying && !conversation.unsent.is_empty() && !std::mem::replace(&mut conversation.flush_due, true);
     // A replay publishes nothing until it catches up (`caught_up`).
+    let restarted = restarted || !handed_back.is_empty();
+    status_moved |= !handed_back.is_empty();
+    queue::put_back(&mut state, key, handed_back);
     if !replaying {
         if restarted {
             publish_restarted(&mut state, key);
