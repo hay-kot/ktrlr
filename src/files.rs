@@ -418,7 +418,9 @@ fn reclaim_idle(all: &mut std::collections::HashMap<PathBuf, Folder>) {
 
 /// Git supplies its own ignore semantics, including global and nested rules.
 fn ignored_directories(root: &Path) -> HashSet<PathBuf> {
-    let Ok(output) = std::process::Command::new("git").arg("-C").arg(root).args(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).output() else {
+    let Ok(output) = crate::spawn::output(
+        std::process::Command::new("git").arg("-C").arg(root).args(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).stdin(std::process::Stdio::null()),
+    ) else {
         return HashSet::new();
     };
     if !output.status.success() {
@@ -445,7 +447,8 @@ fn tree_directories(root: &Path) -> Result<HashSet<PathBuf>, String> {
     let ignored = ignored_directories(root);
     let mut paths = HashSet::from([root.to_path_buf()]);
     let mut git_roots = HashSet::new();
-    if let Ok(output) = std::process::Command::new("git").arg("-C").arg(root).args(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]).output()
+    if let Ok(output) =
+        crate::spawn::output(std::process::Command::new("git").arg("-C").arg(root).args(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]).stdin(std::process::Stdio::null()))
         && output.status.success()
     {
         for line in output.stdout.split(|b| *b == b'\n').filter(|p| !p.is_empty()) {

@@ -270,6 +270,7 @@ fn sample_stall(folder: &Path) -> io::Result<()> {
     app_log::create_private_dir(folder)?;
     let pid = std::process::id();
     let file = folder.join(format!("{}-ui-stall-{pid}.txt", crate::ui::time::now()));
+    // Not `crate::spawn::spawn`: a slow start can be what holds the UI thread, and its lock would keep the sample back until the stall is over.
     let mut child = Command::new("sample").arg(pid.to_string()).arg(SAMPLE_SECONDS.to_string()).args(["-mayDie", "-file"]).arg(&file).spawn()?;
     let deadline = Instant::now() + SAMPLE_LIMIT;
     let status = loop {

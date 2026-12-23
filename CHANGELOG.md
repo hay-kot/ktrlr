@@ -16,6 +16,9 @@
 
 #### Fixes
 
+- The daemon no longer quits at start when one of its temporary files goes away at that moment.
+- A machine you rename keeps its own connect command. The daemon could read `daemon.json` half written, and then tried ssh.
+- The daemon closes files that the program which started it left open, so that program or another no longer waits on the daemon for output that never ends.
 - A banner in the iPhone app names your computer by the name you gave it, not `local`.
 - The iPhone app opens on a phone with no passcode while no computer is added. The lock starts with the first computer you add. The first page now links to ktrlr.app.
 

@@ -25,20 +25,11 @@ fn box_listed(local: &Scratch) {
 }
 
 fn config(argv: &[String], link: Value) -> Value {
-    json!({"machines": {REMOTE: {"argv": argv}}, "link": link})
+    common::link_config(REMOTE, argv, link)
 }
 
 fn machine(local: &Scratch, name: &str) -> Value {
     local.json(&["machine", "list"])["machines"].as_array().unwrap().iter().find(|m| m["name"] == name).cloned().unwrap_or(Value::Null)
-}
-
-fn wait_for_link(local: &Scratch, name: &str, link: &str) -> Value {
-    let mut last = Value::Null;
-    wait_for(&format!("{name} to be {link}"), || {
-        last = machine(local, name);
-        last["link"] == link
-    });
-    last
 }
 
 #[test]
@@ -53,7 +44,7 @@ fn a_machine_in_cores_list_links_and_machine_list_shows_it_connected() {
     let own_id = listed["machines"][0]["machine_id"].as_str().unwrap().to_owned();
     assert_eq!(own_id, machines.local.json(&["daemon", "status"])["machine_id"].as_str().unwrap());
 
-    let linked = wait_for_link(&machines.local, REMOTE, "connected");
+    let linked = machines.local.wait_for_link(REMOTE, "connected");
     let remote_id = machines.remote.json(&["daemon", "status"])["machine_id"].as_str().unwrap().to_owned();
     assert_eq!(linked["machine_id"], remote_id.as_str());
     assert_ne!(remote_id, own_id, "two daemons must not share a machine id");
@@ -70,7 +61,7 @@ fn a_linked_machine_lists_its_surface_and_how_its_version_compares() {
     let older = [("KTRLR_TEST_VERSION", "0.0.1"), ("KTRLR_TEST_SURFACE_DROP", "session.open.resume, machine.surface")];
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&older), json!({})));
 
-    let linked = wait_for_link(&machines.local, REMOTE, "connected");
+    let linked = machines.local.wait_for_link(REMOTE, "connected");
     assert_eq!((linked["version"].as_str(), linked["skew"].as_str()), (Some("0.0.1"), Some("older")), "{linked}");
     assert_eq!(linked["outdated"], true, "an older ktrl needs this one's: {linked}");
     let local = machine(&machines.local, "local");
@@ -98,7 +89,7 @@ fn a_machine_with_a_newer_ktrl_is_not_outdated() {
     box_listed(&machines.local);
     let newer = [("KTRLR_TEST_VERSION", "999.0.0")];
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&newer), json!({})));
-    let linked = wait_for_link(&machines.local, REMOTE, "connected");
+    let linked = machines.local.wait_for_link(REMOTE, "connected");
     assert_eq!((linked["skew"].as_str(), &linked["outdated"]), (Some("newer"), &json!(false)), "{linked}");
 }
 
@@ -111,7 +102,7 @@ fn a_call_that_an_older_machines_surface_lacks_is_unsupported_and_nothing_is_sen
     box_listed(&machines.local);
     let older = [("KTRLR_TEST_VERSION", "0.0.1"), ("KTRLR_TEST_SURFACE_DROP", "task.create.tags, memory.*")];
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&older), json!({})));
-    wait_for_link(&machines.local, REMOTE, "connected");
+    machines.local.wait_for_link(REMOTE, "connected");
 
     let tagged = machines.local.run(&["task", "create", "Tagged on box", "--type", "epic", "--machine", REMOTE, "--tag", "urgent"]);
     let said = String::from_utf8_lossy(&tagged.stderr);
@@ -137,7 +128,7 @@ fn an_agent_is_named_to_an_older_machine_by_terminal_and_refused_where_it_has_no
     box_listed(&machines.local);
     let older = [("KTRLR_TEST_VERSION", "0.0.1"), ("KTRLR_TEST_SURFACE_DROP", "session.send.agent, session.switch.agent")];
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&older), json!({})));
-    wait_for_link(&machines.local, REMOTE, "connected");
+    machines.local.wait_for_link(REMOTE, "connected");
 
     let sent = machines.local.run(&["session", "send", "box/s-none0001", "hi", "--agent", "pi"]);
     let said = String::from_utf8_lossy(&sent.stderr);
@@ -159,7 +150,7 @@ fn a_via_machine_links_through_cores_command_with_the_remote_ktrl_line_last() {
         &json!({"machines": [{"name": REMOTE, "target": command, "via": true, "host": "box", "state": "connected", "version": "0.1.23", "session": "ktrlr"}]}).to_string(),
     );
 
-    let linked = wait_for_link(&machines.local, REMOTE, "connected");
+    let linked = machines.local.wait_for_link(REMOTE, "connected");
     assert_eq!(linked["target"], command.as_str());
     let calls = std::fs::read_to_string(machines.local.path("via.log")).unwrap();
     let first = calls.lines().next().unwrap();
@@ -172,10 +163,10 @@ fn a_remote_that_stops_goes_offline_and_machine_connect_brings_it_back() {
     box_listed(&machines.local);
     // A long backoff keeps the machine offline until machine.connect asks.
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({"backoff_ms": [600000]})));
-    let before = wait_for_link(&machines.local, REMOTE, "connected");
+    let before = machines.local.wait_for_link(REMOTE, "connected");
 
     assert_eq!(machines.remote.json(&["daemon", "stop"])["stopped"], true);
-    let offline = wait_for_link(&machines.local, REMOTE, "offline");
+    let offline = machines.local.wait_for_link(REMOTE, "offline");
     assert!(offline["error"].as_str().unwrap().contains("ended"), "{offline}");
 
     let back = machines.local.json(&["machine", "connect", REMOTE]);
@@ -190,7 +181,7 @@ fn a_remote_that_goes_quiet_is_offline_after_the_silence_limit() {
     let argv = machines.local.fake_daemon("m-quiet", "", 1);
     machines.local.write_daemon_json(&config(&argv, json!({"silence_ms": 600, "backoff_ms": [600000]})));
 
-    let offline = wait_for_link(&machines.local, REMOTE, "offline");
+    let offline = machines.local.wait_for_link(REMOTE, "offline");
     assert!(offline["error"].as_str().unwrap().contains("no heartbeat"), "{offline}");
 }
 
@@ -200,10 +191,10 @@ fn editing_the_silence_limit_in_daemon_json_applies_to_a_running_link() {
     box_listed(&machines.local);
     let argv = machines.local.fake_daemon("m-live", "", 1);
     machines.local.write_daemon_json(&config(&argv, json!({"backoff_ms": [600000]})));
-    wait_for_link(&machines.local, REMOTE, "connected");
+    machines.local.wait_for_link(REMOTE, "connected");
 
     machines.local.write_daemon_json(&config(&argv, json!({"silence_ms": 400, "backoff_ms": [600000]})));
-    let offline = wait_for_link(&machines.local, REMOTE, "offline");
+    let offline = machines.local.wait_for_link(REMOTE, "offline");
     assert!(offline["error"].as_str().unwrap().contains("no heartbeat"), "{offline}");
 }
 
@@ -214,7 +205,7 @@ fn a_noisy_login_shell_before_hello_still_connects_with_a_warning() {
     let argv = machines.local.fake_daemon("m-noisy", "Welcome to box, last login yesterday\n{\"not\": \"jsonrpc\"}\n", 1);
     machines.local.write_daemon_json(&config(&argv, json!({})));
 
-    let linked = wait_for_link(&machines.local, REMOTE, "connected");
+    let linked = machines.local.wait_for_link(REMOTE, "connected");
     let warning = linked["warning"].as_str().unwrap();
     assert!(warning.contains("login shell printed") && warning.contains("Welcome to box"), "{linked}");
 }
@@ -226,7 +217,7 @@ fn more_than_64_kib_of_noise_before_hello_is_a_failed_link() {
     let argv = machines.local.fake_daemon("m-loud", &"noise noise noise noise noise noise noise noise\n".repeat(5000)[..200_000], 1);
     machines.local.write_daemon_json(&config(&argv, json!({"backoff_ms": [600000]})));
 
-    let failed = wait_for_link(&machines.local, REMOTE, "offline");
+    let failed = machines.local.wait_for_link(REMOTE, "offline");
     assert!(failed["error"].as_str().unwrap().contains("64 KiB"), "{failed}");
 }
 
@@ -237,7 +228,7 @@ fn another_protocol_generation_is_incompatible() {
     let argv = machines.local.fake_daemon("m-old", "", 2);
     machines.local.write_daemon_json(&config(&argv, json!({})));
 
-    let linked = wait_for_link(&machines.local, REMOTE, "incompatible");
+    let linked = machines.local.wait_for_link(REMOTE, "incompatible");
     assert!(linked["error"].as_str().unwrap().contains("generation 2"), "{linked}");
 }
 
@@ -250,7 +241,7 @@ fn a_machine_past_a_bump_still_links_a_hub_of_the_generation_before() {
     let bumped = [("KTRLR_TEST_GENERATION", "2,1")];
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&bumped), json!({})));
 
-    wait_for_link(&machines.local, REMOTE, "connected");
+    machines.local.wait_for_link(REMOTE, "connected");
     let tasks = machines.local.json(&["task", "list", "--machine", REMOTE]);
     assert!(tasks["tasks"].is_array(), "calls go through the bridge: {tasks}");
 }
@@ -267,7 +258,7 @@ fn a_hub_past_a_bump_links_a_machine_of_the_generation_before() {
     assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({})));
 
-    wait_for_link(&machines.local, REMOTE, "connected");
+    machines.local.wait_for_link(REMOTE, "connected");
     let tasks = machines.local.json(&["task", "list", "--machine", REMOTE]);
     assert!(tasks["tasks"].is_array(), "{tasks}");
 }
@@ -277,12 +268,18 @@ fn a_hub_past_a_bump_links_a_machine_of_the_generation_before() {
 fn a_bump_without_the_bridge_is_incompatible() {
     let machines = Machines::new();
     box_listed(&machines.local);
-    let bumped = [("KTRLR_TEST_GENERATION", "2")];
+    // This test's `daemon stop` speaks generation 1, which that daemon refuses, so the daemon goes with a process of the test's own.
+    let mut life = common::long_child();
+    let pid = life.id().to_string();
+    let bumped = [("KTRLR_TEST_GENERATION", "2"), ("KTRLR_DAEMON_EXIT_WITH", pid.as_str())];
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&bumped), json!({})));
 
-    let linked = wait_for_link(&machines.local, REMOTE, "incompatible");
+    let linked = machines.local.wait_for_link(REMOTE, "incompatible");
     let error = linked["error"].as_str().unwrap_or_default();
     assert!(error.contains("generation 1 not supported") && error.contains("speaks generation 2"), "{linked}");
+    life.kill().unwrap();
+    life.wait().unwrap();
+    wait_for("the generation 2 daemon to stop", || !machines.remote.path("s.sock").exists());
 }
 
 #[test]
@@ -291,7 +288,7 @@ fn a_changed_machine_id_is_identity_changed_until_connect_accepts_it() {
     box_listed(&machines.local);
     let argv = machines.local.fake_daemon("m-first", "", 1);
     machines.local.write_daemon_json(&config(&argv, json!({})));
-    wait_for_link(&machines.local, REMOTE, "connected");
+    machines.local.wait_for_link(REMOTE, "connected");
 
     // The name now reaches another daemon, as after a rebuilt machine or a reused ssh target.
     machines.local.write_file("fake-remote.id", "m-second");
@@ -311,10 +308,10 @@ fn editing_the_argv_in_daemon_json_reconnects_a_running_daemon() {
     let machines = Machines::new();
     box_listed(&machines.local);
     machines.local.write_daemon_json(&config(&machines.local.failing_argv(), json!({"backoff_ms": [600000]})));
-    wait_for_link(&machines.local, REMOTE, "offline");
+    machines.local.wait_for_link(REMOTE, "offline");
 
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({"backoff_ms": [600000]})));
-    wait_for_link(&machines.local, REMOTE, "connected");
+    machines.local.wait_for_link(REMOTE, "connected");
 
     // A bad edit keeps the last good argv and the link.
     machines.local.write_file("config/daemon.json", "{ nope");
@@ -328,10 +325,10 @@ fn state_changes_are_announced_as_machine_updated_events() {
     box_listed(&machines.local);
     let argv = machines.local.fake_daemon("m-events", "", 1);
     machines.local.write_daemon_json(&config(&argv, json!({})));
-    wait_for_link(&machines.local, REMOTE, "connected");
+    machines.local.wait_for_link(REMOTE, "connected");
 
     let mut command = machines.local.command(&["events", "--topic", "machines"]);
-    let mut follower = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut follower = spawn::spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())).unwrap();
     let (tx, lines) = mpsc::channel();
     let stdout = follower.stdout.take().unwrap();
     std::thread::spawn(move || {
@@ -441,7 +438,7 @@ fn machine_remove_closes_the_link_and_asks_core_to_forget_it() {
     let machines = Machines::new();
     box_listed(&machines.local);
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({})));
-    wait_for_link(&machines.local, REMOTE, "connected");
+    machines.local.wait_for_link(REMOTE, "connected");
     machines.local.write_file("after-rm.json", r#"{"machines":[]}"#);
 
     assert_eq!(machines.local.json(&["machine", "remove", REMOTE])["machine"], REMOTE);
@@ -459,7 +456,7 @@ fn machine_rename_moves_the_link_and_keeps_the_machine_id() {
     box_listed(&machines.local);
     let argv = machines.local.fake_daemon("m-rename", "", 1);
     machines.local.write_daemon_json(&json!({"log": "info", "machines": {REMOTE: {"argv": argv}}}));
-    wait_for_link(&machines.local, REMOTE, "connected");
+    machines.local.wait_for_link(REMOTE, "connected");
     machines.local.write_file("after-rename.json", &json!({"machines": [{"name": "crate", "target": "box.example", "state": "connected"}]}).to_string());
 
     let renamed = machines.local.json(&["machine", "rename", REMOTE, "crate"]);
@@ -481,7 +478,7 @@ fn machine_rename_fails_with_nothing_changed_when_daemon_json_cannot_be_written(
     box_listed(&machines.local);
     let argv = machines.local.fake_daemon("m-readonly", "", 1);
     machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": argv}}}));
-    wait_for_link(&machines.local, REMOTE, "connected");
+    machines.local.wait_for_link(REMOTE, "connected");
     let file = machines.local.path("config/daemon.json");
     let before = std::fs::read_to_string(&file).unwrap();
     let read_only = |on: bool| {
@@ -508,7 +505,7 @@ fn machine_update_runs_core_update_and_reconnects() {
     let machines = Machines::new();
     box_listed(&machines.local);
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({})));
-    wait_for_link(&machines.local, REMOTE, "connected");
+    machines.local.wait_for_link(REMOTE, "connected");
 
     let updated = machines.local.json(&["machine", "update", REMOTE, "--wait"]);
     assert_eq!(updated["machine"], REMOTE);
@@ -528,7 +525,7 @@ fn a_machine_its_own_app_owns_shows_its_channel_and_refuses_machine_update() {
     machines.remote.write_file("data/app-owner.json", &json!({"channel": "stable", "app_version": "0.0.1"}).to_string());
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&[("KTRLR_TEST_VERSION", "0.0.1")]), json!({})));
 
-    let linked = wait_for_link(&machines.local, REMOTE, "connected");
+    let linked = machines.local.wait_for_link(REMOTE, "connected");
     assert_eq!((linked["owner"].as_str(), linked["channel"].as_str(), linked["skew"].as_str()), (Some("app"), Some("stable"), Some("older")), "{linked}");
     assert_eq!(linked["outdated"], false, "an older ktrl its app owns is that app's to update: {linked}");
     let local = machine(&machines.local, "local");

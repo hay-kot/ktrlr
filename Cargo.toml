@@ -27,6 +27,7 @@ ktrlr-shell = { path = "crates/ktrlr-shell" }
 ktrlr-core-client = { path = "crates/core-client" }
 ktrlr-client = { path = "crates/ktrlr-client" }
 ktrlr-proto = { path = "crates/ktrlr-proto" }
+ktrlr-spawn = { path = "crates/spawn" }
 gpui-base = { path = "vendor/gpui-kit/crates/base" }
 anyhow = "1"
 async-channel = "2"

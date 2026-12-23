@@ -65,6 +65,7 @@ tungstenite = { version = "=0.29.0", features = ["rustls-tls-webpki-roots", "url
 # compiled in: X25519MLKEM768 first, the classical groups after.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 
+ktrlr-spawn = { path = "../spawn" }
 anyhow = "1"
 # Decode only bytes fetched through the document's network grant. Codec features
 # are shared with GPUI, whose image loader previously decoded these documents.

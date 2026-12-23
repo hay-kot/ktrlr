@@ -144,7 +144,7 @@ pub fn version(bin: &Path) -> Option<String> {
     if crate::wsl::active().is_some() {
         return crate::wsl::version(bin).ok().flatten();
     }
-    let out = crate::spawn::command(bin).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let out = crate::spawn::output(crate::spawn::command(bin).arg("--version").stdin(Stdio::null()).stderr(Stdio::null())).ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     (out.status.success() && text.starts_with("hc ")).then_some(text)
 }
@@ -221,7 +221,9 @@ fn login_shell_path() -> Option<std::ffi::OsString> {
     }
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let mut child =
-        crate::spawn::detached_command(shell).args(["-lc", "printf 'ktrlr-path[%s]ktrlr-path' \"$PATH\""]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        crate::spawn::spawn(crate::spawn::detached_command(shell).args(["-lc", "printf 'ktrlr-path[%s]ktrlr-path' \"$PATH\""]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()))
+            .ok()?;
+    let read = crate::spawn::Drain::start(child.stdout.take());
     // A slow or interactive shell profile must not hold up the app.
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
@@ -234,9 +236,7 @@ fn login_shell_path() -> Option<std::ffi::OsString> {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let mut out = String::new();
-    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
-    login_path_answer(&out)
+    login_path_answer(std::str::from_utf8(&read.finish().0).ok()?)
 }
 
 type Env = Vec<(std::ffi::OsString, std::ffi::OsString)>;
@@ -288,20 +288,10 @@ pub fn login_env_ready() -> bool {
 const ENV_PROBE: &str = "printf 'ktrlr-env['; env -0; printf ']ktrlr-env'";
 
 fn capture_env(shell: &Path, login: bool, limit: Duration) -> Result<Env, String> {
-    let mut child = crate::spawn::detached_command(shell)
-        .args([if login { "-lic" } else { "-ic" }, ENV_PROBE])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+    let mut child = crate::spawn::spawn(crate::spawn::detached_command(shell).args([if login { "-lic" } else { "-ic" }, ENV_PROBE]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()))
         .map_err(|e| format!("cannot start {}: {e}", shell.display()))?;
-    let mut stdout = child.stdout.take().ok_or("no shell output")?;
-    // Drained on its own thread: a large environment can fill the pipe before the shell exits.
-    let read = std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stdout, &mut out);
-        out
-    });
+    // Drained while it runs: a large environment can fill the pipe before the shell exits.
+    let read = crate::spawn::Drain::start(child.stdout.take());
     let deadline = std::time::Instant::now() + limit;
     loop {
         if child.try_wait().map_err(|e| e.to_string())?.is_some() {
@@ -319,7 +309,7 @@ fn capture_env(shell: &Path, login: bool, limit: Duration) -> Result<Env, String
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    env_answer(&read.join().unwrap_or_default()).ok_or_else(|| format!("{} did not print its environment", shell.display()))
+    env_answer(&read.finish().0).ok_or_else(|| format!("{} did not print its environment", shell.display()))
 }
 
 /// The variables inside the probe's frame. A chatty rc file prints around it; the
@@ -528,7 +518,7 @@ pub fn update() -> Result<String, String> {
         return update_to(Some(pinned_version()));
     }
     install()?;
-    let out = command().args(["server", "restart", "--json"]).stdin(Stdio::null()).output().map_err(|e| format!("cannot restart the core: {e}"))?;
+    let out = crate::spawn::output(command().args(["server", "restart", "--json"]).stdin(Stdio::null())).map_err(|e| format!("cannot restart the core: {e}"))?;
     if !out.status.success() {
         return Err(core_error(&out.stderr));
     }
@@ -542,7 +532,7 @@ fn update_to(at_least: Option<&str>) -> Result<String, String> {
     if let Some(v) = at_least {
         cmd.args(["--version", v]);
     }
-    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("cannot run hc update: {e}"))?;
+    let out = crate::spawn::output(cmd.stdin(Stdio::null())).map_err(|e| format!("cannot run hc update: {e}"))?;
     let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
     if out.status.success() {
         return Ok(reply.get("now").and_then(|v| v.as_str()).unwrap_or("the latest").to_owned());

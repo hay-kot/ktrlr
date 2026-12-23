@@ -412,7 +412,7 @@ fn unpack(url: &str, sha: &str, work: &Path) -> Result<PathBuf, String> {
     let app = work.join(PACKED);
     if cfg!(target_os = "macos") {
         // Authority is absent at -dv, even for a Developer ID release.
-        let signature = Command::new("/usr/bin/codesign").arg("-dvv").arg(&app).output().map_err(|e| format!("codesign: {e}"))?;
+        let signature = crate::spawn::output(Command::new("/usr/bin/codesign").arg("-dvv").arg(&app).stdin(std::process::Stdio::null())).map_err(|e| format!("codesign: {e}"))?;
         prepare_macos_bundle(&app, &signature)?;
     }
     Ok(app)
@@ -457,7 +457,7 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn curl_text(url: &str) -> Result<String, String> {
-    let out = crate::spawn::command(system("curl")).args(["-fsSL", "--max-time", "30", url]).stdin(Stdio::null()).output().map_err(|e| format!("curl: {e}"))?;
+    let out = crate::spawn::output(crate::spawn::command(system("curl")).args(["-fsSL", "--max-time", "30", url]).stdin(Stdio::null())).map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
         return Err(format!("{url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -466,7 +466,7 @@ pub(crate) fn curl_text(url: &str) -> Result<String, String> {
 
 /// Like `curl_text`, but a 404 is Ok(None): the file does not exist (yet), which is not a failure.
 fn curl_found(url: &str) -> Result<Option<String>, String> {
-    let out = crate::spawn::command(system("curl")).args(["-sSL", "--max-time", "30", "-w", "\n%{http_code}", url]).stdin(Stdio::null()).output().map_err(|e| format!("curl: {e}"))?;
+    let out = crate::spawn::output(crate::spawn::command(system("curl")).args(["-sSL", "--max-time", "30", "-w", "\n%{http_code}", url]).stdin(Stdio::null())).map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
         return Err(format!("{url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -480,7 +480,7 @@ fn curl_found(url: &str) -> Result<Option<String>, String> {
 }
 
 pub(crate) fn run(cmd: &mut Command) -> Result<(), String> {
-    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
+    let out = crate::spawn::output(cmd.stdin(Stdio::null())).map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
     if out.status.success() { Ok(()) } else { Err(format!("{:?}: {}", cmd.get_program(), String::from_utf8_lossy(&out.stderr).trim())) }
 }
 
@@ -490,7 +490,7 @@ fn exe_in(app: &Path) -> PathBuf {
 
 /// What `ktrlr --version` says in this folder or bundle (`0.2.0`).
 fn version_of(app: &Path) -> Option<String> {
-    let out = crate::spawn::command(exe_in(app)).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let out = crate::spawn::output(crate::spawn::command(exe_in(app)).arg("--version").stdin(Stdio::null()).stderr(Stdio::null())).ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {
         return None;
@@ -663,7 +663,7 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
     if let Some(expected) = expected {
         command.env("KTRLR_APP_UPDATE_EXPECTED", expected);
     }
-    let spawned = command.args(["-NoProfile", "-NonInteractive", "-Command", &script]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let spawned = crate::spawn::spawn(command.args(["-NoProfile", "-NonInteractive", "-Command", &script]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()));
     match spawned {
         Ok(_) => true,
         Err(e) => {
@@ -688,7 +688,7 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
         if let Some(expected) = expected {
             command.env("KTRLR_APP_UPDATE_EXPECTED", expected);
         }
-        command.arg("-c").arg(script).arg(std::process::id().to_string()).arg(target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()
+        crate::spawn::spawn(command.arg("-c").arg(script).arg(std::process::id().to_string()).arg(target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0))
     };
     match spawned {
         Ok(_) => true,

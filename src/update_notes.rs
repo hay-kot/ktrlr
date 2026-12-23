@@ -387,12 +387,9 @@ fn fetch_media(notes: &[Note]) {
         }
         // The same URL may be in both the startup and newly fetched feed.
         let temp = file.with_extension(format!("{:?}.new", std::thread::current().id()));
-        let result = crate::spawn::command(crate::update::system("curl"))
-            .args(["-fsSL", "--max-time", "30", "--max-filesize", "16777216", "-o"])
-            .arg(&temp)
-            .arg(url)
-            .stdin(std::process::Stdio::null())
-            .output();
+        let result = crate::spawn::output(
+            crate::spawn::command(crate::update::system("curl")).args(["-fsSL", "--max-time", "30", "--max-filesize", "16777216", "-o"]).arg(&temp).arg(url).stdin(std::process::Stdio::null()),
+        );
         if result.is_ok_and(|out| out.status.success()) && std::fs::rename(&temp, &file).is_ok() {
             MEDIA.lock().unwrap().0.remove(&file);
         }

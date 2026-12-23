@@ -679,7 +679,7 @@ fn open_system(arg: &std::ffi::OsStr) {
 
 #[cfg(not(windows))]
 fn run_opener(command: &mut std::process::Command) {
-    let spawned = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    let spawned = crate::spawn::spawn(command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()));
     match spawned {
         // Reaped off the UI thread so it never lingers as a zombie.
         Ok(mut child) => drop(std::thread::spawn(move || child.wait())),

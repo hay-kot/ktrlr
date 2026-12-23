@@ -31,7 +31,7 @@ fn options() -> ConnectOptions {
 
 /// Starts `command` and connects core-client to its stdio.
 fn connect(mut command: Command) -> (std::process::Child, Stdin, Arc<Core>) {
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = spawn::spawn(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).unwrap();
     let stdin = Stdin(Arc::new(Mutex::new(child.stdin.take())));
     let core = Core::connect_stream(child.stdout.take().unwrap(), stdin.clone(), options()).expect("hello over ktrl core stdio");
     (child, stdin, core)
@@ -54,7 +54,7 @@ fn core_stdio_fails_with_a_hint_when_hc_is_missing() {
     let mut command = scratch.command(&["core", "stdio"]);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     command.env("KTRLR_HC", scratch.path("no-such-hc"));
-    let output = command.spawn().unwrap().wait_with_output().unwrap();
+    let output = spawn::spawn(&mut command).unwrap().wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(ktrlr_proto::ErrorKind::Unavailable.exit_code() as i32));
     let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(report["kind"], "unavailable");
@@ -65,7 +65,7 @@ fn pinned_hc() -> Option<PathBuf> {
         Some(hc) => PathBuf::from(hc),
         None => core_client::pin::pinned_dir(&PathBuf::from(std::env::var_os("HOME")?)).join(format!("hc{}", std::env::consts::EXE_SUFFIX)),
     };
-    let version = Command::new(&hc).arg("--version").output().ok()?;
+    let version = spawn::output(Command::new(&hc).arg("--version").stdin(Stdio::null())).ok()?;
     String::from_utf8_lossy(&version.stdout).contains(core_client::pin::pinned_version()).then_some(hc)
 }
 

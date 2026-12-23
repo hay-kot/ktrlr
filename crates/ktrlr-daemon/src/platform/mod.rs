@@ -29,6 +29,7 @@ pub(crate) use os::{READ_POLL, create_private_dir, peer_pid};
 /// another daemon answers on the socket, replaces a stale socket file, binds
 /// and serves.
 pub fn run(paths: Paths) -> anyhow::Result<()> {
+    os::close_inherited_files();
     check_socket_path(&paths.socket)?;
     os::create_private_dir(&paths.run_dir)?;
     let _lock = take_lock(&paths.run_dir.join("daemon.lock"))?;

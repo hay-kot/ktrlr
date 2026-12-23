@@ -15,7 +15,7 @@ pub fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Which lines of a Rust file are test code: each item under a `#[cfg(test)]` (a `mod tests { }`,
+/// Which lines of a Rust file are test code: each item under a `#[cfg(test)]` or `#[cfg(all(test, ...))]` (a `mod tests { }`,
 /// a test-only fn or use), to its closing brace at the item's own indent. Production code after a
 /// test module is still scanned. A raw string's lines (mod scripts in tests) never close the item,
 /// even when one starts with `}`.
@@ -37,7 +37,7 @@ pub fn test_lines(source: &str) -> Vec<bool> {
             }
             continue;
         }
-        if line.trim_start().starts_with("#[cfg(test)]") {
+        if ["#[cfg(test)]", "#[cfg(all(test,"].iter().any(|gate| line.trim_start().starts_with(gate)) {
             marks.push(true);
             next_is_test = true;
             continue;

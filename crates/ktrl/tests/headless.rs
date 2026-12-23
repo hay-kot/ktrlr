@@ -1,12 +1,12 @@
 //! ktrl must stay free of the app's UI stack, on every OS.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 #[test]
 fn ktrl_does_not_depend_on_the_app_or_its_ui_stack() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = Command::new(env!("CARGO")).args(["tree", "-p", "ktrl", "-e", "normal,build", "--prefix", "none", "--locked"]).current_dir(workspace).output().unwrap();
+    let output = spawn::output(Command::new(env!("CARGO")).args(["tree", "-p", "ktrl", "-e", "normal,build", "--prefix", "none", "--locked"]).current_dir(workspace).stdin(Stdio::null())).unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     // The daemon runs the inbox script nodes in plain QuickJS (`ktrlr-flows`), so `quickjs-jit` is allowed. The app's engine host,
     // `ktrlr-shell`, and everything it pulls in besides the interpreter stay out.

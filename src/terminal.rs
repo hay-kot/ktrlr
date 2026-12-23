@@ -1100,7 +1100,7 @@ impl TerminalView {
                                 continue;
                             }
                         };
-                        let out = crate::core_bin::command().args(["put", "--json", &addr]).arg(path).output();
+                        let out = crate::spawn::output(crate::core_bin::command().args(["put", "--json", &addr]).arg(path).stdin(std::process::Stdio::null()));
                         if copies {
                             let _ = std::fs::remove_file(p);
                         }
@@ -1109,7 +1109,8 @@ impl TerminalView {
                             drag_paths::discard_pack(&pack);
                             let machine = addr.split_once('/').map_or("", |(machine, _)| machine);
                             landed = landed.and_then(|there| {
-                                let out = crate::core_bin::command().args(drag_paths::unpack_args(machine, &there)).output().map_err(|e| e.to_string())?;
+                                let out =
+                                    crate::spawn::output(crate::core_bin::command().args(drag_paths::unpack_args(machine, &there)).stdin(std::process::Stdio::null())).map_err(|e| e.to_string())?;
                                 drag_paths::exec_answer(&out.stdout, &out.stderr).map(|()| there)
                             });
                         }

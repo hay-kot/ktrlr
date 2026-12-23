@@ -98,12 +98,13 @@ fn tick(state: &Path, today: &str, off: Option<&str>, send: impl FnOnce(&Value) 
 }
 
 fn post(event: &Value) -> Result<(), String> {
-    let out = crate::spawn::command(crate::update::system("curl"))
-        .args(["-sS", "--max-time", "30", "-w", "\n%{http_code}", "-X", "POST"])
-        .args(["-H", "Content-Type: application/json", "-A", concat!("ktrlr/", env!("CARGO_PKG_VERSION")), "--data", &event.to_string(), ENDPOINT])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("curl: {e}"))?;
+    let out = crate::spawn::output(
+        crate::spawn::command(crate::update::system("curl"))
+            .args(["-sS", "--max-time", "30", "-w", "\n%{http_code}", "-X", "POST"])
+            .args(["-H", "Content-Type: application/json", "-A", concat!("ktrlr/", env!("CARGO_PKG_VERSION")), "--data", &event.to_string(), ENDPOINT])
+            .stdin(Stdio::null()),
+    )
+    .map_err(|e| format!("curl: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let code = text.rsplit_once('\n').map_or(text.as_ref(), |(_, code)| code).trim().to_owned();
     if out.status.success() && code.starts_with('2') { Ok(()) } else { Err(format!("HTTP {code}: {}", String::from_utf8_lossy(&out.stderr).trim())) }

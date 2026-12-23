@@ -14,6 +14,9 @@ pub(super) const SOCKET_PATH_MAX: usize = 107;
 /// to look at the stop flag. The sockets are overlapped, so SO_RCVTIMEO takes effect.
 pub(crate) const READ_POLL: Option<std::time::Duration> = Some(std::time::Duration::from_millis(200));
 
+/// A parent here hands down only the handles it marks inheritable, and `ktrlr-client` unmarks its own.
+pub(super) fn close_inherited_files() {}
+
 /// The socket's path goes to the system as UTF-8.
 pub(super) fn socket_path_len(socket: &Path) -> usize {
     socket.to_string_lossy().len()

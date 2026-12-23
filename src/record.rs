@@ -94,7 +94,7 @@ fn ffmpeg_args(pattern: &Path, fps: u32, out: &Path) -> Vec<String> {
 }
 
 fn ffmpeg_run(ffmpeg: &Path, args: &[String]) -> Result<(), String> {
-    let output = std::process::Command::new(ffmpeg).args(args).output().map_err(|e| format!("cannot run {}: {e}", ffmpeg.display()))?;
+    let output = crate::spawn::output(std::process::Command::new(ffmpeg).args(args).stdin(std::process::Stdio::null())).map_err(|e| format!("cannot run {}: {e}", ffmpeg.display()))?;
     if output.status.success() { Ok(()) } else { Err(format!("ffmpeg failed: {}", String::from_utf8_lossy(&output.stderr).trim())) }
 }
 

@@ -94,7 +94,7 @@ mod imp {
     // for the same key stacks and `clear` takes nothing back.
     pub fn send(_key: &str, title: &str, body: &str) {
         // The child is reaped on a thread so a slow notification daemon can't stall the UI.
-        match Command::new("notify-send").arg("--app-name=ktrlr").arg("--").arg(title).arg(body).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        match crate::spawn::spawn(Command::new("notify-send").arg("--app-name=ktrlr").arg("--").arg(title).arg(body).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())) {
             Ok(mut child) => {
                 std::thread::spawn(move || _ = child.wait());
             }

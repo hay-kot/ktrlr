@@ -99,7 +99,7 @@ struct WorkerJob<'a> {
 impl Drop for WorkerJob<'_> {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(self.dir);
-        let _ = Command::new("/bin/launchctl").args(["bootout", self.target]).output();
+        let _ = crate::spawn::output(Command::new("/bin/launchctl").args(["bootout", self.target]).stdin(std::process::Stdio::null()));
     }
 }
 
@@ -116,18 +116,19 @@ fn worker(dir: &Path, target: &str) -> io::Result<()> {
         return Err(io::Error::other("invalid checker handshake"));
     }
     ready.set_read_timeout(None)?;
-    let child = Command::new(std::env::current_exe()?)
-        .args(invocation.args)
-        .env_clear()
-        .envs(invocation.env.into_iter().map(|(key, value)| (OsString::from_vec(key), OsString::from_vec(value))))
-        .env(DIRECT, std::process::id().to_string())
-        .env("XPC_SERVICE_NAME", "0")
-        .current_dir(invocation.cwd)
-        .stdin(Stdio::null())
-        .stdout(File::create(dir.join("stdout"))?)
-        .stderr(File::create(dir.join("stderr"))?)
-        .process_group(0)
-        .spawn()?;
+    let child = crate::spawn::spawn(
+        Command::new(std::env::current_exe()?)
+            .args(invocation.args)
+            .env_clear()
+            .envs(invocation.env.into_iter().map(|(key, value)| (OsString::from_vec(key), OsString::from_vec(value))))
+            .env(DIRECT, std::process::id().to_string())
+            .env("XPC_SERVICE_NAME", "0")
+            .current_dir(invocation.cwd)
+            .stdin(Stdio::null())
+            .stdout(File::create(dir.join("stdout"))?)
+            .stderr(File::create(dir.join("stderr"))?)
+            .process_group(0),
+    )?;
     let Some(status) = wait_for_checker(child, &ready)? else { return Ok(()) };
     let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(1));
     ready.write_all(&code.to_be_bytes())?;
@@ -184,7 +185,7 @@ impl Job {
     fn request(&self, action: &str, deadline: Instant) -> io::Result<String> {
         let path = self.dir.join("launchctl.out");
         let output = File::create(&path)?;
-        let mut child = Command::new("/bin/launchctl").args([action, &self.target]).stdin(Stdio::null()).stdout(output.try_clone()?).stderr(output).spawn()?;
+        let mut child = crate::spawn::spawn(Command::new("/bin/launchctl").args([action, &self.target]).stdin(Stdio::null()).stdout(output.try_clone()?).stderr(output))?;
         let status = wait_startup_command(&mut child, deadline)?;
         let mut output = String::new();
         File::open(path)?.take(64 * 1024).read_to_string(&mut output)?;
@@ -269,7 +270,7 @@ impl Drop for Job {
             return;
         }
         if self.loaded {
-            let _ = Command::new("/bin/launchctl").args(["bootout", &self.target]).output();
+            let _ = crate::spawn::output(Command::new("/bin/launchctl").args(["bootout", &self.target]).stdin(std::process::Stdio::null()));
         }
         let _ = fs::remove_dir_all(&self.dir);
     }
@@ -292,9 +293,9 @@ fn submit(args: &[String]) -> io::Result<i32> {
     let executable = executable.to_str().ok_or_else(|| io::Error::other("non-UTF-8 executable path"))?;
     let path = job.dir.join("job.plist");
     fs::write(&path, plist(executable, &label, &job.dir, &job.target))?;
-    let output = Command::new("/bin/launchctl").args(["bootstrap", &domain]).arg(&path).output()?;
+    let output = crate::spawn::output(Command::new("/bin/launchctl").args(["bootstrap", &domain]).arg(&path).stdin(std::process::Stdio::null()))?;
     if !output.status.success() {
-        let _ = Command::new("/bin/launchctl").args(["bootout", &job.target]).output();
+        let _ = crate::spawn::output(Command::new("/bin/launchctl").args(["bootout", &job.target]).stdin(std::process::Stdio::null()));
         return Err(io::Error::other(String::from_utf8_lossy(&output.stderr).into_owned()));
     }
     job.loaded = true;

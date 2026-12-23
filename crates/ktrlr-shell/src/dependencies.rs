@@ -436,7 +436,7 @@ fn git_command() -> Command {
 }
 
 fn run_command(name: &str, operation: &str, mut command: Command) -> Result<Output> {
-    let mut child = command.spawn().with_context(|| format!("starting git to {operation} dependency `{name}`"))?;
+    let mut child = spawn::spawn(&mut command).with_context(|| format!("starting git to {operation} dependency `{name}`"))?;
     let status = child.wait_timeout(GIT_TIMEOUT).with_context(|| format!("waiting for git to {operation} dependency `{name}`"))?;
     if status.is_none() {
         let _ = child.kill();

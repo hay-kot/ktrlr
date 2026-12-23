@@ -1996,7 +1996,7 @@ pub fn first_zoom(display_width: Option<f32>) -> f32 {
 
 fn system_text_scale() -> f32 {
     let run = |cmd: &str, args: &[&str]| -> Option<String> {
-        let out = crate::spawn::command(cmd).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+        let out = crate::spawn::output(crate::spawn::command(cmd).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null())).ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
     if cfg!(windows) {

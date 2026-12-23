@@ -16,7 +16,7 @@ struct McpSession {
 
 impl McpSession {
     fn spawn(s: &Scratch, args: &[&str]) -> Self {
-        let mut child = s.command(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut child = spawn::spawn(s.command(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         // A reader thread lets every read have a deadline.

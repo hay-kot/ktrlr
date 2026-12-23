@@ -32,6 +32,7 @@ sha2 = "0.10"
 
 [dev-dependencies]
 async-channel = "2"
+ktrlr-spawn = { path = "../spawn" }
 ktrlr-test-support = { path = "../test-support" }
 ktrlr-cloud-proto = { path = "../cloud-proto" }
 ktrlr-cloud-server = { path = "../cloud-server" }

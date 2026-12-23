@@ -4,6 +4,8 @@
 use std::ffi::OsStr;
 use std::process::Command;
 
+pub use ::spawn::{Drain, output, spawn};
+
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new(program);

@@ -1,6 +1,5 @@
 #![allow(dead_code)]
 
-use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -345,7 +344,7 @@ impl Scratch {
     /// Makes this daemon reach machine `name` through `argv`. `link` holds `link` settings of daemon.json.
     pub fn link_to(&self, name: &str, argv: &[String], link: serde_json::Value) {
         self.list_machine_in_core(name);
-        self.write_daemon_json(&serde_json::json!({"machines": {name: {"argv": argv}}, "link": link}));
+        self.write_daemon_json(&link_config(name, argv, link));
     }
 
     /// The link state of machine `name` in `machine list`.
@@ -354,15 +353,15 @@ impl Scratch {
         listed["machines"].as_array().unwrap().iter().find(|m| m["name"] == name).and_then(|m| m["link"].as_str()).unwrap_or("").to_owned()
     }
 
-    /// Waits until machine `name`'s link is `state`. A timeout names the row as last seen, with its error, so a link that kept
+    /// Waits until machine `name`'s link is `state` and returns its row. A timeout names the row as last seen, with its error, so a link that kept
     /// failing says why.
-    pub fn wait_for_link(&self, name: &str, state: &str) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+    pub fn wait_for_link(&self, name: &str, state: &str) -> serde_json::Value {
+        let deadline = Instant::now() + test_support::PATIENCE;
         loop {
             let listed = self.json(&["machine", "list"]);
             let row = listed["machines"].as_array().unwrap().iter().find(|m| m["name"] == name).cloned().unwrap_or_default();
             if row["link"] == state {
-                return;
+                return row;
             }
             assert!(Instant::now() < deadline, "timed out waiting for {name} to be {state}; last seen: {row}");
             std::thread::sleep(Duration::from_millis(50));
@@ -395,6 +394,15 @@ pub fn missing_path(name: &str) -> String {
     scratch_base().join("ktrlr-no-such-folder").join(name).to_string_lossy().into_owned()
 }
 
+/// The daemon.json that reaches machine `name` through `argv`. The production 5 s to connect is too short for a debug remote that
+/// first starts its daemon on a loaded machine, and with the long backoff many tests set, that one miss is final.
+pub fn link_config(name: &str, argv: &[String], mut link: serde_json::Value) -> serde_json::Value {
+    if link.get("connect_ms").is_none() {
+        link["connect_ms"] = serde_json::json!(45_000);
+    }
+    serde_json::json!({"machines": {name: {"argv": argv}}, "link": link})
+}
+
 /// An absolute folder that exists, for a record that only needs a path.
 pub fn any_folder() -> String {
     scratch_base().to_string_lossy().into_owned()
@@ -411,7 +419,7 @@ pub fn long_child() -> std::process::Child {
         sleep.arg("60");
         sleep
     };
-    command.stdout(Stdio::null()).spawn().unwrap()
+    spawn::spawn(command.stdout(Stdio::null())).unwrap()
 }
 
 impl Scratch {
@@ -448,6 +456,13 @@ impl Machines {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        // The folder goes with this value, and a failed test is hard to explain without the daemon's side.
+        if std::thread::panicking() {
+            let log = std::fs::read_to_string(self.path("data/daemon.log")).unwrap_or_default();
+            let last: Vec<&str> = log.lines().rev().take(60).collect();
+            eprintln!("--- {} (last lines)", self.path("data/daemon.log").display());
+            last.iter().rev().for_each(|line| eprintln!("{line}"));
+        }
         let _ = run_with_deadline(self.command(&["daemon", "stop"]));
     }
 }
@@ -460,12 +475,10 @@ pub fn parse_line(bytes: &[u8]) -> serde_json::Value {
 
 /// Runs the command to the end, or kills it after 60 s.
 pub fn run_with_deadline(mut command: Command) -> Output {
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = spawn::spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())).unwrap();
     // Drain both pipes on threads so a full pipe cannot stall the child.
-    let mut stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
-    let out = std::thread::spawn(move || read_all(&mut stdout));
-    let err = std::thread::spawn(move || read_all(&mut stderr));
+    let out = spawn::Drain::start(child.stdout.take());
+    let err = spawn::Drain::start(child.stderr.take());
     let deadline = Instant::now() + Duration::from_secs(60);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -477,11 +490,6 @@ pub fn run_with_deadline(mut command: Command) -> Output {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    Output { status, stdout: out.join().unwrap(), stderr: err.join().unwrap() }
-}
-
-fn read_all(r: &mut impl Read) -> Vec<u8> {
-    let mut buf = Vec::new();
-    let _ = r.read_to_end(&mut buf);
-    buf
+    // Bounded: a process that holds a pipe after the command ended must not hold up the test (t-tg1bjckz).
+    Output { status, stdout: out.finish().0, stderr: err.finish().0 }
 }

@@ -5289,6 +5289,7 @@ dependencies = [
  "ktrlr-runs",
  "ktrlr-sessions",
  "ktrlr-share-mailbox",
+ "ktrlr-spawn",
  "ktrlr-tasks",
  "ktrlr-test-support",
  "libc",
@@ -5320,6 +5321,7 @@ dependencies = [
  "ktrlr-core-client",
  "ktrlr-proto",
  "ktrlr-shell",
+ "ktrlr-spawn",
  "ktrlr-vt",
  "libc",
  "mach2",
@@ -5360,6 +5362,7 @@ name = "ktrlr-client"
 version = "0.1.337"
 dependencies = [
  "ktrlr-proto",
+ "ktrlr-spawn",
  "libc",
  "serde_json",
  "uds_windows",
@@ -5710,6 +5713,7 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "jiff",
+ "ktrlr-spawn",
  "ktrlr-test-support",
  "libc",
  "quickjs-jit",

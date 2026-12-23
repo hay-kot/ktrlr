@@ -75,7 +75,7 @@ pub(crate) fn run_bounded(command: &str, args: &[String], limits: Limits, cancel
         .stderr(Stdio::piped());
     configure_process_tree(&mut command_builder);
     let mut process_tree = ProcessTree::new()?;
-    let mut child = command_builder.spawn().map_err(|error| format!("running `{command}` failed: {error}"))?;
+    let mut child = spawn::spawn(&mut command_builder).map_err(|error| format!("running `{command}` failed: {error}"))?;
     if let Err(error) = process_tree.attach(&child) {
         let _ = child.kill();
         let _ = child.wait();

@@ -54,7 +54,7 @@ impl TheBox {
 
     /// Runs `args` on the box as the login user.
     fn exec(&self, args: &[&str]) -> Output {
-        Command::new("docker").args(["exec", "-u", "can", "-e", "HOME=/home/can", &self.container]).args(args).output().unwrap()
+        spawn::output(Command::new("docker").args(["exec", "-u", "can", "-e", "HOME=/home/can", &self.container]).args(args).stdin(Stdio::null())).unwrap()
     }
 
     fn remote_ktrl(&self) -> String {
@@ -65,7 +65,7 @@ impl TheBox {
     fn trust_host_key(&self) {
         let config = std::fs::read_to_string(self.ssh.join("config")).unwrap();
         let port = config.lines().find_map(|l| l.trim().strip_prefix("Port ")).unwrap().trim().to_owned();
-        let scan = Command::new("ssh-keyscan").args(["-p", &port, "-t", "ed25519", "127.0.0.1"]).output().unwrap();
+        let scan = spawn::output(Command::new("ssh-keyscan").args(["-p", &port, "-t", "ed25519", "127.0.0.1"]).stdin(Stdio::null())).unwrap();
         assert!(!scan.stdout.is_empty(), "ssh-keyscan read no key: {}", String::from_utf8_lossy(&scan.stderr));
         std::fs::write(self.known_hosts(), scan.stdout).unwrap();
     }
@@ -112,7 +112,7 @@ impl Hub<'_> {
         for (k, v) in &self.env {
             command.env(k, v);
         }
-        command.output().unwrap()
+        spawn::output(command.stdin(Stdio::null())).unwrap()
     }
 
     /// What a person runs when `machine.add` says hc is missing (the machine-add mod shows it): core installs its own hc there.
@@ -139,7 +139,7 @@ impl Hub<'_> {
     fn call(&self, op: &str, input: Value) -> Result<Value, String> {
         use std::io::Write;
         let mut command = self.command(&["mcp"]);
-        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child = spawn::spawn(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).unwrap();
         let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "box", "version": "1"}}});
         let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": op.replace('.', "_"), "arguments": input}});
         writeln!(child.stdin.take().unwrap(), "{initialize}\n{call}").unwrap();
@@ -282,7 +282,8 @@ impl Releases {
         let sha: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
         let manifest = json!({"version": VERSION, "targets": {}, "ktrl": {platform: {"url": format!("{url}/download/v{VERSION}/ktrl-{platform}"), "sha256": sha}}});
         std::fs::write(at.join("latest.json"), manifest.to_string()).unwrap();
-        let child = Command::new("python3").args(["-m", "http.server", &port.to_string(), "--bind", "127.0.0.1"]).current_dir(dir.path()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let child =
+            spawn::spawn(Command::new("python3").args(["-m", "http.server", &port.to_string(), "--bind", "127.0.0.1"]).current_dir(dir.path()).stdout(Stdio::null()).stderr(Stdio::null())).unwrap();
         wait_for("the release server", || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
         Releases { child, url, _dir: dir }
     }

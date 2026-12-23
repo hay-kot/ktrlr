@@ -136,7 +136,7 @@ impl Drop for Procs {
 }
 
 fn spawn(mut cmd: Command, command: &str) -> Result<Child, String> {
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot run {command}: {e}"))
+    crate::spawn::spawn(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).map_err(|e| format!("cannot run {command}: {e}"))
 }
 
 /// Reads a running program's output into `queue`, writes it `input` and waits for its end.

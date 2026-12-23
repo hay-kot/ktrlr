@@ -282,7 +282,7 @@ fn spawn_daemon(paths: &Paths, launcher: &Launcher) -> Result<Child, RpcError> {
         command.env("KTRLR_DAEMON_EXIT_WITH", pid.to_string());
     }
     sys::detach(&mut command);
-    command.spawn().map_err(|e| unavailable(format!("cannot start the ktrl daemon ({}): {e}", launcher.exe.display())))
+    spawn::spawn(&mut command).map_err(|e| unavailable(format!("cannot start the ktrl daemon ({}): {e}", launcher.exe.display())))
 }
 
 /// The data home and `daemon.log` are made private here, before the daemon opens its stores in them: the daemon's own lockdown

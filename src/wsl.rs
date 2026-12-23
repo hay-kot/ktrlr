@@ -185,7 +185,7 @@ fn run_wsl_input(mut command: Command, timeout: Duration, input: Option<&[u8]>) 
         Stdio::null()
     };
     command.stdin(input).stdout(stdout.file.as_ref().unwrap().try_clone().map_err(io_error)?).stderr(stderr.file.as_ref().unwrap().try_clone().map_err(io_error)?);
-    let mut child = command.spawn().map_err(io_error)?;
+    let mut child = crate::spawn::spawn(&mut command).map_err(io_error)?;
     drop(command);
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -303,15 +303,15 @@ try {
 }
 "#;
     let script = base64::engine::general_purpose::STANDARD.encode(script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
-    if let Err(error) = crate::spawn::command("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &script])
-        .env("KTRLR_WSL_DISTRO", distro)
-        .env("KTRLR_WSL_AWAKE", if start { "1" } else { "0" })
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()
-    {
+    if let Err(error) = crate::spawn::spawn(
+        crate::spawn::command("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &script])
+            .env("KTRLR_WSL_DISTRO", distro)
+            .env("KTRLR_WSL_AWAKE", if start { "1" } else { "0" })
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit()),
+    ) {
         tracing::warn!("cannot manage the WSL keep-awake client: {error}");
     }
 }

@@ -6,7 +6,7 @@
 mod common;
 
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use test_support::wait_for;
 
@@ -54,7 +54,7 @@ fn pinned_hc() -> Option<PathBuf> {
         Some(hc) => PathBuf::from(hc),
         None => core_client::pin::pinned_dir(&PathBuf::from(std::env::var_os("HOME")?)).join(format!("hc{}", std::env::consts::EXE_SUFFIX)),
     };
-    let version = Command::new(&hc).arg("--version").output().ok()?;
+    let version = spawn::output(Command::new(&hc).arg("--version").stdin(Stdio::null())).ok()?;
     String::from_utf8_lossy(&version.stdout).contains(core_client::pin::pinned_version()).then_some(hc)
 }
 
@@ -79,7 +79,7 @@ struct Run<'a> {
 /// starts the session's server again, which then outlives the test (dozens of `tku` and `tkd` cores piled up).
 impl Drop for Run<'_> {
     fn drop(&mut self) {
-        let _ = self.scratch.command(&["daemon", "stop"]).output();
+        let _ = spawn::output(self.scratch.command(&["daemon", "stop"]).stdin(Stdio::null()));
     }
 }
 
@@ -90,7 +90,7 @@ impl Run<'_> {
         if cfg!(unix) {
             command.env("SHELL", "/bin/sh");
         }
-        let output = command.output().unwrap();
+        let output = spawn::output(command.stdin(Stdio::null())).unwrap();
         assert_eq!(output.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         serde_json::from_slice(&output.stdout).unwrap()
     }
@@ -377,7 +377,7 @@ struct Load(Vec<std::process::Child>);
 #[cfg(unix)]
 impl Load {
     fn start(count: usize, nice: u8) -> Self {
-        let spin = |_| Command::new("nice").args(["-n", nice.to_string().as_str(), "yes"]).stdout(std::process::Stdio::null()).spawn().expect("start a load process");
+        let spin = |_| spawn::spawn(Command::new("nice").args(["-n", nice.to_string().as_str(), "yes"]).stdout(std::process::Stdio::null())).expect("start a load process");
         Load((0..count).map(spin).collect())
     }
 }
@@ -394,7 +394,7 @@ impl Drop for Load {
 
 #[cfg(unix)]
 fn load_average() -> String {
-    Command::new("sysctl").args(["-n", "vm.loadavg"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
+    spawn::output(Command::new("sysctl").args(["-n", "vm.loadavg"]).stdin(Stdio::null())).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
 }
 
 /// t-9c8mt2w9: a measurement for a person to read, not a check. Two late echoes in agent terminals (t-x4g4qo12,
@@ -410,7 +410,7 @@ fn load_average() -> String {
 #[ignore = "a measurement: run by hand with --ignored --nocapture"]
 fn measure_tui_echo_under_load_with_and_without_reads() {
     let Some(hc) = core_or_skip() else { return };
-    let python = Command::new("python3").args(["-c", "import sys; print(sys.executable)"]).output().expect("python3 to run the TUI");
+    let python = spawn::output(Command::new("python3").args(["-c", "import sys; print(sys.executable)"]).stdin(Stdio::null())).expect("python3 to run the TUI");
     let python = String::from_utf8(python.stdout).unwrap().trim().to_owned();
     let keys: usize = std::env::var("KTRLR_MEASURE_KEYS").ok().and_then(|n| n.parse().ok()).unwrap_or(100);
     let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);

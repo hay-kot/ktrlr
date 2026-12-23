@@ -90,7 +90,7 @@ struct Relay {
 
 impl Relay {
     fn spawn(argv: &[String]) -> Relay {
-        let mut child = Command::new(&argv[0]).args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut child = spawn::spawn(Command::new(&argv[0]).args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (tx, lines) = mpsc::channel();
@@ -2936,7 +2936,7 @@ fn two_machines_drive_path() {
     git(&["init", "-q"]);
     git(&["remote", "add", "origin", "git@github.com:acme/dotfiles.git"]);
     std::fs::create_dir_all(plain_checkout.path().join("sub")).unwrap();
-    let outside = local.command(&["drive", "path"]).current_dir(plain_checkout.path().join("sub")).output().unwrap();
+    let outside = spawn::output(local.command(&["drive", "path"]).current_dir(plain_checkout.path().join("sub")).stdin(Stdio::null())).unwrap();
     assert_eq!(outside.status.code(), Some(0), "{}", stderr(&outside));
     assert_eq!(String::from_utf8_lossy(&outside.stdout), format!("{}\n", local.path("data/drive/acme/dotfiles").display()));
     assert!(local.path("data/drive/acme/dotfiles").is_dir() && !machines.remote.path("data/drive/acme/dotfiles").exists(), "made on this machine only");
@@ -6614,7 +6614,7 @@ impl Cloud {
     fn login(&self, scratch: &Scratch) {
         let account = self.server().store().create_account("ada@example.com").unwrap();
         let (token, _) = self.server().auth().mint_token(&account.id, "hub", ktrlr_cloud_server::auth::Scope::Push, "").unwrap();
-        let mut child = scratch.command(&["cloud", "login", "--url", &self.url()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child = spawn::spawn(scratch.command(&["cloud", "login", "--url", &self.url()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).unwrap();
         child.stdin.take().unwrap().write_all(format!("{token}\n").as_bytes()).unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success(), "{}", stderr(&output));

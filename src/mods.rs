@@ -1870,7 +1870,8 @@ pub(crate) fn run_with(command: &str, args: &[String], opts: ExecOptions) -> Res
     // Only distro listings use wsl.exe's legacy UTF-16 output. Guest programs
     // return their own bytes, including legitimate UTF-8 NULs and CRLFs.
     let wsl_list = wsl_host && args.first().is_some_and(|a| a == "--list" || a == "-l");
-    let mut child = cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot run {command}: {e}"))?;
+    let mut child =
+        crate::spawn::spawn(cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped())).map_err(|e| format!("cannot run {command}: {e}"))?;
     // Its own thread: a child that writes before it reads would fill its output
     // pipe while we block on a full stdin pipe. A child that exits without
     // reading everything is not an error, so a broken pipe is dropped.

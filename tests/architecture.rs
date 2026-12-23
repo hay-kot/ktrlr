@@ -5,6 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+// Its `files` takes one extension; the one here takes several.
+#[allow(dead_code)]
+mod source;
+
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
@@ -111,7 +115,7 @@ const DOMAIN: &[&str] = &["ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-
 
 const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     // App: view state only. Domain data comes through the daemon (AGENTS.md, "Where code goes").
-    ("ktrlr", &["ktrlr-client", "ktrlr-proto", "ktrlr-core-client", "ktrlr-shell", "ghostty-sys", "ktrlr-vt"]),
+    ("ktrlr", &["ktrlr-client", "ktrlr-proto", "ktrlr-core-client", "ktrlr-shell", "ktrlr-spawn", "ghostty-sys", "ktrlr-vt"]),
     ("ktrl", &["ktrlr-client", "ktrlr-daemon", "ktrlr-ops", "ktrlr-proto"]),
     (
         "ktrlr-daemon",
@@ -155,9 +159,9 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
             "ktrlr-workspaces",
         ],
     ),
-    ("ktrlr-client", &["ktrlr-proto"]),
+    ("ktrlr-client", &["ktrlr-proto", "ktrlr-spawn"]),
     ("ktrlr-core-client", &["ktrlr-spawn"]),
-    ("ktrlr-shell", &[]),
+    ("ktrlr-shell", &["ktrlr-spawn"]),
     ("ghostty-sys", &[]),
     ("ktrlr-vt", &["ghostty-sys"]),
     ("ktrlr-proto", &[]),
@@ -465,10 +469,52 @@ fn raw_spawns(text: &str) -> usize {
     text.matches(".spawn()").count() + text.matches(".output()").count()
 }
 
+/// `Command::status()` calls: each `.status()` in a statement that names a command. Other types have a `status` method too.
+fn raw_statuses(text: &str) -> usize {
+    text.match_indices(".status()")
+        .filter(|(at, _)| {
+            let statement = text[..*at].rsplit([';', '{', '}']).next().unwrap_or_default();
+            ["Command::new(", "command", "cmd"].iter().any(|name| statement.contains(name))
+        })
+        .count()
+}
+
+fn product_code(text: &str) -> String {
+    text.lines().zip(source::test_lines(text)).filter(|(_, test)| !test).map(|(line, _)| format!("{line}\n")).collect()
+}
+
+/// The app starts programs from many threads, and some outlive it (the core's server), so its starts share the lock too (t-tg1bjckz).
+/// These may only shrink.
+const UNLOCKED_STARTS: &[(&str, usize, &str)] = &[
+    ("src/ui_watch.rs", 1, "samples a stall that a slow start under the lock can cause; it makes no pipe and ends within 20 s"),
+    ("src/mods/spawned.rs", 1, "taskkill, on Windows only, where a child inherits only the handles marked for it"),
+];
+
+#[test]
+fn the_app_starts_processes_only_through_ktrlr_spawn() {
+    assert_eq!(product_code("a\n#[cfg(all(test, unix))]\nmod tests {\n    x.spawn()\n}\nb\n"), "a\nb\n");
+    assert_eq!(raw_statuses("Command::new(\"x\")\n    .arg(\"y\")\n    .status(); cmd.status(); session.status(); response.status()"), 2);
+    let mut sources = Vec::new();
+    for dir in ["src", "crates/ktrlr-shell/src", "crates/ktrlr-client/src"] {
+        files(&root().join(dir), &["rs"], &mut sources);
+    }
+    let mut wrong = Vec::new();
+    for path in sources.iter().filter(|p| !p.to_string_lossy().ends_with("tests.rs")) {
+        let file = relative(path);
+        let text = product_code(&read(path));
+        let count = raw_spawns(&text) + raw_statuses(&text);
+        let cap = UNLOCKED_STARTS.iter().find(|(f, _, _)| *f == file).map_or(0, |(_, n, _)| *n);
+        if count != cap {
+            wrong.push(format!("{file}: {count} starts outside the lock, listed {cap}. Use spawn::spawn or spawn::output (lower the entry when it shrinks)"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn the_daemon_starts_processes_only_through_ktrlr_spawn() {
     let mut sources = Vec::new();
-    for dir in ["crates/ktrlr-daemon/src", "crates/ktrlr-daemon/tests", "crates/test-support/src"] {
+    for dir in ["crates/ktrlr-daemon/src", "crates/ktrlr-daemon/tests", "crates/test-support/src", "crates/ktrl/tests"] {
         files(&root().join(dir), &["rs"], &mut sources);
     }
     let found: Vec<String> = sources.iter().filter(|p| raw_spawns(&read(p)) > 0).map(|p| relative(p)).collect();

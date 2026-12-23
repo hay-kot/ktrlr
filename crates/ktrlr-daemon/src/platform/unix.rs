@@ -9,6 +9,18 @@ pub(super) const SOCKET_PATH_MAX: usize = if cfg!(target_os = "macos") { 103 } e
 /// A shutdown from `stop` wakes a read blocked on any handle of the socket, so connection reads block.
 pub(crate) const READ_POLL: Option<std::time::Duration> = None;
 
+/// Closes every file but the standard streams. The daemon lives longer than whoever started it, and macOS can hand a new process a
+/// pipe that another thread of its parent was just making: held here, that pipe never ends for its reader (t-tg1bjckz).
+/// Only for the start of the process, before it opens a file or starts a thread.
+pub(super) fn close_inherited_files() {
+    let Ok(open) = std::fs::read_dir("/dev/fd") else { return };
+    let inherited: Vec<libc::c_int> = open.flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).filter(|fd| *fd > libc::STDERR_FILENO).collect();
+    for fd in inherited {
+        // SAFETY: nothing in this process owns a file yet. The listing's own descriptor is closed already, which only fails here.
+        unsafe { libc::close(fd) };
+    }
+}
+
 pub(super) fn socket_path_len(socket: &Path) -> usize {
     use std::os::unix::ffi::OsStrExt;
     socket.as_os_str().as_bytes().len()

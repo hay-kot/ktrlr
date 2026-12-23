@@ -793,6 +793,7 @@ struct MovedEntry {
 
 impl MovedEntry {
     fn restore(&self, inner: &Inner) {
+        let _writing = crate::config::writing();
         if let Err(e) = std::fs::write(&self.path, &self.text) {
             tracing::error!(error = %e, path = %self.path.display(), "cannot put daemon.json back after core refused a rename");
         }
@@ -809,6 +810,8 @@ fn reload_config(inner: &Inner) {
 /// so the link of the new name starts with the override. Runs before core renames: a write that fails then
 /// leaves core and the file as they were. A file with no entry for `from` stays untouched.
 fn move_config_entry(inner: &Inner, from: &str, to: &str) -> Result<Option<MovedEntry>, RpcError> {
+    // The watcher reads under this lock. Without it, it could read the file half written and drop every machine's override.
+    let _writing = crate::config::writing();
     let path = inner.options.paths.config_home.join(crate::config::FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -970,5 +973,38 @@ mod path_tests {
         assert_eq!(find_on_path("codex", dirs(), ".EXE;.CMD"), None);
         let full = second.path().join("claude");
         assert_eq!(find_on_path(&full.to_string_lossy(), Vec::new(), ".CMD"), Some(second.path().join("claude.CMD")), "a path is not searched for");
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::move_config_entry;
+
+    #[test]
+    fn the_config_watcher_never_reads_a_rename_half_written() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(root.path());
+        let file = daemon.inner.options.paths.config_home.join(crate::config::FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"machines": {"box": {"argv": ["true"]}}}"#).unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let watcher = scope.spawn(|| {
+                let mut torn = 0;
+                while !done.load(Ordering::SeqCst) {
+                    let _reading = crate::config::writing();
+                    torn += usize::from(!std::fs::read_to_string(&file).unwrap().ends_with("}}}"));
+                }
+                torn
+            });
+            for _ in 0..500 {
+                move_config_entry(&daemon.inner, "box", "crate").unwrap();
+                move_config_entry(&daemon.inner, "crate", "box").unwrap();
+            }
+            done.store(true, Ordering::SeqCst);
+            assert_eq!(watcher.join().unwrap(), 0, "reads that found the file cut short");
+        });
     }
 }

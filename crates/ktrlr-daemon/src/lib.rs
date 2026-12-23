@@ -703,7 +703,8 @@ impl Daemon {
 }
 
 /// `ktrl daemon run`: take `daemon.lock`, refuse when a daemon answers, unlink
-/// a stale socket, bind and serve until `daemon.stop`.
+/// a stale socket, bind and serve until `daemon.stop`. Call it before the process opens a file or starts a thread: on Unix it
+/// closes every file above stderr first.
 pub fn run(paths: Paths) -> anyhow::Result<()> {
     platform::run(paths)
 }

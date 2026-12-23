@@ -16,7 +16,7 @@ fn recv_line(lines: &mpsc::Receiver<String>) -> Value {
 #[test]
 fn stdio_relays_the_protocol_to_an_auto_started_daemon() {
     let s = Scratch::new();
-    let mut child = s.command(&["daemon", "stdio"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = spawn::spawn(s.command(&["daemon", "stdio"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, lines) = mpsc::channel();

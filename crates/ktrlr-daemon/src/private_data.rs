@@ -11,11 +11,23 @@ pub(crate) fn lock_down(data_home: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(data_home, std::fs::Permissions::from_mode(0o700))?;
     for entry in std::fs::read_dir(data_home)? {
-        let entry = entry?;
-        // A symlink can point anywhere; its target is not the daemon's to change.
-        if entry.file_type()?.is_file() && entry.metadata()?.permissions().mode() & 0o077 != 0 {
-            std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(0o600))?;
+        match make_private(&entry?.path()) {
+            // The stores are open and in use, so SQLite's journal or a temporary file can go after the listing named it. That
+            // once ended the daemon at start (t-tg1bjckz).
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            done => done?,
         }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn make_private(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    // A symlink can point anywhere; its target is not the daemon's to change.
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_file() && meta.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
 }
@@ -59,5 +71,24 @@ mod tests {
         }
         assert_eq!(mode(&home.join("repos")), 0o755, "a folder keeps its mode");
         assert_eq!(mode(&outside), 0o644, "a link's target is left alone");
+    }
+
+    #[test]
+    fn a_file_that_goes_while_the_home_is_locked_down_does_not_fail_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let home = tempfile::tempdir().unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    let files: Vec<_> = (0..20).map(|n| home.path().join(format!("{n}.db-journal"))).collect();
+                    files.iter().for_each(|file| std::fs::write(file, "x").unwrap());
+                    files.iter().for_each(|file| std::fs::remove_file(file).unwrap());
+                }
+            });
+            let results: Vec<_> = (0..500).map(|_| super::lock_down(home.path())).collect();
+            done.store(true, Ordering::SeqCst);
+            results.into_iter().for_each(|result| result.unwrap());
+        });
     }
 }
