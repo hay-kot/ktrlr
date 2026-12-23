@@ -15,6 +15,8 @@ import { Reorder, Rename, findNode, formatShortcut } from "ktrlr-ui";
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
 const RADIUS = shell().radius;
+// The bar's one gap between its right-end buttons, and its end: slot mods get the same from the app.
+const BUTTON = shell().button;
 
 // pageKinds() names a shipped icon or "page" (features::page_icon).
 const icon = name => `mods/page-bar/${name}.svg`;
@@ -51,6 +53,9 @@ function go(h, step, open) {
 }
 
 const GAP = 2;
+
+// Whether the layout has a slot of this name (`{ "slot": "bar" }`), filled or not.
+const hasSlot = (node, slot) => node?.content?.slot === slot || (node?.children ?? []).some(c => hasSlot(c, slot));
 
 // The window's machine scope (machine.scope): its picker sits in the bar so every page shows it. The menu is the
 // sidebar mod's, so the list and the checks have one owner.
@@ -213,7 +218,10 @@ export default class PageBar extends View {
       .child(BarButton.new("page-share-button", { icon: "icons/ui/share.svg", label: "Sharing", count: waiting }));
     // Linux and Windows: the system draws no window buttons, so the bar does.
     const caption = (id, name, label, command) => button(id, `icons/ui/win-${name}.svg`, label, () => run(command));
-    return h_flex().id("page-bar-row").size_full().pl(lights).pr(8).gap(1).items_center()
+    // The bar's end belongs to its slot when the layout has one, so the slot's first mod sits one gap from the
+    // machine picker and the last one an edge from the window's (layout.rs, `SlotEnds`).
+    const end = hasSlot(root, "bar") ? 0 : BUTTON.edge;
+    return h_flex().id("page-bar-row").size_full().pl(lights).pr(end).gap(1).items_center()
       .on_window_mouse_move((e, cx) => this.reorder.move(e, cx))
       .on_window_mouse_up("left", (_e, cx) => drop(cx))
       .when(!sidebarRight, el => el.child(sidebarButton()))
@@ -225,10 +233,11 @@ export default class PageBar extends View {
         .children(tabs.filter(p => !p.pinned).map(tab))
         .child(button("page-add", "mods/page-bar/plus.svg", "Open a page", () => openOverlay({ mod: "page-menu", kind: "popup", width: 280 }))))
       .when(Boolean(w?.dev), el => el.child(devChip(w.dev)))
-      .child(div().flex_none().ml(8).child(share()))
-      .child(div().flex_none().ml(2).child(bell()))
-      .when(sidebarRight, el => el.child(sidebarButton()))
-      .child(div().flex_none().ml(4).child(machineChip(t, stop)))
+      .child(h_flex().id("page-bar-end").flex_none().ml(8).gap(BUTTON.gap).items_center()
+        .child(share())
+        .child(bell())
+        .when(sidebarRight, el => el.child(sidebarButton()))
+        .child(machineChip(t, stop)))
       .when(Boolean(w?.buttons), el => el.child(h_flex().ml(10).gap(4).flex_none()
         .child(caption("page-minimize", "min", "Minimize", "window.minimize"))
         .child(caption("page-maximize", w.maximized ? "restore" : "max", w.maximized ? "Restore" : "Maximize", "window.maximize"))

@@ -49,6 +49,11 @@ async function pageBar(tabs: Record<string, unknown>[], store: Record<string, un
   return { ran, opened, send, view: bar, render: () => bar.render(cx) as Element };
 }
 
+// The bar's controls left to right; the right end's buttons are one group (`page-bar-end`), listed one by one.
+const order = (row: Element) => row.nodes.flatMap(n => n?.calls?.id?.[0] === "page-bar-end"
+  ? (n.nodes as Element[]).map(c => c?.calls?.id?.[0])
+  : [(n?.nodes?.[0] as Element | undefined)?.calls?.id?.[0] ?? n?.calls?.id?.[0]]);
+
 const press = (el: Element, button: string, clicks = 1) =>
   (el.calls[`on_mouse_down:${button}`][0] as (e: unknown, cx: unknown) => void)({ click_count: clicks, position: { x: 0, y: 0 } }, cx);
 
@@ -226,7 +231,6 @@ test("the sidebar button folds a layout's sidebar node, or the page's own sideba
 // icon with the accent and the tooltip names the machine.
 test("the machine picker is the last control: an icon alone, tinted with the accent for one machine", async () => {
   const texts = (el: Element): string[] => el.nodes.flatMap(n => typeof n === "string" ? [n] : n?.nodes ? texts(n) : []);
-  const order = (row: Element) => row.nodes.map(n => (n?.nodes?.[0] as Element | undefined)?.calls?.id?.[0] ?? n?.calls?.id?.[0]);
 
   const all = (await pageBar(tabs, {}, { platform: "macos" })).render();
   const allIds = order(all);
@@ -249,7 +253,6 @@ test("the machine picker is the last control: an icon alone, tinted with the acc
 
 // H8: the Share button sits left of the bell, counts what waits for the host (none at 0) and opens the app's own popover.
 test("the Share button is left of the bell, counts what waits for the host and opens the app's popover", async () => {
-  const order = (row: Element) => row.nodes.map(n => (n?.nodes?.[0] as Element | undefined)?.calls?.id?.[0] ?? n?.calls?.id?.[0]);
   const waiting = (await pageBar(tabs, { "test.waiting": 3 })).render();
   const ids = order(waiting);
   expect(ids.indexOf("page-share")).toBeGreaterThan(-1);
@@ -266,4 +269,17 @@ test("the Share button is left of the bell, counts what waits for the host and o
   const bar = await pageBar(tabs);
   (bar.render().findById("page-share")!.calls.on_click[0] as () => void)();
   expect(bar.ran).toEqual([["share.popover.open"]]);
+});
+
+test("the right end's buttons sit one gap apart, and a layout with a bar slot gets the bar's end from the slot", async () => {
+  const plain = await pageBar(tabs);
+  const row = plain.render();
+  const end = row.findById("page-bar-end")!;
+  expect(end.calls.gap).toEqual([4]);
+  expect(["page-share", "page-bell", "page-machine"].map(id => end.findById(id) !== undefined)).toEqual([true, true, true]);
+  expect(row.calls.pr).toEqual([8]);
+  const slotted = await pageBar(tabs, {}, { platform: "linux" }, {
+    layout: { id: "root", children: [{ id: "topbar", children: [{ id: "page-tabs", content: { mod: "page-bar" } }, { id: "status", content: { slot: "bar" } }] }] },
+  });
+  expect(slotted.render().calls.pr).toEqual([0]);
 });

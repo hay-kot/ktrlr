@@ -50,6 +50,103 @@ pub enum Content {
     },
 }
 
+/// The narrowest a column is and still not a sidebar folded to its rail
+/// (`session_tree::RAIL`, `expanded` in ktrlr-ui).
+const RAIL: f32 = 160.0;
+
+/// A mod that fills a layout slot (mod.json `slot`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotMod {
+    pub name: String,
+    pub width: f32,
+    /// `slot_size`: the width is the mod's whole cell and the mod pads itself, so the
+    /// slot adds no gap beside it. Otherwise (`slot_width`) the width is its content,
+    /// and the slot puts `shell::BUTTON_GAP` before it.
+    pub cell: bool,
+}
+
+/// The room a slot keeps at its ends, so the mods in it and the buttons beside it
+/// are one row with one gap (`shell::BUTTON_GAP`) and one end (`shell::BAR_EDGE`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SlotEnds {
+    /// Before the first mod, when that mod is spaced by the slot.
+    lead: f32,
+    /// Before the first mod, when it pads itself (`slot_size`).
+    cell_lead: f32,
+    /// After the last mod, when that mod is spaced by the slot.
+    trail: f32,
+    /// What an empty slot keeps: its end, or nothing (None: it hides).
+    empty: Option<f32>,
+}
+
+impl SlotEnds {
+    fn of(slot: &str) -> Self {
+        use crate::ui::shell::{BAR_EDGE, BUTTON_GAP};
+        match slot {
+            // The page bar mod ends at its last button and leaves the bar's end to
+            // this slot (page-bar's main.js). A `slot_size` mod keeps the 8 px the
+            // bar had before it, so one that is not updated sits where it did.
+            "bar" => SlotEnds { lead: BUTTON_GAP, cell_lead: BAR_EDGE, trail: BAR_EDGE, empty: Some(BAR_EDGE) },
+            // The sidebar footer: mods from its left end, the gear at its right.
+            "footer" => SlotEnds { lead: BAR_EDGE, cell_lead: BAR_EDGE, trail: 0.0, empty: None },
+            _ => SlotEnds { lead: 0.0, cell_lead: 0.0, trail: 0.0, empty: None },
+        }
+    }
+}
+
+/// Turns a slot block into a row of its mods with the room between them, keeping
+/// only the mods that fit `room` (whole, in order).
+fn expand_slot(node: &mut Node, slot: &str, mods: Vec<SlotMod>, room: Option<f32>) {
+    let ends = SlotEnds::of(slot);
+    let before = |i: usize, m: &SlotMod| match (i, m.cell) {
+        (0, false) => ends.lead,
+        (0, true) => ends.cell_lead,
+        (_, false) => crate::ui::shell::BUTTON_GAP,
+        (_, true) => 0.0,
+    };
+    let after = |m: &SlotMod| if m.cell { 0.0 } else { ends.trail };
+    let mut kept = 0;
+    let mut width = 0.0;
+    for (i, m) in mods.iter().enumerate() {
+        let next = width + before(i, m) + m.width;
+        if room.is_some_and(|room| next + after(m) > room) {
+            break;
+        }
+        width = next;
+        kept = i + 1;
+    }
+    let mut children = Vec::new();
+    let spacer = |id: String, px: f32| {
+        let mut gap = Node::container(id, Axis::Row, vec![]);
+        gap.size = Some(Size::Px { px });
+        gap
+    };
+    for (i, m) in mods.into_iter().take(kept).enumerate() {
+        let lead = before(i, &m);
+        if lead > 0.0 {
+            children.push(spacer(format!("{}-gap-{i}", node.id), lead));
+        }
+        let mut block = Node::block(format!("{}-{}", node.id, m.name), Content::Mod { name: m.name.clone(), props: serde_json::json!({ "slot": slot }) });
+        block.size = Some(Size::Px { px: m.width });
+        children.push(block);
+        if i + 1 == kept && after(&m) > 0.0 {
+            width += after(&m);
+            children.push(spacer(format!("{}-end", node.id), after(&m)));
+        }
+    }
+    if children.is_empty()
+        && let Some(end) = ends.empty
+    {
+        width = end;
+        children.push(spacer(format!("{}-end", node.id), end));
+    }
+    node.hidden |= children.is_empty();
+    node.kind = Kind::Row { children };
+    node.size = Some(Size::Px { px: width });
+    // Each mod keeps its own width: two side by side are not a split to drag.
+    node.resizable = Some(false);
+}
+
 /// Which side of its node a floating block sits on. Left/right make it
 /// vertical, top/bottom horizontal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -957,45 +1054,50 @@ impl Node {
         false
     }
 
-    /// The visible child of a stack.
-    /// This tree as shown with disabled features (features.rs): their mods'
-    /// blocks and floats and their nodes hidden, and containers they left with
-    /// nothing to show hidden too. None when nothing is hidden.
     /// The tree with each slot block turned into a row of the mods that fill it
-    /// (`fill(slot)`: name and width, in order), as wide as they are together.
-    /// A slot nothing fills is hidden. None when the tree has no slot.
-    pub fn expand_slots(&self, fill: &dyn Fn(&str) -> Vec<(String, f32)>) -> Option<Node> {
-        fn visit(node: &mut Node, fill: &dyn Fn(&str) -> Vec<(String, f32)>, changed: &mut bool) {
+    /// (`fill(slot)`, in order), spaced by the slot's rule (`SlotEnds::of`) and as
+    /// wide as they are together. Where the slot's room is known (it sits in a
+    /// column of fixed width, a sidebar), the mods that do not fit drop from the
+    /// end, whole. None when the tree has no slot.
+    pub fn expand_slots(&self, fill: &dyn Fn(&str) -> Vec<SlotMod>) -> Option<Node> {
+        fn fixed_width(n: &Node) -> f32 {
+            match n.size {
+                Some(Size::Px { px }) => px,
+                _ => n.min.unwrap_or(0.0),
+            }
+        }
+        // `room`: the width this node may take, when its ancestors fix it.
+        fn visit(node: &mut Node, room: Option<f32>, fill: &dyn Fn(&str) -> Vec<SlotMod>, changed: &mut bool) {
             if let Some(Content::Slot { slot }) = node.content() {
                 let slot = slot.clone();
-                let mods = fill(&slot);
-                let width: f32 = mods.iter().map(|(_, px)| px).sum();
-                let children = mods
-                    .into_iter()
-                    .map(|(name, px)| {
-                        let mut block = Node::block(format!("{}-{name}", node.id), Content::Mod { name, props: serde_json::json!({ "slot": slot }) });
-                        block.size = Some(Size::Px { px });
-                        block
-                    })
-                    .collect::<Vec<_>>();
-                node.hidden |= children.is_empty();
-                node.kind = Kind::Row { children };
-                node.size = Some(Size::Px { px: width });
-                // Each mod keeps its own slot_size: two side by side are not a split to drag.
-                node.resizable = Some(false);
+                expand_slot(node, &slot, fill(&slot), room);
                 *changed = true;
-            } else if let Some(children) = node.children_mut() {
-                for child in children {
-                    visit(child, fill, changed);
-                }
+                return;
+            }
+            let row = matches!(node.kind, Kind::Row { .. });
+            let Some(children) = node.children_mut() else { return };
+            let fixed: f32 = children.iter().filter(|c| !c.hidden && !matches!(c.content(), Some(Content::Slot { .. }))).map(fixed_width).sum();
+            for child in children {
+                let is_slot = matches!(child.content(), Some(Content::Slot { .. }));
+                let child_room = match (row, child.size) {
+                    // A row this narrow is a sidebar folded to its rail: its slots show nothing.
+                    (true, _) if is_slot => room.map(|w| if w < RAIL { 0.0 } else { (w - fixed).max(0.0) }),
+                    (true, Some(Size::Px { px })) => Some(px),
+                    (true, _) => None,
+                    (false, _) => room,
+                };
+                visit(child, child_room, fill, changed);
             }
         }
         let mut tree = self.clone();
         let mut changed = false;
-        visit(&mut tree, fill, &mut changed);
+        visit(&mut tree, None, fill, &mut changed);
         changed.then_some(tree)
     }
 
+    /// This tree as shown with disabled features (features.rs): their mods'
+    /// blocks and floats and their nodes hidden, and containers they left with
+    /// nothing to show hidden too. None when nothing is hidden.
     pub fn hide_features(&self, mod_off: &dyn Fn(&str) -> bool, node_off: &dyn Fn(&str) -> bool) -> Option<Node> {
         fn mod_name(content: &Content) -> Option<&str> {
             match content {
@@ -1145,31 +1247,160 @@ pub fn snap(x: f32, y: f32, w: f32, h: f32) -> (Edge, Align) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_slot_becomes_a_row_of_the_mods_that_fill_it() {
-        let tree: Node = serde_json::from_value(serde_json::json!({
+    fn spaced(name: &str, width: f32) -> SlotMod {
+        SlotMod { name: name.into(), width, cell: false }
+    }
+
+    fn cell(name: &str, width: f32) -> SlotMod {
+        SlotMod { name: name.into(), width, cell: true }
+    }
+
+    /// Each child of an expanded slot: its id and width, and the mod it shows (None: room).
+    fn slot_row(tree: &Node, id: &str) -> Vec<(String, f32, Option<String>)> {
+        let slot = tree.find(id).unwrap();
+        slot.children()
+            .iter()
+            .map(|c| {
+                let Some(Size::Px { px }) = c.size else { panic!("{} has no px width", c.id) };
+                let name = match c.content() {
+                    Some(Content::Mod { name, props }) => {
+                        assert!(props["slot"].is_string(), "a slot mod's props name its slot");
+                        Some(name.clone())
+                    }
+                    _ => None,
+                };
+                (c.id.clone(), px, name)
+            })
+            .collect()
+    }
+
+    fn bar_tree() -> Node {
+        serde_json::from_value(serde_json::json!({
             "id": "top", "type": "row", "children": [
                 { "id": "bar", "type": "block", "size": { "weight": 1 }, "content": { "mod": "page-bar" } },
                 { "id": "status", "type": "block", "content": { "slot": "bar" } }
             ]
         }))
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn a_slot_becomes_a_row_of_the_mods_that_fill_it() {
+        let tree = bar_tree();
         assert!(matches!(tree.find("status").unwrap().content(), Some(Content::Slot { slot }) if slot == "bar"));
-        let filled = tree.expand_slots(&|slot| if slot == "bar" { vec![("approvals".into(), 40.0), ("docker".into(), 36.0)] } else { vec![] }).unwrap();
+        let filled = tree.expand_slots(&|slot| if slot == "bar" { vec![spaced("approvals", 28.0), spaced("usage", 60.0)] } else { vec![] }).unwrap();
         let status = filled.find("status").unwrap();
-        assert_eq!(status.size, Some(Size::Px { px: 76.0 }));
         assert!(!status.hidden);
         assert!(!status.resizable(), "no drag edge between the mods in a slot");
-        let kids: Vec<_> = status.children().iter().map(|c| (c.id.clone(), c.content().cloned(), c.size)).collect();
+        assert_eq!(filled.find("status-approvals").unwrap().content(), Some(&Content::Mod { name: "approvals".into(), props: serde_json::json!({"slot": "bar"}) }));
+        // One gap before each mod, the page bar's machine picker included, and the bar's end after the last.
         assert_eq!(
-            kids,
+            slot_row(&filled, "status"),
             [
-                ("status-approvals".to_owned(), Some(Content::Mod { name: "approvals".into(), props: serde_json::json!({"slot": "bar"}) }), Some(Size::Px { px: 40.0 })),
-                ("status-docker".to_owned(), Some(Content::Mod { name: "docker".into(), props: serde_json::json!({"slot": "bar"}) }), Some(Size::Px { px: 36.0 })),
+                ("status-gap-0".to_owned(), 4.0, None),
+                ("status-approvals".to_owned(), 28.0, Some("approvals".to_owned())),
+                ("status-gap-1".to_owned(), 4.0, None),
+                ("status-usage".to_owned(), 60.0, Some("usage".to_owned())),
+                ("status-end".to_owned(), 8.0, None),
             ]
         );
-        assert!(tree.expand_slots(&|_| vec![]).unwrap().find("status").unwrap().hidden, "nothing fills it");
+        assert_eq!(status.size, Some(Size::Px { px: 104.0 }));
         assert!(filled.find("bar").is_some() && tree.find("bar").unwrap().expand_slots(&|_| vec![]).is_none(), "no slot, no copy");
+    }
+
+    /// A mod.json with only `slot_size` pads itself inside its cell, as before `slot_width`: it gets the 8 px the page
+    /// bar used to end with, nothing between it and its neighbours, and no end after it, so it sits where it did.
+    #[test]
+    fn a_slot_size_mod_keeps_the_room_it_had_before_the_gap_rule() {
+        let filled = bar_tree().expand_slots(&|_| vec![cell("approvals", 36.0), cell("docker", 40.0)]).unwrap();
+        assert_eq!(
+            slot_row(&filled, "status"),
+            [("status-gap-0".to_owned(), 8.0, None), ("status-approvals".to_owned(), 36.0, Some("approvals".to_owned())), ("status-docker".to_owned(), 40.0, Some("docker".to_owned())),]
+        );
+        let mixed = bar_tree().expand_slots(&|_| vec![cell("approvals", 36.0), spaced("usage", 60.0)]).unwrap();
+        let widths: Vec<f32> = slot_row(&mixed, "status").into_iter().map(|(_, px, _)| px).collect();
+        assert_eq!(widths, [8.0, 36.0, 4.0, 60.0, 8.0], "a spaced mod after it still gets the gap and the end");
+    }
+
+    /// The page bar leaves its end to the slot, so an empty bar slot keeps the end and the bar's last button stays put.
+    #[test]
+    fn an_empty_bar_slot_keeps_the_bars_end_and_other_empty_slots_hide() {
+        let empty = bar_tree().expand_slots(&|_| vec![]).unwrap();
+        let status = empty.find("status").unwrap();
+        assert!(!status.hidden);
+        assert_eq!(status.size, Some(Size::Px { px: 8.0 }));
+        assert_eq!(slot_row(&empty, "status"), [("status-end".to_owned(), 8.0, None)]);
+        let footer = sidebar(268.0).expand_slots(&|_| vec![]).unwrap();
+        assert!(footer.find("footer-slot").unwrap().hidden, "nothing new shows in the footer unless a mod asks");
+    }
+
+    fn sidebar(width: f32) -> Node {
+        serde_json::from_value(serde_json::json!({
+            "id": "page", "type": "row", "children": [
+                { "id": "sidebar", "type": "column", "size": { "px": width }, "children": [
+                    { "id": "lists", "type": "block", "size": { "weight": 1 }, "content": { "terminal": "none" } },
+                    { "id": "footer", "type": "column", "size": { "px": 32 }, "children": [
+                        { "id": "footer-row", "type": "row", "children": [
+                            { "id": "footer-slot", "type": "block", "content": { "slot": "footer" } },
+                            { "id": "foot", "type": "block", "size": { "weight": 1 }, "min": 44, "content": { "mod": "sidebar" } }
+                        ]}
+                    ]}
+                ]},
+                { "id": "work", "type": "block", "size": { "weight": 1 }, "content": { "terminal": "none" } }
+            ]
+        }))
+        .unwrap()
+    }
+
+    /// The footer starts its mods at its left end, one gap apart, and leaves the right to the settings button.
+    #[test]
+    fn a_footer_slot_spaces_its_mods_from_the_sidebars_left_end() {
+        let filled = sidebar(268.0).expand_slots(&|slot| if slot == "footer" { vec![spaced("usage", 64.0), spaced("approvals", 28.0)] } else { vec![] }).unwrap();
+        let widths: Vec<(f32, Option<String>)> = slot_row(&filled, "footer-slot").into_iter().map(|(_, px, name)| (px, name)).collect();
+        assert_eq!(widths, [(8.0, None), (64.0, Some("usage".into())), (4.0, None), (28.0, Some("approvals".into()))]);
+        assert_eq!(filled.find("footer-slot").unwrap().size, Some(Size::Px { px: 104.0 }));
+    }
+
+    /// The footer's room is the sidebar's width less the settings button's (its block's `min`). Mods that do not fit
+    /// drop from the end, whole, never cut in half; a wider sidebar shows them again.
+    #[test]
+    fn footer_mods_that_do_not_fit_drop_whole_from_the_end() {
+        let five = || (0..5).map(|i| spaced(&format!("m{i}"), 40.0)).collect::<Vec<_>>();
+        let shown = |width: f32| -> Vec<String> {
+            let filled = sidebar(width).expand_slots(&|_| five()).unwrap();
+            slot_row(&filled, "footer-slot").into_iter().filter_map(|(_, _, name)| name).collect()
+        };
+        // The room is the width less 44: 8 + 40 for the first mod, then 4 + 40 a mod. Five need exactly 224.
+        assert_eq!(shown(268.0).len(), 5);
+        assert_eq!(shown(240.0), ["m0", "m1", "m2", "m3"]);
+        assert_eq!(shown(200.0), ["m0", "m1", "m2"]);
+        let slot = sidebar(240.0).expand_slots(&|_| five()).unwrap();
+        let Some(Size::Px { px }) = slot.find("footer-slot").unwrap().size else { panic!() };
+        assert!(px + 44.0 <= 240.0, "the settings button keeps its room: {px}");
+    }
+
+    /// A sidebar folded to its rail (44 px, 76 on macOS) is the settings button alone: its footer slot shows nothing.
+    #[test]
+    fn a_sidebar_folded_to_its_rail_shows_no_footer_mods() {
+        for rail in [44.0, 76.0, 159.0] {
+            let filled = sidebar(rail).expand_slots(&|_| vec![spaced("dot", 8.0)]).unwrap();
+            assert!(filled.find("footer-slot").unwrap().hidden, "rail {rail}");
+        }
+        assert!(!sidebar(160.0).expand_slots(&|_| vec![spaced("dot", 8.0)]).unwrap().find("footer-slot").unwrap().hidden);
+    }
+
+    /// Every shipped layout with a sidebar footer gives mods its slot, and the hairline spans the slot and the button.
+    #[test]
+    fn shipped_sidebar_footers_have_the_footer_slot() {
+        for (name, text) in [("code", include_str!("../defaults/layouts/code.json")), ("main", include_str!("../defaults/layouts/main.json"))] {
+            let tree: Node = serde_json::from_str(text).unwrap();
+            let footer = tree.find("sidebar-footer").unwrap_or_else(|| panic!("{name}: no sidebar-footer"));
+            let slot = footer.walk().into_iter().find(|n| matches!(n.content(), Some(Content::Slot { slot }) if slot == "footer"));
+            assert!(slot.is_some(), "{name}: the sidebar footer has no footer slot");
+            assert!(tree.find("sidebar-footer-rule").is_some_and(|rule| rule.background.is_some()), "{name}: the footer's hairline");
+            let filled = tree.expand_slots(&|slot| if slot == "footer" { vec![spaced("usage", 64.0)] } else { vec![] }).unwrap();
+            assert!(filled.find("sidebar-footer-slot-usage").is_some(), "{name}: the mod shows in a wide sidebar");
+        }
     }
 
     use super::*;

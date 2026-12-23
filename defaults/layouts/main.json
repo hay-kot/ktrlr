@@ -308,16 +308,50 @@
         },
         {
           "id": "sidebar-footer",
-          "type": "block",
+          "type": "column",
           "size": {
             "px": 32
           },
-          "content": {
-            "mod": "sidebar",
-            "props": {
-              "part": "foot"
+          "resizable": false,
+          "children": [
+            {
+              "id": "sidebar-footer-rule",
+              "type": "row",
+              "size": {
+                "px": 1
+              },
+              "background": "border",
+              "children": []
+            },
+            {
+              "id": "sidebar-footer-row",
+              "type": "row",
+              "resizable": false,
+              "children": [
+                {
+                  "id": "sidebar-footer-slot",
+                  "type": "block",
+                  "content": {
+                    "slot": "footer"
+                  }
+                },
+                {
+                  "id": "sidebar-foot",
+                  "type": "block",
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 44,
+                  "content": {
+                    "mod": "sidebar",
+                    "props": {
+                      "part": "foot"
+                    }
+                  }
+                }
+              ]
             }
-          }
+          ]
         }
       ]
     },

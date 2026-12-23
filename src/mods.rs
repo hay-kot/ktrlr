@@ -850,15 +850,32 @@ pub struct Hint {
     /// The pages it ships and the group each lists under (`pageKinds()`).
     #[serde(default)]
     pub pages: Vec<crate::features::ModPage>,
-    /// The layout slot it fills (`"bar"`: the page bar's right end, as a pill), wherever a layout has one.
+    /// The layout slot it fills, wherever a layout has one: `"bar"` (the page bar's right end) or `"footer"` (the sidebar
+    /// footer, left of the settings button).
     #[serde(default)]
     pub slot: Option<String>,
-    /// Its width in that slot, in px. Default 40.
+    /// Its content's width in that slot, in px (a `BarButton` is `shell().button.size`). The app puts the bar's one
+    /// gap between it and its neighbours. Wins over `slot_size`.
+    #[serde(default)]
+    pub slot_width: Option<f32>,
+    /// Its whole cell in that slot, in px, its own padding included: the app adds no gap beside it. Default 40. Prefer
+    /// `slot_width`.
     #[serde(default)]
     pub slot_size: Option<f32>,
 }
 
-/// A slotted mod's width when its mod.json gives none.
+impl Hint {
+    /// How this mod fills its slot: its content width, spaced by the slot, or its whole cell.
+    pub fn slot_fill(&self, name: &str) -> crate::layout::SlotMod {
+        let px = |v: Option<f32>| v.filter(|px| px.is_finite() && *px > 0.0);
+        match (px(self.slot_width), px(self.slot_size)) {
+            (Some(width), _) => crate::layout::SlotMod { name: name.to_owned(), width, cell: false },
+            (None, size) => crate::layout::SlotMod { name: name.to_owned(), width: size.unwrap_or(SLOT_SIZE), cell: true },
+        }
+    }
+}
+
+/// A slotted mod's cell when its mod.json gives no width.
 pub const SLOT_SIZE: f32 = 40.0;
 
 fn parse_link_rules(source: &std::io::Result<String>, link_manifest: bool) -> Result<Vec<links::Rule>, String> {
@@ -2627,7 +2644,8 @@ fn shared_components(module: HostModule) -> HostModule {
             let count = args.props().get("count").and_then(HostValue::as_number).unwrap_or(0.0).max(0.0) as usize;
             let enabled = args.props().get("enabled").and_then(HostValue::as_bool).unwrap_or(true);
             let tone = if text(&args, "tone") == "danger" { crate::ui::shell::ButtonTone::Danger } else { crate::ui::shell::ButtonTone::Plain };
-            crate::ui::shell::bar_button(args.id().to_owned(), &text(&args, "icon"), text(&args, "label"), count, enabled, tone).into_any_element()
+            let reading = Some(text(&args, "text")).filter(|t| !t.is_empty()).map(gpui::SharedString::from);
+            crate::ui::shell::bar_button(args.id().to_owned(), &text(&args, "icon"), text(&args, "label"), count, enabled, tone, reading).into_any_element()
         })
         .component("Chip", move |args, _, _| crate::ui::chip(text(&args, "label"), None, chip_tone(&text(&args, "tone"))).into_any_element())
         .component("SectionLabel", move |args, _, _| crate::ui::section_label(text(&args, "text")).into_any_element())
@@ -3105,6 +3123,19 @@ mod tests {
         let inst = |name: &str| Instance { name: name.into(), props: Value::Null };
         assert_eq!(mod_store_path(home, &inst("orchestration:board")), home.join("data/orchestration--board/store.json"));
         assert_eq!(mod_store_path(home, &inst("board")), home.join("data/board/store.json"));
+    }
+
+    /// `slot_width` is the content, which the slot spaces; `slot_size` is the whole cell, which it does not, and stays
+    /// the reading of a mod.json that has only it (40 when neither is there).
+    #[test]
+    fn slot_width_is_content_and_slot_size_is_the_whole_cell() {
+        let hint = |text: &str| serde_json::from_str::<Hint>(text).unwrap().slot_fill("m");
+        let fill = |width: f32, cell: bool| crate::layout::SlotMod { name: "m".into(), width, cell };
+        assert_eq!(hint(r#"{ "slot": "bar", "slot_width": 28 }"#), fill(28.0, false));
+        assert_eq!(hint(r#"{ "slot": "bar", "slot_width": 28, "slot_size": 36 }"#), fill(28.0, false));
+        assert_eq!(hint(r#"{ "slot": "bar", "slot_size": 36 }"#), fill(36.0, true));
+        assert_eq!(hint(r#"{ "slot": "bar" }"#), fill(SLOT_SIZE, true));
+        assert_eq!(hint(r#"{ "slot": "bar", "slot_width": 0, "slot_size": 36 }"#), fill(36.0, true), "a width of 0 is no width");
     }
 
     #[test]

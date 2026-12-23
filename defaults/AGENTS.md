@@ -341,11 +341,19 @@ A layout is a tree of nodes. Four types:
   with `props: {part: "terminals"}` lists the terminals of every other space
   (`spaces()[i].session` false: the plain terminals space, and spaces that
   `space.new` made) under Terminals, with a + for a new one.
-  `{ "slot": "bar" }` is a place mods fill: every mod whose mod.json says
-  `"slot": "bar"` shows there side by side, by name, each `slot_size` px wide
-  (default 40), and the block is as wide as they are together (hidden when none
-  does). Code, Tasks, Runs and Drive have one at the right end of the page
-  bar (`topbar` is a row of `page-tabs` and `status`). The slot was named
+  `{ "slot": "<name>" }` is a place mods fill: every mod whose mod.json says
+  `"slot": "<name>"` shows there side by side, by name, and the block is as
+  wide as they are together. The app spaces them: one 4 px gap before each mod
+  with `slot_width` (`shell().button.gap`), none beside a mod with only
+  `slot_size`, which pads itself. Code, Tasks, Runs and Drive have `bar` at
+  the right end of the page bar (`topbar` is a row of `page-tabs` and
+  `status`): the page bar ends at its machine picker and the slot keeps the
+  bar's 8 px end (`shell().button.edge`), also when no mod fills it. Code and
+  Main have `footer` in the sidebar footer (`sidebar-footer-slot`, left of
+  the settings button): its mods start 8 px from the sidebar's left edge, and
+  it hides when no mod fills it. A slot in a column of fixed width (a sidebar)
+  shows the mods that fit, whole, in name order, and drops the rest; in a
+  sidebar folded to its rail (under 160 px) it shows none. The slot was named
   `status` before: a layout or mod.json that still says so is rewritten on
   start (a plugin's is read as `bar` and its problems say so), but a mod's
   JS that compares `props().slot` to `"status"` must now compare to `"bar"`.
@@ -2997,9 +3005,19 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
   never by building a path from `icon`. `ktrlr check` warns about a view
   whose icon resolves nowhere.
 
-- `"slot": "bar"` in `mod.json` (with `"slot_size": <px>`, default 40) shows
-  the mod in every layout's bar slot, the right end of the page bar: a pill
-  with a count. Its props are `{ "slot": "bar" }`. A copy
+- `"slot": "bar"` in `mod.json` shows the mod in every layout's bar slot, the
+  right end of the page bar, one gap after the machine picker. `"slot":
+  "footer"` shows it in the sidebar footer instead, left of the settings
+  button; it shows only while the sidebar is open and wide enough, and
+  `mod.open` and the palette still open its popup. The two slots draw the
+  same button, so a mod moves between them by changing `slot` alone. Give
+  `"slot_width": <px>`, the width of what you draw (`shell().button.size`
+  for one `BarButton`, or the widest a `BarButton` with `text` gets): the
+  app adds the gap. `"slot_size": <px>` (default 40) is the older form, the
+  whole cell with your own padding; `slot_width` wins when both are there.
+  Draw a `BarButton` (`text` for a short reading such as "42%") rather than
+  your own button, and do not pad it. Its props are `{ "slot": "bar" }` or
+  `{ "slot": "footer" }`. A copy
   runs while its page shows and starts again on another page, so keep what
   must survive (ids already announced) in `localStorage`, and paint the last
   known value at once. Keep its width fixed and never return nothing: with

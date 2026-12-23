@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Plugins
+
+#### Features
+
+- A mod can show in the sidebar footer, left of the settings button: put `"slot": "footer"` in its `mod.json`. It shows on the Code and Main layouts with no copy of the layout, while the sidebar is open and wider than its rail. Mods that do not fit drop from the end, whole.
+- A mod in the page bar or the footer can give `"slot_width"`, the width of what it draws, and Ktrlr puts the same gap beside it as between its own buttons. `slot_size` still works as before: the whole cell, with the mod's own padding.
+- `BarButton` takes a `text` prop, a short reading beside the icon such as "42%", so a mod no longer draws its own button for it.
+
+#### Improvements
+
+- The buttons at the right end of the page bar, Share, the bell and the machine picker, sit one gap apart, and the first mod after them sits at that same gap.
+
 ## [0.1.338] - 2026-12-23
 
 ### Machines

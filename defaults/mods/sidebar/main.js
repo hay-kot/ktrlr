@@ -118,8 +118,11 @@ export default class SheetSide extends View {
       .relative().when(Boolean(updates().app.ready), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
     if (narrow) return h_flex().size_full().items_center().justify_center().child(settings.w(22));
 
-    // A hairline like the one over Agents: a long list ends here instead of running into the footer.
-    return h_flex().size_full().px(8).items_center().justify_end().border_t(1).border_color(t.border)
+    // A hairline like the one over Agents: a long list ends here instead of running into the footer. The shipped
+    // layouts draw it as a row over the whole footer, slot mods included; a layout made before that still has the
+    // footer as this one block, and the block draws it.
+    const ownRule = findNode(layout(), "sidebar-footer")?.type === "block";
+    return h_flex().size_full().px(8).items_center().justify_end().when(ownRule, el => el.border_t(1).border_color(t.border))
       .child(settings);
   }
 

@@ -2089,12 +2089,8 @@ impl AppWindow {
     }
 
     /// The mods that fill a layout slot: shown mods whose feature is on, by name.
-    fn slot_mods(&self, slot: &str) -> Vec<(String, f32)> {
-        self.folders
-            .iter()
-            .filter(|(name, f)| f.has_view && f.hint.slot.as_deref() == Some(slot) && crate::features::mod_enabled(name))
-            .map(|(name, f)| (name.clone(), f.hint.slot_size.filter(|px| px.is_finite() && *px > 0.0).unwrap_or(mods::SLOT_SIZE)))
-            .collect()
+    fn slot_mods(&self, slot: &str) -> Vec<crate::layout::SlotMod> {
+        self.folders.iter().filter(|(name, f)| f.has_view && f.hint.slot.as_deref() == Some(slot) && crate::features::mod_enabled(name)).map(|(name, f)| f.hint.slot_fill(name)).collect()
     }
 
     /// Records whether the block a mod copy fills has nothing to show. Only a block whose
@@ -12955,7 +12951,7 @@ impl AppWindow {
         self.link_errors.retain(|name, _| found.contains_key(name) && !edited.contains(name));
         let view_changed = edited.iter().any(|name| {
             let (old, new) = (&self.folders[name], &found[name]);
-            old.has_view != new.has_view || old.hint.slot != new.hint.slot || old.hint.slot_size != new.hint.slot_size
+            old.has_view != new.has_view || old.hint.slot != new.hint.slot || old.hint.slot_size != new.hint.slot_size || old.hint.slot_width != new.hint.slot_width
         });
         self.folders = found;
         if added || removed || view_changed {
@@ -24132,8 +24128,9 @@ export default class Section extends View {
     }
 
     /// hc-nodhzioi: `{ "slot": "bar" }` in a layout shows each mod whose mod.json
-    /// says `"slot": "bar"`, at its `slot_size`, with props `{ slot }`; a slot
-    /// nothing fills takes no room, and a mod whose feature is off leaves it.
+    /// says `"slot": "bar"`, at its `slot_size`, with props `{ slot }`; a bar slot
+    /// nothing fills keeps only the bar's end and copies no mod, and a mod whose
+    /// feature is off leaves it.
     #[gpui::test]
     fn status_slot(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
@@ -24172,7 +24169,7 @@ export default class Pill extends View {
             })
         };
         let (empty, copies) = status(&view, cx);
-        assert!(empty.hidden && copies.is_empty(), "nothing fills it: no room taken");
+        assert!(copies.is_empty() && empty.size == Some(crate::layout::Size::Px { px: crate::ui::shell::BAR_EDGE }), "nothing fills it: the bar's end alone");
         assert!(matches!(view.update(cx, |this, _| this.chrome.find("status").unwrap().content().cloned()), Some(crate::layout::Content::Slot { .. })), "the layout keeps its slot");
 
         let pill = crate::mods::mods_dir().join("pill");
@@ -24184,7 +24181,7 @@ export default class Pill extends View {
         cx.run_until_parked();
         let (filled, copies) = status(&view, cx);
         assert!(!filled.hidden);
-        assert_eq!(filled.size, Some(crate::layout::Size::Px { px: 52.0 }));
+        assert_eq!(filled.size, Some(crate::layout::Size::Px { px: crate::ui::shell::BAR_EDGE + 52.0 }));
         assert_eq!(copies, ["status-pill"]);
         assert_eq!(crate::mods::shared("pill.props"), Some(json!({"slot": "bar"})));
 
@@ -24195,7 +24192,7 @@ export default class Pill extends View {
         });
         cx.run_until_parked();
         let (off, copies) = status(&view, cx);
-        assert!(off.hidden && copies.is_empty(), "its feature is off: {off:?} {copies:?}");
+        assert!(copies.is_empty() && off.size == empty.size, "its feature is off: {off:?} {copies:?}");
     }
 
     #[test]
@@ -24904,6 +24901,76 @@ export default class Pill extends View {
         assert!(opened(&view, cx, "mod-pill").is_none(), "its click is the same press: still closed");
         from_pill(&view, cx);
         assert!(opened(&view, cx, "mod-pill").is_some(), "the next click opens it");
+    }
+
+    #[test]
+    fn a_footer_mod_shows_beside_the_settings_button_and_opens_its_popup_above() {
+        in_own_process("footer_slot");
+    }
+
+    /// t-xqbxlk51: a mod whose mod.json says `"slot": "footer"` shows in the sidebar footer, at the footer's left end,
+    /// and `mod.open` (its click, the palette) hangs its popup from it, above, since the footer is at the window's bottom.
+    /// Folding the sidebar to its rail takes the mod away and leaves the settings button.
+    #[gpui::test]
+    fn footer_slot(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("footer_slot") {
+            return;
+        }
+        let script = r#"
+import { View, div } from "gpui-kit";
+export default class Pill extends View {
+  render() { return div().w(28).h(28); }
+}
+"#;
+        let layout = json!({
+            "id":"root", "type":"row",
+            "children":[
+                {"id":"sidebar","type":"column","size":{"px":268},"children":[
+                    {"id":"lists","type":"block","size":{"weight":1},"content":{"terminal":"none"}},
+                    {"id":"sidebar-footer","type":"column","size":{"px":32},"children":[
+                        {"id":"sidebar-footer-row","type":"row","children":[
+                            {"id":"sidebar-footer-slot","type":"block","content":{"slot":"footer"}},
+                            {"id":"sidebar-foot","type":"block","size":{"weight":1},"min":44,"content":{"terminal":"none"}}
+                        ]}
+                    ]}
+                ]},
+                {"id":"page","type":"block","size":{"weight":1},"content":{"terminal":"none"}}
+            ]
+        });
+        let (view, cx) = open_window(cx, "pill", script, layout);
+        std::fs::write(crate::mods::mods_dir().join("pill/mod.json"), r#"{ "place": "none", "slot": "footer", "slot_width": 28, "overlay": { "kind": "popup", "width": 300, "height": 200 } }"#)
+            .unwrap();
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        let draw = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw(cx);
+        let (slot, sidebar, foot) = view.update(cx, |this, _| {
+            let b = this.bounds.borrow();
+            (b.get("sidebar-footer-slot-pill").copied(), b.get("sidebar").copied().unwrap(), b.get("sidebar-foot").copied().unwrap())
+        });
+        let slot = slot.expect("the mod shows in the footer");
+        let z = crate::settings::z;
+        assert_eq!(slot.left() - sidebar.left(), z(crate::ui::shell::BAR_EDGE), "the footer's edge before it");
+        assert!(foot.right() == sidebar.right() && slot.right() <= foot.left(), "the settings button keeps the right end");
+
+        view.update_in(cx, |this, window, cx| this.run_as("mod.open", json!({"name":"pill"}), false, window, cx));
+        cx.run_until_parked();
+        draw(cx);
+        let anchor = view.update(cx, |this, _| this.overlays.iter().find(|o| o.id == "mod-pill").and_then(|o| o.anchor));
+        assert_eq!(anchor, Some(slot), "the popup hangs from the footer mod");
+        if let Some(popup) = view.update(cx, |this, _| this.bounds.borrow().get("overlay:mod-pill").copied()) {
+            assert!(popup.bottom() <= slot.top(), "no room below the footer: it opens above ({popup:?} over {slot:?})");
+        }
+        view.update_in(cx, |this, window, cx| this.close_overlay("mod-pill", window, cx));
+
+        view.update_in(cx, |this, window, cx| this.run_as("layout.resize", json!({"id":"sidebar","px":44}), false, window, cx));
+        cx.run_until_parked();
+        let shown = view.update(cx, |this, _| this.shown_chrome().find("sidebar-footer-slot").map(|n| n.hidden));
+        assert_eq!(shown, Some(true), "a rail shows no footer mods");
     }
 
     #[test]

@@ -28,6 +28,14 @@ pub const TAB_RADIUS: f32 = 8.0;
 pub const BUTTON: f32 = TAB;
 pub const BUTTON_RADIUS: f32 = TAB_RADIUS;
 pub const BUTTON_ICON: f32 = 15.0;
+/// The one gap between two buttons at the page bar's right end, ktrlr's own and the slot mods' alike, and between the
+/// mods in the sidebar footer.
+pub const BUTTON_GAP: f32 = 4.0;
+/// The room between the last button and the end of its bar (the page bar's right end, the footer's left).
+pub const BAR_EDGE: f32 = 8.0;
+/// A bar button with text beside its icon: the padding at each side and the gap between icon and text.
+pub const BUTTON_TEXT_PAD: f32 = 7.0;
+pub const BUTTON_TEXT_GAP: f32 = 5.0;
 /// A button's count, over the icon's top-right corner, never beside it: every counted button in the bar keeps the same
 /// width and centre line (t-myurbraa). Its left edge is fixed just right of the icon's centre, so a wider count ("99+")
 /// grows to the right, past the button's edge, instead of over the icon.
@@ -43,7 +51,7 @@ pub fn spec() -> serde_json::Value {
     let mut spec = serde_json::json!({
         "bar": BAR,
         "tab": { "height": TAB, "radius": TAB_RADIUS },
-        "button": { "size": BUTTON, "radius": BUTTON_RADIUS, "icon": BUTTON_ICON },
+        "button": { "size": BUTTON, "radius": BUTTON_RADIUS, "icon": BUTTON_ICON, "gap": BUTTON_GAP, "edge": BAR_EDGE },
         "badge": { "height": BADGE, "text": BADGE_TEXT, "top": BADGE_TOP, "left": BADGE_LEFT },
         "status": crate::status::spec(),
         "switch": super::switch::spec(),
@@ -71,7 +79,9 @@ pub enum ButtonTone {
 
 /// The page bar's one icon button. `icon` is an asset path (`mods/<mod>/<name>.svg`). The count's badge is always
 /// there and fades out at 0, so a count that comes and goes never moves the bar. Clicks belong to the caller.
-pub fn bar_button(id: impl Into<SharedString>, icon: &str, label: impl Into<SharedString>, count: usize, enabled: bool, tone: ButtonTone) -> Stateful<Div> {
+/// `text` (a mod's short reading, "42%") sits right of the icon in the icon's ink; the button is at least as wide as
+/// both and grows to fill its parent's row.
+pub fn bar_button(id: impl Into<SharedString>, icon: &str, label: impl Into<SharedString>, count: usize, enabled: bool, tone: ButtonTone, text: Option<SharedString>) -> Stateful<Div> {
     let id: SharedString = id.into();
     let label: SharedString = label.into();
     let ink = match tone {
@@ -79,26 +89,32 @@ pub fn bar_button(id: impl Into<SharedString>, icon: &str, label: impl Into<Shar
         ButtonTone::Plain if enabled => c("muted"),
         ButtonTone::Plain => c("dim"),
     };
+    let brightens = enabled && tone == ButtonTone::Plain;
     let group = SharedString::from(format!("{id}-group"));
-    div()
-        .id(id)
-        .group(group.clone())
-        .relative()
-        .flex_none()
-        .size(z(BUTTON))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(z(BUTTON_RADIUS))
+    let button = div().id(id).group(group.clone()).relative().flex_none().flex().items_center().justify_center().rounded(z(BUTTON_RADIUS));
+    let button = match &text {
+        // It grows to the width its parent gives it, so in a slot it fills the mod's `slot_width` and its hover fill
+        // ends where the next gap starts, whatever the reading is now.
+        Some(_) => button.flex_grow(1.0).flex_shrink_0().h(z(BUTTON)).min_w(z(BUTTON)).px(z(BUTTON_TEXT_PAD)).gap(z(BUTTON_TEXT_GAP)),
+        None => button.size(z(BUTTON)),
+    };
+    button
         .tooltip(move |_, cx| cx.new(|_| super::Tip(label.clone())).into())
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))))
         .child(
-            svg()
-                .path(ktrlr_shell::AppAssets::cache_key(icon))
-                .size(z(BUTTON_ICON))
-                .text_color(ink)
-                .when(enabled && tone == ButtonTone::Plain, |s| s.group_hover(group, |s| s.text_color(c("foreground")))),
+            svg().path(ktrlr_shell::AppAssets::cache_key(icon)).flex_none().size(z(BUTTON_ICON)).text_color(ink).when(brightens, |s| s.group_hover(group.clone(), |s| s.text_color(c("foreground")))),
         )
+        .when_some(text, |d, text| {
+            d.child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_size(z(super::tokens::text::DETAIL))
+                    .text_color(ink)
+                    .when(brightens, |s| s.group_hover(group.clone(), |s| s.text_color(c("foreground"))))
+                    .child(text),
+            )
+        })
         .child(badge(count))
 }
 

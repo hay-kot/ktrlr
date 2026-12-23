@@ -16,6 +16,7 @@ For deeper changes, duplicate a shipped layout or mod from the command palette, 
 Shipped layouts update on start; personal copies do not.
 Shipped mods run from the app, not from files in `~/.config/ktrlr/mods`. A folder in `mods/` with a shipped mod's name runs instead of it.
 A mod can add its own entries to the command palette with a `palette` list in its `mod.json`.
+A mod can show a small button at the right end of the page bar with `"slot": "bar"` in its `mod.json`, or in the sidebar footer beside the settings button with `"slot": "footer"`. Give `"slot_width"`, the width of what it draws, and Ktrlr spaces it like its own buttons.
 Save to reload. Check for errors, even when the old screen still looks fine.
 
 ```sh

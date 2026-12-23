@@ -205,14 +205,22 @@
       ]
     },
     "slot": {
-      "description": "The layout slot it fills (`\"bar\"`: the page bar's right end, as a pill), wherever a layout has one.",
+      "description": "The layout slot it fills, wherever a layout has one: `\"bar\"` (the page bar's right end) or `\"footer\"` (the sidebar footer, left of the settings button).",
       "type": [
         "string",
         "null"
       ]
     },
     "slot_size": {
-      "description": "Its width in that slot, in px. Default 40.",
+      "description": "Its whole cell in that slot, in px, its own padding included: the app adds no gap beside it. Default 40. Prefer `slot_width`.",
+      "format": "float",
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "slot_width": {
+      "description": "Its content's width in that slot, in px (a `BarButton` is `shell().button.size`). The app puts the bar's one gap between it and its neighbours. Wins over `slot_size`.",
       "format": "float",
       "type": [
         "number",

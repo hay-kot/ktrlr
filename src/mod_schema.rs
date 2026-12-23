@@ -96,7 +96,7 @@ mod tests {
         let hint: crate::mods::Hint = serde_json::from_str(text).unwrap();
         assert_eq!((hint.views.len(), hint.pages.len()), (1, 1));
         let schema = mod_schema();
-        for key in ["place", "size", "focusable", "feature", "views", "pages", "slot", "slot_size", "link_handlers", "overlay", "$schema"] {
+        for key in ["place", "size", "focusable", "feature", "views", "pages", "slot", "slot_width", "slot_size", "link_handlers", "overlay", "$schema"] {
             assert!(schema["properties"].get(key).is_some(), "{key} is missing from the schema");
         }
     }
