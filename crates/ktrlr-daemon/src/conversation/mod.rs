@@ -23,6 +23,7 @@ pub(crate) mod history;
 pub(crate) mod host;
 pub(crate) mod images;
 mod input;
+mod leaving;
 pub(crate) mod pi;
 pub(crate) mod queue;
 pub(crate) mod read;
@@ -67,6 +68,7 @@ use self::input::{AgentInput, Limits, Pipe, Ticket, Undelivered};
 use crate::agent_sessions::{self, agent_name, publish, resolve, run_spec};
 use crate::{Caller, Inner, Router, State, lock};
 use crate::{agent_address, agent_rows};
+use leaving::Leaving;
 // The lines built here run in the login shell, as a profile's line does (`agent_sessions::command_argv`): PowerShell on
 // Windows, so they quote the same way. Model ids carry brackets (`claude-opus-4-8[1m]`), which a shell reads as a glob.
 use crate::rules::shell_word;
@@ -455,6 +457,7 @@ struct Conversation {
     /// The agent left its conversation (`ModelNews::conversation_left`) and has not named the next one, so the slot still holds the id
     /// of the one it left.
     between_conversations: bool,
+    leaving: Leaving,
     /// The person's `!command` that runs now (`conversation.shell`).
     shell: Option<shell::Running>,
     /// A daemon that took over a hosted agent replays what it said while no daemon read it: the records fold as they
@@ -484,6 +487,12 @@ struct Conversation {
 }
 
 impl Conversation {
+    /// Whether the agent may run its next message in another conversation than the one its slot holds. A replay has not yet shown all that
+    /// the agent was sent. Without a process nothing waits: the next one resumes the conversation the slot holds.
+    fn unsettled(&self) -> bool {
+        self.process.is_some() && (self.replaying || self.between_conversations || self.leaving.waiting())
+    }
+
     /// Whether item `id` came from a guest's approved proposal. The set is memory only; after a restart the unsent file still holds the
     /// text, and `plain_for_agent` put `KEEP_PLAIN` in front of every approved message. A person's own message that starts with it is
     /// at worst sent plain, which only turns off skill expansion.
@@ -521,6 +530,7 @@ impl Conversation {
         self.unbegun |= back.iter().any(|pending| pending.began);
         let mut runs = Vec::new();
         for mut pending in back {
+            self.leaving.lost(&pending.id);
             let shown = self.transcript.get(&pending.id).cloned();
             self.transcript.retain(|item| item.id != pending.id);
             runs.append(&mut pending.runs);
@@ -1986,13 +1996,13 @@ pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, conv
     send_item(inner, input, true).map(|(_, item)| Some(item))
 }
 
-/// Refuses when the slot of `agent` in `session` no longer holds the conversation a share began on, or the agent left it and has yet to
-/// name the next one. `share.approve` asks under the lock before it marks a proposal approved, so a moved slot leaves the proposal
-/// waiting; `send_approved` asks again for a move in between.
+/// Refuses when the slot of `agent` in `session` no longer holds the conversation a share began on, or may be about to leave it
+/// (`Conversation::unsettled`). `share.approve` asks under the lock before it marks a proposal approved, so a moved slot leaves the
+/// proposal waiting; `send_approved` asks again for a move in between.
 pub(crate) fn still_holds(state: &State, session: &str, agent: &str, conversation: Option<&str>) -> Result<(), RpcError> {
     let held = state.sessions.agent(session, agent).ok().and_then(|row| row.conversation);
-    let left = state.conversations.by_key.get(&ConvKey::new(session, agent)).is_some_and(|c| c.between_conversations);
-    if left || slot_moved_on(conversation, held.as_deref()) {
+    let unsettled = state.conversations.by_key.get(&ConvKey::new(session, agent)).is_some_and(Conversation::unsettled);
+    if unsettled || slot_moved_on(conversation, held.as_deref()) {
         return Err(RpcError::new(ErrorKind::Conflict, "the agent's conversation changed since the share began, so the message was not sent"));
     }
     Ok(())
@@ -2052,6 +2062,9 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> R
         } else {
             conversation.transcript.entry(&id, || Item { text: shown, started_at: Some(now), ended_at: Some(now), images, ..adapter::item(id.clone(), ItemKind::User) }).clone()
         };
+        // A guest's approved text is never a command (`plain_for_agent`).
+        let leaves = !verbatim && agent.adapter().leaves_conversation(&input.text);
+        conversation.leaving.sent(&id, leaves, in_turn(conversation.status));
         // A message sent while a turn runs joins it as a follow-up, so the turn keeps its start.
         let began = !in_turn(conversation.status) || conversation.turn_started_at.is_none();
         if began {
@@ -2072,9 +2085,8 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> R
         let last = records.len().saturating_sub(1);
         let tickets: Vec<Ticket> = records.iter().enumerate().map(|(n, record)| stdin.push(record, (n == last).then_some(id.as_str()))).collect();
         conversation.pending.push(Pending { id: id.clone(), began, draft, runs, way: tickets.last().cloned().map_or(Way::Held, Way::Sent) });
-        // claude says that it left only once the command ran, and a message sent before that goes to the new conversation. A guest's
-        // approved text is never a command (`plain_for_agent`).
-        if !verbatim && agent.adapter().leaves_conversation(&input.text) {
+        // The agent says that it left only once the command ran, and a message sent before that goes to the new conversation.
+        if leaves {
             crate::share::conversation_closed(&mut state, Some(&slot.key));
         }
         if input.replaces.is_some() {
@@ -2707,6 +2719,7 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
         conversation.driver = Some(driver);
         conversation.status = ConversationStatus::Starting;
         conversation.between_conversations = false;
+        conversation.leaving = Leaving::default();
         conversation.asking.clear();
         conversation.replaying = false;
         conversation.refresh_activity();
@@ -2731,9 +2744,10 @@ fn history_mark(inner: &Inner, slot: &Slot, agent: Agent) -> (Option<String>, u6
 
 /// Before an idle send to a hosted agent whose fold is at rest, moves where a later reattach starts its replay up to
 /// here (`host::Link::compact`), so a long-lived agent's restart does not replay its whole log. At a send, not at the
-/// turn's end: by now the agent has written the last turn to its transcript, which the reattach reads up to here.
+/// turn's end: by now the agent has written the last turn to its transcript, which the reattach reads up to here. Not while
+/// the agent may be leaving its conversation: the replay would start after what says so.
 fn compact(inner: &Arc<Inner>, slot: &Slot, agent: Agent, conversation: &Conversation) {
-    let at_rest = conversation.status == ConversationStatus::Idle && !conversation.replaying && conversation.driver.as_ref().is_some_and(|d| d.at_rest());
+    let at_rest = conversation.status == ConversationStatus::Idle && !conversation.unsettled() && conversation.driver.as_ref().is_some_and(|d| d.at_rest());
     let Some(link) = conversation.process.as_ref().and_then(|p| p.host.as_ref()).filter(|_| at_rest) else { return };
     let kept = host::Kept {
         models: conversation.models.clone(),
@@ -2912,6 +2926,8 @@ fn restore_item(inner: &Arc<Inner>, key: &ConvKey, generation: u64, item: &Item,
         return;
     }
     if let Some(draft) = draft {
+        let leaves = conversation.agent.is_some_and(|agent| agent.adapter().leaves_conversation(&draft.text));
+        conversation.leaving.sent(&item.id, leaves, in_turn(conversation.status));
         let began = !in_turn(conversation.status);
         conversation.pending.push(Pending { id: item.id.clone(), began, draft: draft.clone(), runs: Vec::new(), way: Way::Replayed });
     }
@@ -2948,6 +2964,9 @@ fn message_gone(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str) {
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     let began = conversation.pending.iter().any(|p| p.id == id && p.began);
+    if conversation.pending.iter().any(|p| p.id == id) {
+        conversation.leaving.lost(id);
+    }
     conversation.pending.retain(|p| p.id != id);
     conversation.transcript.retain(|item| item.id != id);
     if began && in_turn(conversation.status) {
@@ -3053,9 +3072,12 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     let mut adopted = news.conversation.take();
     let conversation_left = news.conversation_left;
-    // The turn that begins after the agent left its conversation is the first of the new one, and its record names it.
+    // The first record of a turn after the agent left its conversation names the new one.
     let named = conversation.between_conversations && matches!(signal, Signal::TurnBegan);
     conversation.between_conversations |= conversation_left;
+    if conversation_left {
+        conversation.leaving.left();
+    }
     status_moved |= keep_news(conversation, news);
     // A turn the person stopped does not start the next queued prompt: they may not want it now. The queue goes on
     // at the next turn that ends by itself, or when they send it (`conversation.queue_send`).
@@ -3063,6 +3085,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     match signal {
         Signal::TurnDone { error } => {
             queue_ready = conversation.stopping.is_none();
+            conversation.leaving.turn_ended();
             for item in conversation.transcript.items.iter_mut().filter(|i| i.streaming) {
                 item.streaming = false;
                 stamp(item, wall);

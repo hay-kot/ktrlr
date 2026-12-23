@@ -151,17 +151,19 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
     let config = endpoint_config(inner, &settings)?;
     let key = ConvKey::new(&conversation.session, &agent);
     let held_by = |state: &State| crate::agent_rows::row(state, &conversation.session, &agent).ok().and_then(|row| row.conversation);
-    // With the id the slot holds now, it refuses only an agent that left its conversation and has not named the next one.
-    let refuse_between_conversations = |state: &State| {
-        crate::conversation::still_holds(state, &conversation.session, &agent, held_by(state).as_deref())
-            .map_err(|_| conflict("the agent left its conversation and has not started the next one").hint("send it a message, then share"))
+    // Asked with the id the slot holds now, `still_holds` refuses only an agent that may be leaving it.
+    let refuse_unsettled = |state: &State| {
+        crate::conversation::still_holds(state, &conversation.session, &agent, held_by(state).as_deref()).map_err(|_| {
+            conflict("the agent is leaving its conversation for a new one, or ktrlr is still reading it back")
+                .hint("try again when it is done with what it was sent; if that does not help, send it a message, or stop the session and start it again")
+        })
     };
     let (engine, _creating, turned_off, asked_for) = {
         let mut state = inner.state();
         if let Some(existing) = state.shares.view_for(&key) {
             return Ok(existing);
         }
-        refuse_between_conversations(&state)?;
+        refuse_unsettled(&state)?;
         refuse_too_many_pending(&state)?;
         let turned_off = state.shares.turned_off;
         let (engine, creating) = state.shares.engine_for_create()?;
@@ -187,7 +189,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
     } else if asked_for.is_some() && asked_for != held {
         Some(conflict("the agent moved to another conversation while the share was being made").hint("share it again to share the new conversation"))
     } else {
-        refuse_between_conversations(&state).and_then(|()| refuse_too_many_pending_among(&state, 1)).err()
+        refuse_unsettled(&state).and_then(|()| refuse_too_many_pending_among(&state, 1)).err()
     };
     if let Some(refusal) = refusal {
         free_code(&engine, allocated.channel);

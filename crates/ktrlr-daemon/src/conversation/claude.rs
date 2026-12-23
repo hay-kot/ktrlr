@@ -814,8 +814,8 @@ impl Fold {
             "system" if record["subtype"] == "init" => {
                 self.news.model = record["model"].as_str().map(str::to_owned);
                 // Each turn's init names the conversation claude writes. After /clear it is a new one, and only the
-                // init says which: claude 2.1.345's reset record names an id it never writes a transcript for. The
-                // first init is the one the process started on, which the place already holds.
+                // init says which: the reset record of claude 2.1.345 and 2.1.357 names an id it never writes a transcript
+                // for. The first init is the one the process started on, which the place already holds.
                 if let Some(id) = record["session_id"].as_str().filter(|id| !id.is_empty())
                     && let Some(was) = self.running.replace(id.to_owned())
                     && was != id
@@ -835,11 +835,16 @@ impl Fold {
                 self.news.commands = Some(commands_of(&record["response"]["response"]));
                 (Vec::new(), Signal::None)
             }
-            // `/clear`: claude drops what the model saw. The id it goes on under comes with the next turn's `init`.
+            // `/clear`: claude drops what the model saw. The id it goes on under comes with the next `init`: claude 2.1.357
+            // sends one at once, 2.1.345 only when the next turn begins.
             "conversation_reset" => {
                 let id = record["uuid"].as_str().or(record["new_conversation_id"].as_str()).unwrap_or("cleared").to_owned();
                 self.news.context_cleared = true;
                 self.news.conversation_left = true;
+                // A process whose first message is `/clear` never sent an init for the conversation it left.
+                if self.running.is_none() {
+                    self.running = record["session_id"].as_str().map(str::to_owned);
+                }
                 (cleared(items, &id), Signal::None)
             }
             "stream_event" => (self.stream(items, &record["event"]), Signal::None),
@@ -2279,6 +2284,17 @@ mod tests {
         assert_eq!(fold.news.context_window, Some(1000000));
         fold.apply(&mut items, &json!({"type": "conversation_reset", "uuid": "c"}));
         assert!(fold.news.context_cleared && fold.news.conversation_left);
+    }
+
+    /// Captured from claude 2.1.357: `/clear` as the first message of a process.
+    #[test]
+    fn a_clear_before_any_turn_still_moves_the_id() {
+        let mut fold = Fold::default();
+        let mut items = Transcript::default();
+        fold.apply(&mut items, &json!({"type": "conversation_reset", "new_conversation_id": "c-ghost", "uuid": "c-ghost", "trigger": "clear", "session_id": "c1"}));
+        assert_eq!(fold.news.conversation.take(), None);
+        fold.apply(&mut items, &json!({"type": "system", "subtype": "init", "session_id": "c2"}));
+        assert_eq!(fold.news.conversation.take().as_deref(), Some("c2"));
     }
 
     #[test]
