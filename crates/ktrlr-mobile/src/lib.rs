@@ -3,6 +3,7 @@
 pub mod chat;
 pub mod commands;
 pub mod conversation;
+pub mod demo;
 pub mod hub;
 pub mod lifecycle;
 pub mod markdown;
