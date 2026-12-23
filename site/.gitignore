@@ -10,3 +10,6 @@
 /docs/assets/demo/
 # Docs screenshots and clips live there too (docs-screenshots skill).
 /docs/assets/shots/
+# Drafts from site/drafts that `sync.mts --drafts` puts in a local build (docs/app-store.md).
+/docs/privacy.md
+/docs/support.md
