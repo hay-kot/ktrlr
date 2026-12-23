@@ -46,7 +46,12 @@ final class AppBundleTests: XCTestCase {
         let url = try XCTUnwrap(Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
         let manifest = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any])
         XCTAssertEqual(manifest["NSPrivacyTracking"] as? Bool, false)
-        XCTAssertEqual((manifest["NSPrivacyCollectedDataTypes"] as? [Any])?.count, 0)
+        let collected = try XCTUnwrap(manifest["NSPrivacyCollectedDataTypes"] as? [[String: Any]])
+        XCTAssertEqual(collected.count, 1)
+        XCTAssertEqual(collected[0]["NSPrivacyCollectedDataType"] as? String, "NSPrivacyCollectedDataTypeDeviceID", "the push address goes to our relay")
+        XCTAssertEqual(collected[0]["NSPrivacyCollectedDataTypeLinked"] as? Bool, false)
+        XCTAssertEqual(collected[0]["NSPrivacyCollectedDataTypeTracking"] as? Bool, false)
+        XCTAssertEqual(collected[0]["NSPrivacyCollectedDataTypePurposes"] as? [String], ["NSPrivacyCollectedDataTypePurposeAppFunctionality"])
         let apis = try XCTUnwrap(manifest["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
         XCTAssertEqual(apis.count, 2)
         for api in apis {

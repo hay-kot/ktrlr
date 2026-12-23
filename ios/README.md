@@ -33,11 +33,23 @@ The text, the answers and the steps for App Store Connect are in `docs/app-store
 
 ## Push: the notification service extension and signing
 
-`KtrlrPush` (`app.ktrlr.ios.push`) is the notification service extension. It links no Rust. It opens the sealed note with CryptoKit (`ios/Shared`, which the app and its tests compile too), sets the title and the body, and leaves the note's machine, session, agent and terminal in `userInfo` so that a tap routes without the key. It does not know which hub sent a note, so it tries each saved key, and on any failure the relay's fixed text stays.
+`KtrlrPush` (`app.ktrlr.ios.push`) is the notification service extension. It links no Rust. It opens the sealed note with CryptoKit (`ios/Shared`, which the app and its tests compile too) and sets the title and the body. It does not know which hub sent a note, so it tries each saved key, and on any failure the relay's fixed text stays. The note is described in `docs/ktrl-protocol.md` ("Core ops, toolset `push`").
 
 The note keys (one per saved device) are in the Keychain group `<team>.<app id>.shared`, readable after the first unlock, on this device only. The app's own group is first in `keychain-access-groups`, so the ssh key stays out of the shared one. The full group name reaches both bundles as `KtrlrNoteKeyGroup` in `Info.plist`.
 
 `PRODUCT_BUNDLE_IDENTIFIER` is made from `KTRLR_APP_ID`, so a script sets that and never the identifier itself. Simulator builds are signed ad hoc, with no team, because the shared group needs the entitlement. Device and archive builds stay unsigned without a team. A free personal team cannot sign `aps-environment` or time sensitive notifications, so `mise run ios-device` signs with `Ktrlr/KtrlrNoPush.entitlements` unless `KTRLR_IOS_PUSH=1`. `mise run ios-archive` always keeps them, and checks the extension's id, version and build number and that no Rust core is in it.
+
+## Push: in the app
+
+`PushCenter` (`ios/Ktrlr/Push`) owns everything the app does with notifications: the registration, the permission, the badge, the delivered notes and the taps. `RootView` hands it one value (`PushScene`) on every change, and views only read it. Its protocols for iOS (`PushSystem`), the relay (`PushRelaying`) and the hub (`HubClient`) are what `PushCenterTests` fake.
+
+On each connect of a saved hub it reads `push.list`. With the switch on and the permission given, it asks the hub's relay for a handle and sends `push.register`, only when the token, the relay, the phone's name, "Show the question" or the note key changed, or the hub does not list this phone or lists it stale. `UserDefaults` keeps hashes of the token and the key, never the values. A failure shows in Settings with Try again and is tried on the next connect. The demo and the debug bridge never register. The relay must be https; a debug build also takes http on a loopback host.
+
+The permission is never asked at launch. When a question waits on a connected hub that can send, Needs you shows one row, "Get told when an agent needs you", until the person turns it on or dismisses it. Settings > Notifications has the switch, "Show the question" (off by default) and the state, or a button to the iOS settings when iOS has denied it.
+
+A tap opens the sealed note itself with the saved keys; no plain field in the notification routes. It waits for the unlock and for the hub (or, with a hub that cannot be reached, opens the session from the cached snapshot): the part that asks while it still waits, else the session, else the loose terminal, else Needs you. A note that does not open, as when its hub was removed, opens Needs you. No system banner shows while the app is open. Once it is active and has a live snapshot, the app takes away the delivered notes whose question no longer waits, sets the badge to the Needs you count, and marks a target read on the hub after an answer or a tap (`mark_seen`), so that the daemon's badge count does not grow.
+
+`ios/KtrlrUITests/PushUITests.swift` walks it on the simulator, from the offer to a tap on a note with the app closed, against a `demo_hub` whose `push.relay` is a fake relay (its comment lists what it needs). The simulator gets a real sandbox token, but `simctl push` does not start the extension, so the fixed text shows.
 
 To try a note on the simulator, launch the debug app once with `SIMCTL_CHILD_KTRLR_PUSH_TEST_KEY` set to a base64 key, which saves it and asks for quiet notifications with no prompt (`ios/Ktrlr/Poke/DebugPush.swift`), then send a payload with `xcrun simctl push`. A second launch writes what was delivered to `push-delivered.json` in the app's Documents.
 

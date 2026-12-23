@@ -14,6 +14,8 @@ final class DeviceManager {
     var changedKeyDismissed = false
     /// The app runs on the made-up hub in memory. Nothing of it is saved, so a relaunch starts at the first run.
     private(set) var isDemo = false
+    /// Told when a device goes, so that its hub stops sending notes.
+    weak var push: PushCenter?
     private let makeKeys: () throws -> KeyStore
     private var cachedKeys: KeyStore?
 
@@ -26,6 +28,14 @@ final class DeviceManager {
 
     /// The hub's name on screen.
     var hubName: String? { isDemo ? "demo-mac" : store.active?.name }
+
+    /// The saved hub that notifications may be about. The demo and the debug bridge have none.
+    var pushDevice: Device? {
+        #if DEBUG
+        if Poke.endpoints != nil { return nil }
+        #endif
+        return isDemo ? nil : store.active
+    }
 
     /// The demo is for a phone with no hub. A devices file that cannot be read may hold one.
     func canStartDemo(on hub: HubStore) -> Bool { !store.mayHoldDevices && !hub.hasHub }
@@ -76,7 +86,7 @@ final class DeviceManager {
     }
 
     func remove(_ device: Device, from hub: HubStore) {
-        hub.detach()
+        hub.detach(farewell: push?.forget(device.id))
         store.remove(device.id)
         PushKeyStore().delete(device.id)
         HubCache.remove(for: device.id.uuidString)

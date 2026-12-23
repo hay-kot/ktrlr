@@ -3,9 +3,11 @@ import SwiftUI
 
 @main
 struct KtrlrApp: App {
+    @UIApplicationDelegateAdaptor(PushDelegate.self) private var pushDelegate
+    @State private var push: PushCenter
     @State private var store: HubStore
     @State private var devices: DeviceManager
-    @State private var navigation = AppNavigation()
+    @State private var navigation: AppNavigation
     @State private var memory = TrunkMemory()
     @State private var banners = BannerCenter()
     @State private var lock: AppLock
@@ -23,6 +25,12 @@ struct KtrlrApp: App {
         _lock = State(initialValue: lock)
         let store = HubStore(factory: Self.pokeFactory)
         devices.attachActive(to: store)
+        let navigation = AppNavigation()
+        let push = PushCenter(store: store, navigation: navigation, system: SystemPush(), relay: PushRelayClient(), environment: .current)
+        devices.push = push
+        PushDelegate.push = push
+        _navigation = State(initialValue: navigation)
+        _push = State(initialValue: push)
         _devices = State(initialValue: devices)
         _store = State(initialValue: store)
     }
@@ -52,6 +60,7 @@ struct KtrlrApp: App {
                 .environment(memory)
                 .environment(banners)
                 .environment(lock)
+                .environment(push)
                 .appearanceRoot()
                 .onAppear { lock.showCover() }
                 .task { store.start() }
@@ -71,6 +80,15 @@ struct RootView: View {
     @Environment(DeviceManager.self) private var devices
     @Environment(AppLock.self) private var lock
     @Environment(TrunkMemory.self) private var memory
+    @Environment(PushCenter.self) private var push
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var pushScene: PushScene {
+        PushScene(
+            active: scenePhase == .active, device: devices.pushDevice?.id, hasHubs: devices.store.mayHoldDevices, demo: devices.isDemo,
+            live: store.isLive, snapshots: store.pushedSnapshots, locked: lock.enabled && lock.isLocked && devices.store.mayHoldDevices,
+            unreachable: store.connectIssue != nil || store.link == .reconnecting)
+    }
 
     private var bannerInput: BannerInput {
         BannerInput(hasLiveData: store.pushedSnapshots > 0, items: store.bannerItems, sessions: store.bannerSessions, location: nav.location)
@@ -143,5 +161,6 @@ struct RootView: View {
         }
         .onChange(of: store.link) { _, link in devices.record(link: link) }
         .onChange(of: bannerInput, initial: true) { _, input in banners.update(input) }
+        .onChange(of: pushScene, initial: true) { _, scene in push.update(scene) }
     }
 }

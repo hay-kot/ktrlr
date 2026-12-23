@@ -5,6 +5,7 @@ struct SettingsScreen: View {
     @Environment(HubStore.self) private var store
     @Environment(DeviceManager.self) private var devices
     @Environment(AppLock.self) private var lock
+    @Environment(PushCenter.self) private var push: PushCenter?
     @Environment(\.theme) private var theme
     @State private var removing: Device?
     #if DEBUG
@@ -61,6 +62,9 @@ struct SettingsScreen: View {
                     }
                     .themedRows()
                 }
+            }
+            if let push, let device = devices.pushDevice {
+                NotificationsSection(push: push, hubName: device.name)
             }
             AppearanceSection()
             Section {

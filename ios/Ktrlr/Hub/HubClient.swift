@@ -1,3 +1,4 @@
+import Foundation
 import KtrlrCore
 
 /// What the stores need of the Rust hub, so tests and previews can use a fake. The UniFFI `Hub` conforms.
@@ -13,6 +14,10 @@ protocol HubClient: AnyObject, Sendable {
     func connectAndRetry() async -> ConnectOutcome
     func disconnect() async
     func answer(answer: Answer) async throws
+    func pushList() async throws -> PushPhones
+    func pushRegister(device: String, name: String, handle: String, relay: String, key: Data, showQuestion: Bool) async throws
+    func pushUnregister(device: String) async throws
+    func markSeen(target: PushTarget) async throws
     func openTerminal(address: String, cols: UInt16, rows: UInt16, palette: TermPalette, listener: TerminalListener) async throws -> Terminal
     func openConversation(session: String, agent: String, listener: ConversationListener) async throws -> Conversation
     func newSessionChoices(machine: String) async throws -> NewSessionChoices

@@ -68,9 +68,10 @@ final class HubStore {
 
     /// Replaces the hub: the old one is stopped, and the snapshot and link go back to what the new hub holds. `ssh` hubs connect
     /// with `connect()` and are told why they could not.
-    func attach(ssh: Bool, factory: Factory) {
+    func attach(ssh: Bool, factory: Factory, farewell: (@Sendable (any HubClient) async -> Void)? = nil) {
         if let old = client {
             Task {
+                await farewell?(old)
                 await old.stop()
                 await old.disconnect()
             }
@@ -93,8 +94,9 @@ final class HubStore {
     }
 
     /// Drops the hub, as when the person removes the device.
-    func detach() {
-        attach(ssh: false) { _ in nil }
+    /// `farewell` is the last thing said to the old hub, before its link closes. Nothing here waits for it.
+    func detach(farewell: (@Sendable (any HubClient) async -> Void)? = nil) {
+        attach(ssh: false, factory: { _ in nil }, farewell: farewell)
     }
 
     var hasData: Bool { snapshot.asOfMs > 0 }
@@ -206,6 +208,7 @@ final class HubStore {
         do {
             try await client.answer(answer: answer)
             answerStates[item.id] = .sent(option: index)
+            if let target = answer.target { markSeen(target) }
         } catch HubError.Failed(let kind, let message) {
             if kind == "not_found" || kind == "conflict" {
                 answerStates[item.id] = .elsewhere
@@ -292,6 +295,26 @@ final class HubStore {
     func send(answer: Answer) async throws {
         guard let client, canWrite else { throw HubError.Failed(kind: "unavailable", message: "the hub is not connected") }
         try await client.answer(answer: answer)
+        if let target = answer.target { markSeen(target) }
+    }
+
+    /// Marks the hub's notifications about something the person dealt with here as read, so that its badge does not grow. Best
+    /// effort: nothing waits for it and a failure changes nothing.
+    func markSeen(_ target: PushTarget) {
+        guard let client, canWrite else { return }
+        Task { try? await client.markSeen(target: target) }
+    }
+
+    func pushList() async throws -> PushPhones {
+        try await writer().pushList()
+    }
+
+    func pushRegister(device: String, name: String, handle: String, relay: String, key: Data, showQuestion: Bool) async throws {
+        try await writer().pushRegister(device: device, name: name, handle: handle, relay: relay, key: key, showQuestion: showQuestion)
+    }
+
+    func pushUnregister(device: String) async throws {
+        try await writer().pushUnregister(device: device)
     }
 
     /// What a machine offers a new session. Fails while the hub is away: nothing here is answered from a cache.
@@ -345,6 +368,23 @@ final class HubStore {
         pushedSnapshots += 1
         let ids = Set(snapshot.needsYou.map(\.id))
         answerStates = answerStates.filter { ids.contains($0.key) }
+    }
+}
+
+private extension Answer {
+    /// What the notification of the answered question is about. Nil for an ask: the daemon marks its row read itself, and a read of the
+    /// ask's session would also take the row of another agent that still waits there.
+    var target: PushTarget? {
+        switch self {
+        case .permission(let session, let agent, _, _), .question(let session, let agent, _, _):
+            let machine = session.split(separator: "/").dropLast().first.map(String.init) ?? "local"
+            return PushTarget(machine: machine, session: session, agent: agent, terminal: nil)
+        case .terminalDigit(let terminal, _):
+            let machine = terminal.split(separator: "/").dropLast().first.map(String.init) ?? "local"
+            return PushTarget(machine: machine, session: nil, agent: nil, terminal: terminal)
+        case .ask:
+            return nil
+        }
     }
 }
 

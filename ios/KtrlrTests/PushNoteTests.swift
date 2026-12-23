@@ -34,7 +34,7 @@ final class PushNoteTests: XCTestCase {
     private func assertFixedText(_ note: String?, keys: [Data], _ why: String) {
         let shown = PushNote.content(for: arrived(note), keys: keys)
         XCTAssertEqual([shown.title, shown.body], ["Ktrlr", "An agent needs you"], why)
-        XCTAssertNil(PushNoteTarget(userInfo: shown.userInfo), why)
+        XCTAssertEqual(shown.userInfo.count, note == nil ? 0 : 1, why)
     }
 
     func testTheDaemonsNoteOpensToItsPlainText() throws {
@@ -44,7 +44,8 @@ final class PushNoteTests: XCTestCase {
         let shown = PushNote.content(for: arrived(sealed), keys: [Data(repeating: 9, count: 32), key])
         XCTAssertEqual([shown.title, shown.body], ["Fix login", "Needs you"])
         XCTAssertEqual(shown.threadIdentifier, "box/s-1a2b3c4d")
-        XCTAssertEqual(PushNoteTarget(userInfo: shown.userInfo), PushNoteTarget(machine: "box", session: "s-1a2b3c4d", agent: "claude", terminal: "t7"))
+        XCTAssertEqual(PushNote.open(sealed, keys: [key])?.target, PushNoteTarget(machine: "box", session: "s-1a2b3c4d", agent: "claude", terminal: "t7"))
+        XCTAssertEqual(Array(shown.userInfo.keys), ["note"], "the sealed note is the only thing that routes")
     }
 
     func testAnythingThatDoesNotOpenKeepsTheFixedText() throws {

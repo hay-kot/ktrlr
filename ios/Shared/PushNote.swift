@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import UserNotifications
 
-/// What the daemon sealed for this phone (`.hive` push contract, "Note"). Shared by the app and the notification service
+/// What the daemon sealed for this phone (`docs/ktrl-protocol.md`). Shared by the app and the notification service
 /// extension, which links no Rust.
 struct PushNote: Decodable, Equatable {
     static let version = 1
@@ -42,17 +42,14 @@ struct PushNote: Decodable, Equatable {
         else { return arrived }
         content.title = note.title
         content.body = note.body
-        content.userInfo[PushNoteTarget.userInfoKey] = note.target.userInfo
         content.threadIdentifier = note.target.threadIdentifier
         return content
     }
 }
 
-/// What a note is about, by the machine's name on the hub and ids without a machine prefix. The extension leaves it in the
-/// notification's `userInfo`, so a tap routes without the key.
+/// What a note is about, by the machine's name on the hub and ids without a machine prefix. It is read only from the sealed
+/// note, so nobody can route the app with a field of their own.
 struct PushNoteTarget: Decodable, Equatable {
-    static let userInfoKey = "target"
-
     var machine: String
     var session: String?
     var agent: String?
@@ -63,15 +60,6 @@ struct PushNoteTarget: Decodable, Equatable {
         self.session = session
         self.agent = agent
         self.terminal = terminal
-    }
-
-    init?(userInfo: [AnyHashable: Any]) {
-        guard let fields = userInfo[Self.userInfoKey] as? [String: String], let machine = fields["machine"] else { return nil }
-        self.init(machine: machine, session: fields["session"], agent: fields["agent"], terminal: fields["terminal"])
-    }
-
-    var userInfo: [String: String] {
-        ["machine": machine, "session": session, "agent": agent, "terminal": terminal].compactMapValues { $0 }
     }
 
     /// Notes of one session stack together, and so do those of a terminal outside any session.

@@ -57,7 +57,7 @@ final class SettingsSnapshotTests: XCTestCase {
         return store
     }
 
-    private func shoot(_ name: String, _ look: Look, _ store: HubStore, device: Device? = nil, settle: TimeInterval = 0, _ view: some View) throws {
+    private func shoot(_ name: String, _ look: Look, _ store: HubStore, device: Device? = nil, push: PushCenter? = nil, settle: TimeInterval = 0, _ view: some View) throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "settings-snapshots"))
         defaults.removePersistentDomain(forName: "settings-snapshots")
         let deviceStore = DeviceStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("settings-\(UUID().uuidString).json"))
@@ -67,6 +67,7 @@ final class SettingsSnapshotTests: XCTestCase {
         let styled = NavigationStack { view }
             .environment(store).environment(AppNavigation()).environment(devices).environment(TrunkMemory(defaults: defaults))
             .environment(AppLock(enabled: false, hasSavedHub: { true }, defaults: defaults))
+            .environment(push)
             .environment(\.theme, look.theme).dynamicTypeSize(look.type).tint(look.theme.color("accent"))
         let drawn = draw(styled, in: CGSize(width: 402, height: 874), fitted: false, settle: settle, style: look.theme.isLight ? .light : .dark, folder: "SETTINGS_SNAPSHOTS", name: "\(name)-\(look.name)")
         XCTAssertEqual(drawn.size.width, 402)
@@ -153,6 +154,50 @@ final class SettingsSnapshotTests: XCTestCase {
             try shoot("add-changed", look, store, AddDeviceFlow(model: changed) { _ in })
             try shoot("changed-key", look, store, ChangedKeySheet(name: "Studio", pinned: "ssh-ed25519 AAAA", offered: offered, remove: {}, cancel: {}))
         }
+    }
+
+    /// A center in the state the name says, over a live hub with one question.
+    private func notifications(_ state: String) async throws -> (PushCenter, HubStore) {
+        let hub = FakeHub()
+        let store = hub.makeStore()
+        var asked = threeMachines
+        asked.needsYou = [NeedsYouItem(id: "a", source: .permission, machine: "local", session: "local/s-1", title: "Pantry search", repo: "acme/api", terminal: nil, agent: "claude", question: "Run the tests?",
+            options: [NeedsYouOption(label: "Allow", detail: nil, answer: .permission(session: "local/s-1", agent: "claude", request: "r", allow: true))], header: nil, multi: false, other: false, atMs: Int64(Date().timeIntervalSince1970 * 1000) - 120_000)]
+        hub.listener?.onSnapshot(snapshot: asked)
+        hub.listener?.onLink(link: .connected(kex: "mlkem768x25519-sha256", postQuantum: true))
+        await flush()
+        let system = FakePushSystem()
+        let relay = FakeRelay()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "push-snapshots-\(state)"))
+        defaults.removePersistentDomain(forName: "push-snapshots-\(state)")
+        if state == "ask" || state == "denied" { system.status = .notDetermined }
+        if state == "denied" { system.status = .denied }
+        if state == "problem" { relay.error = .unreachable }
+        if state == "old" { hub.pushError = .Failed(kind: PushCenter.unsupported, message: "") }
+        let center = PushCenter(store: store, navigation: AppNavigation(), system: system, relay: relay, keys: PushKeyStore(service: service), defaults: defaults, environment: .sandbox)
+        system.center = center
+        center.update(PushScene(active: true, device: studio.id, hasHubs: true, live: true, snapshots: 1))
+        await center.settle()
+        if state == "on" || state == "problem" {
+            await center.turnOn()
+            await center.settle()
+        }
+        return (center, store)
+    }
+
+    func testNotificationsAndTheirOfferDraw() async throws {
+        for state in ["off", "on", "denied", "problem", "old", "ask"] {
+            let (push, store) = try await notifications(state)
+            for look in looks {
+                if state == "ask" {
+                    XCTAssertTrue(push.offersPermission)
+                    try shoot("needs-you-offer", look, store, push: push, settle: 0.3, NeedsYouScreen())
+                } else {
+                    try shoot("notifications-\(state)", look, store, device: studio, push: push, SettingsScreen())
+                }
+            }
+        }
+        PushKeyStore(service: service).delete(studio.id)
     }
 
     func testNewSessionDrawsInLight() async throws {

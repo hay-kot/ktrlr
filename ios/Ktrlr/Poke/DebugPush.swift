@@ -17,7 +17,7 @@ enum DebugPush {
             _ = try? await center.requestAuthorization(options: [.alert, .provisional])
             let delivered = await center.deliveredNotifications().map { notification in
                 let content = notification.request.content
-                return ["title": content.title, "body": content.body, "thread": content.threadIdentifier, "target": PushNoteTarget(userInfo: content.userInfo)?.userInfo.description ?? ""]
+                return ["title": content.title, "body": content.body, "thread": content.threadIdentifier]
             }
             let file = URL.documentsDirectory.appendingPathComponent("push-delivered.json")
             try? JSONSerialization.data(withJSONObject: delivered).write(to: file, options: .atomic)

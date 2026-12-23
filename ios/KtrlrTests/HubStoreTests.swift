@@ -1,3 +1,4 @@
+import Foundation
 import KtrlrCore
 import XCTest
 
@@ -47,6 +48,37 @@ final class FakeHub: HubClient, @unchecked Sendable {
 
     private(set) var answered: [Answer] = []
     var answerError: HubError?
+
+    var phones = PushPhones(relay: "https://relay.example/push", phones: [])
+    var pushError: HubError?
+    var unregisterError: HubError?
+    private(set) var pushLists = 0
+    private(set) var pushRegistered: [(device: String, name: String, handle: String, relay: String, key: Data, showQuestion: Bool)] = []
+    private(set) var pushUnregistered: [String] = []
+    private(set) var seen: [PushTarget] = []
+    var onPushUnregister: (@Sendable () async -> Void)?
+
+    func pushList() async throws -> PushPhones {
+        pushLists += 1
+        if let pushError { throw pushError }
+        return phones
+    }
+
+    func pushRegister(device: String, name: String, handle: String, relay: String, key: Data, showQuestion: Bool) async throws {
+        if let pushError { throw pushError }
+        pushRegistered.append((device, name, handle, relay, key, showQuestion))
+        phones.phones.removeAll { $0.device == device }
+        phones.phones.append(PushPhone(device: device, name: name, showQuestion: showQuestion, stale: false))
+    }
+
+    func pushUnregister(device: String) async throws {
+        await onPushUnregister?()
+        if let unregisterError { throw unregisterError }
+        pushUnregistered.append(device)
+        phones.phones.removeAll { $0.device == device }
+    }
+
+    func markSeen(target: PushTarget) async throws { seen.append(target) }
 
     func answer(answer: Answer) async throws {
         if let answerError { throw answerError }

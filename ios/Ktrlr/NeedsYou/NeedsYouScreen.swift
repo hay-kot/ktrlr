@@ -43,9 +43,21 @@ struct NeedsYouList: View {
     @Environment(HubStore.self) private var store
     @Environment(DeviceManager.self) private var devices
     @Environment(\.theme) private var theme
+    @Environment(PushCenter.self) private var push: PushCenter?
+    /// Decided when the questions first show and held, so that the row never pushes a question away from under a finger.
+    @State private var offered: Bool?
+
+    private var showsOffer: Bool {
+        guard let push else { return false }
+        return (offered ?? push.offersPermission) && push.permission == .notDetermined && !push.offerDismissed
+    }
 
     var body: some View {
         List {
+            if let push, showsOffer {
+                PushOfferRow(push: push).treeRow()
+                    .listSectionSeparator(.hidden)
+            }
             let groups = groupNeedsYou(items: store.needsYou)
             let namesMachines = groups.contains { $0.machine != "local" }
             ForEach(groups, id: \.machine) { group in
@@ -63,6 +75,7 @@ struct NeedsYouList: View {
             }
         }
         .treeList()
+        .onAppear { if offered == nil { offered = push?.offersPermission } }
         .opacity(store.isLive ? 1 : 0.55)
         .refreshable { await store.refresh() }
         .accessibilityIdentifier("needs-you-list")
