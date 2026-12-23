@@ -4,9 +4,9 @@
 //
 // Usage: bun site/sync.mts [--drafts], or node site/sync.mts (Node 22.18+ runs TypeScript as is)
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, posix, relative } from "node:path";
-import { draftPages } from "./drafts.mts";
+import { placeDrafts } from "./drafts.mts";
 import { writeLlmsSections } from "./llms.mts";
 import { parseChangelog, renderReleases } from "./releases.mts";
 import { syncedPages } from "./synced-pages.mts";
@@ -68,13 +68,8 @@ for (const [src, dest] of Object.entries(pages)) {
   writeFileSync(target, generated[src] ? generated[src](text) : transform(src, text));
 }
 
-// A deploy runs without --drafts, so a page in site/drafts is never live. The
-// removal keeps an earlier --drafts run out of a later normal build.
-for (const page of draftPages) {
-  const target = join(out, page);
-  if (process.argv.includes("--drafts")) copyFileSync(join(import.meta.dirname, "drafts", page), target);
-  else if (existsSync(join(import.meta.dirname, "drafts", page))) rmSync(target, { force: true });
-}
+// A deploy runs without --drafts, so a page in site/drafts is never live.
+placeDrafts(join(import.meta.dirname, "drafts"), out, process.argv.includes("--drafts"));
 
 // The changelog used to be copied to docs/changelog.md. That address stays
 // so old links still work, and sends readers to the release notes. Its

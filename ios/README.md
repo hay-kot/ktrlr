@@ -29,7 +29,7 @@ Run them in this order from the repo root.
 
 `mise run ios-archive` (`scripts/ios-archive`) builds the core and a Release archive in `ios/build-archive/`. The version is `MARKETING_VERSION` and the build number is the commit count. Then it checks the archive: the build number, the privacy manifest against the binary (`scripts/ios-privacy-check`), no `KTRLR_` debug hook in the binary, and a dSYM that names a Rust frame. Without a team it stops there with an unsigned archive. With a team ID (see above) it signs, needs a clean tree, and exports `ios/build-archive/export/Ktrlr.ipa`. It never uploads. `strings` cannot see a Swift string of 15 bytes or less, such as `KTRLR_LOCK`, so keep each debug hook inside `#if DEBUG`.
 
-The text, the answers and the steps for App Store Connect are in `docs/app-store.md`. `mise run ios-store-shots` (`scripts/ios-store-shots`) takes the six pictures from the demo into `ios/build-store-shots/`, on a simulator it makes and deletes, and follows the review notes there. Run `mise run ios-core` first.
+The text, the answers and the steps for App Store Connect are in `docs/app-store.md`. `mise run ios-store-shots` (`scripts/ios-store-shots`) takes the six pictures, five from the demo and one of the first run, into `ios/build-store-shots/`, on a simulator it makes and deletes, and follows the review notes there. Run `mise run ios-core` first.
 
 ## Poke build
 

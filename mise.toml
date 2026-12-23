@@ -300,7 +300,7 @@ raw = true
 run = "sh scripts/ios-archive"
 
 [tasks.ios-store-shots]
-description = "Take the App Store pictures from the demo, on a simulator of its own: [folder]. Run ios-core first"
+description = "Take the App Store pictures in demo mode and at first run, on a simulator of its own: [folder]. Run ios-core first"
 raw = true
 run = "sh scripts/ios-store-shots"
 

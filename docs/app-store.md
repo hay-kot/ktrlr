@@ -48,18 +48,18 @@ No other company's name goes in the name, the subtitle, the description or the k
 
 ## Pictures
 
-`mise run ios-store-shots` takes six pictures of the demo on an iPhone 17 Pro Max simulator, at 1320 x 2868. App Store Connect makes the smaller sizes from them. The app is for iPhone only, so it needs no iPad pictures.
+`mise run ios-store-shots` takes six pictures on an iPhone 17 Pro Max simulator, at 1320 x 2868: five of the demo, and `5-pair.png` of the first run. App Store Connect makes the smaller sizes from them. The app is for iPhone only, so it needs no iPad pictures.
 
 | File | Shows |
 | --- | --- |
-| `1-sessions.png` | The sessions of two computers |
+| `1-sessions.png` | The sessions, by computer and repository |
 | `2-chat.png` | A chat with a diff |
 | `3-needs-you.png` | The questions that wait |
 | `4-terminal.png` | A terminal |
 | `5-pair.png` | The ways to add a computer |
 | `6-light.png` | The sessions in the light theme |
 
-The demo's line "Demo. Nothing here is real." is on the pictures, because it is on every page of the demo. A simulator has no camera, so `5-pair.png` does not show **Scan the code**. To show it, take that picture on a real iPhone with a 6.9-inch screen.
+The demo's line "Demo. Nothing here is real." is on the five pictures of the demo, because it is on every page of the demo. A simulator has no camera, so `5-pair.png` does not show **Scan the code**. To show it, take that picture on a real iPhone with a 6.9-inch screen.
 
 ## App privacy
 
@@ -85,7 +85,7 @@ Change this in the version that adds push notifications: Device ID, for App Func
 **Hayden** signs these answers. This is not legal advice.
 
 - Does the app use encryption? **Yes.** `ITSAppUsesNonExemptEncryption` is `true` in the app.
-- Which kind? **An industry standard algorithm that is not provided within the Apple operating system.** The app has its own SSH, with AES-GCM and AES-CTR, ChaCha20-Poly1305, curve25519, ML-KEM, sntrup761 and ECDSA. It has no algorithm of its own.
+- Which kind? **An industry standard algorithm that is not provided within the Apple operating system.** The app has its own SSH, with AES-GCM and AES-CTR, ChaCha20-Poly1305, curve25519, ML-KEM, sntrup761, ECDSA, Ed25519 and HMAC-SHA-2. It has no algorithm of its own.
 - Will the app be available in France? **No**, for 1.0. Apple asks for the French encryption declaration only for an app that is on the App Store in France.
 
 ## Trader status and accessibility
@@ -122,7 +122,7 @@ The app links to both pages, so they must be live before the review. The drafts 
 
 1. Put the contact address in place of `CONTACT-ADDRESS` in both files, and the date in place of `PUBLISH-DATE`.
 2. **Hayden** reads the privacy policy.
-3. Move both files to `site/docs` and add them to `nav` in `site/zensical.toml`. Remove their two lines from `site/.gitignore`.
+3. Move both files to `site/docs`, take their names out of `draftPages` in `site/drafts.mts`, and add them to `nav` in `site/zensical.toml`. Remove their two lines from `site/.gitignore`.
 4. The next release deploys the site.
 
 ## Submit

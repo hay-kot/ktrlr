@@ -22,10 +22,10 @@ Last changed: PUBLISH-DATE
 
 - **Your computers.** The app saves the name, address, user name and host key of each computer you add.
 - **An SSH key.** The app makes one key. The Secure Enclave of your iPhone holds it, and the key cannot leave the iPhone.
-- **The last list of sessions.** The app keeps a copy of the last list it read from your computer: names, folders and states. It shows this list before the connection is up.
+- **The last list of sessions.** The app keeps a copy of the last list it read from your computer: names, folders, branches, states, and the questions and permission requests that wait for you. These can hold commands and file paths. The app shows this list before the connection is up.
 - **Your choices.** These are the theme, the text size, folded sections and similar settings.
 
-To delete the list of sessions and a computer's address, open **Settings** and tap **Remove device**. To delete the rest, delete the app. The key's public part stays on your computer until you delete it from `~/.ssh/authorized_keys` there.
+To delete the list of sessions and a computer's address, open **Settings** and tap **Remove device**. To delete your choices, delete the app. The key can stay in the Keychain of your iPhone after you delete the app, and the app uses it again if you install it again. To end the key's access, delete its line from `~/.ssh/authorized_keys` on your computer.
 
 An iPhone backup can contain the saved computers and your choices. It does not contain a key that works on another device.
 
