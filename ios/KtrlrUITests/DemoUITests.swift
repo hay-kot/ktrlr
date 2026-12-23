@@ -1,6 +1,7 @@
 import XCTest
 
-/// The demo, which needs no hub. TEST_RUNNER_POKE_SHOT_DIR, when set, receives screenshots. Every wait is on something the app shows.
+/// The demo, which needs no hub. TEST_RUNNER_POKE_SHOT_DIR, when set, receives screenshots, and `scripts/ios-store-shots` runs
+/// `testStorePictures` with TEST_RUNNER_STORE_SHOT_DIR. Every wait is on something the app shows.
 final class DemoUITests: XCTestCase {
     private static let dark = ["-appearance.mode", "dark"]
     private static let light = ["-appearance.mode", "light"]
@@ -174,6 +175,66 @@ final class DemoUITests: XCTestCase {
         app.openSettings()
         XCTAssertTrue(app.buttons["settings-leave-demo"].waitForExistence(timeout: 30))
         try save(app, "demo-settings-\(name).png")
+    }
+
+    /// The pictures of the App Store page, in the order they show there (docs/app-store.md).
+    func testStorePictures() throws {
+        guard let directory = ProcessInfo.processInfo.environment["STORE_SHOT_DIR"] else { throw XCTSkip("takes the store's pictures: run mise run ios-store-shots") }
+        func take(_ name: String, _ app: XCUIApplication) throws {
+            try app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
+        }
+        var app = launch(Self.dark)
+        app.buttons["empty-add-device"].tap()
+        XCTAssertTrue(app.buttons["add-device-by-hand"].waitForExistence(timeout: 30))
+        try take("5-pair.png", app)
+        app.terminate()
+
+        app = launch(Self.dark)
+        startDemo(app)
+        try take("1-sessions.png", app)
+        openSession(app, "dark-mode")
+        openDiff(app)
+        try take("2-chat.png", app)
+        app.goBack()
+        openNeedsYou(app)
+        XCTAssertTrue(element(app, "needs-you-list").waitForExistence(timeout: 30))
+        try take("3-needs-you.png", app)
+        app.buttons["page-back"].tap()
+        openTerminal(app)
+        typeHelp(app)
+        try take("4-terminal.png", app)
+        app.terminate()
+
+        app = launch(Self.light)
+        startDemo(app)
+        try take("6-light.png", app)
+    }
+
+    /// Follows the review notes in docs/app-store.md step by step, by the words they use. Change both together.
+    func testTheStepsOfTheReviewNotes() throws {
+        guard ProcessInfo.processInfo.environment["STORE_SHOT_DIR"] != nil else { throw XCTSkip("runs with the store's pictures: mise run ios-store-shots") }
+        let app = launch()
+        app.buttons["Try the demo"].tap()
+        app.waitUntilConnected()
+
+        openSession(app, "dark-mode")
+        send(app, "Hello")
+        XCTAssertTrue(text(app, containing: "no agent read your message").waitForExistence(timeout: 60), "the demo answers")
+        app.goBack()
+
+        openSession(app, "import-from-url")
+        let allow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Allow'")).firstMatch
+        XCTAssertTrue(allow.waitForExistence(timeout: 30))
+        allow.tap()
+        XCTAssertTrue(text(app, containing: "The migration ran.").waitForExistence(timeout: 60))
+        app.goBack()
+
+        app.reach(app.buttons["section-Terminals"], "the tree has its Terminals section")
+        openTerminal(app)
+        typeHelp(app)
+
+        app.buttons["Leave"].tap()
+        checkFirstRun(app)
     }
 
     private func checkFirstRun(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {

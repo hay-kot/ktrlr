@@ -24,6 +24,7 @@
 /ios/build
 /ios/build-device
 /ios/build-archive
+/ios/build-store-shots
 /ios/.team
 /ios/.bundle-id
 xcuserdata/

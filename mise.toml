@@ -299,6 +299,11 @@ description = "Archive the iPhone app for the App Store and check it. Signs and 
 raw = true
 run = "sh scripts/ios-archive"
 
+[tasks.ios-store-shots]
+description = "Take the App Store pictures from the demo, on a simulator of its own: [folder]. Run ios-core first"
+raw = true
+run = "sh scripts/ios-store-shots"
+
 [tasks.ios-poke]
 description = "Run the app on the simulator against your local hub through a localhost bridge. ctrl-c stops the bridge"
 raw = true

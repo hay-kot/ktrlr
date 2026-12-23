@@ -1,0 +1,38 @@
+#!/bin/sh
+# Takes the App Store pictures from the app's demo mode, which shows only made-up data:
+#
+#   mise run ios-store-shots [folder]     (default: ios/build-store-shots)
+#
+# It makes a simulator of its own, with the clock at 9:41, and deletes it at the end. On the same fresh simulator it follows the
+# steps of the review notes (docs/app-store.md). Run ios-core first.
+set -eu
+cd "$(dirname "$0")/.."
+
+fail() { echo "ios-store-shots: $*" >&2; exit 1; }
+
+out=${1:-ios/build-store-shots}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+rm -f "$out"/[1-6]-*.png
+
+runtime=$(xcrun simctl list runtimes -j | jq -r '[.runtimes[] | select(.isAvailable and .platform == "iOS")][-1].identifier // empty')
+[ -n "$runtime" ] || fail "no iOS simulator runtime"
+udid=$(xcrun simctl create "ktrlr-store-shots-$$" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max "$runtime")
+trap 'xcrun simctl shutdown "$udid" 2>/dev/null || true; xcrun simctl delete "$udid"' EXIT
+xcrun simctl boot "$udid"
+xcrun simctl bootstatus "$udid" -b >/dev/null
+xcrun simctl status_bar "$udid" override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularMode active --cellularBars 4
+
+TEST_RUNNER_STORE_SHOT_DIR=$out nice -n 10 xcodebuild test -quiet -project ios/Ktrlr.xcodeproj -scheme KtrlrPoke \
+  -destination "platform=iOS Simulator,id=$udid" -derivedDataPath ios/build -only-testing:KtrlrUITests/DemoUITests/testStorePictures \
+  -only-testing:KtrlrUITests/DemoUITests/testTheStepsOfTheReviewNotes
+
+count=0
+for picture in "$out"/[1-6]-*.png; do
+  [ -f "$picture" ] || fail "the test took no pictures"
+  found=$(sips -g pixelWidth -g pixelHeight -g hasAlpha "$picture" | awk 'NR > 1 { printf "%s ", $2 }')
+  [ "$found" = "1320 2868 no " ] || fail "$picture is $found(width, height, alpha), not 1320 x 2868 without alpha"
+  count=$((count + 1))
+done
+[ "$count" = 6 ] || fail "$count pictures, not 6"
+echo "ios-store-shots: 6 pictures in $out, and the steps of the review notes work"
