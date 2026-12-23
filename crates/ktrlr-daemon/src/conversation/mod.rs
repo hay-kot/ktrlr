@@ -581,9 +581,12 @@ impl Conversation {
         self.unbegun = false;
     }
 
-    /// The agent took the message that reads `text`. When it is none of them, it is a template the agent wrote out.
+    /// The agent took the message that reads `text`. When it is none of them, it is a template the agent wrote out. pi adds what it
+    /// did to a message's images (`[Image: original 3000x2000, displayed at ...]`, one line each) below the text, only when it takes it.
     fn took(&mut self, text: &str) {
-        let at = self.unread.iter().position(|unread| unread.reads_as(text)).or_else(|| self.unread.iter().position(Unread::is_command));
+        let reads_as = |text: &str| self.unread.iter().position(|unread| unread.reads_as(text));
+        let without_image_notes = || text.rsplit_once("\n\n[Image").and_then(|(sent, _)| reads_as(sent));
+        let at = reads_as(text).or_else(without_image_notes).or_else(|| self.unread.iter().position(Unread::is_command));
         if let Some(at) = at {
             self.unread.remove(at);
         }
@@ -1795,6 +1798,7 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
         conversation.asking.clear();
         conversation.end_turn();
         conversation.give_back(ENDED_UNREAD, |_| true);
+        conversation.unread.clear();
         unsent::keep(inner, &state, &key);
         turn_changes::settle(inner, &mut state, &key);
         drop(state);
@@ -4162,6 +4166,28 @@ mod tests {
         let mut conversation = unread(&[("skill", "/skill:wrap ship it"), ("tidy", "/tidy")]);
         conversation.took("<skill name=\"wrap\" location=\"l\">\nbody\n</skill>\n\nship it");
         assert_eq!(handed_back(&mut conversation, &["Tidy the diff."]), known(&["tidy"]));
+    }
+
+    #[test]
+    fn an_image_note_does_not_take_a_waiting_template() {
+        let skill = "<skill name=\"wrap\" location=\"l\">\nbody\n</skill>\n\nship it";
+        for (sent, shown) in [
+            ("look", "look\n\n[Image: original 3000x2000, displayed at 2000x1333. Multiply coordinates by 1.50 to map to original image.]"),
+            ("look", "look\n\n[Image converted from image/bmp to image/png.]\n[Image omitted: could not be resized below the inline image size limit.]"),
+            ("/skill:wrap ship it", &format!("{skill}\n\n[Image: original 3000x2000, displayed at 2000x1333.]")),
+        ] {
+            let mut conversation = unread(&[("tidy", "/tidy"), ("img", sent)]);
+            conversation.took(shown);
+            assert_eq!(handed_back(&mut conversation, &["Tidy the diff."]), known(&["tidy"]), "{shown}");
+            assert!(conversation.unread.is_empty(), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_process_that_ended_hands_no_message_back_later() {
+        let mut conversation = unread(&[("tidy", "/tidy")]);
+        conversation.end_with_process();
+        assert_eq!(handed_back(&mut conversation, &["from the next process"]), [("from the next process".to_owned(), false)]);
     }
 
     #[test]

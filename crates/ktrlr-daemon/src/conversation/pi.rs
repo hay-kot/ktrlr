@@ -1347,6 +1347,30 @@ mod tests {
     }
 
     #[test]
+    fn a_restarted_daemon_knows_the_steer_pi_has_not_answered() {
+        let steer = json!({"id":"prompt-7","type":"prompt","message":"two","streamingBehavior":"steer"});
+        let mut fold = Fold::default();
+        fold.replay_sent(&steer);
+        assert_eq!(fold.send("three", &Attachments::default())[0]["id"], "prompt-8", "an id pi already has would answer the wrong prompt");
+        let mut fold = Fold::default();
+        fold.replay_sent(&steer);
+        assert_eq!(fold.interrupt().len(), 1, "the abort waits for the answer");
+    }
+
+    #[test]
+    fn a_stop_that_still_waits_does_not_abort_the_next_turn() {
+        let mut fold = Fold::default();
+        let mut items = Transcript::default();
+        fold.apply(&mut items, &json!({"type":"agent_start"}));
+        let steer = fold.send("one", &Attachments::default())[0]["id"].clone();
+        assert_eq!(fold.interrupt().len(), 1);
+        fold.apply(&mut items, &json!({"type":"agent_settled","aborted":false}));
+        fold.send("two", &Attachments::default());
+        let (_, _, replies) = fold.apply(&mut items, &json!({"id":steer,"type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}));
+        assert!(replies.is_empty(), "{replies:?}");
+    }
+
+    #[test]
     fn a_message_pi_shows_or_never_queues_is_taken() {
         let mut fold = Fold::default();
         let mut items = Transcript::default();

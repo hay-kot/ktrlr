@@ -16638,12 +16638,12 @@ log() { printf '%s\n' "$1" >> "$0.raw"; printf '%s\n' "$1" | sed -E 's/.*"messag
 words() { sed -E -e 's/.*"message":("([^"\\]|\\.)*").*/\1/' -e 's|^"/|"Expanded /|'; }
 shows() { printf '{"type":"%s","message":{"role":"user","content":%s,"timestamp":%s0}}\n' message_start "$1" "$n" message_end "$1" "$n"; }
 answers() {
-  if [ -e "$0.mute" ]; then return; fi
-  printf '{"id":%s,"type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}\n' "$(printf '%s\n' "$1" | sed -E 's/.*"id":("prompt-[0-9]+").*/\1/')"
+  if [ "$2" = queued ] && [ -e "$0.mute" ]; then return; fi
+  printf '{"id":%s,"type":"response","command":"prompt","success":true,"data":{"disposition":"%s"}}\n' "$(printf '%s\n' "$1" | sed -E 's/.*"id":("prompt-[0-9]+").*/\1/')" "$2"
 }
 queues() {
   printf '%s\n' "$1" >> "$0.backlog"
-  answers "$1"
+  answers "$1" queued
   if [ -e "$0.marks" ]; then printf '{"type":"tool_execution_start","toolCallId":"queued%s","toolName":"bash","args":{"command":"true"}}\n' "$(grep -c . "$0.backlog")"; fi
 }
 : > "$0.backlog"
@@ -16656,13 +16656,12 @@ while true; do
     mv "$0.backlog.next" "$0.backlog"
   else
     IFS= read -r line || break
-    case "$line" in *'"type":"prompt"'*'}') log "$line" ;; esac
+    case "$line" in *'"type":"prompt"'*'}') log "$line"; answers "$line" started ;; esac
   fi
   case "$line" in
     *'"type":"prompt"'*'}')
       n=$((n + 1))
       aborted=false
-      printf '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}\n'
       printf '{"type":"agent_start"}\n'
       # A tool item the view shows only once the daemon applied agent_start before it, for a test that must wait on that.
       if [ -e "$0.marks" ]; then printf '{"type":"tool_execution_start","toolCallId":"mark%s","toolName":"bash","args":{"command":"true"}}\n' "$n"; fi
@@ -16685,7 +16684,7 @@ while true; do
             *'"type":"prompt"'*'}')
               log "$more"
               if [ -e "$0.takes" ] || rm "$0.takes1" 2>/dev/null; then
-                answers "$more"
+                answers "$more" queued
                 shows "$(printf '%s\n' "$more" | words)"
               elif [ -e "$0.late" ]; then
                 late=$more
@@ -17157,6 +17156,30 @@ fn a_message_that_cannot_be_queued_after_a_stop_shows_as_not_sent() {
     let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
     assert!(waiting(&stopped).is_empty(), "{stopped}");
     assert_eq!(unsent(&stopped).into_iter().map(|(_, text, _)| text).collect::<Vec<_>>(), ["two"], "{stopped}");
+}
+
+/// A forced switch to the terminal ends the pi that held the message, so a later stop must not take it for one the next pi returns.
+#[cfg(unix)]
+#[test]
+fn a_forced_switch_forgets_the_messages_the_old_pi_had_not_read() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "forced-switch");
+    let mut conn = h.conn();
+    std::fs::write(format!("{}.marks", pi.display()), "").unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+    conn.call("conversation.send", json!({"session": id, "text": "/tidy"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|i| i["id"] == "queued1"));
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal", "force": true})).unwrap();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    wait_until("two read", || read_prompts(&pi).contains(&"two".to_owned()));
+    conn.call("conversation.send", json!({"session": id, "text": "/review"})).unwrap();
+    wait_until("review read", || read_prompts(&pi).contains(&"/review".to_owned()));
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && !queued(v).is_empty());
+    assert_eq!(waiting(&stopped), ["/review"], "{stopped}");
 }
 
 /// A pi that has no `clear_queue` refuses it, and the stop still ends the turn.
