@@ -122,7 +122,7 @@ The app links to both pages, so they must be live before the review. The drafts 
 
 1. Put the contact address in place of `CONTACT-ADDRESS` in both files, and the date in place of `PUBLISH-DATE`.
 2. **Hayden** reads the privacy policy.
-3. Move both files to `site/docs`, take their names out of `draftPages` in `site/drafts.mts`, and add them to `nav` in `site/zensical.toml`. Remove their two lines from `site/.gitignore`.
+3. Move both files to `site/docs`, take their names out of `draftPages` in `site/drafts.mts`, and add them to `nav` in `site/zensical.toml`. Remove their two lines from `site/.gitignore`, and change the privacy policy's path in `tests/no_herdr_analytics.rs`.
 4. The next release deploys the site.
 
 ## Submit

@@ -54,6 +54,8 @@ const ALLOWED_WORDS: &[(&str, &str, &str)] = &[
     ("site/overrides/partials/plausible.html", "<!-- Privacy-friendly analytics by Plausible -->", "the website's page view script, Hayden's own Plausible"),
     ("site/overrides/partials/plausible.html", "https://analytics.hay-kot.dev/js/", "the website's page view script, Hayden's own Plausible"),
     ("docs/security.md", "The website, ktrlr.app, uses Plausible too: a cookieless analytics script", "says the website counts page views"),
+    ("site/drafts/privacy.md", "It has no account, no ads, no analytics and no tracking.", "the privacy policy says the iPhone app has none"),
+    ("site/drafts/privacy.md", "If you share analytics with app developers in the iOS settings", "the privacy policy names Apple's own crash report switch"),
     (GTM_WHY_FORK, "Usage telemetry (a daily anonymous report) is on by default in its releases", "the fork story describes herdr-app"),
     (GTM_HOSTING, "Never call the site free of analytics", "the hosting decision says the site counts page views"),
     (GTM_MESSAGING, "One anonymous count a day (since 0.1.231)", "the marketing copy says what the daily active count sends"),
