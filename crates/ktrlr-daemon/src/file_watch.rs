@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
-use ktrlr_config_watch::{Stamp, stamp};
+use ktrlr_config_watch::{Stamp, StopsApart, stamp, start_in_turn};
 
 use ktrlr_ops::core::drive::{FileWatch as FileWatchOp, FileWatchOut};
 use ktrlr_ops::core::machines::LOCAL;
@@ -44,7 +44,7 @@ struct State {
     /// How many watched files each watched folder holds.
     dirs: HashMap<PathBuf, usize>,
     /// Each folder's file watch, once it is live.
-    watchers: HashMap<PathBuf, RecommendedWatcher>,
+    watchers: HashMap<PathBuf, StopsApart<RecommendedWatcher>>,
 }
 
 struct Watched {
@@ -122,23 +122,11 @@ fn prune(state: &mut State, now: Instant) {
 fn watch_folder_soon(inner: &Arc<Inner>, dir: PathBuf, look: mpsc::Sender<()>) {
     let reach = Arc::downgrade(inner);
     let spawned = std::thread::Builder::new().name("file-watch-setup".into()).spawn(move || {
-        let events = look.clone();
-        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            if event.is_ok_and(|event| !matches!(event.kind, EventKind::Access(_))) {
-                let _ = events.send(());
-            }
-        });
-        let mut watcher = match watcher {
-            Ok(watcher) => watcher,
-            Err(e) => return tracing::warn!(error = %e, "cannot watch files; changes are seen by the once-a-second look only"),
-        };
-        if let Err(e) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
-            return tracing::debug!(dir = %dir.display(), error = %e, "cannot watch a folder; changes are seen by the once-a-second look only");
-        }
+        let Some(watcher) = start_in_turn(|| crate::is_running(&reach), || watch_folder(&dir, look.clone())) else { return };
         let Some(inner) = reach.upgrade() else { return };
         let mut state = lock(&inner.file_watch.state);
         if state.dirs.contains_key(&dir) {
-            state.watchers.insert(dir, watcher);
+            state.watchers.insert(dir, StopsApart::new(watcher));
         }
         drop(state);
         // An edit made while the watch started produced no event.
@@ -147,6 +135,21 @@ fn watch_folder_soon(inner: &Arc<Inner>, dir: PathBuf, look: mpsc::Sender<()>) {
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "cannot start a file watch");
     }
+}
+
+fn watch_folder(dir: &Path, look: mpsc::Sender<()>) -> Option<RecommendedWatcher> {
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_ok_and(|event| !matches!(event.kind, EventKind::Access(_))) {
+            let _ = look.send(());
+        }
+    })
+    .inspect_err(|e| tracing::warn!(error = %e, "cannot watch files; changes are seen by the once-a-second look only"))
+    .ok()?;
+    watcher
+        .watch(dir, RecursiveMode::NonRecursive)
+        .inspect_err(|e| tracing::debug!(dir = %dir.display(), error = %e, "cannot watch a folder; changes are seen by the once-a-second look only"))
+        .ok()?;
+    Some(watcher)
 }
 
 /// The thread that looks at the watched files: when a folder watch reports something, and every `CHECK_EVERY` besides. Only a

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::time::Duration;
 
-use ktrlr_config_watch::{LOOK_WHEN_PROVEN, LookPace, Stamp, stamp_of};
+use ktrlr_config_watch::{LOOK_WHEN_PROVEN, LookPace, Stamp, stamp_of, start_in_turn};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -274,7 +274,14 @@ fn start(root: &Path, inner: Weak<Inner>, file_events: bool) -> Option<RootWatch
     let mut tree = TreeScan::default();
     let seen = scan_and_share(root, &mut tree, &inner);
     let followed = root.to_owned();
-    if let Err(e) = std::thread::Builder::new().name("drive-watch".into()).spawn(move || follow(&followed, seen, tree, &received, &inner)) {
+    // Lives as long as the thread, so a file watch that waits for its turn can tell that this watch ended.
+    let running = Arc::new(());
+    let wanted = Arc::downgrade(&running);
+    let spawned = std::thread::Builder::new().name("drive-watch".into()).spawn(move || {
+        let _running = running;
+        follow(&followed, seen, tree, &received, &inner);
+    });
+    if let Err(e) = spawned {
         tracing::warn!(error = %e, "cannot start the drive watcher");
         return None;
     }
@@ -284,7 +291,7 @@ fn start(root: &Path, inner: Weak<Inner>, file_events: bool) -> Option<RootWatch
     // Set up apart: on macOS a new watch can take many seconds, and the scans must run meanwhile.
     let (watched, events) = (root.to_owned(), signals.clone());
     let spawned = std::thread::Builder::new().name("drive-file-watch".into()).spawn(move || {
-        if let Some(watch) = file_watch(&watched, events.clone()) {
+        if let Some(watch) = start_in_turn(|| wanted.strong_count() > 0, || file_watch(&watched, events.clone())) {
             let _ = events.send(Signal::Watching(watch));
         }
     });

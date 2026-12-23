@@ -944,7 +944,7 @@ fn rewatch(inner: &Arc<Inner>, targets: Targets) {
         };
         drop(inner);
         let roots = roots.get_or_insert_with(|| Roots::new(file_events, folder_events(interesting, wake.clone())));
-        if roots.set(&wanted) {
+        if roots.set(&wanted, &|| crate::is_running(&reach)) {
             let _ = wake.send(());
         }
     });

@@ -58,7 +58,8 @@ pub(crate) struct Workspaces {
     write_guard: Mutex<()>,
     reload_guard: Mutex<()>,
     /// The folder watch. Its lock makes watch setups run one after the other; taken before `reload_guard`, and never held by a reload.
-    roots: Mutex<Option<Roots>>,
+    /// Shared, so a setup thread reaches it without holding the daemon (`settle_watch`).
+    roots: Arc<Mutex<Option<Roots>>>,
     service: Mutex<Service>,
     /// Rendered from the op catalog. `Store::open` installs them into a workspace whose packages select them.
     shipped: Vec<RenderedSkill>,
@@ -79,7 +80,7 @@ impl Workspaces {
         Workspaces {
             write_guard: Mutex::new(()),
             reload_guard: Mutex::new(()),
-            roots: Mutex::new(None),
+            roots: Arc::default(),
             service: Mutex::new(Service { settings: None, store: None, rows: Vec::new(), watched: None }),
             shipped: crate::skills::shipped_skills(&Catalog::all(), config_home),
             ktrl: std::env::current_exe().ok(),
@@ -206,12 +207,8 @@ fn reload_with(inner: &Arc<Inner>, publish: bool) {
     let current = watch_is_current(inner, &wanted);
     read_workspaces(inner, &settings, publish);
     if !current {
-        let inner = Arc::downgrade(inner);
-        let spawned = std::thread::Builder::new().name("workspaces-watch-setup".into()).spawn(move || {
-            if let Some(inner) = inner.upgrade() {
-                settle_watch(&inner);
-            }
-        });
+        let (reach, roots) = (Arc::downgrade(inner), Arc::clone(&inner.workspaces.roots));
+        let spawned = std::thread::Builder::new().name("workspaces-watch-setup".into()).spawn(move || settle_watch(&reach, &roots));
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "cannot start the agent workspace watcher");
         }
@@ -234,26 +231,32 @@ fn watch_is_current(inner: &Arc<Inner>, wanted: &[PathBuf]) -> bool {
 
 /// Points the watcher at what the plugins want, then reads the workspaces again. The plugins are read again after each watch change:
 /// they can change while a slow watch starts, and a read with the old list would overwrite the newer one.
-fn settle_watch(inner: &Arc<Inner>) {
-    let mut roots = lock(&inner.workspaces.roots);
+///
+/// It holds the daemon only between the slow steps, never while it waits for its turn or for a watch: a stopped daemon would stay
+/// open, with every database file it has, until fseventsd answered (t-1rxif1kc).
+fn settle_watch(reach: &Weak<Inner>, roots: &Mutex<Option<Roots>>) {
+    let mut roots = lock(roots);
     loop {
-        let (_, wanted) = wanted_watch(inner);
-        if watch_is_current(inner, &wanted) {
-            // Only the read takes `reload_guard`: it must not wait behind a slow watch, or `workspace.add` and the like would.
-            let _serial = lock(&inner.workspaces.reload_guard);
-            let (settings, _) = wanted_watch(inner);
-            read_workspaces(inner, &settings, true);
-            return;
-        }
-        update_watch(inner, wanted, &mut roots);
+        let (wanted, file_events) = {
+            let Some(inner) = reach.upgrade() else { return };
+            if inner.stopping.load(Ordering::SeqCst) {
+                return;
+            }
+            let (_, wanted) = wanted_watch(&inner);
+            if watch_is_current(&inner, &wanted) {
+                // Only the read takes `reload_guard`: it must not wait behind a slow watch, or `workspace.add` and the like would.
+                let _serial = lock(&inner.workspaces.reload_guard);
+                let (settings, _) = wanted_watch(&inner);
+                read_workspaces(&inner, &settings, true);
+                return;
+            }
+            (wanted, inner.options.file_events)
+        };
+        // The folders that stay keep their watch (`watch_roots`).
+        roots.get_or_insert_with(|| folder_watch(reach.clone(), file_events)).set(&wanted.iter().cloned().collect(), &|| crate::is_running(reach));
+        let Some(inner) = reach.upgrade() else { return };
+        lock(&inner.workspaces.service).watched = Some(wanted);
     }
-}
-
-/// Points the watch at `wanted`. The folders that stay keep their watch (`watch_roots`).
-fn update_watch(inner: &Arc<Inner>, wanted: Vec<PathBuf>, roots: &mut Option<Roots>) {
-    let roots = roots.get_or_insert_with(|| folder_watch(Arc::downgrade(inner), inner.options.file_events));
-    roots.set(&wanted.iter().cloned().collect());
-    lock(&inner.workspaces.service).watched = Some(wanted);
 }
 
 fn read_workspaces(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
@@ -1216,6 +1219,23 @@ mod tests {
         assert_eq!(external.agent, agent);
         assert_eq!(agent_row(&agent_rules(&agent)), agent, "an op's agent key and the manifest's are the same thing");
         assert_eq!(WorkspaceId::parse(&external.id).unwrap().key, external.key);
+    }
+
+    #[test]
+    fn a_watch_that_is_slow_to_start_does_not_keep_a_stopped_daemon_open() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(root.path());
+        let roots = Arc::clone(&daemon.inner.workspaces.roots);
+        // Held as a setup thread holds it while fseventsd takes its time.
+        let slow = lock(&roots);
+        lock(&daemon.inner.workspaces.service).watched = None;
+        reload(&daemon.inner);
+
+        let open = Arc::downgrade(&daemon.inner);
+        daemon.stop();
+        drop(daemon);
+        test_support::wait_for("the stopped daemon to close", || open.strong_count() == 0);
+        drop(slow);
     }
 
     fn seeded_for_rekey(root: &Path) -> crate::Daemon {

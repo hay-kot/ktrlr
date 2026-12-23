@@ -24,7 +24,7 @@ use ::inbox::route::{self, NodeReport};
 use ::inbox::workflow::{self, CronSource, Deliver, Exec, NodeKind, Notify, NotifyLevel, Source, Workflow};
 use ::inbox::{ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxStore, Item, Observation, Outcome};
 use flows::{Kv, KvBackend, KvWrite, OverlayKv, ScriptRuntime};
-use ktrlr_config_watch::LookPace;
+use ktrlr_config_watch::{LookPace, start_in_turn};
 use ktrlr_ops::core::inbox::{
     DEFAULT_ITEM_LIMIT, FolderRow, InboxCreate, InboxCreateIn, InboxCreateOut, InboxDelete, InboxDeleteIn, InboxDeleteOut, InboxFolderCreate, InboxFolderCreateIn, InboxFolderDelete,
     InboxFolderDeleteIn, InboxFolderDeleteOut, InboxFolderOut, InboxFolderUpdate, InboxFolderUpdateIn, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemList,
@@ -1672,12 +1672,14 @@ fn start_watch(inner: &Arc<Inner>, folder: PathBuf) -> Option<Watch> {
     let events = tx.clone();
     let reach = Arc::downgrade(inner);
     let file_events = inner.options.file_events;
+    // Lives as long as the thread, so a setup that waits for its turn can tell that the watch ended.
+    let running = Arc::new(());
     let spawned = std::thread::Builder::new().name("inbox-watch".into()).spawn(move || {
         // Set up apart: on macOS a new watch can take many seconds, and the check must run meanwhile.
         if file_events {
-            let watched = folder.clone();
+            let (watched, wanted) = (folder.clone(), Arc::downgrade(&running));
             let setup = std::thread::Builder::new().name("inbox-watch-setup".into()).spawn(move || {
-                if let Some(watcher) = watch_folder(&watched, events.clone()) {
+                if let Some(watcher) = start_in_turn(|| wanted.strong_count() > 0, || watch_folder(&watched, events.clone())) {
                     let _ = events.send(Signal::Watching(watcher));
                 }
             });

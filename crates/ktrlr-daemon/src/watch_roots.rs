@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+use ktrlr_config_watch::start_in_turn;
 use notify::Watcher;
 
 type Handler = Arc<dyn Fn(notify::Event) + Send + Sync>;
@@ -43,13 +44,14 @@ impl Roots {
     }
 
     /// Watches `dirs` and their direct entries from now on. Blocks while a new watch starts, which takes seconds on a loaded macOS,
-    /// so call it off any path a caller waits on. True when a new watch started: a change before it made no event, so read again.
-    pub(crate) fn set(&mut self, dirs: &BTreeSet<PathBuf>) -> bool {
+    /// so call it off any path a caller waits on. No watch starts any more once `wanted` says no.
+    /// True when a new watch started: a change before it made no event, so read again.
+    pub(crate) fn set(&mut self, dirs: &BTreeSet<PathBuf>, wanted: &dyn Fn() -> bool) -> bool {
         if !self.file_events {
             return false;
         }
         *self.wanted.write().unwrap_or_else(|e| e.into_inner()) = dirs.iter().flat_map(|dir| [dir.clone(), std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone())]).collect();
-        self.os.set(dirs, &self.handler)
+        self.os.set(dirs, &self.handler, wanted)
     }
 
     /// How many OS streams this has started: on macOS one per root that joined the set, elsewhere one for the shared watcher.
@@ -80,16 +82,18 @@ fn roots(dirs: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
 mod os {
     use std::collections::BTreeMap;
 
+    use ktrlr_config_watch::StopsApart;
+
     use super::*;
 
     #[derive(Default)]
     pub(super) struct Watches {
-        streams: BTreeMap<PathBuf, Option<notify::RecommendedWatcher>>,
+        streams: BTreeMap<PathBuf, Option<StopsApart<notify::RecommendedWatcher>>>,
         pub(super) started: usize,
     }
 
     impl Watches {
-        pub(super) fn set(&mut self, dirs: &BTreeSet<PathBuf>, handler: &Handler) -> bool {
+        pub(super) fn set(&mut self, dirs: &BTreeSet<PathBuf>, handler: &Handler, wanted: &dyn Fn() -> bool) -> bool {
             let roots = roots(dirs);
             self.streams.retain(|root, _| roots.contains(root));
             let mut started = false;
@@ -98,7 +102,8 @@ mod os {
                     continue;
                 }
                 // A root that cannot be watched keeps its empty place, so the next change to the set does not try it again.
-                let stream = watcher(handler).and_then(|mut watcher| watch(&mut watcher, &root, notify::RecursiveMode::Recursive).then_some(watcher));
+                let start = || watcher(handler).and_then(|mut watcher| watch(&mut watcher, &root, notify::RecursiveMode::Recursive).then_some(watcher));
+                let stream = start_in_turn(wanted, start).map(StopsApart::new);
                 started |= stream.is_some();
                 self.started += usize::from(stream.is_some());
                 self.streams.insert(root, stream);
@@ -120,7 +125,7 @@ mod os {
     }
 
     impl Watches {
-        pub(super) fn set(&mut self, dirs: &BTreeSet<PathBuf>, handler: &Handler) -> bool {
+        pub(super) fn set(&mut self, dirs: &BTreeSet<PathBuf>, handler: &Handler, wanted: &dyn Fn() -> bool) -> bool {
             if self.watcher.is_none() {
                 self.watcher = watcher(handler);
                 self.started += usize::from(self.watcher.is_some());
@@ -131,7 +136,7 @@ mod os {
             }
             let mut started = false;
             for dir in dirs.difference(&self.watched) {
-                started |= watch(watcher, dir, notify::RecursiveMode::NonRecursive);
+                started |= start_in_turn(wanted, || watch(watcher, dir, notify::RecursiveMode::NonRecursive).then_some(())).is_some();
             }
             // The set asked for, not the one watched: a folder that cannot be watched is not tried again on every change.
             self.watched = dirs.clone();
@@ -169,13 +174,13 @@ mod tests {
         let (a, a_inner, b, c) = (folder("a"), folder("a/workspaces"), folder("b"), folder("c"));
         let mut watched = Roots::new(true, |_| {});
 
-        assert!(watched.set(&set(&[&a, &a_inner, &b])));
+        assert!(watched.set(&set(&[&a, &a_inner, &b]), &|| true));
         let first = if cfg!(target_os = "macos") { 2 } else { 1 };
         assert_eq!(watched.streams_started(), first, "one stream per root on macOS, one watcher elsewhere");
 
-        assert!(watched.set(&set(&[&a, &a_inner, &b, &c])));
-        assert!(!watched.set(&set(&[&a, &b, &c])), "dropping a folder starts nothing");
-        assert!(!watched.set(&set(&[&b, &c])));
+        assert!(watched.set(&set(&[&a, &a_inner, &b, &c]), &|| true));
+        assert!(!watched.set(&set(&[&a, &b, &c]), &|| true), "dropping a folder starts nothing");
+        assert!(!watched.set(&set(&[&b, &c]), &|| true));
         assert_eq!(watched.streams_started(), first + usize::from(cfg!(target_os = "macos")), "only the new root c started a stream; a and b kept theirs");
     }
 
@@ -183,7 +188,7 @@ mod tests {
     fn without_file_events_nothing_is_watched() {
         let dir = tempfile::tempdir().unwrap();
         let mut watched = Roots::new(false, |_| {});
-        assert!(!watched.set(&set(&[dir.path()])));
+        assert!(!watched.set(&set(&[dir.path()]), &|| true));
         assert_eq!(watched.streams_started(), 0);
     }
 }

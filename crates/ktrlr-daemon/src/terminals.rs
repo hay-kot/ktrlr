@@ -101,6 +101,12 @@ impl CoreLink {
         })
     }
 
+    /// A link to no core: every call answers that the core is unavailable.
+    #[cfg(test)]
+    pub(crate) fn unreachable() -> Self {
+        CoreLink::connecting(|| Err(RpcError::new(ErrorKind::Unavailable, "a unit test has no herdr-core")))
+    }
+
     fn connecting(connect: impl Fn() -> Result<Arc<Core>, RpcError> + Send + Sync + 'static) -> Self {
         CoreLink { connect: Box::new(connect), core: Mutex::new(None) }
     }

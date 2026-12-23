@@ -4,14 +4,16 @@
 
 use std::io;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 
 use notify::{RecursiveMode, Watcher};
 
 mod look;
+mod turn;
 
 pub use look::{LOOK_EVERY, LOOK_WHEN_PROVEN, LookPace};
+pub use turn::{StopsApart, start_in_turn};
 
 /// Editors save in several steps (truncate, write, rename); one load after the burst is enough.
 const DEBOUNCE: Duration = Duration::from_millis(100);
@@ -58,12 +60,15 @@ pub fn start(thread_name: &str, folder: &Path, file: &'static str, file_events: 
     let folder = folder.to_path_buf();
     let events = tx.clone();
     let setup_name = format!("{thread_name}-setup");
+    // Lives as long as the thread, so a setup that waits for its turn can tell that the watch ended.
+    let running = Arc::new(());
     std::thread::Builder::new().name(thread_name.into()).spawn(move || {
         let path = folder.join(file);
         // Set up apart: it can take longer than a test waits for an edit to apply, and the stat check must run meanwhile.
         if file_events {
+            let wanted = Arc::downgrade(&running);
             let spawned = std::thread::Builder::new().name(setup_name).spawn(move || {
-                if let Some(watcher) = watch_folder(&folder, file, events.clone()) {
+                if let Some(watcher) = start_in_turn(|| wanted.strong_count() > 0, || watch_folder(&folder, file, events.clone())) {
                     let _ = events.send(Signal::Watching(watcher));
                 }
             });

@@ -489,6 +489,11 @@ impl Inner {
     }
 }
 
+/// Whether the daemon is open and not stopping, for a thread that holds it only weakly.
+fn is_running(reach: &std::sync::Weak<Inner>) -> bool {
+    reach.upgrade().is_some_and(|inner| !inner.stopping.load(Ordering::SeqCst))
+}
+
 /// Milliseconds since the Unix epoch, the unit the stores keep their times in.
 pub(crate) fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
@@ -646,7 +651,7 @@ impl Daemon {
         let mut options = DaemonOptions::new(paths.clone());
         options.built_in_plugin = false;
         options.migrate_workflows = false;
-        options.terminals = Some(Arc::new(terminals::CoreLink::pinned()));
+        options.terminals = Some(Arc::new(terminals::CoreLink::unreachable()));
         options.claude_config_dir = Some(paths.data_home.join("claude"));
         options.codex_home = Some(paths.data_home.join("codex"));
         options.pi_sessions_dir = Some(paths.data_home.join("pi/sessions"));
