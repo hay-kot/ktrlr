@@ -5310,6 +5310,19 @@ fn two_machines_share_remove() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_share_role() {
+    let (c, _server, made) = shared_on_the_remote();
+    let id = made["id"].as_str().unwrap();
+    let refused = c.f.machines.local.run(&["share", "role", id, "9", "viewer"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && stderr.contains("has no guest 9"), "the remote answered that nobody holds that guest: {stderr}");
+    let editor = c.f.machines.local.run(&["share", "role", id, "1", "editor"]);
+    let stderr = String::from_utf8_lossy(&editor.stderr);
+    assert!(!editor.status.success() && stderr.contains("editor is not available yet"), "a role the daemon does not take is refused: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_share_invite() {
     let (c, _server, made) = shared_on_the_remote();
     let refused = c.f.machines.local.run(&["share", "invite", made["id"].as_str().unwrap()]);
@@ -5426,6 +5439,7 @@ fn two_machines_share_decisions() {
         on_behalf_of: None,
         decided_at: at,
         item: None,
+        guest_role: None,
     };
     let store = sessions::SessionStore::open(&c.f.machines.remote.path("data/sessions.db")).unwrap();
     store.record_share_decision(&decision("pr-1", 10)).unwrap();

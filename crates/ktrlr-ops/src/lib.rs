@@ -352,6 +352,7 @@ impl Catalog {
                 info::<agent::share::ShareDeny>(),
                 info::<agent::share::ShareInvite>(),
                 info::<agent::share::ShareRemove>(),
+                info::<agent::share::ShareSetRole>(),
                 info::<agent::share::ShareExtend>(),
                 info::<agent::share::ShareStop>(),
                 info::<agent::share::ShareApprove>(),

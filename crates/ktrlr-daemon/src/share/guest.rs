@@ -12,12 +12,12 @@ use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ::share::wire::{EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus};
+use ::share::wire::{Can, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus};
 use ::share::{Code, EndpointConfig, Link, LinkError, MailboxError, PairError, PeerAddr, ShareEndpoint, Task, WsMailbox, pairing};
 use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, ToolCall, ToolKind, ToolStatus};
 use ktrlr_ops::agent::share::{
     JoinedEndReason, JoinedEnded, JoinedImage, JoinedImageIn, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedView, MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST,
-    ProposalState, ShareJoinIn, ShareProposeIn,
+    ProposalState, ShareJoinIn, ShareProposeIn, ShareRole,
 };
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde::de::DeserializeOwned;
@@ -28,7 +28,7 @@ use tokio::time::timeout;
 
 use super::gateway::{Allowlist, Guard, RateBucket, Report, Reports};
 use super::ops::{endpoint_config, own_id};
-use super::{Engine, ShareClock, Shares};
+use super::{Engine, ShareClock, Shares, roles};
 use crate::{Inner, State, lock};
 
 /// Rows a joined share holds. A host that sends more makes the oldest go, so a hostile host cannot grow this daemon's memory
@@ -151,6 +151,14 @@ pub(crate) enum Event {
         agent: String,
         ends_at: Option<u64>,
         you: u8,
+        role: Option<ShareRole>,
+        can: Vec<Can>,
+    },
+    /// The host changed this guest's role. `note` is the line the guest reads about it.
+    Role {
+        role: Option<ShareRole>,
+        can: Vec<Can>,
+        note: String,
     },
     Snapshot {
         rows: Vec<Held>,
@@ -459,6 +467,10 @@ pub(super) struct Joined {
     transcript: Transcript,
     /// Oldest first, at most `MAX_PROPOSALS`.
     proposals: Vec<JoinedProposal>,
+    role: Option<ShareRole>,
+    can: Vec<Can>,
+    /// The host's last role change as a line, with the time it arrived on the share clock.
+    role_note: Option<(String, u64)>,
     task: Option<Task>,
     commands: mpsc::UnboundedSender<Command>,
     /// How the task ended, if it did: a leave that races the end of the task keeps the real reason.
@@ -502,6 +514,9 @@ impl Joined {
             welcomed: false,
             transcript: Transcript::default(),
             proposals: Vec::new(),
+            role: None,
+            can: Vec::new(),
+            role_note: None,
             task,
             commands,
             finale,
@@ -530,6 +545,10 @@ impl Joined {
             ended: self.ended.clone(),
             created_at: self.created_at,
             proposals: self.proposals.clone(),
+            role: self.role,
+            can: self.can.iter().map(|can| roles::can_word(*can).to_owned()).collect(),
+            role_note: self.role_note.as_ref().map(|(note, _)| note.clone()),
+            role_note_at: self.role_note.as_ref().map(|(_, at)| *at),
             rows: Vec::new(),
         }
     }
@@ -550,7 +569,9 @@ impl Joined {
                 self.words = Some(words);
                 self.state = JoinedState::Waiting;
             }
-            Event::Welcomed { host, agent, ends_at, you } => {
+            Event::Welcomed { host, agent, ends_at, you, role, can } => {
+                self.role = role;
+                self.can = can;
                 self.host = Some(shown(host));
                 self.agent = Some(shown(agent));
                 self.ends_at = ends_at;
@@ -628,6 +649,14 @@ impl Joined {
                     return Applied::Ignored;
                 }
                 return if self.keep_proposal(*proposal) { Applied::Changed } else { Applied::Ignored };
+            }
+            Event::Role { role, can, note } => {
+                if !self.welcomed {
+                    return Applied::Ignored;
+                }
+                self.role = role;
+                self.can = can;
+                self.role_note = Some((shown(note), now));
             }
             Event::Undelivered(id) => {
                 let Some(mine) = self.proposals.iter_mut().find(|p| p.mine && p.id == id && p.state == ProposalState::Waiting) else { return Applied::Ignored };
@@ -881,6 +910,9 @@ pub(super) fn propose(inner: &Arc<Inner>, input: ShareProposeIn) -> Result<Joine
         return Err(conflict("the share is not live, so a message cannot be proposed now").hint("wait until the host lets you in, or until the link is back"));
     }
     let Some(you) = joined.you else { return Err(conflict("the host has not welcomed this guest yet")) };
+    if !joined.can.contains(&Can::Propose) {
+        return Err(conflict("you can only read this share").hint("the host sets what a guest may do: share.role"));
+    }
     if joined.waiting_of_mine() >= MAX_WAITING_PER_GUEST {
         return Err(conflict(format!("{MAX_WAITING_PER_GUEST} of your messages already wait for the host")).hint("withdraw one with 'ktrl share withdraw', or wait for the host's answer"));
     }
@@ -1339,7 +1371,7 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         session.emit(backlog.into_event()).await;
     }
     match message {
-        HostMsg::Welcome { version, host, agent, ends_at, you, share } => {
+        HostMsg::Welcome { version, host, agent, ends_at, you, share, role, can } => {
             if version > PROTOCOL_VERSION {
                 return Some(Event::Failed("The host uses a newer version of sharing than this ktrlr. Update ktrlr and join again.".to_owned()));
             }
@@ -1357,7 +1389,15 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
             let host = ::share::wire::clean_name(&host).unwrap_or_else(|| "the host".to_owned());
             let agent = ::share::wire::clean_name(&agent).unwrap_or_else(|| "the agent".to_owned());
             let ends_at = plausible_end(ends_at, now);
-            session.emit(Event::Welcomed { host, agent, ends_at, you: you.0 }).await;
+            let (role, can) = match (role, can.is_empty()) {
+                (None, true) => (Some(ShareRole::Participant), vec![Can::Propose]),
+                (role, _) => (role.and_then(roles::role_of_wire), can),
+            };
+            session.emit(Event::Welcomed { host, agent, ends_at, you: you.0, role, can }).await;
+        }
+        HostMsg::Role { role: wire_role, can, by } if progress.welcomed => {
+            let by = ::share::wire::clean_name(&by).unwrap_or_default();
+            session.emit(Event::Role { role: roles::role_of_wire(wire_role), can, note: roles::role_note(&by, wire_role) }).await;
         }
         HostMsg::Ends { ends_at } if progress.welcomed => {
             if let Some(ends_at) = plausible_end(Some(ends_at), session.now()) {
@@ -1399,7 +1439,14 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
                 session.emit(Event::Proposal(Box::new(proposal))).await;
             }
         }
-        HostMsg::Snapshot { .. } | HostMsg::Row { .. } | HostMsg::Image { .. } | HostMsg::Status { .. } | HostMsg::Guests { .. } | HostMsg::Proposal { .. } | HostMsg::Ends { .. } => {}
+        HostMsg::Snapshot { .. }
+        | HostMsg::Row { .. }
+        | HostMsg::Image { .. }
+        | HostMsg::Status { .. }
+        | HostMsg::Guests { .. }
+        | HostMsg::Proposal { .. }
+        | HostMsg::Ends { .. }
+        | HostMsg::Role { .. } => {}
     }
     None
 }
@@ -1426,7 +1473,7 @@ mod tests {
     fn welcomed() -> Joined {
         let mut joined = joined();
         joined.apply(Event::Paired { words: ["amber".into(), "kelp".into()] }, 2);
-        joined.apply(Event::Welcomed { host: "hayden".into(), agent: "claude".into(), ends_at: Some(9), you: 1 }, 3);
+        joined.apply(Event::Welcomed { host: "hayden".into(), agent: "claude".into(), ends_at: Some(9), you: 1, role: Some(ShareRole::Participant), can: vec![Can::Propose] }, 3);
         joined
     }
 
@@ -1656,7 +1703,7 @@ mod tests {
         joined.apply(Event::Paired { words: ["amber".into(), "kelp".into()] }, 2);
         let view = joined.view();
         assert_eq!((view.state, view.words), (JoinedState::Waiting, Some(["amber".to_owned(), "kelp".to_owned()])));
-        joined.apply(Event::Welcomed { host: "hayden".into(), agent: "claude".into(), ends_at: Some(9), you: 2 }, 3);
+        joined.apply(Event::Welcomed { host: "hayden".into(), agent: "claude".into(), ends_at: Some(9), you: 2, role: Some(ShareRole::Participant), can: vec![Can::Propose] }, 3);
         let view = joined.view();
         assert_eq!((view.state, view.host.as_deref(), view.agent.as_deref(), view.you, view.ends_at), (JoinedState::Live, Some("hayden"), Some("claude"), Some(2), Some(9)));
         joined.apply(Event::Offline { error: "gone".into() }, 4);
@@ -1678,7 +1725,7 @@ mod tests {
         let view = joined.view();
         assert_eq!((view.state, view.error.as_deref(), view.ended), (JoinedState::Failed, Some(WRONG_CODE), None));
         let mut long = self::joined();
-        long.apply(Event::Welcomed { host: "h".repeat(100_000), agent: "a".repeat(100_000), ends_at: None, you: 1 }, 2);
+        long.apply(Event::Welcomed { host: "h".repeat(100_000), agent: "a".repeat(100_000), ends_at: None, you: 1, role: Some(ShareRole::Participant), can: vec![Can::Propose] }, 2);
         let view = long.view();
         assert_eq!((view.host.unwrap().len(), view.agent.unwrap().len()), (MAX_SHOWN_CHARS, MAX_SHOWN_CHARS));
     }
@@ -1800,7 +1847,7 @@ mod tests {
     }
 
     fn welcome() -> HostMsg {
-        HostMsg::Welcome { version: PROTOCOL_VERSION, host: "hayden".into(), agent: "claude".into(), ends_at: None, you: GuestId(1), share: "sh-1".into() }
+        HostMsg::Welcome { version: PROTOCOL_VERSION, host: "hayden".into(), agent: "claude".into(), ends_at: None, you: GuestId(1), share: "sh-1".into(), role: None, can: Vec::new() }
     }
 
     /// Keeps the host's side of a link open until the guest closes it: closing it first could cut the last frames off.
@@ -1928,7 +1975,9 @@ mod tests {
 
         let rig = Rig::start(true, fast(), |host, _guest| async move {
             let mut link = accepted(&host).await;
-            link.send(&HostMsg::Welcome { version: PROTOCOL_VERSION + 1, host: "h".into(), agent: "claude".into(), ends_at: None, you: GuestId(1), share: "sh-1".into() }).await.unwrap();
+            link.send(&HostMsg::Welcome { version: PROTOCOL_VERSION + 1, host: "h".into(), agent: "claude".into(), ends_at: None, you: GuestId(1), share: "sh-1".into(), role: None, can: Vec::new() })
+                .await
+                .unwrap();
             until_the_guest_closes(link).await;
         });
         let Event::Failed(text) = rig.event() else { panic!("a failure") };
@@ -2047,13 +2096,13 @@ mod tests {
     }
 
     fn welcome_with(host: &str, agent: &str, ends_at: Option<u64>, you: u8) -> HostMsg {
-        HostMsg::Welcome { version: PROTOCOL_VERSION, host: host.into(), agent: agent.into(), ends_at, you: GuestId(you), share: "sh-1".into() }
+        HostMsg::Welcome { version: PROTOCOL_VERSION, host: host.into(), agent: agent.into(), ends_at, you: GuestId(you), share: "sh-1".into(), role: None, can: Vec::new() }
     }
 
     #[test]
     fn the_names_and_the_end_time_a_host_sends_are_cleaned_before_they_are_shown() {
         let hour = T0 + 3_600_000;
-        let Event::Welcomed { host, agent, ends_at, you } = first_event(welcome_with("evil\u{202E}name", &"x".repeat(65), Some(hour), 2)) else { panic!("a welcome") };
+        let Event::Welcomed { host, agent, ends_at, you, .. } = first_event(welcome_with("evil\u{202E}name", &"x".repeat(65), Some(hour), 2)) else { panic!("a welcome") };
         assert_eq!((host.as_str(), agent.as_str(), ends_at, you), ("the host", "the agent", Some(hour), 2));
 
         let Event::Welcomed { host, agent, .. } = first_event(welcome_with("  Hayden  ", "claude\u{1b}[31m", None, 1)) else { panic!("a welcome") };
@@ -2078,7 +2127,7 @@ mod tests {
     fn a_new_end_of_the_share_moves_the_end_a_welcomed_guest_shows_and_one_that_makes_no_sense_changes_nothing() {
         let mut joined = joined();
         assert_eq!(joined.apply(Event::Ends(T0 + 5), 2), Applied::Ignored, "before the welcome there is nothing to move");
-        joined.apply(Event::Welcomed { host: "hayden".into(), agent: "claude".into(), ends_at: Some(9), you: 1 }, 3);
+        joined.apply(Event::Welcomed { host: "hayden".into(), agent: "claude".into(), ends_at: Some(9), you: 1, role: Some(ShareRole::Participant), can: vec![Can::Propose] }, 3);
         assert_eq!(joined.apply(Event::Ends(T0 + 5), 4), Applied::Changed);
         assert_eq!(joined.view().ends_at, Some(T0 + 5));
         assert_eq!(joined.apply(Event::Ends(T0 + 5), 5), Applied::Ignored, "the same end again");

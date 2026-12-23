@@ -189,6 +189,38 @@ fn yes() -> bool {
     true
 }
 
+/// What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+#[value(rename_all = "lowercase")]
+pub enum ShareRole {
+    /// Reads the conversation and proposes nothing.
+    Viewer,
+    /// Reads and proposes messages that wait for the host.
+    #[default]
+    Participant,
+    /// Not available yet: the daemon refuses it.
+    Editor,
+}
+
+impl ShareRole {
+    pub fn word(self) -> &'static str {
+        match self {
+            ShareRole::Viewer => "viewer",
+            ShareRole::Participant => "participant",
+            ShareRole::Editor => "editor",
+        }
+    }
+
+    /// Why the daemon does not take this role yet, or Ok.
+    pub fn check_available(self) -> Result<(), RpcError> {
+        match self {
+            ShareRole::Editor => Err(invalid("editor is not available yet: use viewer or participant")),
+            _ => Ok(()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct ShareCreateIn {
     /// The session whose agent conversation to share: `s-1a2b`, or with its machine, `box/s-1a2b`. The share lives on the session's machine.
@@ -206,10 +238,17 @@ pub struct ShareCreateIn {
     #[serde(default = "yes")]
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     pub history: bool,
+    /// What the first guest may do: `viewer` or `participant`. Default: participant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub role: Option<ShareRole>,
 }
 
 impl Validate for ShareCreateIn {
     fn validate(&self) -> Result<(), RpcError> {
+        if let Some(role) = self.role {
+            role.check_available()?;
+        }
         if self.session.trim().is_empty() {
             return Err(invalid("give the session to share"));
         }
@@ -264,6 +303,12 @@ pub struct ShareGuest {
     /// counts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back_within_ms: Option<u64>,
+    /// What the guest may do. A guest the host has not set holds the role of the code it paired with.
+    #[serde(default)]
+    pub role: ShareRole,
+    /// Who set the role by hand. Absent while the role is the one its code gave.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_by: Option<ShareDecider>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -330,6 +375,9 @@ pub enum ShareDeciderKind {
     Agent,
     /// A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.
     Unverified,
+    /// A kind a newer daemon wrote that this version does not know. It is never read as a person.
+    #[serde(other)]
+    Other,
 }
 
 impl ShareDeciderKind {
@@ -339,6 +387,7 @@ impl ShareDeciderKind {
             ShareDeciderKind::Person => "person",
             ShareDeciderKind::Agent => "agent",
             ShareDeciderKind::Unverified => "unverified",
+            ShareDeciderKind::Other => "other",
         }
     }
 }
@@ -383,6 +432,9 @@ pub struct ShareDecision {
     /// The id of the conversation row an approved message became. Absent until it is in the conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
+    /// The role the guest held when the host decided. Absent in a decision from before roles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_role: Option<ShareRole>,
 }
 
 /// A message a guest proposed, as the host sees it.
@@ -530,6 +582,53 @@ impl Op for ShareList {
     };
     type In = ShareListIn;
     type Out = ShareListOut;
+}
+
+// `share.invite`: the share, and the role the next guest joins with.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ShareInviteIn {
+    /// The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub share: String,
+    /// What the guest who uses the new code may do: `viewer` or `participant`. Default: participant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub role: Option<ShareRole>,
+}
+
+impl Validate for ShareInviteIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.share.trim().is_empty() {
+            return Err(invalid("give the share's id"));
+        }
+        if let Some(role) = self.role {
+            role.check_available()?;
+        }
+        Ok(())
+    }
+}
+
+// `share.role`: a guest of a share, and the role it gets.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ShareRoleIn {
+    /// The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub share: String,
+    /// The guest's id in the share, from `share.show`.
+    #[arg(index = 2)]
+    pub guest: u8,
+    /// `viewer` or `participant`.
+    #[arg(index = 3, value_enum)]
+    pub role: ShareRole,
+}
+
+impl Validate for ShareRoleIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.share.trim().is_empty() {
+            return Err(invalid("give the share's id"));
+        }
+        self.role.check_available()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -699,7 +798,26 @@ impl Op for ShareInvite {
                    at four guests, when the share used every guest id it has (ids are never reused), and when the share ended. Turning a code off because someone tried it with the wrong words (code_off wrong_code in the share) leaves the share as it was: call this to make a new one. \
                    Counts toward the eight shares a machine keeps waiting for a guest. Sharing is off by default and not usable yet.",
     };
-    type In = ShareRef;
+    type In = ShareInviteIn;
+    type Out = ShareView;
+}
+
+pub struct ShareSetRole;
+
+impl Op for ShareSetRole {
+    const SPEC: Spec = Spec {
+        name: "share.role",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Change what a guest of a share may do",
+        guidance: "Sets the guest's role to viewer or participant. A viewer reads the conversation and proposes nothing: its waiting proposals are dropped and announced, and a later propose is dropped. \
+                   A participant proposes messages that wait for the host. The guest hears the change at once, and a guest that lost its link gets the role the host holds when it comes back. \
+                   Raising a role releases nothing that already waits. Works for a guest that is requesting, allowed or lost; any other state fails with kind conflict. \
+                   A caller that is an agent session is not refused: it is recorded in role_by of the guest. editor is refused until it exists. share.invite and share.create take a role for the guest who uses the code. \
+                   Sharing is off by default and not usable yet.",
+    };
+    type In = ShareRoleIn;
     type Out = ShareView;
 }
 
@@ -938,6 +1056,18 @@ pub struct JoinedView {
     /// The proposals the host told this guest of, oldest first, at most 64: the newest, with decided ones going first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proposals: Vec<JoinedProposal>,
+    /// What the host lets this guest do, from the welcome and the host's later changes. Absent before the welcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<ShareRole>,
+    /// The capabilities of the role, as words: `propose`. A guest draws and sends only what this lists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub can: Vec<String>,
+    /// A line for the guest when the host changed its role (`Priya made you a Viewer`), shown for a few seconds from `role_note_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_note: Option<String>,
+    /// When the note was made, by the clock of the machine that joined. Milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_note_at: Option<u64>,
     /// The conversation as the host shares it, oldest first. Only `share.joined` fills it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<Item>,

@@ -9,15 +9,15 @@ use ::share::{Code, EndpointConfig, Mailbox, MailboxChannel, Nameplate, RelayUrl
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::share::{
     ProposalState, ShareAllow, ShareApprove, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDecision, ShareDecisions, ShareDecisionsIn, ShareDecisionsOut, ShareDeny, ShareExtend,
-    ShareGuestIn, ShareGuestState, ShareInvite, ShareJoin, ShareJoined, ShareJoinedImage, ShareLeave, ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove,
-    ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareView, ShareWithdraw,
+    ShareGuestIn, ShareGuestState, ShareInvite, ShareInviteIn, ShareJoin, ShareJoined, ShareJoinedImage, ShareLeave, ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject,
+    ShareRemove, ShareRole, ShareRoleIn, ShareSetRole, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareView, ShareWithdraw,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Map, json};
 use std::sync::Arc;
 
-use super::{CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, gateway, guest, publish_all, working};
+use super::{CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, gateway, guest, publish_all, roles, working};
 use crate::config::{self, ShareConfig};
 use crate::conversation::ConvKey;
 use crate::{Caller, Inner, Router, State, lock};
@@ -70,6 +70,7 @@ pub fn share_handlers(router: &mut Router) {
     router.bind::<ShareDeny>(|ctx, input| deny(ctx.state, &input));
     router.bind_free::<ShareInvite>(|inner, _, input| invite(inner, &input));
     router.bind::<ShareRemove>(|ctx, input| remove(ctx.state, &input));
+    router.bind_free::<ShareSetRole>(|inner, caller, input| set_role(inner, caller, &input));
     router.bind::<ShareExtend>(|ctx, input| extend(ctx.state, &input));
     router.bind::<ShareStop>(|ctx, input| stop(ctx.state, &input));
     router.bind_free::<ShareApprove>(|inner, caller, input| approve(inner, caller, &input));
@@ -210,6 +211,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             ends_at: input.ends.duration_ms().map(|ms| now + ms),
             history: input.history,
             code: Some(code),
+            code_role: input.role.unwrap_or_default(),
             code_off: None,
             unpaired_until: Some(now + CODE_TTL_MS),
             pairing: Some(pairing),
@@ -231,7 +233,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
 
 /// `share.invite`: a new code for a share that has none out. The code is made the way `share.create` makes one, and the checks that
 /// decide whether the share can take another guest run again after the wait on the code server, since the share may have changed.
-fn invite(inner: &Arc<Inner>, input: &ShareRef) -> Result<ShareView, RpcError> {
+fn invite(inner: &Arc<Inner>, input: &ShareInviteIn) -> Result<ShareView, RpcError> {
     let id = own_id(&input.share).to_owned();
     let settings = lock(&inner.config).share.clone();
     let config = endpoint_config(inner, &settings)?;
@@ -268,6 +270,7 @@ fn invite(inner: &Arc<Inner>, input: &ShareRef) -> Result<ShareView, RpcError> {
     let pairing = start_pairing(&state, &engine, allocated, code, &id)?;
     let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
     hosted.code = Some(code);
+    hosted.code_role = input.role.unwrap_or_default();
     hosted.code_off = None;
     hosted.unpaired_until = Some(now + CODE_TTL_MS);
     hosted.pairing = Some(pairing);
@@ -312,7 +315,8 @@ fn decider_kind(word: &str) -> ShareDeciderKind {
     match word {
         "agent" => ShareDeciderKind::Agent,
         "unverified" => ShareDeciderKind::Unverified,
-        _ => ShareDeciderKind::Person,
+        "person" => ShareDeciderKind::Person,
+        _ => ShareDeciderKind::Other,
     }
 }
 
@@ -333,6 +337,16 @@ fn decision_view(row: sessions::share_decisions::ShareDecisionRow) -> ShareDecis
         on_behalf_of: row.on_behalf_of,
         decided_at: row.decided_at,
         item: row.item,
+        guest_role: row.guest_role.as_deref().map(role_of_word),
+    }
+}
+
+/// A role word the log kept. A word this build does not know reads as a participant, the default, so a newer log never fails to list.
+fn role_of_word(word: &str) -> ShareRole {
+    match word {
+        "viewer" => ShareRole::Viewer,
+        "editor" => ShareRole::Editor,
+        _ => ShareRole::Participant,
     }
 }
 
@@ -375,7 +389,8 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
         guest.shown_after = Some(u64::try_from(crate::now_ms()).unwrap_or(0));
     }
     let rows = items.iter().filter(|item| guest.shows(item)).map(gateway::row_of).collect();
-    out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host, agent: program, ends_at, you: GuestId(guest.id), share: id.clone() });
+    let role = guest.role;
+    out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host, agent: program, ends_at, you: GuestId(guest.id), share: id.clone(), role: Some(roles::wire_role(role)), can: roles::can_of(role) });
     out.push_snapshot(rows, Status { working: working(status) });
     for item in items.iter().filter(|item| guest.shows(item)) {
         super::queue_images(out, item, &sources);
@@ -449,6 +464,23 @@ fn remove(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError
     }
     hosted.settle_waiting(now, |p| p.guest == input.guest, ProposalState::Dropped, true);
     changed(state, vec![id.clone()]);
+    state.shares.view(&id).ok_or_else(|| not_found(&id))
+}
+
+/// `share.role`: sets what a guest may do. One lock hold checks the guest, changes the role and tells the guest, so a proposal that arrives
+/// after the call is judged by the new role. Lowering to viewer drops what the guest has waiting: the host never sees a card from a guest it
+/// has set to read only. Raising a role releases nothing that already waits. A guest that has no welcome yet (requesting) reads its role from
+/// the welcome that `share.allow` sends, so it gets no separate frame.
+fn set_role(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareRoleIn) -> Result<ShareView, RpcError> {
+    let id = own_id(&input.share).to_owned();
+    let mut state = inner.state();
+    let (by, _) = decider(&state, caller, None);
+    let host = state.user.clone();
+    let now = state.shares.now();
+    let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    hosted.set_role(input.guest, input.role, by.clone(), now, &host)?;
+    tracing::info!(share = %id, guest = input.guest, role = input.role.word(), by_kind = by.kind.word(), by = %by.name, "a guest's role was set");
+    changed(&mut state, vec![id.clone()]);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }
 
@@ -527,7 +559,7 @@ fn decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDe
 pub(crate) fn forwarded_decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDecider>, hub: &str) -> Option<ShareDecider> {
     let (by, given) = decider(state, caller, on_behalf_of);
     let name = match (by.kind, given) {
-        (ShareDeciderKind::Person, _) => return None,
+        (ShareDeciderKind::Person | ShareDeciderKind::Other, _) => return None,
         (ShareDeciderKind::Agent, Some(given)) => given,
         (ShareDeciderKind::Agent, None) => labelled_with_hub("", &by.name, hub).unwrap_or_else(|| format!("agent ({hub})")),
         (ShareDeciderKind::Unverified, _) => labelled_with_hub("unverified ", &by.name, hub).unwrap_or_else(|| format!("unverified ({hub})")),
@@ -719,8 +751,19 @@ mod tests {
             on_behalf_of: None,
             decided_at: 7,
             item: None,
+            guest_role: Some("viewer".into()),
         };
         let view = decision_view(row);
         assert_eq!((view.decision, view.decided_by.kind, view.decided_by.name.as_str()), (ProposalState::Rejected, ShareDeciderKind::Unverified, "s-9"));
+        assert_eq!(view.guest_role, Some(ShareRole::Viewer));
+    }
+
+    #[test]
+    fn an_unknown_decider_word_reads_as_other_not_person() {
+        assert_eq!(decider_kind("role"), ShareDeciderKind::Other);
+        assert_eq!(decider_kind(""), ShareDeciderKind::Other);
+        assert_eq!(decider_kind("person"), ShareDeciderKind::Person);
+        assert_eq!(serde_json::from_str::<ShareDeciderKind>("\"moderator\"").unwrap(), ShareDeciderKind::Other, "a newer daemon's kind decodes");
+        assert_eq!(ShareDeciderKind::Other.word(), "other");
     }
 }

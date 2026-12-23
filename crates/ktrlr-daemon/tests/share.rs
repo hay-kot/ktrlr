@@ -2819,3 +2819,85 @@ fn stopping_the_host_daemon_tells_a_live_guest_the_host_shut_down() {
     let heard = guest.heard_to_the_end();
     assert!(matches!(heard.as_slice(), [HostMsg::Ended { reason: EndReason::HostShutdown, .. }]), "{heard:?}");
 }
+
+#[test]
+fn a_raw_guest_made_a_viewer_live_hears_what_waits_dropped_and_its_next_proposal_comes_back_dropped() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (share, mut guest, gid) = share_with_an_allowed_guest(&h, &mut conn, "Alex Kim");
+    waiting_proposal(&mut conn, &share, &mut guest, "p1");
+
+    let editor = conn.call("share.role", json!({"share": share, "guest": gid, "role": "editor"})).unwrap_err();
+    assert_eq!(kind(&editor), "invalid", "a role the daemon does not take is refused, not dropped: {editor}");
+    let nobody = conn.call("share.role", json!({"share": share, "guest": 9, "role": "viewer"})).unwrap_err();
+    assert_eq!(kind(&nobody), "not_found", "{nobody}");
+
+    let lowered = conn.call("share.role", json!({"share": share, "guest": gid, "role": "viewer"})).unwrap();
+    let who = guest_of(&lowered, gid);
+    assert_eq!((who["role"].as_str(), who["role_by"]["kind"].as_str()), (Some("viewer"), Some("person")), "{lowered}");
+    assert_eq!(proposal_in(&lowered, "p1")["state"], "dropped", "what waited is dropped: {lowered}");
+    let heard = guest.heard_until(|m| matches!(m, HostMsg::Proposal { proposal } if proposal.id == "p1" && proposal.state == share::wire::ProposalState::Dropped));
+    assert!(heard.iter().any(|m| matches!(m, HostMsg::Role { role: share::wire::Role::Viewer, can, .. } if can.is_empty())), "the guest hears its new role: {heard:?}");
+
+    guest.send(GuestMsg::Propose { id: "p2".into(), text: "may I?".into() });
+    let heard = guest.heard_until(|m| matches!(m, HostMsg::Proposal { proposal } if proposal.id == "p2"));
+    let Some(HostMsg::Proposal { proposal }) = heard.last() else { unreachable!() };
+    assert_eq!(proposal.state, share::wire::ProposalState::Dropped, "a viewer's proposal comes back dropped");
+    let seen = conn.call("share.show", json!({"share": share})).unwrap();
+    assert!(listed(&seen).iter().all(|p| p["id"] != "p2"), "the host never gets a card for it: {seen}");
+
+    conn.call("share.role", json!({"share": share, "guest": gid, "role": "participant"})).unwrap();
+    let heard = guest.heard_until(|m| matches!(m, HostMsg::Role { role: share::wire::Role::Participant, .. }));
+    assert!(matches!(heard.last(), Some(HostMsg::Role { can, .. }) if *can == [share::wire::Can::Propose]), "{heard:?}");
+    waiting_proposal(&mut conn, &share, &mut guest, "p3");
+    let log = conn.call("share.decisions", json!({"share": share})).unwrap();
+    assert!(log["decisions"].as_array().unwrap().is_empty(), "a dropped proposal is no decision: {log}");
+}
+
+#[test]
+fn a_guest_made_a_viewer_live_sees_its_role_and_a_note_and_can_no_longer_propose() {
+    let mut p = joined_pair("Alex Kim");
+    let (gid, live) = p.live("Alex Kim");
+    assert_eq!((live["role"].as_str(), live["can"].clone()), (Some("participant"), json!(["propose"])), "{live}");
+    let id = p.propose("one");
+    p.host_sees(&id, "waiting");
+
+    p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "viewer"})).unwrap();
+    let seen = joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "viewer");
+    assert!(seen.get("can").is_none_or(|can| can.as_array().is_some_and(Vec::is_empty)), "{seen}");
+    assert!(seen["role_note"].as_str().is_some_and(|note| note.ends_with("made you a Viewer")), "{seen}");
+    assert!(seen["role_note_at"].is_u64(), "{seen}");
+    p.guest_sees(&id, "dropped");
+    let refused = p.gconn.call("share.propose", json!({"joined": p.joined, "text": "two"})).unwrap_err();
+    assert_eq!((kind(&refused), refused["message"].as_str()), ("conflict", Some("you can only read this share")), "{refused}");
+
+    p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "participant"})).unwrap();
+    joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "participant" && v["can"] == json!(["propose"]));
+    let id = p.propose("three");
+    p.host_sees(&id, "waiting");
+}
+
+#[test]
+fn a_code_made_for_a_viewer_lets_in_a_guest_that_reads_only() {
+    let host = Host::start_stub(true, STUB_CLAUDE);
+    let mut hconn = host.conn();
+    let shared = host.chat(&mut hconn, "Shared", "make a file");
+    let guest = Host::start_joining(&host);
+    let mut gconn = guest.conn();
+    let created = hconn.call("share.create", json!({"session": shared, "role": "viewer"})).unwrap();
+    let share = created["id"].as_str().unwrap().to_owned();
+    let editor = hconn.call("share.invite", json!({"share": share, "role": "editor"})).unwrap_err();
+    assert_eq!(kind(&editor), "invalid", "{editor}");
+    let joined = gconn.call("share.join", json!({"code": created["code"], "name": "Alex Kim"})).unwrap();
+    let joined = joined["id"].as_str().unwrap().to_owned();
+    let (gid, _) = host.asking(&mut hconn, &share, "Alex Kim");
+    let asking = hconn.call("share.show", json!({"share": share})).unwrap();
+    assert_eq!(guest_of(&asking, gid)["role"], "viewer", "the guest holds the role of its code before it is let in: {asking}");
+    assert!(guest_of(&asking, gid)["role_by"].is_null(), "the code gave it, nobody changed it: {asking}");
+    hconn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
+    let live = joined_until(&mut gconn, &joined, |v| v["state"] == "live" && v["revision"].as_u64().unwrap() >= 1);
+    assert_eq!(live["role"], "viewer", "{live}");
+    assert!(live.get("can").is_none_or(|can| can.as_array().is_some_and(Vec::is_empty)), "{live}");
+    let refused = gconn.call("share.propose", json!({"joined": joined, "text": "hi"})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+}

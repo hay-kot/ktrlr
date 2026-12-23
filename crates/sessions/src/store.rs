@@ -323,6 +323,8 @@ CREATE TABLE share_decisions (
   UNIQUE (machine, share, proposal));
 CREATE INDEX share_decisions_by_session ON share_decisions (machine, session, id);
 ",
+    // The role the guest held when the host decided. NULL is a row from before roles.
+    "ALTER TABLE share_decisions ADD COLUMN guest_role TEXT;",
 ];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.

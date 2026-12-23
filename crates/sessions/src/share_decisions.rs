@@ -28,9 +28,11 @@ pub struct ShareDecisionRow {
     pub on_behalf_of: Option<String>,
     pub decided_at: u64,
     pub item: Option<String>,
+    /// The guest's role when the host decided: `viewer`, `participant` or `editor`. None for a row from before roles.
+    pub guest_role: Option<String>,
 }
 
-const COLUMNS: &str = "machine, share, session, agent, conversation, guest, guest_name, proposal, digest, text_len, decision, decided_kind, decided_by, on_behalf_of, decided_at, item";
+const COLUMNS: &str = "machine, share, session, agent, conversation, guest, guest_name, proposal, digest, text_len, decision, decided_kind, decided_by, on_behalf_of, decided_at, item, guest_role";
 
 fn row(row: &Row<'_>) -> rusqlite::Result<ShareDecisionRow> {
     Ok(ShareDecisionRow {
@@ -50,6 +52,7 @@ fn row(row: &Row<'_>) -> rusqlite::Result<ShareDecisionRow> {
         on_behalf_of: row.get(13)?,
         decided_at: row.get::<_, i64>(14)? as u64,
         item: row.get(15)?,
+        guest_role: row.get(16)?,
     })
 }
 
@@ -57,7 +60,7 @@ impl SessionStore {
     /// Logs a decision. A proposal is decided once, so a second row for the same share and proposal is ignored.
     pub fn record_share_decision(&self, decision: &ShareDecisionRow) -> Result<(), SessionError> {
         self.conn.execute(
-            &format!("INSERT OR IGNORE INTO share_decisions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            &format!("INSERT OR IGNORE INTO share_decisions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
             params![
                 decision.machine,
                 decision.share,
@@ -75,6 +78,7 @@ impl SessionStore {
                 decision.on_behalf_of,
                 decision.decided_at as i64,
                 decision.item,
+                decision.guest_role,
             ],
         )?;
         Ok(())
@@ -117,6 +121,7 @@ mod tests {
             on_behalf_of: None,
             decided_at: 99,
             item: None,
+            guest_role: Some("participant".into()),
         }
     }
 
@@ -135,6 +140,22 @@ mod tests {
         assert_eq!(kept.iter().map(|d| d.proposal.as_str()).collect::<Vec<_>>(), ["p2", "p1"], "newest first");
         assert_eq!(kept[1].item.as_deref(), Some("local-7"));
         assert_eq!((kept[1].decided_kind.as_str(), kept[1].decided_by.as_str()), ("agent", "claude in Fix login (s-2)"));
+    }
+
+    #[test]
+    fn a_row_from_before_roles_reads_with_no_role_and_a_new_row_keeps_its_role() {
+        let store = SessionStore::open_in_memory().unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO share_decisions (machine, share, session, agent, guest, guest_name, proposal, digest, text_len, decision, decided_kind, decided_by, decided_at) \
+                 VALUES ('local', 'sh-1', 's-1', 'claude', 1, 'Alex', 'old', 'd', 1, 'approved', 'person', 'hayden', 5)",
+                [],
+            )
+            .unwrap();
+        store.record_share_decision(&ShareDecisionRow { guest_role: Some("viewer".into()), ..decision("new", "rejected") }).unwrap();
+        let kept = store.share_decisions("local", Some("sh-1"), None, 10).unwrap();
+        assert_eq!(kept.iter().map(|d| (d.proposal.as_str(), d.guest_role.as_deref())).collect::<Vec<_>>(), [("new", Some("viewer")), ("old", None)]);
     }
 
     #[test]

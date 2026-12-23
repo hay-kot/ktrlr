@@ -296,3 +296,5 @@ CREATE TABLE share_decisions (
   UNIQUE (machine, share, proposal));
 CREATE INDEX share_decisions_by_session ON share_decisions (machine, session, id);
 
+-- ktrlr migration 29
+ALTER TABLE share_decisions ADD COLUMN guest_role TEXT;

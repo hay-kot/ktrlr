@@ -3,12 +3,12 @@
 //! protocol, or the share ended, so it was never sent). Nothing here sends anything to the agent. `share.approve`
 //! (`ops::approve`) is the one place that does, after it has turned a waiting proposal approved under the state lock.
 
-use ::share::wire::{HostMsg, Proposal, ProposalState as Wire};
+use ::share::wire::{Can, HostMsg, Proposal, ProposalState as Wire};
 use ktrlr_ops::agent::share::{MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareDecider, ShareGuestState, ShareProposal};
 use ktrlr_proto::{ErrorKind, RpcError};
 use sha2::{Digest, Sha256};
 
-use super::{Guest, Hosted};
+use super::{Guest, Hosted, roles};
 
 /// Decided proposals a share keeps for the host and the guests to read; the ones that settled first go first. Waiting ones are never dropped for room.
 pub(super) const KEPT_DECIDED: usize = 20;
@@ -169,7 +169,7 @@ impl Hosted {
     /// proposal. A proposal that is refused is never kept and no one else hears of it, but its author hears it back as dropped, so it
     /// does not wait for an answer that never comes (a duplicate id of its own tells it that proposal's state instead). Answers whether it was kept.
     pub(super) fn propose(&mut self, now: u64, guest: u8, id: String, text: String) -> bool {
-        let Some(author) = self.guests.iter().find(|g| g.id == guest && g.state == ShareGuestState::Allowed) else {
+        let Some(author) = self.guests.iter().find(|g| g.id == guest && g.state == ShareGuestState::Allowed && roles::can_of(g.role).contains(&Can::Propose)) else {
             self.echo_dropped(now, guest, id, text);
             return false;
         };
@@ -323,6 +323,7 @@ impl Hosted {
             on_behalf_of: on_behalf_of.map(str::to_owned),
             decided_at: view.decided_at.unwrap_or_default(),
             item: None,
+            guest_role: self.guests.iter().find(|g| g.id == view.guest).map(|g| g.role.word().to_owned()),
         })
     }
 

@@ -646,6 +646,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "share.deny",
     "share.invite",
     "share.remove",
+    "share.role",
     "share.extend",
     "share.stop",
     "share.approve",

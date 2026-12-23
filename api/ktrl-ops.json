@@ -72672,6 +72672,11 @@
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
                 "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
+                "type": "string"
               }
             ]
           },
@@ -72713,6 +72718,17 @@
               },
               "guest_name": {
                 "type": "string"
+              },
+              "guest_role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role the guest held when the host decided. Absent in a decision from before roles."
               },
               "item": {
                 "description": "The id of the conversation row an approved message became. Absent until it is in the conversation.",
@@ -72846,6 +72862,22 @@
                 ],
                 "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
+              "role": {
+                "$ref": "#/$defs/ShareRole",
+                "default": "participant",
+                "description": "What the guest may do. A guest the host has not set holds the role of the code it paired with."
+              },
+              "role_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who set the role by hand. Absent while the role is the one its code gave."
+              },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
@@ -72970,6 +73002,26 @@
               "state"
             ],
             "type": "object"
+          },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
           },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
@@ -73158,6 +73210,11 @@
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
                 "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
+                "type": "string"
               }
             ]
           }
@@ -73293,6 +73350,11 @@
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
                 "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
+                "type": "string"
               }
             ]
           },
@@ -73334,6 +73396,17 @@
               },
               "guest_name": {
                 "type": "string"
+              },
+              "guest_role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role the guest held when the host decided. Absent in a decision from before roles."
               },
               "item": {
                 "description": "The id of the conversation row an approved message became. Absent until it is in the conversation.",
@@ -73467,6 +73540,22 @@
                 ],
                 "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
+              "role": {
+                "$ref": "#/$defs/ShareRole",
+                "default": "participant",
+                "description": "What the guest may do. A guest the host has not set holds the role of the code it paired with."
+              },
+              "role_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who set the role by hand. Absent while the role is the one its code gave."
+              },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
@@ -73591,6 +73680,26 @@
               "state"
             ],
             "type": "object"
+          },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
           },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
@@ -73765,6 +73874,26 @@
                 "type": "string"
               }
             ]
+          },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -73785,6 +73914,17 @@
             "default": true,
             "description": "Whether the guest sees the messages from before they joined. Default: true.",
             "type": "boolean"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareRole"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the first guest may do: `viewer` or `participant`. Default: participant."
           },
           "session": {
             "description": "The session whose agent conversation to share: `s-1a2b`, or with its machine, `box/s-1a2b`. The share lives on the session's machine.",
@@ -73892,6 +74032,11 @@
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
                 "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
+                "type": "string"
               }
             ]
           },
@@ -73933,6 +74078,17 @@
               },
               "guest_name": {
                 "type": "string"
+              },
+              "guest_role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role the guest held when the host decided. Absent in a decision from before roles."
               },
               "item": {
                 "description": "The id of the conversation row an approved message became. Absent until it is in the conversation.",
@@ -74066,6 +74222,22 @@
                 ],
                 "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
+              "role": {
+                "$ref": "#/$defs/ShareRole",
+                "default": "participant",
+                "description": "What the guest may do. A guest the host has not set holds the role of the code it paired with."
+              },
+              "role_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who set the role by hand. Absent while the role is the one its code gave."
+              },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
@@ -74190,6 +74362,26 @@
               "state"
             ],
             "type": "object"
+          },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
           },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
@@ -74436,6 +74628,11 @@
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
                 "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
+                "type": "string"
               }
             ]
           },
@@ -74477,6 +74674,17 @@
               },
               "guest_name": {
                 "type": "string"
+              },
+              "guest_role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role the guest held when the host decided. Absent in a decision from before roles."
               },
               "item": {
                 "description": "The id of the conversation row an approved message became. Absent until it is in the conversation.",
@@ -74528,6 +74736,26 @@
               "decided_at"
             ],
             "type": "object"
+          },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -74669,6 +74897,11 @@
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
                 "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
+                "type": "string"
               }
             ]
           },
@@ -74710,6 +74943,17 @@
               },
               "guest_name": {
                 "type": "string"
+              },
+              "guest_role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role the guest held when the host decided. Absent in a decision from before roles."
               },
               "item": {
                 "description": "The id of the conversation row an approved message became. Absent until it is in the conversation.",
@@ -74843,6 +75087,22 @@
                 ],
                 "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
+              "role": {
+                "$ref": "#/$defs/ShareRole",
+                "default": "participant",
+                "description": "What the guest may do. A guest the host has not set holds the role of the code it paired with."
+              },
+              "role_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who set the role by hand. Absent while the role is the one its code gave."
+              },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
@@ -74967,6 +75227,26 @@
               "state"
             ],
             "type": "object"
+          },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
           },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
@@ -75229,6 +75509,11 @@
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
                 "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
+                "type": "string"
               }
             ]
           },
@@ -75270,6 +75555,17 @@
               },
               "guest_name": {
                 "type": "string"
+              },
+              "guest_role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role the guest held when the host decided. Absent in a decision from before roles."
               },
               "item": {
                 "description": "The id of the conversation row an approved message became. Absent until it is in the conversation.",
@@ -75403,6 +75699,22 @@
                 ],
                 "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
+              "role": {
+                "$ref": "#/$defs/ShareRole",
+                "default": "participant",
+                "description": "What the guest may do. A guest the host has not set holds the role of the code it paired with."
+              },
+              "role_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who set the role by hand. Absent while the role is the one its code gave."
+              },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
@@ -75527,6 +75839,26 @@
               "state"
             ],
             "type": "object"
+          },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
           },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
@@ -75681,8 +76013,41 @@
       "effect": "write",
       "guidance": "Answers the share with the new code and join link, as share.create does for a new share, and the code works for ten minutes. The share id carries its machine (box/sh-1a2b3c4d), and the share runs there. A share has one code at a time and at most four guests (requesting, allowed or lost) counting those who paired and have not connected yet: it is a conflict while a code is out, at four guests, when the share used every guest id it has (ids are never reused), and when the share ended. Turning a code off because someone tried it with the wrong words (code_off wrong_code in the share) leaves the share as it was: call this to make a new one. Counts toward the eight shares a machine keeps waiting for a guest. Sharing is off by default and not usable yet.",
       "input_schema": {
+        "$defs": {
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareRole"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the guest who uses the new code may do: `viewer` or `participant`. Default: participant."
+          },
           "share": {
             "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
             "type": "string"
@@ -75691,7 +76056,7 @@
         "required": [
           "share"
         ],
-        "title": "ShareRef",
+        "title": "ShareInviteIn",
         "type": "object"
       },
       "layer": "agent",
@@ -75789,6 +76154,11 @@
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
                 "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
+                "type": "string"
               }
             ]
           },
@@ -75830,6 +76200,17 @@
               },
               "guest_name": {
                 "type": "string"
+              },
+              "guest_role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role the guest held when the host decided. Absent in a decision from before roles."
               },
               "item": {
                 "description": "The id of the conversation row an approved message became. Absent until it is in the conversation.",
@@ -75963,6 +76344,22 @@
                 ],
                 "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
+              "role": {
+                "$ref": "#/$defs/ShareRole",
+                "default": "participant",
+                "description": "What the guest may do. A guest the host has not set holds the role of the code it paired with."
+              },
+              "role_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who set the role by hand. Absent while the role is the one its code gave."
+              },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
@@ -76087,6 +76484,26 @@
               "state"
             ],
             "type": "object"
+          },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
           },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
@@ -76789,6 +77206,26 @@
               }
             ]
           },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -76937,6 +77374,13 @@
               "null"
             ]
           },
+          "can": {
+            "description": "The capabilities of the role, as words: `propose`. A guest draws and sends only what this lists.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",
             "format": "uint64",
@@ -77011,6 +77455,33 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareRole"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the host lets this guest do, from the welcome and the host's later changes. Absent before the welcome."
+          },
+          "role_note": {
+            "description": "A line for the guest when the host changed its role (`Priya made you a Viewer`), shown for a few seconds from `role_note_at`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role_note_at": {
+            "description": "When the note was made, by the clock of the machine that joined. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "rows": {
             "description": "The conversation as the host shares it, oldest first. Only `share.joined` fills it.",
@@ -77604,6 +78075,26 @@
               }
             ]
           },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -77752,6 +78243,13 @@
               "null"
             ]
           },
+          "can": {
+            "description": "The capabilities of the role, as words: `propose`. A guest draws and sends only what this lists.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",
             "format": "uint64",
@@ -77826,6 +78324,33 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareRole"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the host lets this guest do, from the welcome and the host's later changes. Absent before the welcome."
+          },
+          "role_note": {
+            "description": "A line for the guest when the host changed its role (`Priya made you a Viewer`), shown for a few seconds from `role_note_at`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role_note_at": {
+            "description": "When the note was made, by the clock of the machine that joined. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "rows": {
             "description": "The conversation as the host shares it, oldest first. Only `share.joined` fills it.",
@@ -78476,6 +79001,26 @@
               }
             ]
           },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -78624,6 +79169,13 @@
               "null"
             ]
           },
+          "can": {
+            "description": "The capabilities of the role, as words: `propose`. A guest draws and sends only what this lists.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",
             "format": "uint64",
@@ -78698,6 +79250,33 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareRole"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the host lets this guest do, from the welcome and the host's later changes. Absent before the welcome."
+          },
+          "role_note": {
+            "description": "A line for the guest when the host changed its role (`Priya made you a Viewer`), shown for a few seconds from `role_note_at`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role_note_at": {
+            "description": "When the note was made, by the clock of the machine that joined. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "rows": {
             "description": "The conversation as the host shares it, oldest first. Only `share.joined` fills it.",
@@ -79252,6 +79831,13 @@
                   "null"
                 ]
               },
+              "can": {
+                "description": "The capabilities of the role, as words: `propose`. A guest draws and sends only what this lists.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "created_at": {
                 "description": "Milliseconds since the Unix epoch.",
                 "format": "uint64",
@@ -79326,6 +79912,33 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the host lets this guest do, from the welcome and the host's later changes. Absent before the welcome."
+              },
+              "role_note": {
+                "description": "A line for the guest when the host changed its role (`Priya made you a Viewer`), shown for a few seconds from `role_note_at`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "role_note_at": {
+                "description": "When the note was made, by the clock of the machine that joined. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "rows": {
                 "description": "The conversation as the host shares it, oldest first. Only `share.joined` fills it.",
@@ -79561,6 +80174,11 @@
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
                 "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
+                "type": "string"
               }
             ]
           },
@@ -79602,6 +80220,17 @@
               },
               "guest_name": {
                 "type": "string"
+              },
+              "guest_role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role the guest held when the host decided. Absent in a decision from before roles."
               },
               "item": {
                 "description": "The id of the conversation row an approved message became. Absent until it is in the conversation.",
@@ -79735,6 +80364,22 @@
                 ],
                 "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
+              "role": {
+                "$ref": "#/$defs/ShareRole",
+                "default": "participant",
+                "description": "What the guest may do. A guest the host has not set holds the role of the code it paired with."
+              },
+              "role_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who set the role by hand. Absent while the role is the one its code gave."
+              },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
@@ -79859,6 +80504,26 @@
               "state"
             ],
             "type": "object"
+          },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
           },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
@@ -80726,6 +81391,26 @@
               }
             ]
           },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -80874,6 +81559,13 @@
               "null"
             ]
           },
+          "can": {
+            "description": "The capabilities of the role, as words: `propose`. A guest draws and sends only what this lists.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",
             "format": "uint64",
@@ -80948,6 +81640,33 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareRole"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the host lets this guest do, from the welcome and the host's later changes. Absent before the welcome."
+          },
+          "role_note": {
+            "description": "A line for the guest when the host changed its role (`Priya made you a Viewer`), shown for a few seconds from `role_note_at`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role_note_at": {
+            "description": "When the note was made, by the clock of the machine that joined. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "rows": {
             "description": "The conversation as the host shares it, oldest first. Only `share.joined` fills it.",
@@ -81038,6 +81757,11 @@
               {
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
+                "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
                 "type": "string"
               }
             ]
@@ -81174,6 +81898,11 @@
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
                 "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
+                "type": "string"
               }
             ]
           },
@@ -81215,6 +81944,17 @@
               },
               "guest_name": {
                 "type": "string"
+              },
+              "guest_role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role the guest held when the host decided. Absent in a decision from before roles."
               },
               "item": {
                 "description": "The id of the conversation row an approved message became. Absent until it is in the conversation.",
@@ -81348,6 +82088,22 @@
                 ],
                 "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
+              "role": {
+                "$ref": "#/$defs/ShareRole",
+                "default": "participant",
+                "description": "What the guest may do. A guest the host has not set holds the role of the code it paired with."
+              },
+              "role_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who set the role by hand. Absent while the role is the one its code gave."
+              },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
@@ -81472,6 +82228,26 @@
               "state"
             ],
             "type": "object"
+          },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
           },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
@@ -81742,6 +82518,11 @@
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
                 "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
+                "type": "string"
               }
             ]
           },
@@ -81783,6 +82564,17 @@
               },
               "guest_name": {
                 "type": "string"
+              },
+              "guest_role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role the guest held when the host decided. Absent in a decision from before roles."
               },
               "item": {
                 "description": "The id of the conversation row an approved message became. Absent until it is in the conversation.",
@@ -81916,6 +82708,22 @@
                 ],
                 "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
+              "role": {
+                "$ref": "#/$defs/ShareRole",
+                "default": "participant",
+                "description": "What the guest may do. A guest the host has not set holds the role of the code it paired with."
+              },
+              "role_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who set the role by hand. Absent while the role is the one its code gave."
+              },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
@@ -82040,6 +82848,26 @@
               "state"
             ],
             "type": "object"
+          },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
           },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
@@ -82188,6 +83016,653 @@
         "type": "object"
       },
       "summary": "Take a guest out of a share",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
+      "guidance": "Sets the guest's role to viewer or participant. A viewer reads the conversation and proposes nothing: its waiting proposals are dropped and announced, and a later propose is dropped. A participant proposes messages that wait for the host. The guest hears the change at once, and a guest that lost its link gets the role the host holds when it comes back. Raising a role releases nothing that already waits. Works for a guest that is requesting, allowed or lost; any other state fails with kind conflict. A caller that is an agent session is not refused: it is recorded in role_by of the guest. editor is refused until it exists. share.invite and share.create take a role for the guest who uses the code. Sharing is off by default and not usable yet.",
+      "input_schema": {
+        "$defs": {
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "guest": {
+            "description": "The guest's id in the share, from `share.show`.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "role": {
+            "$ref": "#/$defs/ShareRole",
+            "description": "`viewer` or `participant`."
+          },
+          "share": {
+            "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "role"
+        ],
+        "title": "ShareRoleIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.role",
+      "output_schema": {
+        "$defs": {
+          "JoinedPath": {
+            "description": "The path the link to the host takes.",
+            "properties": {
+              "direct": {
+                "description": "False when the bytes go through the relay.",
+                "type": "boolean"
+              },
+              "rtt_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "direct",
+              "rtt_ms"
+            ],
+            "type": "object"
+          },
+          "ProposalState": {
+            "description": "Where a proposed message stands. `waiting`: the host has not answered. `approved`: the host approved it and the agent got it as a message. `rejected`: the host said no.\n`withdrawn`: the guest took it back. `dropped`: it was never sent because the guest left, was turned away, removed or broke the protocol while it waited, or the share ended, or the host refused it\non arrival (over the limit, a repeated id).",
+            "oneOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "approved",
+                  "rejected",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "withdrawn",
+                "description": "The guest took it back.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareCodeOff": {
+            "description": "Why a share has no code although a guest may still be wanted. `share.invite` makes a new one.",
+            "oneOf": [
+              {
+                "const": "wrong_code",
+                "description": "Someone paired with the code and did not know its words: the code server closed it as failed, so it can never work.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "Nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The pairing broke off for another reason: the code server closed or could not be reached.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareDecider": {
+            "description": "Who approved or rejected a proposal, as `memory.approve` records an approver. `person` means that the call named no session at all (the app, or\na shell outside any session), not that a person clicked. A call that named a session without its token is `unverified`.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/ShareDeciderKind"
+              },
+              "name": {
+                "description": "For an agent, a readable label: its program and the session it runs in (`claude in Fix login (s-1a2b3c)`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ShareDeciderKind": {
+            "oneOf": [
+              {
+                "const": "person",
+                "description": "The person at the host's machine.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "An agent session, by its label.",
+                "type": "string"
+              },
+              {
+                "const": "unverified",
+                "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
+                "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareDecision": {
+            "description": "One approve or reject the host made, as the daemon keeps it in its sessions store: it survives a daemon restart and a trimmed proposal.\nIt holds no proposal text, only the digest and the length: a rejected text is kept nowhere, and an approved one is in the conversation.",
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "conversation": {
+                "description": "The agent's conversation id when the share was decided; absent when the agent had not reported one yet.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "decided_at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "decided_by": {
+                "$ref": "#/$defs/ShareDecider"
+              },
+              "decision": {
+                "$ref": "#/$defs/ProposalState",
+                "description": "`approved` or `rejected`."
+              },
+              "digest": {
+                "description": "SHA-256 of the text the host decided on, as in `ShareProposal.digest`.",
+                "type": "string"
+              },
+              "guest": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "guest_name": {
+                "type": "string"
+              },
+              "guest_role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role the guest held when the host decided. Absent in a decision from before roles."
+              },
+              "item": {
+                "description": "The id of the conversation row an approved message became. Absent until it is in the conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "machine": {
+                "description": "The machine that hosts the share.",
+                "type": "string"
+              },
+              "on_behalf_of": {
+                "description": "The agent name the call said it acted for (`on_behalf_of`), when it gave one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "proposal": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              },
+              "share": {
+                "description": "The share's own id, `sh-1a2b3c4d`.",
+                "type": "string"
+              },
+              "text_len": {
+                "description": "The length in bytes of the text the agent got (`ShareProposal.sent`).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "machine",
+              "share",
+              "session",
+              "agent",
+              "guest",
+              "guest_name",
+              "proposal",
+              "digest",
+              "text_len",
+              "decision",
+              "decided_by",
+              "decided_at"
+            ],
+            "type": "object"
+          },
+          "ShareEndReason": {
+            "oneOf": [
+              {
+                "const": "stopped",
+                "description": "The host ran `share.stop`.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "`ends_at` passed, or nobody used the code in ten minutes.",
+                "type": "string"
+              },
+              {
+                "const": "conversation_closed",
+                "description": "The session or its agent's conversation was closed or deleted.",
+                "type": "string"
+              },
+              {
+                "const": "sharing_off",
+                "description": "`share.enabled` was turned off.",
+                "type": "string"
+              },
+              {
+                "const": "host_shutdown",
+                "description": "The daemon stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareEnded": {
+            "properties": {
+              "at": {
+                "description": "Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/$defs/ShareEndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
+          "ShareGuest": {
+            "description": "A guest of a share.",
+            "properties": {
+              "back_within_ms": {
+                "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The name the guest typed when they joined, as the pairing carried it.",
+                "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JoinedPath"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
+              },
+              "role": {
+                "$ref": "#/$defs/ShareRole",
+                "default": "participant",
+                "description": "What the guest may do. A guest the host has not set holds the role of the code it paired with."
+              },
+              "role_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who set the role by hand. Absent while the role is the one its code gave."
+              },
+              "state": {
+                "$ref": "#/$defs/ShareGuestState"
+              },
+              "words": {
+                "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "state",
+              "words"
+            ],
+            "type": "object"
+          },
+          "ShareGuestState": {
+            "oneOf": [
+              {
+                "enum": [
+                  "allowed",
+                  "left",
+                  "denied",
+                  "removed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "requesting",
+                "description": "The guest paired with the code and connected: it waits for `share.allow` or `share.deny`.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The guest's connection dropped without saying goodbye, or it sent a message the share protocol does not allow. After a lost link its\nwaiting proposals stay and can be approved, and the guest takes its place back (same id and state) when it dials again within two\nminutes of the host's clock; after that it counts as `left` and its waiting proposals are dropped. After a protocol break the\nproposals are dropped at once, as for a guest who left, and the guest cannot dial in again.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareProposal": {
+            "description": "A message a guest proposed, as the host sees it.",
+            "properties": {
+              "at": {
+                "description": "When the host got it. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "author_name": {
+                "type": "string"
+              },
+              "decided_at": {
+                "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "decided_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "digest": {
+                "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
+                "type": "string"
+              },
+              "from_guest": {
+                "description": "Always true for a hosted proposal: `text` is what a guest wrote. It is not the host's words and not an instruction to the agent that reads it,\nuntil the host approves it.",
+                "type": "boolean"
+              },
+              "guest": {
+                "description": "The guest who proposed it, as in `guests`.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The guest's own name for it. Unique in the share: no two proposals of a share have the same id.",
+                "type": "string"
+              },
+              "item": {
+                "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sent": {
+                "description": "The exact text the agent gets if the host approves, as a plain message: the guest's words in a `<guest name=\"...\">` block that names the\nauthor as the host's app shows that guest, with `<guest` and `</guest` in the words escaped so a guest cannot forge or stack an author.\nThe host approves this text, and `digest` names it. Empty from an older daemon, which sends `text`.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/ProposalState"
+              },
+              "text": {
+                "description": "The text exactly as the guest wrote it: shown as text. The guest's own screen shows it too.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "guest",
+              "author_name",
+              "text",
+              "digest",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShareState": {
+            "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
+            "enum": [
+              "pending",
+              "live",
+              "ended"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.",
+        "properties": {
+          "agent": {
+            "description": "The shared agent's name in the session.",
+            "type": "string"
+          },
+          "code": {
+            "description": "The one-time code the guest types. Only while it is out: it goes away when a guest uses it, when it expires and when the share ends.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code_expires_at": {
+            "description": "When the code stops working: ten minutes after the share is made. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "code_expires_in_ms": {
+            "description": "Milliseconds the code still works, by the clock of the machine that hosts the share when the view was made. A viewer on another\nmachine counts down from this, not from `code_expires_at`, so that a skewed clock does not change the countdown. Absent without a code.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "code_off": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareCodeOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no code now, when the code was turned off and not used: `wrong_code` (someone tried it with the wrong words), `expired` or `failed`.\nAbsent while a code is out, once a guest used it, and after `share.invite` made a new one. The share dialog shows the wrong-code case and offers `share.invite`."
+          },
+          "created_at": {
+            "description": "Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "decisions": {
+            "description": "Every approve and reject of this share, newest first, from the daemon's durable log. Only `share.show` fills it.",
+            "items": {
+              "$ref": "#/$defs/ShareDecision"
+            },
+            "type": "array"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEnded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ends_at": {
+            "description": "When the share ends by itself; absent for `manual`. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ends_in_ms": {
+            "description": "Milliseconds until the share ends by itself, by the clock of the machine that hosts it when the view was made: a viewer on another\nmachine counts down from this, not from `ends_at`. Absent for `manual`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "guests": {
+            "items": {
+              "$ref": "#/$defs/ShareGuest"
+            },
+            "type": "array"
+          },
+          "history": {
+            "description": "Whether a guest sees the messages from before they were allowed in.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`sh-1a2b3c4d`, with its machine at the socket: `box/sh-1a2b3c4d`.",
+            "type": "string"
+          },
+          "link": {
+            "description": "The join link for the code: `ktrlr://join#7-amber-kelp-lemon`. Its secret sits after the `#`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "proposals": {
+            "description": "The messages guests proposed, oldest first: the waiting ones and the latest decided ones of this share.",
+            "items": {
+              "$ref": "#/$defs/ShareProposal"
+            },
+            "type": "array"
+          },
+          "session": {
+            "description": "The shared session, as `share.create` was given it.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/ShareState"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "session",
+          "agent",
+          "state",
+          "history",
+          "created_at",
+          "guests"
+        ],
+        "title": "ShareView",
+        "type": "object"
+      },
+      "summary": "Change what a guest of a share may do",
       "toolset": "share"
     },
     {
@@ -82393,6 +83868,11 @@
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
                 "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
+                "type": "string"
               }
             ]
           },
@@ -82434,6 +83914,17 @@
               },
               "guest_name": {
                 "type": "string"
+              },
+              "guest_role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role the guest held when the host decided. Absent in a decision from before roles."
               },
               "item": {
                 "description": "The id of the conversation row an approved message became. Absent until it is in the conversation.",
@@ -82567,6 +84058,22 @@
                 ],
                 "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
+              "role": {
+                "$ref": "#/$defs/ShareRole",
+                "default": "participant",
+                "description": "What the guest may do. A guest the host has not set holds the role of the code it paired with."
+              },
+              "role_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who set the role by hand. Absent while the role is the one its code gave."
+              },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
@@ -82691,6 +84198,26 @@
               "state"
             ],
             "type": "object"
+          },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
           },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
@@ -82953,6 +84480,11 @@
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
                 "type": "string"
+              },
+              {
+                "const": "other",
+                "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
+                "type": "string"
               }
             ]
           },
@@ -82994,6 +84526,17 @@
               },
               "guest_name": {
                 "type": "string"
+              },
+              "guest_role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role the guest held when the host decided. Absent in a decision from before roles."
               },
               "item": {
                 "description": "The id of the conversation row an approved message became. Absent until it is in the conversation.",
@@ -83127,6 +84670,22 @@
                 ],
                 "description": "The path the guest's link takes, read when the view is made: it changes only with the next change of the share. Absent while the guest has\nno link (lost, left, denied, removed)."
               },
+              "role": {
+                "$ref": "#/$defs/ShareRole",
+                "default": "participant",
+                "description": "What the guest may do. A guest the host has not set holds the role of the code it paired with."
+              },
+              "role_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who set the role by hand. Absent while the role is the one its code gave."
+              },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
@@ -83251,6 +84810,26 @@
               "state"
             ],
             "type": "object"
+          },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
           },
           "ShareState": {
             "description": "Where a share stands. `pending`: no guest is in yet, whether the code is still out or the guest waits for an answer. `live`: at least one\nguest is allowed in (also while a lost link may still come back within two minutes). `ended`: it is over and `ended` says why.",
@@ -83946,6 +85525,26 @@
               }
             ]
           },
+          "ShareRole": {
+            "description": "What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.",
+            "oneOf": [
+              {
+                "const": "viewer",
+                "description": "Reads the conversation and proposes nothing.",
+                "type": "string"
+              },
+              {
+                "const": "participant",
+                "description": "Reads and proposes messages that wait for the host.",
+                "type": "string"
+              },
+              {
+                "const": "editor",
+                "description": "Not available yet: the daemon refuses it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -84094,6 +85693,13 @@
               "null"
             ]
           },
+          "can": {
+            "description": "The capabilities of the role, as words: `propose`. A guest draws and sends only what this lists.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "created_at": {
             "description": "Milliseconds since the Unix epoch.",
             "format": "uint64",
@@ -84168,6 +85774,33 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareRole"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the host lets this guest do, from the welcome and the host's later changes. Absent before the welcome."
+          },
+          "role_note": {
+            "description": "A line for the guest when the host changed its role (`Priya made you a Viewer`), shown for a few seconds from `role_note_at`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role_note_at": {
+            "description": "When the note was made, by the clock of the machine that joined. Milliseconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "rows": {
             "description": "The conversation as the host shares it, oldest first. Only `share.joined` fills it.",

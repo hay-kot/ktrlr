@@ -113,6 +113,12 @@ pub enum HostMsg {
         /// The share's id on the host, which the guest says again in the hello of a redial. Empty from a host that does not send it.
         #[serde(default)]
         share: String,
+        /// What the host lets this guest do. Absent from a host that has no roles: the guest then reads itself as a Participant.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<Role>,
+        /// The capabilities of `role` right now. A guest draws and sends only what this lists.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        can: Vec<Can>,
     },
     Denied,
     /// The whole transcript the guest may see; `Row` and `Status` updates follow. A transcript too big for one frame
@@ -156,6 +162,39 @@ pub enum HostMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+    /// The host changed this guest's role. `by` is the host's name, for the guest's note.
+    Role {
+        role: Role,
+        #[serde(default)]
+        can: Vec<Can>,
+        #[serde(default)]
+        by: String,
+    },
+}
+
+/// A guest's role in a share. `Admin` is a wire name only: no host sets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Viewer,
+    Participant,
+    Editor,
+    Admin,
+    #[serde(other)]
+    Other,
+}
+
+/// One thing a guest may send or do. A newer host may list a capability this build does not know; it reads as `Other`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Can {
+    Propose,
+    Send,
+    Stop,
+    Chat,
+    Typing,
+    #[serde(other)]
+    Other,
 }
 
 impl HostMsg {
@@ -171,7 +210,7 @@ impl HostMsg {
     }
 }
 
-const HOST_MSG_TYPES: [&str; 10] = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image"];
+const HOST_MSG_TYPES: [&str; 11] = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role"];
 
 /// One transcript entry, as a guest may see it: no attachments, file paths of the host's own or session facts. An image goes as a
 /// `RowImage` here and its bytes follow in a `HostMsg::Image`.
@@ -367,7 +406,7 @@ mod tests {
         assert_eq!(serde_json::from_value::<GuestMsg>(frame).unwrap(), again);
         assert_eq!(serde_json::from_value::<GuestMsg>(first).unwrap(), GuestMsg::Hello { version: PROTOCOL_VERSION, share: None });
 
-        let welcome = HostMsg::Welcome { version: PROTOCOL_VERSION, host: "h".into(), agent: "claude".into(), ends_at: None, you: GuestId(2), share: "sh-1".into() };
+        let welcome = HostMsg::Welcome { version: PROTOCOL_VERSION, host: "h".into(), agent: "claude".into(), ends_at: None, you: GuestId(2), share: "sh-1".into(), role: None, can: Vec::new() };
         assert_eq!(HostMsg::from_frame(serde_json::to_value(&welcome).unwrap()).unwrap(), Some(welcome));
         let old = json!({"type": "welcome", "version": PROTOCOL_VERSION, "host": "h", "agent": "claude", "ends_at": null, "you": 2});
         assert!(matches!(HostMsg::from_frame(old).unwrap(), Some(HostMsg::Welcome { share, .. }) if share.is_empty()), "a host that sends no share still decodes");
@@ -425,6 +464,36 @@ mod tests {
         assert_eq!(HostMsg::from_frame(serde_json::to_value(&note).unwrap()).unwrap(), Some(note));
         assert!(HostMsg::from_frame(json!({"type": "image"})).is_err(), "a known type without its id is an error");
         assert!(HOST_MSG_TYPES.contains(&"image"));
+    }
+
+    #[test]
+    fn a_welcome_without_a_role_is_a_participant() {
+        let old = json!({"type": "welcome", "version": PROTOCOL_VERSION, "host": "h", "agent": "claude", "ends_at": null, "you": 2});
+        assert!(matches!(HostMsg::from_frame(old).unwrap(), Some(HostMsg::Welcome { role: None, can, .. }) if can.is_empty()));
+        let plain = HostMsg::Welcome { version: PROTOCOL_VERSION, host: "h".into(), agent: "claude".into(), ends_at: None, you: GuestId(2), share: String::new(), role: None, can: Vec::new() };
+        let frame = serde_json::to_value(&plain).unwrap();
+        assert!(frame.get("role").is_none() && frame.get("can").is_none(), "{frame}");
+    }
+
+    #[test]
+    fn a_role_and_what_it_can_do_round_trip_and_an_unknown_word_reads_as_other() {
+        let welcome = HostMsg::Welcome {
+            version: PROTOCOL_VERSION,
+            host: "h".into(),
+            agent: "claude".into(),
+            ends_at: None,
+            you: GuestId(2),
+            share: String::new(),
+            role: Some(Role::Viewer),
+            can: vec![Can::Propose],
+        };
+        assert_eq!(HostMsg::from_frame(serde_json::to_value(&welcome).unwrap()).unwrap(), Some(welcome));
+        let newer = json!({"type": "welcome", "version": PROTOCOL_VERSION, "host": "h", "agent": "claude", "ends_at": null, "you": 2, "role": "moderator", "can": ["propose", "dance"]});
+        assert!(matches!(HostMsg::from_frame(newer).unwrap(), Some(HostMsg::Welcome { role: Some(Role::Other), can, .. }) if can == [Can::Propose, Can::Other]));
+        let frame = json!({"type": "role", "role": "viewer", "can": [], "by": "Priya"});
+        assert_eq!(HostMsg::from_frame(frame).unwrap(), Some(HostMsg::Role { role: Role::Viewer, can: Vec::new(), by: "Priya".into() }));
+        assert!(HOST_MSG_TYPES.contains(&"role"));
+        assert!(HostMsg::from_frame(json!({"type": "role"})).is_err(), "a known type without its role is an error");
     }
 
     #[test]

@@ -9,6 +9,7 @@ mod guest;
 mod images;
 mod ops;
 mod proposals;
+mod roles;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 use ::share::wire::{EndReason, GuestId, HostMsg, PROTOCOL_VERSION, Row, Status};
 use ::share::{Code, EndpointConfig, EndpointId, LinkError, ShareEndpoint, ShareRuntime, Task};
 use ktrlr_ops::agent::conversation::{ConversationStatus, Item};
-use ktrlr_ops::agent::share::{ProposalState, ShareCodeOff, ShareEndReason, ShareEnded, ShareGuest, ShareGuestState, ShareState, ShareView};
+use ktrlr_ops::agent::share::{ProposalState, ShareCodeOff, ShareDecider, ShareEndReason, ShareEnded, ShareGuest, ShareGuestState, ShareRole, ShareState, ShareView};
 use ktrlr_proto::Topic;
 use serde_json::json;
 
@@ -206,6 +207,8 @@ struct Peer {
     words: [String; 2],
     /// When it paired, on the share clock.
     since: u64,
+    /// The role of the code it paired with.
+    role: ShareRole,
 }
 
 /// A guest whose link was lost: where it stood before, and when the link ended on the share clock.
@@ -250,6 +253,10 @@ struct Guest {
     proposals_from: u64,
     /// Set while the guest is `Lost`: the state it returns to and the start of its grace.
     lost: Option<Lost>,
+    /// What the guest may do. The host reads it at the moment a message arrives, so a change applies to the next one.
+    role: ShareRole,
+    /// Who set the role by hand. None while it is the role of the code the guest paired with.
+    role_by: Option<ShareDecider>,
 }
 
 impl Guest {
@@ -277,6 +284,8 @@ struct Hosted {
     ends_at: Option<u64>,
     history: bool,
     code: Option<Code>,
+    /// The role of the guest who pairs with `code`.
+    code_role: ShareRole,
     /// Why the share has no code, when the code was turned off before a guest used it.
     code_off: Option<ShareCodeOff>,
     /// When the code stops working. A share nobody ever paired with ends as expired then; one that had a guest only loses the code.
@@ -407,6 +416,8 @@ impl Hosted {
                     words: g.words.clone(),
                     path: g.out.as_ref().and_then(Outbox::path),
                     back_within_ms: g.lost.as_ref().map(|lost| GUEST_GRACE_MS.saturating_sub(now.saturating_sub(lost.at))),
+                    role: g.role,
+                    role_by: g.role_by.clone(),
                 })
                 .collect(),
             proposals: self.proposal_views(),
@@ -699,7 +710,8 @@ impl Shares {
                 hosted.code_off = None;
                 hosted.unpaired_until = None;
                 hosted.pairing = None;
-                hosted.peers.push(Peer { endpoint, name, words, since });
+                let role = hosted.code_role;
+                hosted.peers.push(Peer { endpoint, name, words, since, role });
                 vec![share]
             }
             Report::PairFailed { share, code, off, why } => {
@@ -810,6 +822,8 @@ impl Shares {
             shown_after: None,
             proposals_from: 0,
             lost: None,
+            role: peer.role,
+            role_by: None,
         });
         vec![hosted.id.clone()]
     }
@@ -884,7 +898,7 @@ impl Shares {
             link.close("the conversation is gone");
             return Vec::new();
         }
-        let id = hosted.guests[at].id;
+        let (id, role) = (hosted.guests[at].id, hosted.guests[at].role);
         let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing, hosted.images.clone());
         if was == ShareGuestState::Allowed
             && let Some(conversation) = conversation
@@ -897,6 +911,8 @@ impl Shares {
                 ends_at: hosted.ends_at,
                 you: GuestId(id),
                 share: hosted.id.clone(),
+                role: Some(roles::wire_role(role)),
+                can: roles::can_of(role),
             });
             out.push_snapshot(rows, Status { working: working(conversation.status) });
             hosted.queue_images_for(&hosted.guests[at], &out, &conversation.items, &conversation.sources);
@@ -1175,6 +1191,7 @@ mod tests {
             ends_at: None,
             history: false,
             code: None,
+            code_role: ShareRole::Participant,
             code_off: None,
             unpaired_until: None,
             pairing: None,
@@ -1203,6 +1220,8 @@ mod tests {
             shown_after: None,
             proposals_from: 0,
             lost: Some(Lost { was, at }),
+            role: ShareRole::Participant,
+            role_by: None,
         }
     }
 
@@ -1226,6 +1245,8 @@ mod tests {
             shown_after: Some(100),
             proposals_from: 0,
             lost: None,
+            role: ShareRole::Participant,
+            role_by: None,
         };
         let hosted = hosted_of("sh-1", "s-1", vec![guest]);
         let mut shares = Shares::new(None);
@@ -1296,7 +1317,7 @@ mod tests {
     }
 
     fn peer() -> Peer {
-        Peer { endpoint: endpoint_id(), name: "Pia".into(), words: ["a".into(), "b".into()], since: 0 }
+        Peer { endpoint: endpoint_id(), name: "Pia".into(), words: ["a".into(), "b".into()], since: 0, role: ShareRole::Participant }
     }
 
     #[test]
@@ -1497,6 +1518,97 @@ mod tests {
         assert_eq!(shares.hosted["sh-1"].proposals[0].view.item.as_deref(), Some("local-1"));
         let refused = shares.hosted.get_mut("sh-1").unwrap().decide("sh-1", "p2", now, ProposalState::Approved, by("hayden")).unwrap_err();
         assert_eq!(refused.data.kind, ktrlr_proto::ErrorKind::Conflict, "{refused}");
+    }
+
+    fn proposal_states_heard(queue: &mut gateway::Queue) -> Vec<(String, ::share::wire::ProposalState)> {
+        let mut heard = Vec::new();
+        while let Ok(frame) = queue.frames.try_recv() {
+            if let Out::Msg(HostMsg::Proposal { proposal }) = frame {
+                heard.push((proposal.id, proposal.state));
+            }
+        }
+        heard
+    }
+
+    #[test]
+    fn a_viewers_proposal_is_dropped_and_never_reaches_a_card() {
+        let (mut shares, _key, mut queue) = shares_with_a_late_guest();
+        shares.hosted.get_mut("sh-1").unwrap().guests[0].role = ShareRole::Viewer;
+        assert!(!proposed(&mut shares, "p1", "let me in"), "the host keeps nothing a viewer proposes");
+        assert!(shares.hosted["sh-1"].proposals.is_empty() && shares.hosted["sh-1"].used_ids.is_empty());
+        assert_eq!(proposal_states_heard(&mut queue), [("p1".to_owned(), ::share::wire::ProposalState::Dropped)], "its author hears that it was dropped");
+
+        shares.hosted.get_mut("sh-1").unwrap().guests[0].role = ShareRole::Participant;
+        assert!(proposed(&mut shares, "p1", "now I can"), "the same id works once the host raises the role: nothing was taken");
+    }
+
+    #[test]
+    fn lowering_to_viewer_drops_what_waits() {
+        let (mut shares, _key, mut queue) = shares_with_a_late_guest();
+        proposed(&mut shares, "p1", "one");
+        proposed(&mut shares, "p2", "two");
+        let _ = proposal_states_heard(&mut queue);
+        let now = shares.now();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        hosted.set_role(1, ShareRole::Viewer, by("hayden"), now, "Priya").unwrap();
+        assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Dropped), ("p2".to_owned(), ProposalState::Dropped)]);
+        let mut roles_heard = Vec::new();
+        let mut proposals_heard = 0;
+        while let Ok(frame) = queue.frames.try_recv() {
+            match frame {
+                Out::Msg(HostMsg::Role { role, can, by }) => roles_heard.push((role, can, by)),
+                Out::Msg(HostMsg::Proposal { proposal }) if proposal.state == ::share::wire::ProposalState::Dropped => proposals_heard += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(roles_heard, [(::share::wire::Role::Viewer, Vec::new(), "Priya".to_owned())]);
+        assert_eq!(proposals_heard, 2, "the guest hears each drop");
+        assert_eq!(shares.hosted["sh-1"].guests[0].role_by.as_ref().map(|by| by.name.as_str()), Some("hayden"));
+
+        let now = shares.now();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        assert!(hosted.set_role(9, ShareRole::Viewer, by("hayden"), now, "Priya").is_err(), "nobody holds guest 9");
+        hosted.guests[0].state = ShareGuestState::Left;
+        assert!(hosted.set_role(1, ShareRole::Participant, by("hayden"), now, "Priya").is_err(), "a guest that left has no role to set");
+    }
+
+    #[test]
+    fn a_returning_guest_gets_the_role_the_host_holds_now() {
+        let host = Loop::start();
+        let ep = host.guest.id();
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let mut shares = shares_at(&clock);
+        shares.engine = Some(host.engine.clone());
+        shares.hosted.insert("sh-1".into(), hosted_of("sh-1", "s-1", vec![lost_guest(1, ep, ShareGuestState::Allowed, 0)]));
+        let now = shares.now();
+        shares.hosted.get_mut("sh-1").unwrap().set_role(1, ShareRole::Viewer, by("hayden"), now, "Priya").unwrap();
+
+        let (link, mut dialed) = host.link();
+        let conversation = Conversation { host: "hayden".into(), items: Vec::new(), status: ConversationStatus::Idle, sources: ImageSources::new() };
+        assert_eq!(shares.hello(ep, Some("sh-1"), link, Some(conversation)), vec!["sh-1".to_owned()]);
+        assert!(matches!(host.next_frame(&mut dialed), HostMsg::Welcome { role: Some(::share::wire::Role::Viewer), can, .. } if can.is_empty()));
+    }
+
+    #[test]
+    fn the_code_role_reaches_the_guest_that_paired_with_it() {
+        let host = Loop::start();
+        let ep = host.guest.id();
+        let mut shares = Shares::new(None);
+        shares.engine = Some(host.engine.clone());
+        let code = ::share::Code::generate(::share::Nameplate(7));
+        let mut hosted = hosted_of("sh-1", "s-1", Vec::new());
+        hosted.code = Some(code);
+        hosted.code_role = ShareRole::Viewer;
+        shares.hosted.insert("sh-1".into(), hosted);
+        let paired = Report::Paired { share: "sh-1".into(), code, endpoint: ep, name: "Pia".into(), words: ["a".into(), "b".into()] };
+        assert_eq!(shares.apply(paired), vec!["sh-1".to_owned()]);
+        assert_eq!(shares.hosted["sh-1"].peers[0].role, ShareRole::Viewer);
+
+        let (link, _dialed) = host.link();
+        assert_eq!(shares.hello(ep, None, link, None), vec!["sh-1".to_owned()]);
+        let guest = &shares.hosted["sh-1"].guests[0];
+        assert_eq!((guest.role, guest.role_by.is_none()), (ShareRole::Viewer, true), "the code's role is not a change by hand");
+        assert_eq!(shares.hosted["sh-1"].view(0).guests[0].role, ShareRole::Viewer);
     }
 
     #[test]
@@ -1754,6 +1866,8 @@ mod tests {
             shown_after: Some(200),
             proposals_from,
             lost: None,
+            role: ShareRole::Participant,
+            role_by: None,
         });
         hosted.tell_all_to(2);
         queue
@@ -2294,12 +2408,13 @@ mod tests {
             ("gateway.rs", include_str!("gateway.rs")),
             ("guest.rs", include_str!("guest.rs")),
             ("proposals.rs", include_str!("proposals.rs")),
+            ("roles.rs", include_str!("roles.rs")),
             ("mod.rs", include_str!("mod.rs")),
             ("ops.rs", include_str!("ops.rs")),
         ];
         for (name, source) in files {
             let allowed: &[&str] = match name {
-                "gateway.rs" | "guest.rs" => &[],
+                "gateway.rs" | "guest.rs" | "roles.rs" => &[],
                 "proposals.rs" => &["plain_for_agent"],
                 "mod.rs" => &["ConvKey", "items_and_status", "image_sources", "images"],
                 _ => &["ConvKey", "items_and_status", "image_sources", "show", "send_approved", "can_take_message", "still_holds"],
