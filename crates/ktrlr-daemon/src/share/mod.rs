@@ -1856,6 +1856,23 @@ mod tests {
         assert_eq!(kept.last(), Some(&("waiting".to_owned(), ProposalState::Waiting)));
     }
 
+    /// Audit 2026-12-22 (M1): the trim went by age, so an old proposal was gone before its approve was logged.
+    #[test]
+    fn a_guest_cannot_push_an_approve_out_of_the_decision_log_with_newer_withdrawn_proposals() {
+        let (mut shares, ..) = shares_with_a_late_guest();
+        assert!(proposed(&mut shares, "old", "the one the host approves"));
+        for n in 0..proposals::KEPT_DECIDED {
+            let id = format!("w{n}");
+            assert!(proposed(&mut shares, &id, "x"));
+            assert!(shares.hosted.get_mut("sh-1").unwrap().withdraw(1, 1, &id));
+        }
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        hosted.decide("sh-1", "old", 1, ProposalState::Approved, by("hayden")).unwrap();
+        assert_eq!(hosted.decision_row("old", None).expect("the approve has a log row").decision, "approved");
+        assert_eq!(hosted.proposals.len(), proposals::KEPT_DECIDED);
+        assert!(!hosted.proposals.iter().any(|p| p.view.id == "w0"), "the one that settled first went");
+    }
+
     #[test]
     fn a_proposal_id_is_never_used_twice_in_a_share_even_after_its_proposal_was_trimmed() {
         let (mut shares, _, mut queue) = shares_with_a_late_guest();

@@ -150,7 +150,8 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
     };
     let config = endpoint_config(inner, &settings)?;
     let key = ConvKey::new(&conversation.session, &agent);
-    let (engine, _creating, turned_off) = {
+    let held_by = |state: &State| crate::agent_rows::row(state, &conversation.session, &agent).ok().and_then(|row| row.conversation);
+    let (engine, _creating, turned_off, asked_for) = {
         let mut state = inner.state();
         if let Some(existing) = state.shares.view_for(&key) {
             return Ok(existing);
@@ -158,13 +159,14 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
         refuse_too_many_pending(&state)?;
         let turned_off = state.shares.turned_off;
         let (engine, creating) = state.shares.engine_for_create()?;
-        (engine, creating, turned_off)
+        (engine, creating, turned_off, held_by(&state))
     };
 
     let allocated = allocate(&engine, &config, &settings.code_server)?;
 
     let code = Code::generate(allocated.nameplate);
     let mut state = inner.state();
+    let held = held_by(&state);
     // The code server took its time, and the world moved: another create may have made this conversation's share, sharing may have been
     // turned off, the conversation may be gone, or other creates may have filled the room. A create that makes nothing frees its code at once.
     if let Some(existing) = state.shares.view_for(&key) {
@@ -175,6 +177,8 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
         Some(sharing_off_meanwhile())
     } else if crate::conversation::items_and_status(&state, &key).is_none() {
         Some(conflict("the conversation closed while the share was being made"))
+    } else if asked_for.is_some() && asked_for != held {
+        Some(conflict("the agent moved to another conversation while the share was being made").hint("share it again to share the new conversation"))
     } else {
         refuse_too_many_pending_among(&state, 1).err()
     };
@@ -185,7 +189,6 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
     let now = state.shares.now();
     let id = ktrlr_kernel::random_id("sh-");
     let pairing = start_pairing(&state, &engine, allocated, code, &id)?;
-    let held = crate::agent_rows::row(&state, &conversation.session, &agent).ok().and_then(|row| row.conversation);
     state.shares.hosted.insert(
         id.clone(),
         Hosted {

@@ -161,6 +161,8 @@ pub(crate) struct ModelNews {
     pub(crate) context_window: Option<u64>,
     /// The agent emptied its context (`/clear`), so the tokens it last reported no longer hold.
     pub(crate) context_cleared: bool,
+    /// The agent left its conversation for a new one (`/clear`), whose id it has yet to say. A compaction empties the context and stays.
+    pub(crate) conversation_left: bool,
     /// The conversation the agent now runs, when it moved to another one (claude's first turn after `/clear`).
     pub(crate) conversation: Option<String>,
 }
@@ -3039,6 +3041,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         status_moved = true;
     }
     let mut adopted = news.conversation.take();
+    let conversation_left = news.conversation_left;
     status_moved |= keep_news(conversation, news);
     // A turn the person stopped does not start the next queued prompt: they may not want it now. The queue goes on
     // at the next turn that ends by itself, or when they send it (`conversation.queue_send`).
@@ -3137,6 +3140,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         }
         if status_moved {
             publish_changed(&mut state, key);
+        }
+        // The new id comes only with the next turn, whose first message a guest must not read.
+        if conversation_left {
+            crate::share::conversation_closed(&mut state, Some(key));
         }
     }
     if status_moved {

@@ -23,6 +23,9 @@ pub(super) struct Proposed {
     pub(super) view: ShareProposal,
     /// The order proposals came in, for a guest that was let in later and hides history.
     seq: u64,
+    /// The order proposals stopped waiting in, none while it waits. The trim goes by it and not by `seq`: a guest could otherwise propose
+    /// and withdraw enough to push out an older proposal at the moment the host approves it, before the approve is logged.
+    settled: Option<u64>,
 }
 
 fn wire_state(state: ProposalState) -> Wire {
@@ -185,7 +188,7 @@ impl Hosted {
         let sent = sent_text(&author_name, &text);
         let digest = digest_of(&sent);
         let view = ShareProposal { id, guest, author_name, text, sent, digest, at: now, state: ProposalState::Waiting, decided_by: None, decided_at: None, item: None, from_guest: true };
-        let proposed = Proposed { view, seq: self.next_proposal };
+        let proposed = Proposed { view, seq: self.next_proposal, settled: None };
         self.next_proposal += 1;
         self.tell(&proposed);
         self.proposals.push(proposed);
@@ -211,12 +214,14 @@ impl Hosted {
     pub(super) fn settle_waiting(&mut self, now: u64, pick: impl Fn(&ShareProposal) -> bool, state: ProposalState, announce: bool) -> bool {
         let mut moved = false;
         for at in 0..self.proposals.len() {
+            let settled = self.next_settled();
             let proposal = &mut self.proposals[at];
             if proposal.view.state != ProposalState::Waiting || !pick(&proposal.view) {
                 continue;
             }
             proposal.view.state = state;
             proposal.view.decided_at = Some(now);
+            proposal.settled = Some(settled);
             moved = true;
             if announce {
                 self.tell(&self.proposals[at]);
@@ -233,14 +238,17 @@ impl Hosted {
         self.guests.iter().any(|g| g.id == guest && g.state == ShareGuestState::Allowed) && self.settle_waiting(now, |p| p.guest == guest && p.id == id, ProposalState::Withdrawn, true)
     }
 
+    fn next_settled(&self) -> u64 {
+        self.proposals.iter().filter_map(|p| p.settled).max().map_or(0, |last| last + 1)
+    }
+
+    /// Keeps the `KEPT_DECIDED` proposals that settled last, and every waiting one.
     fn trim_decided(&mut self) {
-        let decided = self.proposals.iter().filter(|p| p.view.state != ProposalState::Waiting).count();
-        let mut excess = decided.saturating_sub(KEPT_DECIDED);
-        self.proposals.retain(|p| {
-            let drop_it = excess > 0 && p.view.state != ProposalState::Waiting;
-            excess -= usize::from(drop_it);
-            !drop_it
-        });
+        let mut settled: Vec<u64> = self.proposals.iter().filter_map(|p| p.settled).collect();
+        settled.sort_unstable_by(|a, b| b.cmp(a));
+        if let Some(&newest_to_drop) = settled.get(KEPT_DECIDED) {
+            self.proposals.retain(|p| p.settled.is_none_or(|at| at > newest_to_drop));
+        }
     }
 
     /// The waiting proposal `id` of a guest who is still here, or why there is none.
@@ -283,6 +291,7 @@ impl Hosted {
     /// `decide`, for a call that carries the digest of the text it saw (`ShareProposal.sent`).
     pub(super) fn decide_checked(&mut self, share: &str, id: &str, digest: Option<&str>, now: u64, state: ProposalState, by: ShareDecider) -> Result<String, RpcError> {
         let at = self.approvable(share, id, digest)?;
+        self.proposals[at].settled = Some(self.next_settled());
         let view = &mut self.proposals[at].view;
         view.state = state;
         view.decided_by = Some(by);

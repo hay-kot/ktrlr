@@ -14,6 +14,14 @@
 
 - The buttons at the right end of the page bar, Share, the bell and the machine picker, sit one gap apart, and the first mod after them sits at that same gap.
 
+### Sessions
+
+#### Fixes
+
+- Clearing a shared conversation with `/clear` stops the share at once. Before, guests could still read the first message after it.
+- Starting a share while the agent moves to a new conversation no longer shares the new one. ktrlr asks you to share again.
+- Every guest message you approve is in the share's decision log. A guest who took back many messages could keep one out.
+
 ## [0.1.338] - 2026-12-23
 
 ### Machines

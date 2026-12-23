@@ -852,6 +852,61 @@ fn a_new_conversation_in_the_shared_slot_ends_the_share_and_the_guest_never_gets
     assert_eq!(seen["rows"], before, "no row of the new conversation reached the guest: {seen}");
 }
 
+/// A claude that answers `/clear` as 2.1.345 does: a reset record, and the id of the new conversation only with the next message.
+const STUB_CLEARING: &str = r#"#!/bin/sh
+sid=c1
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.in"
+  case "$line" in
+    *'"type":"user"'*'/clear'*|*'/clear'*'"type":"user"'*)
+      sid=c2
+      printf '%s\n' '{"type":"conversation_reset","new_conversation_id":"c-ghost","uuid":"c-ghost","trigger":"clear","session_id":"c1"}'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":""}' ;;
+    *'"type":"user"'*)
+      printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+      printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"a reply"}]}}'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+/// Audit 2026-12-22: the share ended only when claude named the new conversation, which it does after the first message in it.
+#[test]
+fn a_clear_ends_the_share_before_the_first_message_of_the_new_conversation() {
+    let host = Host::start_stub(true, STUB_CLEARING);
+    let mut hconn = host.conn();
+    let session = hconn.call("session.create", json!({"name": "Shared", "workspace": "local/workspace/personal:cv", "prompt": "one"})).unwrap();
+    let shared = bare(session["id"].as_str().unwrap()).to_owned();
+    conversation_until(&mut hconn, &shared, |v| v["status"] == "idle" && v["items"].as_array().is_some_and(|items| items.iter().any(|item| item["text"] == "a reply")));
+    let mut p = pair_on(host, hconn, shared, "Alex Kim");
+    p.live("Alex Kim");
+
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "/clear"})).unwrap();
+    let ended = share_until(&mut p.hconn, &p.share, |v| v["state"] == "ended");
+    assert_eq!(ended["ended"]["reason"], "conversation_closed", "{ended}");
+
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "words after the clear"})).unwrap();
+    let seen = joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "ended");
+    assert!(seen["rows"].as_array().unwrap().iter().all(|row| row["text"] != "words after the clear"), "{seen}");
+}
+
+#[test]
+fn a_create_that_waits_on_a_slow_code_server_does_not_share_the_conversation_the_slot_moved_to_meanwhile() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    h.world.hold_the_code_server();
+    let (socket, session) = (h.paths.socket.clone(), shared.clone());
+    let creating = std::thread::spawn(move || Conn::greeted(&socket).call("share.create", json!({"session": session})));
+    wait_for("the create waits on the code server", || h.daemon.share_engine_open());
+    conn.call("conversation.new", json!({"session": shared, "force": true})).unwrap();
+    h.world.release_the_code_server();
+    let refused = creating.join().unwrap().unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert_eq!(conn.call("share.list", json!({})).unwrap()["shares"], json!([]), "the create left nothing behind");
+}
+
 /// A stub whose conversation outgrows one wire frame: six long answers and a tool that answers with megabytes.
 const STUB_BIG: &str = r#"#!/bin/sh
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
@@ -955,6 +1010,10 @@ fn joined_pair_with(name: &str, stub: &str) -> Pair {
     let host = Host::start_stub(true, stub);
     let mut hconn = host.conn();
     let shared = host.chat(&mut hconn, "Shared", "make a file");
+    pair_on(host, hconn, shared, name)
+}
+
+fn pair_on(host: Host, mut hconn: Conn, shared: String, name: &str) -> Pair {
     let guest = Host::start_joining(&host);
     let mut gconn = guest.conn();
     let created = hconn.call("share.create", json!({"session": shared})).unwrap();

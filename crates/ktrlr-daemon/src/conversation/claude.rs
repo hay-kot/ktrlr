@@ -839,6 +839,7 @@ impl Fold {
             "conversation_reset" => {
                 let id = record["uuid"].as_str().or(record["new_conversation_id"].as_str()).unwrap_or("cleared").to_owned();
                 self.news.context_cleared = true;
+                self.news.conversation_left = true;
                 (cleared(items, &id), Signal::None)
             }
             "stream_event" => (self.stream(items, &record["event"]), Signal::None),
@@ -2272,7 +2273,7 @@ mod tests {
         fold.apply(&mut items, &json!({"type": "result", "subtype": "success", "modelUsage": {"claude-haiku-5-5": {"contextWindow": 200000}, "claude-opus-5-5": {"contextWindow": 1000000}}}));
         assert_eq!(fold.news.context_window, Some(1000000));
         fold.apply(&mut items, &json!({"type": "conversation_reset", "uuid": "c"}));
-        assert!(fold.news.context_cleared);
+        assert!(fold.news.context_cleared && fold.news.conversation_left);
     }
 
     #[test]
