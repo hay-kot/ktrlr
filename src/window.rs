@@ -15521,6 +15521,9 @@ fn reconcile_core_update_error(dismissed: &mut Option<String>, core: &crate::upd
 }
 
 #[cfg(test)]
+pub(crate) use tests::{run_in_own_process, running_alone};
+
+#[cfg(test)]
 mod tests {
 
     #[test]
@@ -16253,10 +16256,15 @@ mod tests {
     }
 
     fn in_own_process_with(name: &str, env: &[(&str, &str)]) {
+        run_in_own_process(&format!("window::tests::{name}"), name, env);
+    }
+
+    /// `in_own_process` for a test outside this module: `test` is its full path, and `name` what it asks `running_alone` for.
+    pub(crate) fn run_in_own_process(test: &str, name: &str, env: &[(&str, &str)]) {
         let home = crate::test_tmp().join(format!("ktrlr-window-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("window::tests::{name}"), "--nocapture", "--test-threads=1"])
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
             .env(crate::mods::TEST_APP_HOME, &home)
             .env("KTRLR_TEST_WINDOW", name)
             .envs(env.iter().copied())
@@ -16302,7 +16310,7 @@ mod tests {
     }
 
     /// In the process `in_own_process` started for `name`: whether to go on.
-    fn running_alone(name: &str) -> bool {
+    pub(crate) fn running_alone(name: &str) -> bool {
         std::env::var("KTRLR_TEST_WINDOW").as_deref() == Ok(name)
     }
 

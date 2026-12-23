@@ -464,9 +464,18 @@ mod tests {
 
     /// hc-m6cqxgqf: in a narrow pane the filter row wraps instead of running past
     /// the pane's edge, and the session chip names the session, not its id.
+    #[test]
+    fn the_filter_row_stays_inside_a_narrow_pane_and_names_the_session() {
+        crate::window::run_in_own_process("runs_view::tests::narrow_filter_row", "narrow_filter_row", &[]);
+    }
+
+    /// Alone, because tests beside it change the app's one session list.
     #[gpui::test]
-    fn the_filter_row_stays_inside_a_narrow_pane_and_names_the_session(cx: &mut gpui::TestAppContext) {
+    fn narrow_filter_row(cx: &mut gpui::TestAppContext) {
         use gpui::{AppContext as _, ParentElement as _, Render, Styled as _, px, size};
+        if !crate::window::running_alone("narrow_filter_row") {
+            return;
+        }
         struct Pane(gpui::Entity<super::RunsView>);
         impl Render for Pane {
             fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
