@@ -853,36 +853,106 @@ fn a_new_conversation_in_the_shared_slot_ends_the_share_and_the_guest_never_gets
 }
 
 /// A claude that answers `/clear` as 2.1.345 does: a reset record, and the id of the new conversation only with the next message.
+/// "start over" makes it leave the conversation by itself, as an approved plan with a cleared context does.
 const STUB_CLEARING: &str = r#"#!/bin/sh
 sid=c1
 printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$0.in"
   case "$line" in
-    *'"type":"user"'*'/clear'*|*'/clear'*'"type":"user"'*)
+    *'/clear'*|*'start over'*)
       sid=c2
       printf '%s\n' '{"type":"conversation_reset","new_conversation_id":"c-ghost","uuid":"c-ghost","trigger":"clear","session_id":"c1"}'
       printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":""}' ;;
     *'"type":"user"'*)
       printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+      printf '{"type":"assistant","message":{"id":"m-%s","content":[{"type":"text","text":"a reply"}]}}\n' "$sid"
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+/// A claude still busy with `/clear` when the next message arrives: it answers the `/clear` only after it read that message.
+const STUB_SLOW_CLEAR: &str = r#"#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"c1"}'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.in"
+  case "$line" in
+    *'/clear'*)
+      IFS= read -r next
+      printf '%s\n' "$next" >> "$0.in"
+      printf '%s\n' '{"type":"conversation_reset","new_conversation_id":"c-ghost","uuid":"c-ghost","trigger":"clear","session_id":"c1"}'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":""}' ;;
+    *'"type":"user"'*)
       printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"a reply"}]}}'
       printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
   esac
 done
 "#;
 
-/// Audit 2026-12-22: the share ended only when claude named the new conversation, which it does after the first message in it.
+fn replies(view: &Value) -> usize {
+    view["items"].as_array().map_or(0, |items| items.iter().filter(|item| item["text"] == "a reply").count())
+}
+
+/// A session whose stub claude has answered its first prompt with "a reply".
+fn answered_chat(conn: &mut Conn) -> String {
+    let session = conn.call("session.create", json!({"name": "Shared", "workspace": "local/workspace/personal:cv", "prompt": "one"})).unwrap();
+    let id = bare(session["id"].as_str().unwrap()).to_owned();
+    conversation_until(conn, &id, |v| v["status"] == "idle" && replies(v) == 1);
+    id
+}
+
 #[test]
-fn a_clear_ends_the_share_before_the_first_message_of_the_new_conversation() {
-    let host = Host::start_stub(true, STUB_CLEARING);
+fn a_message_sent_while_clear_still_runs_never_reaches_the_guest() {
+    let host = Host::start_stub(true, STUB_SLOW_CLEAR);
     let mut hconn = host.conn();
-    let session = hconn.call("session.create", json!({"name": "Shared", "workspace": "local/workspace/personal:cv", "prompt": "one"})).unwrap();
-    let shared = bare(session["id"].as_str().unwrap()).to_owned();
-    conversation_until(&mut hconn, &shared, |v| v["status"] == "idle" && v["items"].as_array().is_some_and(|items| items.iter().any(|item| item["text"] == "a reply")));
+    let shared = answered_chat(&mut hconn);
     let mut p = pair_on(host, hconn, shared, "Alex Kim");
     p.live("Alex Kim");
 
     p.hconn.call("conversation.send", json!({"session": p.shared, "text": "/clear"})).unwrap();
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "words after the clear"})).unwrap();
+    let ended = share_until(&mut p.hconn, &p.share, |v| v["state"] == "ended");
+    assert_eq!(ended["ended"]["reason"], "conversation_closed", "{ended}");
+    let seen = joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "ended");
+    assert!(seen["rows"].as_array().unwrap().iter().all(|row| row["text"] != "words after the clear"), "{seen}");
+}
+
+/// The slot holds the old id until the first message of the new conversation, so a share made before it would end at that message.
+#[test]
+fn a_cleared_conversation_is_shared_only_once_its_first_message_named_it() {
+    let host = Host::start_stub(true, STUB_CLEARING);
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    let first = conn.call("share.create", json!({"session": shared})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.send", json!({"session": shared, "text": "/clear"})).unwrap();
+    share_until(&mut conn, &first, |v| v["state"] == "ended");
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle");
+
+    let refused = conn.call("share.create", json!({"session": shared})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+
+    conn.call("conversation.send", json!({"session": shared, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && replies(v) == 2);
+    let again = conn.call("share.create", json!({"session": shared})).unwrap()["id"].as_str().unwrap().to_owned();
+    assert_ne!(again, first);
+    conn.call("conversation.send", json!({"session": shared, "text": "three"})).unwrap();
+    wait_for("the agent reads the next message", || host.agent_input().contains("three"));
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle");
+    let view = conn.call("share.show", json!({"share": again})).unwrap();
+    assert_ne!(view["state"], "ended", "{view}");
+}
+
+/// Audit 2026-12-22: the share ended only when claude named the new conversation, which it does after the first message in it.
+#[test]
+fn an_agent_that_leaves_its_conversation_by_itself_ends_the_share_before_the_first_message_of_the_new_one() {
+    let host = Host::start_stub(true, STUB_CLEARING);
+    let mut hconn = host.conn();
+    let shared = answered_chat(&mut hconn);
+    let mut p = pair_on(host, hconn, shared, "Alex Kim");
+    p.live("Alex Kim");
+
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "start over"})).unwrap();
     let ended = share_until(&mut p.hconn, &p.share, |v| v["state"] == "ended");
     assert_eq!(ended["ended"]["reason"], "conversation_closed", "{ended}");
 
@@ -905,6 +975,92 @@ fn a_create_that_waits_on_a_slow_code_server_does_not_share_the_conversation_the
     let refused = creating.join().unwrap().unwrap_err();
     assert_eq!(kind(&refused), "conflict", "{refused}");
     assert_eq!(conn.call("share.list", json!({})).unwrap()["shares"], json!([]), "the create left nothing behind");
+}
+
+#[test]
+fn a_create_that_waits_on_a_slow_code_server_makes_no_share_when_the_conversation_is_cleared_meanwhile() {
+    let h = Host::start_stub(true, STUB_CLEARING);
+    let mut conn = h.conn();
+    let shared = answered_chat(&mut conn);
+    h.world.hold_the_code_server();
+    let (socket, session) = (h.paths.socket.clone(), shared.clone());
+    let creating = std::thread::spawn(move || Conn::greeted(&socket).call("share.create", json!({"session": session})));
+    wait_for("the create waits on the code server", || h.daemon.share_engine_open());
+    conn.call("conversation.send", json!({"session": shared, "text": "/clear"})).unwrap();
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle");
+    h.world.release_the_code_server();
+    let refused = creating.join().unwrap().unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert_eq!(conn.call("share.list", json!({})).unwrap()["shares"], json!([]), "the create left nothing behind");
+}
+
+/// A session in the conversation view whose agent is `agent`, a program or a profile, in a git folder of its own.
+fn in_conversation_view(host: &Host, conn: &mut Conn, agent: &str) -> String {
+    let folder = host.dir.path().join("held");
+    std::fs::create_dir_all(&folder).unwrap();
+    test_support::git(&folder, &["init", "-q"]);
+    let created = conn.call("session.create", json!({"name": "Held", "path": folder.canonicalize().unwrap(), "agent": agent, "wait": true})).unwrap();
+    let id = bare(created["id"].as_str().unwrap()).to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    id
+}
+
+#[test]
+fn a_create_takes_the_first_conversation_id_an_agent_reports_during_the_wait_on_the_code_server() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let agent = executable(&h.paths.config_home.join("bin/gemini"), HOLDING_ACP);
+    let hold = format!("{}.hold", agent.display());
+    std::fs::write(&hold, "").unwrap();
+    let shared = in_conversation_view(&h, &mut conn, &agent.to_string_lossy());
+    let unnamed = conn.call("conversation.show", json!({"session": shared})).unwrap();
+    assert!(unnamed["agent_session_id"].is_null(), "the agent has not named its conversation yet: {unnamed}");
+
+    h.world.hold_the_code_server();
+    let (socket, session) = (h.paths.socket.clone(), shared.clone());
+    let creating = std::thread::spawn(move || Conn::greeted(&socket).call("share.create", json!({"session": session})));
+    wait_for("the create waits on the code server", || h.daemon.share_engine_open());
+    std::fs::remove_file(&hold).unwrap();
+    conversation_until(&mut conn, &shared, |v| v["agent_session_id"] == "acp-h");
+    h.world.release_the_code_server();
+    let made = creating.join().unwrap().expect("a first id is not a move to another conversation");
+    assert_ne!(made["state"], "ended", "{made}");
+}
+
+/// A pi that compacts after its first run: from then on it has no count of its context's tokens.
+const STUB_COMPACTING_PI: &str = r#"#!/bin/sh
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      n=$((n + 1))
+      printf '%s\n' '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
+      printf '%s\n' '{"type":"agent_start"}'
+      printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"reply %s"}],"stopReason":"stop","timestamp":%s0}}\n' "$n" "$n"
+      printf '%s\n' '{"type":"agent_settled","aborted":false}' ;;
+    *'"type":"get_session_stats"'*)
+      tokens=60000
+      [ "$n" -gt 0 ] && tokens=null
+      printf '{"type":"response","command":"get_session_stats","success":true,"data":{"contextUsage":{"tokens":%s,"contextWindow":200000,"percent":30}}}\n' "$tokens" ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_compaction_does_not_end_the_share() {
+    let host = Host::start();
+    let mut hconn = host.conn();
+    executable(&host.paths.config_home.join("bin/pi"), STUB_COMPACTING_PI);
+    let shared = in_conversation_view(&host, &mut hconn, "pi");
+    conversation_until(&mut hconn, &shared, |v| v["status"] == "idle" && !v["context"].is_null());
+    let mut p = pair_on(host, hconn, shared, "Alex Kim");
+    p.live("Alex Kim");
+
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "one"})).unwrap();
+    conversation_until(&mut p.hconn, &p.shared, |v| v["status"] == "idle" && v["context"].is_null());
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "two"})).unwrap();
+    let seen = joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "ended" || v["rows"].as_array().is_some_and(|rows| rows.iter().any(|row| row["text"] == "reply 2")));
+    assert_ne!(seen["state"], "ended", "the guest reads on after the compaction: {seen}");
 }
 
 /// A stub whose conversation outgrows one wire frame: six long answers and a tool that answers with megabytes.
@@ -1758,6 +1914,7 @@ fn decisions_stay_readable_after_the_share_ends_and_the_daemon_restarts() {
 }
 
 /// An ACP agent that has no steer: its turn n lasts until the file `$0.go<n>` exists, and it writes each prompt it reads to `$0.prompts`.
+/// It names its conversation once the file `$0.hold` is gone.
 const HOLDING_ACP: &str = r#"#!/bin/sh
 send() { printf '%s\n' "$1"; }
 n=0
@@ -1765,7 +1922,9 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}}" ;;
-    *'"method":"session/new"'*) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"acp-h\"}}" ;;
+    *'"method":"session/new"'*)
+      while [ -e "$0.hold" ]; do sleep 0.05; done
+      send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"acp-h\"}}" ;;
     *'"method":"session/prompt"'*)
       n=$((n + 1))
       printf '%s\n' "$line" >> "$0.prompts"
@@ -1781,12 +1940,7 @@ fn an_approved_message_queued_behind_a_turn_goes_out_once_and_behind_the_plain_t
     let host = Host::start();
     let mut hconn = host.conn();
     let agent = executable(&host.paths.config_home.join("bin/gemini"), HOLDING_ACP);
-    let folder = host.dir.path().join("held");
-    std::fs::create_dir_all(&folder).unwrap();
-    test_support::git(&folder, &["init", "-q"]);
-    let created = hconn.call("session.create", json!({"name": "Held", "path": folder.canonicalize().unwrap(), "agent": agent.to_string_lossy(), "wait": true})).unwrap();
-    let shared = bare(created["id"].as_str().unwrap()).to_owned();
-    hconn.call("conversation.switch", json!({"session": shared, "view": "conversation"})).unwrap();
+    let shared = in_conversation_view(&host, &mut hconn, &agent.to_string_lossy());
     conversation_until(&mut hconn, &shared, |v| v["status"] == "idle");
     let prompts = || std::fs::read_to_string(format!("{}.prompts", agent.display())).map(|text| text.lines().map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
     hconn.call("conversation.send", json!({"session": shared, "text": "one"})).unwrap();

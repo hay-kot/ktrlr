@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Guest, Hosted};
 
-/// Decided proposals a share keeps for the host and the guests to read; the oldest go first. Waiting ones are never dropped for room.
+/// Decided proposals a share keeps for the host and the guests to read; the ones that settled first go first. Waiting ones are never dropped for room.
 pub(super) const KEPT_DECIDED: usize = 20;
 
 /// The most proposals one guest may make in a share, kept or trimmed. It bounds `Hosted::used_ids`, which keeps every id for the share's life.

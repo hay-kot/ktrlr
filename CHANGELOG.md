@@ -18,7 +18,7 @@
 
 #### Fixes
 
-- Clearing a shared conversation with `/clear` stops the share at once. Before, guests could still read the first message after it.
+- Clearing a shared conversation with `/clear` stops the share at once. Before, guests could still read the first message after it. To share the new conversation, send the agent a message first.
 - Starting a share while the agent moves to a new conversation no longer shares the new one. ktrlr asks you to share again.
 - Every guest message you approve is in the share's decision log. A guest who took back many messages could keep one out.
 

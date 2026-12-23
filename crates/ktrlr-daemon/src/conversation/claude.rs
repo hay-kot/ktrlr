@@ -1426,6 +1426,11 @@ impl AgentAdapter for Adapter {
         "claude"
     }
 
+    /// `/reset` and `/new` are claude's other names for `/clear`.
+    fn leaves_conversation(&self, text: &str) -> bool {
+        matches!(text.split_whitespace().next(), Some("/clear" | "/reset" | "/new"))
+    }
+
     fn writes_history(&self) -> bool {
         true
     }
@@ -2274,6 +2279,16 @@ mod tests {
         assert_eq!(fold.news.context_window, Some(1000000));
         fold.apply(&mut items, &json!({"type": "conversation_reset", "uuid": "c"}));
         assert!(fold.news.context_cleared && fold.news.conversation_left);
+    }
+
+    #[test]
+    fn only_a_command_that_clears_leaves_the_conversation() {
+        for text in ["/clear", " /clear\n", "/reset", "/new", "/clear the plan"] {
+            assert!(Adapter.leaves_conversation(text), "{text:?}");
+        }
+        for text in ["", "clear", "/compact", "/clearing", "run /clear", "\u{200B}/clear"] {
+            assert!(!Adapter.leaves_conversation(text), "{text:?}");
+        }
     }
 
     #[test]

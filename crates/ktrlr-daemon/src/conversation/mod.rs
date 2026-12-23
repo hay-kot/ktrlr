@@ -452,6 +452,9 @@ struct Conversation {
     /// it resumes holds the same context.
     context_used: Option<u64>,
     context_window: Option<u64>,
+    /// The agent left its conversation (`ModelNews::conversation_left`) and has not named the next one, so the slot still holds the id
+    /// of the one it left.
+    between_conversations: bool,
     /// The person's `!command` that runs now (`conversation.shell`).
     shell: Option<shell::Running>,
     /// A daemon that took over a hosted agent replays what it said while no daemon read it: the records fold as they
@@ -1983,11 +1986,13 @@ pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, conv
     send_item(inner, input, true).map(|(_, item)| Some(item))
 }
 
-/// Refuses when the slot of `agent` in `session` no longer holds the conversation a share began on. `share.approve` asks under the
-/// lock before it marks a proposal approved, so a moved slot leaves the proposal waiting; `send_approved` asks again for a move in between.
+/// Refuses when the slot of `agent` in `session` no longer holds the conversation a share began on, or the agent left it and has yet to
+/// name the next one. `share.approve` asks under the lock before it marks a proposal approved, so a moved slot leaves the proposal
+/// waiting; `send_approved` asks again for a move in between.
 pub(crate) fn still_holds(state: &State, session: &str, agent: &str, conversation: Option<&str>) -> Result<(), RpcError> {
     let held = state.sessions.agent(session, agent).ok().and_then(|row| row.conversation);
-    if slot_moved_on(conversation, held.as_deref()) {
+    let left = state.conversations.by_key.get(&ConvKey::new(session, agent)).is_some_and(|c| c.between_conversations);
+    if left || slot_moved_on(conversation, held.as_deref()) {
         return Err(RpcError::new(ErrorKind::Conflict, "the agent's conversation changed since the share began, so the message was not sent"));
     }
     Ok(())
@@ -2067,6 +2072,11 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> R
         let last = records.len().saturating_sub(1);
         let tickets: Vec<Ticket> = records.iter().enumerate().map(|(n, record)| stdin.push(record, (n == last).then_some(id.as_str()))).collect();
         conversation.pending.push(Pending { id: id.clone(), began, draft, runs, way: tickets.last().cloned().map_or(Way::Held, Way::Sent) });
+        // claude says that it left only once the command ran, and a message sent before that goes to the new conversation. A guest's
+        // approved text is never a command (`plain_for_agent`).
+        if !verbatim && agent.adapter().leaves_conversation(&input.text) {
+            crate::share::conversation_closed(&mut state, Some(&slot.key));
+        }
         if input.replaces.is_some() {
             unsent::keep(inner, &state, &slot.key);
             publish_restarted(&mut state, &slot.key);
@@ -2696,6 +2706,7 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
         conversation.process = Some(process);
         conversation.driver = Some(driver);
         conversation.status = ConversationStatus::Starting;
+        conversation.between_conversations = false;
         conversation.asking.clear();
         conversation.replaying = false;
         conversation.refresh_activity();
@@ -3042,6 +3053,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     let mut adopted = news.conversation.take();
     let conversation_left = news.conversation_left;
+    // The turn that begins after the agent left its conversation is the first of the new one, and its record names it.
+    let named = conversation.between_conversations && matches!(signal, Signal::TurnBegan);
+    conversation.between_conversations |= conversation_left;
     status_moved |= keep_news(conversation, news);
     // A turn the person stopped does not start the next queued prompt: they may not want it now. The queue goes on
     // at the next turn that ends by itself, or when they send it (`conversation.queue_send`).
@@ -3159,6 +3173,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         && let Err(e) = agent_rows::change(inner, session_id, &key.agent, move |row| row.conversation = Some(id))
     {
         tracing::warn!(session = session_id, "cannot keep the agent's conversation id: {}", e.message);
+    }
+    // Only now, with the new id in the row: a share made in between would hold the old one.
+    if named && let Some(conversation) = inner.state().conversations.by_key.get_mut(key) {
+        conversation.between_conversations = false;
     }
     if let Some(mode) = mode_seen {
         keep_setting(inner, key, Setting::Mode, Some(&mode));

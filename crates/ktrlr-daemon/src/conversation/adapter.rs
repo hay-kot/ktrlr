@@ -95,6 +95,11 @@ pub(crate) trait AgentAdapter: Sync {
         false
     }
 
+    /// Whether the person's message `text` is a command that makes the agent leave its conversation for a new one.
+    fn leaves_conversation(&self, _text: &str) -> bool {
+        false
+    }
+
     /// Whether a running process takes a new permission mode over its protocol. Otherwise the mode needs a new one.
     fn sets_mode_live(&self) -> bool {
         false
