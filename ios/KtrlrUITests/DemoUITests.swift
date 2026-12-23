@@ -106,6 +106,16 @@ final class DemoUITests: XCTestCase {
         checkFirstRun(app)
 
         startDemo(app)
+        let section = app.buttons["section-Sessions"]
+        XCTAssertTrue(section.waitForExistence(timeout: 30))
+        section.tap()
+        XCTAssertEqual(section.value as? String, "Folded")
+        app.buttons["demo-leave"].tap()
+        checkFirstRun(app)
+
+        startDemo(app)
+        XCTAssertTrue(section.waitForExistence(timeout: 30))
+        XCTAssertEqual(section.value as? String, "Open", "a fold ends with the demo it was made in")
         openSession(app, "dark-mode")
         app.buttons["demo-leave"].tap()
         checkFirstRun(app)

@@ -127,6 +127,16 @@ async fn answering_the_permission_and_the_ask_clears_them_and_the_agents_finish(
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_message_to_the_agent_that_asks_withdraws_its_question() {
+    let (hub, mut heard) = demo().await;
+    let ask = item(&hub.snapshot(), NeedsYouSource::Ask);
+    let (conversation, mut views) = open(&hub, ask.session.as_deref().unwrap(), "claude").await;
+    conversation.send("Highlight none of them".into(), Vec::new()).await.unwrap();
+    heard.snapshot(|s| s.needs_you.iter().all(|i| i.source != NeedsYouSource::Ask)).await;
+    views.until(|v| says(v, "nothing ran") && v.status == ChatStatus::Idle).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_message_is_echoed_and_answered_in_pieces() {
     let (hub, _heard) = demo().await;
     let id = named(&hub.snapshot(), "dark-mode").id.clone();
@@ -419,19 +429,33 @@ fn source_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
-/// The catalog holds the daemon's ops only. What the phone sends over the core channel (`doc.get`, `terminal.kill`, ...) is not in
-/// it, so the demo daemon owes no answer to those.
+fn phone_sources() -> String {
+    let demo = source_root().join("demo");
+    let files = sources(&source_root()).into_iter().filter(|path| !path.starts_with(&demo));
+    files.map(|path| std::fs::read_to_string(path).unwrap().split("#[cfg(test)]").next().unwrap().to_owned()).collect()
+}
+
+/// The catalog holds the daemon's ops only. What the phone sends over the core channel is the next test's.
 #[test]
 fn the_demo_knows_every_op_the_phone_uses() {
     let catalog: serde_json::Value = serde_json::from_str(include_str!("../../../api/ktrl-ops.json")).unwrap();
-    let demo = source_root().join("demo");
-    let phone: String =
-        sources(&source_root()).into_iter().filter(|path| !path.starts_with(&demo)).map(|path| std::fs::read_to_string(path).unwrap().split("#[cfg(test)]").next().unwrap().to_owned()).collect();
+    let phone = phone_sources();
     let used: BTreeSet<&str> = catalog["ops"].as_array().unwrap().iter().map(|op| op["name"].as_str().unwrap()).filter(|name| phone.contains(&format!("\"{name}\""))).collect();
     assert!(used.contains("session.list") && used.contains("conversation.send"), "the scan finds the calls: {used:?}");
     let known: BTreeSet<&str> = ktrlr_mobile::demo::op_names().into_iter().collect();
     let unknown: Vec<&&str> = used.iter().filter(|name| !known.contains(*name)).collect();
     assert!(unknown.is_empty(), "teach the demo daemon (src/demo/ops.rs) these ops: {unknown:?}");
+}
+
+#[test]
+fn the_demo_core_knows_every_method_the_phone_calls_on_it() {
+    let phone = phone_sources();
+    let core = std::fs::read_to_string(source_root().join("demo/core.rs")).unwrap();
+    let calls = ["core.call(\"", "core.call_timeout(\""].into_iter().flat_map(|call| phone.split(call).skip(1));
+    let used: BTreeSet<&str> = calls.map(|rest| rest.split('"').next().unwrap()).collect();
+    assert!(used.contains("doc.get") && used.contains("terminal.kill"), "the scan finds the calls: {used:?}");
+    let unknown: Vec<&&str> = used.iter().filter(|method| !core.contains(&format!("\"{method}\" =>"))).collect();
+    assert!(unknown.is_empty(), "teach the demo core (src/demo/core.rs) these methods: {unknown:?}");
 }
 
 #[test]

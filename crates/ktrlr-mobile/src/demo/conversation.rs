@@ -66,6 +66,7 @@ pub(super) fn send(demo: &Arc<Demo>, world: &mut World, params: &Value) -> Reply
         held.items.retain(|held| held["id"] != replaced);
     }
     held.put(item);
+    world.withdraw_asks(session, Some(agent));
     world.conversation_changed(session, agent, true);
     script::start(demo, world, session, agent, Script { tool: None, answer: SENT_REPLY.into() });
     view(world, session, agent, false)

@@ -5,9 +5,8 @@ import SwiftUI
 /// up while the hub creates the session and hands its id back once it runs.
 struct NewSessionSheet: View {
     @Environment(HubStore.self) private var store
-    @Environment(DeviceManager.self) private var devices
+    @Environment(TrunkMemory.self) private var memory
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("newSession.machine") private var lastMachine = ""
     @State private var model: NewSessionModel?
     let started: (String) -> Void
 
@@ -28,14 +27,14 @@ struct NewSessionSheet: View {
         }
         .task {
             guard model == nil else { return }
-            let model = NewSessionModel(store: store, lastMachine: lastMachine.isEmpty ? nil : lastMachine)
+            let model = NewSessionModel(store: store, lastMachine: memory.lastMachine(for: .session))
             self.model = model
             await model.load()
         }
         .task(id: model?.createdState) { await model?.settle() }
         .onChange(of: model?.phase) { _, phase in
             guard let model, case .started(let id) = phase else { return }
-            if !devices.isDemo { lastMachine = model.machine }
+            memory.setLastMachine(model.machine, for: .session)
             dismiss()
             started(id)
         }

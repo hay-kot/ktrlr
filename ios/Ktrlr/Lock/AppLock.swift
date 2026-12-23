@@ -51,6 +51,17 @@ final class KeyAuthentication: @unchecked Sendable {
         return context
     }
 
+    /// The context to sign with. Before the first hub is saved there was no unlock, so the first signature asks the person. The new
+    /// context stays here, so that one answer also covers the connects after it, until the app locks.
+    func forSigning() -> LAContext {
+        lock.lock()
+        defer { lock.unlock() }
+        if let context { return context }
+        let made = LAContext()
+        context = made
+        return made
+    }
+
     func set(_ next: LAContext?) {
         lock.lock()
         let old = context
@@ -157,11 +168,13 @@ final class AppLock {
     }
 
     private func lock() {
-        guard enabled, hasSavedHub() else { return }
+        guard enabled else { return }
+        // Also with no hub: a key that signed for a hub that was never saved must ask again after the time away.
+        keyAuthentication.set(nil)
+        guard hasSavedHub() else { return }
         isLocked = true
         promptedSinceLocked = false
         failure = nil
-        keyAuthentication.set(nil)
     }
 
     // MARK: The cover window

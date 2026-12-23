@@ -97,6 +97,7 @@ final class DemoTests: XCTestCase {
         let memory = TrunkMemory(defaults: defaults)
         memory.setFolded(true, "section:Chats")
         memory.setLastPart("shell", of: "box/s-1")
+        memory.setLastMachine("studio", for: .session)
         let devicesFile = try? Data(contentsOf: file)
         let cache = cacheFiles()
         let standard = appDefaults()
@@ -109,6 +110,8 @@ final class DemoTests: XCTestCase {
         XCTAssertFalse(memory.isFolded("section:Chats"), "the demo starts with nothing folded")
         memory.setFolded(true, "section:Sessions")
         memory.setLastPart("claude", of: "local/s-1")
+        XCTAssertNil(memory.lastMachine(for: .session), "the demo does not know the real machines")
+        for start in TrunkMemory.Start.allCases { memory.setLastMachine("demo-box", for: start) }
         XCTAssertTrue(memory.isFolded("section:Sessions"), "folds work in memory")
 
         let form = NewSessionModel(store: store, lastMachine: nil)
@@ -123,6 +126,8 @@ final class DemoTests: XCTestCase {
         XCTAssertTrue(memory.isFolded("section:Chats"))
         XCTAssertFalse(memory.isFolded("section:Sessions"), "the demo's folds are gone")
         XCTAssertNil(memory.lastPart(of: "local/s-1"))
+        XCTAssertEqual(memory.lastMachine(for: .session), "studio")
+        XCTAssertNil(memory.lastMachine(for: .terminal))
         XCTAssertEqual(try? Data(contentsOf: file), devicesFile)
         XCTAssertEqual(cacheFiles(), cache)
         XCTAssertEqual(appDefaults(), standard)

@@ -39,6 +39,6 @@ fi
 
 sh scripts/ios-core
 nice -n 10 xcodebuild test -quiet -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination "$(sh scripts/ios-sim destination)" -derivedDataPath ios/build
-# The demo needs no hub, so it is the one UI test that runs here.
+# The only UI tests here: they walk the whole app and need no hub.
 nice -n 10 xcodebuild test -quiet -project ios/Ktrlr.xcodeproj -scheme KtrlrPoke -destination "$(sh scripts/ios-sim destination)" -derivedDataPath ios/build -only-testing:KtrlrUITests/DemoUITests
 echo "mobile-tests: the Rust and Swift tests passed"

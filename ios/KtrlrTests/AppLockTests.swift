@@ -105,6 +105,15 @@ final class AppLockTests: XCTestCase {
         XCTAssertTrue(lock.isLocked)
     }
 
+    func testSignaturesBeforeTheFirstUnlockShareOneAnswerUntilTheAppLocks() {
+        let (lock, _) = lock(hasSavedHub: { false })
+        let first = lock.keyAuthentication.forSigning()
+        XCTAssertTrue(lock.keyAuthentication.forSigning() === first)
+        lock.didEnterBackground(now: start)
+        lock.didBecomeActive(now: start.addingTimeInterval(61))
+        XCTAssertFalse(lock.keyAuthentication.forSigning() === first, "the time away ends it, also with no hub saved")
+    }
+
     func testAnUnlockedAppIsCoveredWhileInactiveAndNotAfter() async {
         let (lock, _) = lock()
         await lock.unlock()

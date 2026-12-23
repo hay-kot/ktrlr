@@ -11,7 +11,7 @@ import UIKit
 ///
 /// A new Secure Enclave key needs the person (`.userPresence`: biometry or passcode) for every signature. It signs with the
 /// LAContext from `KeyAuthentication`, which the app lock fills when it unlocks, so one unlock covers the connect without a second
-/// prompt; with no context the system asks itself. A key made before this had no access control and keeps working unprompted: a
+/// prompt; with no unlock before it the first signature asks, and the ones after it reuse that answer. A key made before this had no access control and keeps working unprompted: a
 /// new key would change the public key and the hub would need it again.
 final class KeyStore: KeySigner, @unchecked Sendable {
     static let defaultService = "app.ktrlr.ios.device-key"
@@ -125,7 +125,7 @@ final class KeyStore: KeySigner, @unchecked Sendable {
         do {
             switch key {
             case .enclave(_, let handle):
-                let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: handle, authenticationContext: authentication.current)
+                let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: handle, authenticationContext: authentication.forSigning())
                 return try key.signature(for: data).rawRepresentation
             case .software(let key): return try key.signature(for: data).rawRepresentation
             }

@@ -4,9 +4,8 @@ import SwiftUI
 /// Start a plain terminal from the phone: a machine and a folder. The sheet hands the terminal back once its shell runs.
 struct NewTerminalSheet: View {
     @Environment(HubStore.self) private var store
-    @Environment(DeviceManager.self) private var devices
+    @Environment(TrunkMemory.self) private var memory
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("newTerminal.machine") private var lastMachine = ""
     @State private var model: NewTerminalModel?
     let started: (StartedTerminal) -> Void
 
@@ -28,13 +27,13 @@ struct NewTerminalSheet: View {
         .interactiveDismissDisabled(model?.isStarting == true)
         .task {
             guard model == nil else { return }
-            let model = NewTerminalModel(store: store, lastMachine: lastMachine.isEmpty ? nil : lastMachine)
+            let model = NewTerminalModel(store: store, lastMachine: memory.lastMachine(for: .terminal))
             self.model = model
             await model.load()
         }
         .onChange(of: model?.phase) { _, phase in
             guard let model, case .started(let terminal) = phase else { return }
-            if !devices.isDemo { lastMachine = model.machine }
+            memory.setLastMachine(model.machine, for: .terminal)
             dismiss()
             started(terminal)
         }
