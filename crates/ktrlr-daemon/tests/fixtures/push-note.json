@@ -1,0 +1,5 @@
+{
+  "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "sealed": "ZGVmZ2hpamtsbW5vMzmoREPYerxKCyuEv0dQ3wSrfirnA5QbyfOAapnMwTG202KOKXf/d92KF0rfbuiiejjwjk4vYxLYk8Ouza2H+W3/qGe5JRk/qRzAcnC4U9UHTHsWi+fsobqfQuZBMS097wT2G0lhmgrWiLOszGzUyhgJ9CjjVZta3Q3617PXabNb8PaKUwNwVgzRE6pOwD1gDTECmId63Ls=",
+  "plain": "{\"v\":1,\"title\":\"Fix login\",\"body\":\"Needs you\",\"machine\":\"box\",\"session\":\"s-1a2b3c4d\",\"agent\":\"claude\",\"terminal\":\"t7\",\"notification\":12}"
+}

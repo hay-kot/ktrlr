@@ -88,9 +88,19 @@ Nothing uploads by itself.
 While a server is set, the daemon pulls the comment threads of documents it pushed every 5 minutes (`cloud.pull_minutes`; 0 pulls only when asked).
 The server is the one at the address you gave; [Deploying Ktrlr Cloud](cloud-deploy.md) covers running your own.
 
+## Push notifications
+
+The daemon sends nothing until a phone registers with it (`ktrl push register`, which the iPhone app does over ssh). The app does not do that yet.
+
+With a registered phone, each new notification that asks you to act makes one HTTPS request to the relay at `push.relay` in `daemon.json` (default `https://cloud.ktrlr.app/push`, `""` turns it off), which passes it to Apple. While you use a desktop app it waits for 2 minutes without input. `ktrl push test` sends one at once. A linked machine's notifications go from your hub, the machine the phone registered with.
+
+The request holds the phone's relay handle, the note, a hash that groups repeats, and a count of what waits for you. The note is sealed with AES-256-GCM under a key that the phone and your daemon share and the relay never gets. It holds the session's name, "Needs you" or the question if you turned that on, the machine's name, and ids. The relay and Apple see its size and when it was sent.
+
+The daemon keeps each phone's handle and key in `sessions.db` in the data folder. `ktrl push unregister` deletes them.
+
 ## Network encryption
 
-The TLS connections Ktrlr makes itself (the daemon's calls to Ktrlr Cloud, the Cloud server's connection to its mail relay, and mods' `fetch` and `WebSocket`) use rustls with the aws-lc-rs provider.
+The TLS connections Ktrlr makes itself (the daemon's calls to Ktrlr Cloud and the push relay, the Cloud server's connection to its mail relay, and mods' `fetch` and `WebSocket`) use rustls with the aws-lc-rs provider.
 They offer the hybrid post-quantum key exchange X25519MLKEM768 first, and X25519, P-256 and P-384 after it, so a server without post-quantum support still connects.
 The Cloud deploy's Caddy offers X25519MLKEM768 too.
 

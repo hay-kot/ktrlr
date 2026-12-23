@@ -76,6 +76,7 @@ mod plugins;
 mod powershell;
 mod private_data;
 mod proc_stats;
+mod push;
 mod repeats;
 mod repo_changes;
 mod repo_checkout;
@@ -165,6 +166,7 @@ pub fn all_handlers(router: &mut Router) {
     listening::handlers(router);
     pin_handlers(router);
     notification_handlers(router);
+    push::push_handlers(router);
     item_tags::tag_handlers(router);
     workspace_handlers(router);
     pieces::piece_handlers(router);
@@ -196,6 +198,9 @@ pub fn all_handlers(router: &mut Router) {
 pub type TrashFn = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
 
 pub type ConfigHook = Arc<dyn Fn(&Config) + Send + Sync>;
+
+/// See [`DaemonOptions::push_clock`].
+pub type PushClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 /// See [`DaemonOptions::before_job`].
 pub type JobHook = Arc<dyn Fn(&str) + Send + Sync>;
@@ -269,6 +274,9 @@ pub struct DaemonOptions {
     /// The clock the share timers read (the code's ten minutes, a share's `ends_at`), in milliseconds since the Unix epoch.
     /// Production: the system clock. Tests move their own and call `Daemon::tick_shares`.
     pub share_clock: Option<ShareClock>,
+    /// The clock the push sender reads for its wait after desktop input and its retries, in milliseconds since the Unix epoch.
+    /// Production: the system clock. Tests move their own and call `Daemon::tick_push`.
+    pub push_clock: Option<PushClock>,
     /// Binds the share endpoint on 127.0.0.1 only and uses no relay, whatever `share.relay` says, so a test reaches nothing past
     /// this machine. Production: false.
     pub share_loopback: bool,
@@ -307,6 +315,7 @@ impl DaemonOptions {
             replay_hook: None,
             file_events: true,
             share_clock: None,
+            push_clock: None,
             share_loopback: false,
             #[cfg(feature = "test-utils")]
             share_insecure_relay_tls: false,
@@ -349,6 +358,10 @@ pub struct State {
     pub(crate) apps: apps::Apps,
     /// The conversations this machine shares with guests. In memory only: a restart ends them.
     pub(crate) shares: share::Shares,
+    /// The push notifications that wait to be sent. In memory on purpose (`push`).
+    pub(crate) push: push::Outbox,
+    /// The conversation agents of linked machines, as their session events last had them, for their alerts.
+    pub(crate) linked_agents: agent_alerts::Linked,
 }
 
 impl State {
@@ -374,6 +387,8 @@ impl State {
             inbox: inbox::InboxState::in_memory(),
             apps: Default::default(),
             shares: Default::default(),
+            push: Default::default(),
+            linked_agents: Default::default(),
         }
     }
 }
@@ -402,6 +417,8 @@ struct Inner {
     workspaces: agent_workspaces::Workspaces,
     plugins: plugins::Runtime,
     drive_watch: drive::DriveWatch,
+    /// The same as `State::push`'s, for a stop that must not wait for the state.
+    push_signal: Arc<push::Signal>,
     file_watch: file_watch::FileWatch,
     drive_index: drive::Indexer,
     /// Open CSV and TSV tables for `drive.table`.
@@ -477,6 +494,10 @@ impl Inner {
     }
 
     /// Starts the git poll's next pass now. It reads only the checkouts that are due.
+    fn push_now(&self) -> i64 {
+        self.options.push_clock.as_ref().map_or_else(now_ms, |clock| clock())
+    }
+
     fn check_git_soon(&self) {
         self.git_check_due.store(true, Ordering::SeqCst);
         self.wake_nappers();
@@ -537,6 +558,7 @@ impl Daemon {
         state.user = initial.user();
         state.shares = share::Shares::new(options.share_clock.clone());
         let inner = Inner {
+            push_signal: Arc::clone(&state.push.signal),
             state: Mutex::new(state),
             router,
             config: live_config,
@@ -600,6 +622,7 @@ impl Daemon {
             ship::config_changed(&inner);
             share::config_changed(&inner);
             scheduler::wake(&inner);
+            inner.push_signal.notify();
         })?;
         *lock(&inner.config_watcher) = Some(watcher);
         machines::start_manager(&inner);
@@ -637,6 +660,7 @@ impl Daemon {
         pins::start_migration(&inner);
         agent_alerts::start(&inner);
         cloud_news::start(&inner);
+        push::start(&inner);
         memories::start_use_retention(&inner);
         private_data::lock_down(&inner.options.paths.data_home)?;
         Ok(Daemon { inner })
@@ -672,6 +696,16 @@ impl Daemon {
     /// ten minutes, end as expired. Tests move `DaemonOptions::share_clock` and call it instead of waiting.
     pub fn tick_shares(&self) {
         share::tick(&self.inner);
+    }
+
+    /// Looks at the push queue again. Tests move `DaemonOptions::push_clock` and call it instead of waiting.
+    pub fn tick_push(&self) {
+        self.inner.push_signal.notify();
+    }
+
+    /// Whether the push sender has nothing left to do before the clock moves or a new wake.
+    pub fn push_settled(&self) -> bool {
+        self.inner.push_signal.settled()
     }
 
     /// How many times the share thread woke. Idle, it wakes once a second for its timers; tests hold it to that.

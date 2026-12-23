@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sessions::view::SessionView;
 use sessions::{LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
 
-use super::qualify;
+use super::{older_agents, qualify};
 use crate::{Inner, State, pins};
 
 /// The cache holds a topic's rows as the remote sent them (bare ids). The topic names are the ones of the events stream.
@@ -215,6 +215,24 @@ fn append_notify_row(state: &mut State, machine: &str, data: &Value) {
     }
 }
 
+/// A pull request reaction on the machine raised a notification there. This hub keeps its own row, as for an inbox's notify node.
+fn append_ship_row(state: &mut State, machine: &str, data: &Value) {
+    let (Some(title), Some(session)) = (data["title"].as_str(), data["session"].as_str()) else { return };
+    let level = data["level"].as_str().and_then(NotificationLevel::parse).unwrap_or(NotificationLevel::Info);
+    let new = NewNotification::raised(machine, NotificationKind::Agent, level, title, data["body"].as_str().map(str::to_owned), Some("ship".to_owned()), NotificationTarget::session(session))
+        .opening(data["target_url"].as_str().and_then(::inbox::notify::http_url));
+    if let Err(error) = crate::notifications::append(state, &new) {
+        tracing::warn!(%machine, error = %error.message, "cannot keep a pull request notification of a machine");
+    }
+}
+
+/// The alerts of a session's conversation agents on `machine`. An older ktrl's row has its agents only in its terminals and props.
+fn watch_agents(state: &mut State, machine: &str, row: &Value, quiet: bool) {
+    let mut row = row.clone();
+    older_agents::list_agents(&mut row);
+    crate::agent_alerts::linked_session(state, machine, &row, quiet);
+}
+
 /// The snapshot as this hub's subscribers see it: the machine's name, qualified ids, and only the topics the hub asked for.
 fn qualified(machine: &str, mut snapshot: Snapshot) -> Snapshot {
     for row in snapshot.sessions.iter_mut().flatten() {
@@ -264,8 +282,15 @@ pub(super) fn apply_snapshot(inner: &Inner, machine: &str, seq: u64, snapshot: S
     }
     let mut state = inner.state();
     state.links.seqs.insert(machine.to_owned(), seq);
+    // The first snapshot of a link is the state before the hub looked: not news. A later one replaces events that were dropped.
+    let first = method == "snapshot";
     if let Some(rows) = &snapshot.sessions {
         save_rows(&mut state, machine, SESSIONS, rows);
+        let listed: Vec<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
+        state.linked_agents.retain(machine, |session| !first && listed.contains(&session));
+        for row in rows {
+            watch_agents(&mut state, machine, row, first);
+        }
     }
     if let Some(rows) = &snapshot.tasks {
         save_rows(&mut state, machine, TASKS, rows);
@@ -332,6 +357,8 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Inbox
     } else if event.kind.starts_with("memory.") {
         Topic::Memories
+    } else if event.kind == "ship.notify" {
+        Topic::Sessions
     } else if event.kind.starts_with("kv.") {
         Topic::Kv
     } else if event.kind.starts_with("plugin.") {
@@ -345,7 +372,18 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
     state.links.seqs.insert(machine.to_owned(), event.seq);
     match topic {
         // A diff event names a session but changes nothing the hub caches about it.
-        Topic::Sessions if event.kind.starts_with("session.") => apply_to_cache(&mut state, machine, &event.kind, &event.data),
+        Topic::Sessions if event.kind == "session.deleted" => {
+            apply_to_cache(&mut state, machine, &event.kind, &event.data);
+            if let Some(session) = event.data["id"].as_str() {
+                state.linked_agents.retain(machine, |known| known != session);
+            }
+        }
+        Topic::Sessions if event.kind.starts_with("session.") => {
+            apply_to_cache(&mut state, machine, &event.kind, &event.data);
+            watch_agents(&mut state, machine, &event.data, false);
+        }
+        Topic::Sessions if event.kind == "conversation.changed" => state.linked_agents.conversation(machine, &event.data),
+        Topic::Sessions if event.kind == "ship.notify" => append_ship_row(&mut state, machine, &event.data),
         Topic::Sessions if event.kind == "ask.changed" => crate::asks::remote_event(&mut state, machine, &event.data),
         Topic::Tasks => apply_task_to_cache(&mut state, machine, &event.kind, &event.data),
         // The event carries the machine's whole list, so the cache is replaced, not patched.

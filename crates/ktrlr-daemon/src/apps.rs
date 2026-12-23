@@ -16,25 +16,37 @@ struct Report {
 }
 
 #[derive(Default)]
-pub(crate) struct Apps(BTreeMap<String, Report>);
+pub(crate) struct Apps {
+    reports: BTreeMap<String, Report>,
+    /// When the person last used any app, on the push clock.
+    last_input_ms: Option<i64>,
+}
 
 impl Apps {
     /// Records a report, and answers whether it puts a session on screen that no app showed before. `input`: the person used the app just now.
     pub(crate) fn report(&mut self, app: &str, input: bool, sessions: Option<BTreeSet<String>>) -> bool {
         let opened = sessions.iter().flatten().any(|id| !self.shows(id));
-        let input_at = if input { Some(Timestamp::now()) } else { self.0.get(app).and_then(|known| known.input_at) };
-        self.0.insert(app.to_owned(), Report { input_at, seen: Instant::now(), sessions });
+        let input_at = if input { Some(Timestamp::now()) } else { self.reports.get(app).and_then(|known| known.input_at) };
+        self.reports.insert(app.to_owned(), Report { input_at, seen: Instant::now(), sessions });
         opened
+    }
+
+    pub(crate) fn input_seen(&mut self, now_ms: i64) {
+        self.last_input_ms = Some(now_ms);
+    }
+
+    pub(crate) fn last_input_ms(&self) -> Option<i64> {
+        self.last_input_ms
     }
 
     /// The app with the newest input, or None before any.
     pub(crate) fn most_recent(&self) -> Option<String> {
-        self.0.iter().filter(|(_, report)| report.input_at.is_some()).max_by_key(|(_, report)| report.input_at).map(|(app, _)| app.clone())
+        self.reports.iter().filter(|(_, report)| report.input_at.is_some()).max_by_key(|(_, report)| report.input_at).map(|(app, _)| app.clone())
     }
 
     /// Whether an app may show `session`. An app that does not say which sessions it shows may show any.
     pub(crate) fn shows(&self, session: &str) -> bool {
-        self.0.values().filter(|report| report.seen.elapsed() < SHOWN_LEASE).any(|report| report.sessions.as_ref().is_none_or(|shown| shown.contains(session)))
+        self.reports.values().filter(|report| report.seen.elapsed() < SHOWN_LEASE).any(|report| report.sessions.as_ref().is_none_or(|shown| shown.contains(session)))
     }
 }
 
@@ -71,7 +83,7 @@ mod tests {
         let mut apps = Apps::default();
         apps.report("app-a", true, ids(&["s-1"]));
         let Some(long_ago) = Instant::now().checked_sub(SHOWN_LEASE) else { return };
-        apps.0.get_mut("app-a").unwrap().seen = long_ago;
+        apps.reports.get_mut("app-a").unwrap().seen = long_ago;
         assert!(!apps.shows("s-1"));
         assert_eq!(apps.most_recent().as_deref(), Some("app-a"), "where the person last was does not end");
     }

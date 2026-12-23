@@ -163,6 +163,7 @@ const READS: &[&str] = &[
     "port.listening",
     "kv.get",
     "kv.list",
+    "push.list",
     "inbox.list",
     "workflow.list",
     "workflow.get",
@@ -243,6 +244,10 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         | "kv.set"
         | "kv.delete"
         | "kv.list"
+        | "push.register"
+        | "push.unregister"
+        | "push.test"
+        | "push.list"
         | "session.prune"
         | "task.prune"
         | "task_group.set"

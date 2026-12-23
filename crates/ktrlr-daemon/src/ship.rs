@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ktrlr_ops::agent::ship::{PrDraftIn, PrDraftOut, PrDraftSet, PrOpen, PrOpenIn, PrOpenOut, SessionShip, SessionShipIn, SessionShipOut};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::terminals::SendText;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Value, json};
 use sessions::pr::PullRequest;
 use sessions::ship::{PrChange, PrDraft, Reaction, ShipLayer, ShipSettings, ShipState, pr_changes, reaction};
@@ -178,10 +178,14 @@ fn notify(inner: &Arc<Inner>, d: &Due, level: NotificationLevel, detail: Option<
     let what = format!("{}: {}", d.session.name, d.pr.title);
     let body = detail.map_or_else(|| what.clone(), |detail| format!("{what}\n{detail}"));
     let target = NotificationTarget::session(d.session.id.clone());
-    let new = NewNotification::raised(LOCAL, NotificationKind::Agent, level, title(d), Some(body), Some("ship".to_owned()), target).opening(Some(d.pr.url.clone()));
-    if let Err(e) = crate::notifications::append(&mut inner.state(), &new) {
+    let new = NewNotification::raised(LOCAL, NotificationKind::Agent, level, title(d), Some(body.clone()), Some("ship".to_owned()), target).opening(Some(d.pr.url.clone()));
+    let mut state = inner.state();
+    if let Err(e) = crate::notifications::append(&mut state, &new) {
         tracing::warn!(session = %d.session.id, error = %e.message, "cannot store a pull request notification");
     }
+    // A hub that links to this machine appends its own row from this event, since only the hub's apps and phones are the person's.
+    let data = json!({ "machine": LOCAL, "session": d.session.id, "level": level.as_str(), "title": title(d), "body": body, "target_url": d.pr.url });
+    state.hub.publish(Topic::Sessions, "ship.notify", data);
 }
 
 /// What the agent reads. It names the pull request and the gh command that shows the problem, and keeps the agent off GitHub's

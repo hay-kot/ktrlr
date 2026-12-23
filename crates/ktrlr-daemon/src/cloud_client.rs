@@ -84,7 +84,7 @@ fn tls_provider() -> rustls::crypto::CryptoProvider {
     rustls::crypto::aws_lc_rs::default_provider()
 }
 
-fn agent(deadline: Duration) -> ureq::Agent {
+pub(crate) fn agent(deadline: Duration) -> ureq::Agent {
     let tls = TlsConfig::builder().provider(TlsProvider::Rustls).root_certs(RootCerts::WebPki).unversioned_rustls_crypto_provider(Arc::new(tls_provider())).build();
     ureq::Agent::config_builder()
         .timeout_global(Some(deadline))

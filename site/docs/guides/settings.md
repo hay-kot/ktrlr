@@ -38,7 +38,7 @@ Settings are files in `~/.config/ktrlr`. `ktrl daemon paths` and **Settings > Pa
 | --- | --- | --- |
 | `settings.json` | Zoom, fonts, theme, sounds, notifications, saved views, launchers, editor, release channel, Look options. | The app |
 | `features.json` | Which features are on: `sessions`, `tasks`, `chats`, `runs`, `drive`, `inbox`, `conversation`. | The app |
-| `daemon.json` | Repo folders and repos, agent profiles and rules, machines, Drive, agent workspaces, `max_idle_clones`. One per machine. | That machine's daemon |
+| `daemon.json` | Repo folders and repos, agent profiles and rules, machines, Drive, agent workspaces, `max_idle_clones`, the push relay. One per machine. | That machine's daemon |
 
 `keys.json` holds your keys ([Keys and the palette](keys.md)). `layouts/` holds your layouts. The full list of keys is in the [App and mod guide](../docs/guide.md#the-person-settingsjson).
 

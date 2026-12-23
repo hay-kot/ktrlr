@@ -3857,6 +3857,14 @@ unavailable (exit 5) with the reason and both paths.
   `--task`, with `--machine`) or `--all`, and answers `{changed}`. The daemon keeps the
   newest 1000 rows and sends `notification {machine, op: appended|read, ids}`
   on the `notifications` topic; read the list again when it arrives.
+- Push to a phone: the daemon sends a sealed note to each registered iPhone for
+  every new `needs` notification, through the relay in daemon.json's `push.relay`.
+  A desktop app used in the last 2 minutes holds it back. `ktrl push list
+  [--machine box]` shows the relay and the phones, `ktrl push test <device>`
+  sends one now and answers what the relay said, `ktrl push unregister <device>`
+  stops it. A phone registers itself with `ktrl push register` (`--device --name
+  --handle --relay --key`, and `--show-question` to get the question's text).
+  With no phone registered, nothing is sent. The phone app does not use this yet.
 - One call makes one session or many: `ktrl session create --input <file|->`
   takes a JSON object (one session) or an array of them, each with the same
   fields as the flags (`name`, `machine`, `remote` or `path`, `clone`, `branch`, `agent`,
@@ -4572,6 +4580,9 @@ unavailable (exit 5) with the reason and both paths.
   `https://` and the code server `wss://`, plain `http://` or `ws://` only to localhost;
   `ktrl share create|list|show|allow|deny|stop` are the hosting ops, also off by default
   and not usable yet),
+  `push` (`{ "relay": "https://cloud.ktrlr.app/push" }`: where notifications to
+  registered phones go, `https://` or `http://` to localhost only; `""` turns
+  push off),
   `plugins` (`{ "collections": ["~/Library/Mobile Documents/com~apple~CloudDocs/Ktrlr/plugins/personal"] }`:
   the plugin collections this machine loads, in order, `~` expands; `installed` is the
   folder for installed plugins' copies, default `plugins` in the data home, `~` expands; absent, the

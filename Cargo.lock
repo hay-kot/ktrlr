@@ -5277,6 +5277,7 @@ version = "0.1.339"
 dependencies = [
  "anyhow",
  "async-channel",
+ "aws-lc-rs",
  "base64 0.22.1",
  "clap",
  "ktrlr-client",
@@ -5443,9 +5444,13 @@ name = "ktrlr-daemon"
 version = "0.1.339"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
+ "axum",
  "base64 0.22.1",
  "dunce",
  "getrandom 0.3.4",
+ "hyper",
+ "hyper-util",
  "image",
  "jiff",
  "jsonschema",

@@ -518,6 +518,12 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
             qualify_ids(machine, data, "moved");
             qualify_ids(machine, data, "moved_folders");
         }
+        "ship.notify" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+            qualify_field(machine, data, "session");
+        }
         "action.changed" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
@@ -877,6 +883,13 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         }
         for port in reply.get_mut("ports").and_then(Value::as_array_mut).into_iter().flatten() {
             qualify_id_field(machine, port, "session");
+        }
+    } else if method.starts_with("push.") {
+        if let Some(slot) = reply.get_mut("machine") {
+            set_machine(slot, machine);
+        }
+        for phone in reply.get_mut("phones").and_then(Value::as_array_mut).into_iter().flatten() {
+            set_machine(&mut phone["machine"], machine);
         }
     } else if method == "kv.list" {
         for entry in reply.get_mut("entries").and_then(Value::as_array_mut).into_iter().flatten() {

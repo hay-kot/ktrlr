@@ -27,6 +27,7 @@ fn publish(state: &mut State, machine: &str, op: &str, ids: &[i64]) {
 pub(crate) fn append(state: &mut State, new: &NewNotification) -> Result<Notification, RpcError> {
     let stored = state.sessions.append_notification(new, Timestamp::now()).map_err(store_error)?;
     publish(state, &stored.machine, "appended", &[stored.id]);
+    crate::push::queue(state, &stored);
     Ok(stored)
 }
 
@@ -82,6 +83,9 @@ fn input_active(inner: &Arc<Inner>, caller: Option<&Caller>, input: InputActiveI
         let mut state = inner.state();
         if state.apps.report(&input.app, !input.no_input, input.sessions_on(LOCAL)) {
             inner.check_git_soon();
+        }
+        if !input.no_input {
+            state.apps.input_seen(inner.push_now());
         }
         let from_another_machine = input.relayed || caller.is_some_and(|c| c.foreign_machine.is_some());
         if from_another_machine { Vec::new() } else { state.links.entries.iter().filter(|(_, entry)| entry.link == LinkState::Connected).map(|(name, _)| name.clone()).collect() }

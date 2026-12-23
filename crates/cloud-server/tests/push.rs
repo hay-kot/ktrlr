@@ -188,7 +188,7 @@ async fn a_handle_that_this_server_did_not_seal_is_refused() {
     let other_version = format!("B{}", &handle[1..]);
     for bad in [String::from_utf8(tampered).unwrap(), other_version, handle[..handle.len() - 4].to_owned(), "not a handle".into(), String::new()] {
         let reply = relay.hub.send(&bad).await;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
         assert!(error(&reply).contains("handle"));
     }
     relay.server.stop().await;
@@ -197,7 +197,7 @@ async fn a_handle_that_this_server_did_not_seal_is_refused() {
     std::fs::remove_file(relay.dir.path().join(SEAL_KEY_FILE)).unwrap();
     let server = start(relay.dir.path(), relay.clock.apns(&relay.apple)).await;
     let hub = Hub::new(&server);
-    assert_eq!(hub.send(&handle).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(hub.send(&handle).await.status, StatusCode::UNPROCESSABLE_ENTITY);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -273,7 +273,7 @@ async fn each_client_and_each_phone_has_a_limit() {
     // One hub, whatever it sends: a refused request counts too.
     relay.hub.address = "192.0.2.9".into();
     for _ in 0..600 {
-        assert_eq!(relay.hub.send("nothing").await.status, StatusCode::BAD_REQUEST);
+        assert_eq!(relay.hub.send("nothing").await.status, StatusCode::UNPROCESSABLE_ENTITY);
     }
     limited(&relay.hub.send(&other).await);
     relay.clock.advance(60 * 60 * 1000);

@@ -303,3 +303,10 @@ ALTER TABLE share_decisions ADD COLUMN guest_role TEXT;
 CREATE TABLE conversation_queue_stops (
   machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL, PRIMARY KEY (session, agent));
 
+-- ktrlr migration 31
+
+CREATE TABLE push_phones (
+  machine TEXT NOT NULL, device TEXT NOT NULL, name TEXT NOT NULL, handle TEXT NOT NULL, relay TEXT NOT NULL, key BLOB NOT NULL,
+  show_question INTEGER NOT NULL DEFAULT 0, stale INTEGER NOT NULL DEFAULT 0, registered_at INTEGER NOT NULL,
+  PRIMARY KEY (machine, device));
+

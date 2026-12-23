@@ -56,6 +56,8 @@ pub struct Config {
     pub ship: sessions::ship::ShipLayer,
     /// Session sharing. Off by default: `share.enabled` gates hosting only, joining needs no opt-in.
     pub share: ShareConfig,
+    /// Push notifications to the phones that registered with this machine.
+    pub push: PushConfig,
 }
 
 impl Config {
@@ -211,6 +213,35 @@ pub fn check_cloud_url(url: &str) -> Result<(), String> {
         "http" if ktrlr_ops::agent::share::is_loopback_host(name) => Ok(()),
         "http" => Err(format!("{url:?} is plain http: use https, so the token is not sent in the clear (http is for localhost only)")),
         _ => Err(format!("{url:?} is not an http(s) address")),
+    }
+}
+
+/// Where push notifications go. With no registered phone nothing is sent, whatever this says.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PushConfig {
+    /// The relay's address: https, or http for a loopback host. Empty turns push off.
+    pub relay: String,
+}
+
+pub const DEFAULT_PUSH_RELAY: &str = "https://cloud.ktrlr.app/push";
+
+impl Default for PushConfig {
+    fn default() -> Self {
+        Self { relay: DEFAULT_PUSH_RELAY.to_owned() }
+    }
+}
+
+/// Refuses a relay address that would send handles in the clear over a network.
+fn check_push_relay(url: &str) -> Result<(), String> {
+    let refused = || Err(format!("{url:?} is not an https address (http is for localhost only)"));
+    if !url.contains("://") {
+        return refused();
+    }
+    match ktrlr_ops::agent::share::scheme_and_host(url)? {
+        ("https", _) => Ok(()),
+        ("http", host) if ktrlr_ops::agent::share::is_loopback_host(host) => Ok(()),
+        _ => refused(),
     }
 }
 
@@ -374,6 +405,7 @@ impl Default for Config {
             updates: UpdatesConfig::default(),
             ship: sessions::ship::ShipLayer::default(),
             share: ShareConfig::default(),
+            push: PushConfig::default(),
         }
     }
 }
@@ -680,6 +712,7 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
     config.share.relay = config.share.relay.trim().to_owned();
     config.share.code_server = config.share.code_server.trim().to_owned();
     config.share.name = config.share.name.trim().to_owned();
+    config.push.relay = config.push.relay.trim().trim_end_matches('/').to_owned();
     EnvFilter::try_new(&config.log).map_err(|e| format!("{}: invalid log filter {:?}: {e}", path.display(), config.log))?;
     if let Some(i) = config.repos.iter().position(|r| r.remote.trim().is_empty()) {
         return Err(format!("{}: repos[{i}] has an empty remote", path.display()));
@@ -731,6 +764,9 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
     ktrlr_ops::agent::share::check_code_server_url(&config.share.code_server).map_err(|reason| format!("{}: share.code_server: {reason}", path.display()))?;
     if !config.share.name.is_empty() && ::share::wire::clean_name(&config.share.name).is_none() {
         return Err(format!("{}: share.name: one to 64 characters, with no control or text-direction characters", path.display()));
+    }
+    if !config.push.relay.is_empty() {
+        check_push_relay(&config.push.relay).map_err(|reason| format!("{}: push.relay: {reason}", path.display()))?;
     }
     if let Some(file) = &config.cloud.token_file
         && !crate::paths::expand_home(file).is_absolute()

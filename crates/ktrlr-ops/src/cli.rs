@@ -50,6 +50,7 @@ pub(crate) const GROUP_ABOUT: &[(&str, &str)] = &[
     ("plugin job", "Switch plugin workflows and schedules on or off"),
     ("plugin source", "Trust or distrust plugin sources"),
     ("port", "Forward ports from other machines"),
+    ("push", "Send push notifications to a phone"),
     ("repo", "Read, list and commit git repositories"),
     ("repo checkout", "Show and set how new sessions check out a repository"),
     ("repo folder", "Find and set the folders of repositories"),

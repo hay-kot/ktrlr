@@ -48210,6 +48210,298 @@
       "toolset": "sessions"
     },
     {
+      "effect": "read",
+      "guidance": "Answers the relay in use and the registered phones. It never answers a key or a handle.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The daemon to ask. Default: local.",
+            "type": "string"
+          }
+        },
+        "title": "PushListIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "push.list",
+      "output_schema": {
+        "$defs": {
+          "PushPhoneView": {
+            "description": "A registered phone, without its secrets.",
+            "properties": {
+              "device": {
+                "type": "string"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "registered_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "show_question": {
+                "type": "boolean"
+              },
+              "stale": {
+                "description": "The phone registered at another relay, or the relay refused its handle. Nothing is sent to it until it registers again.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "machine",
+              "device",
+              "name",
+              "show_question",
+              "stale",
+              "registered_at"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "phones": {
+            "items": {
+              "$ref": "#/$defs/PushPhoneView"
+            },
+            "type": "array"
+          },
+          "relay": {
+            "description": "The relay in use, from `push.relay` in daemon.json. Empty when push is off.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "relay",
+          "phones"
+        ],
+        "title": "PushListOut",
+        "type": "object"
+      },
+      "summary": "List the phones that get push notifications",
+      "toolset": "push"
+    },
+    {
+      "effect": "write",
+      "guidance": "Adds the phone, or replaces the one with the same device id. The daemon then sends it a sealed note for each new `needs` notification, through the relay in `push.relay` of daemon.json. Register at the relay that `push.list` answers, and take the handle from it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device": {
+            "description": "A random id the phone makes, not a hardware id. Registering it again replaces the phone.",
+            "type": "string"
+          },
+          "handle": {
+            "description": "What the relay answered for the phone's device token.",
+            "type": "string"
+          },
+          "key": {
+            "description": "A random 256-bit key in standard base64, which the phone makes. Notes are sealed with it.",
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The daemon that sends to the phone. Default: local.",
+            "type": "string"
+          },
+          "name": {
+            "description": "What to call the phone in `push.list`.",
+            "type": "string"
+          },
+          "relay": {
+            "description": "The relay that made the handle.",
+            "type": "string"
+          },
+          "show_question": {
+            "default": false,
+            "description": "Put the question's text in the note, which the phone then shows. Default: false.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "device",
+          "name",
+          "handle",
+          "relay",
+          "key"
+        ],
+        "title": "PushRegisterIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "push.register",
+      "output_schema": {
+        "$defs": {
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A registered phone, without its secrets.",
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "registered_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "show_question": {
+            "type": "boolean"
+          },
+          "stale": {
+            "description": "The phone registered at another relay, or the relay refused its handle. Nothing is sent to it until it registers again.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "machine",
+          "device",
+          "name",
+          "show_question",
+          "stale",
+          "registered_at"
+        ],
+        "title": "PushPhoneView",
+        "type": "object"
+      },
+      "summary": "Register a phone for push notifications",
+      "toolset": "push"
+    },
+    {
+      "effect": "write",
+      "guidance": "Sends at once, whether or not someone uses a desktop app, and answers what the relay said.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device": {
+            "description": "The phone's device id, as `push.list` shows it.",
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The daemon the phone is registered with. Default: local.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "title": "PushDeviceIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "push.test",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "message": {
+            "description": "Why nothing was sent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sent": {
+            "description": "The relay took the note.",
+            "type": "boolean"
+          },
+          "status": {
+            "description": "The relay's HTTP status. Absent when it was not asked or did not answer.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "device",
+          "sent"
+        ],
+        "title": "PushTestOut",
+        "type": "object"
+      },
+      "summary": "Send a test notification to a phone now",
+      "toolset": "push"
+    },
+    {
+      "effect": "write",
+      "guidance": "",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device": {
+            "description": "The phone's device id, as `push.list` shows it.",
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The daemon the phone is registered with. Default: local.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "title": "PushDeviceIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "push.unregister",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "removed": {
+            "description": "False when no such phone was registered.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "machine",
+          "device",
+          "removed"
+        ],
+        "title": "PushUnregisterOut",
+        "type": "object"
+      },
+      "summary": "Stop push notifications to a phone",
+      "toolset": "push"
+    },
+    {
       "effect": "write",
       "guidance": "Runs `git add -A` and then `git commit -m <message>` on that machine, in the repository's top folder. A failing git (nothing to commit, a hook, a missing identity) is a conflict error that carries git's message. When the machine is offline, nothing changed.",
       "input_schema": {

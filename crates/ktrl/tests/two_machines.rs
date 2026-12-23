@@ -3599,6 +3599,57 @@ fn two_machines_kv_list() {
     assert_eq!(machines.local.json(&["kv", "list", "orc"])["entries"].as_array().unwrap().len(), 1);
 }
 
+/// The key a phone would make: 32 zero bytes in base64.
+const PHONE_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+/// A hub linked to `box`, with phone `d1` registered on `box` through it at the relay address answered.
+fn push_machines() -> (Machines, String) {
+    let machines = Machines::new();
+    machines.link(json!({}));
+    let relay = machines.local.json(&["push", "list", "--machine", REMOTE])["relay"].as_str().unwrap().to_owned();
+    let made = machines.local.json(&["push", "register", "--machine", REMOTE, "--device", "d1", "--name", "Phone", "--handle", "h1", "--relay", &relay, "--key", PHONE_KEY]);
+    assert_eq!((made["machine"].as_str(), made["device"].as_str()), (Some(REMOTE), Some("d1")), "{made}");
+    (machines, relay)
+}
+
+fn phones(scratch: &Scratch) -> usize {
+    scratch.json(&["push", "list", "--machine", "local"])["phones"].as_array().unwrap().len()
+}
+
+#[test]
+fn two_machines_push_register() {
+    let (machines, _) = push_machines();
+    assert_eq!((phones(&machines.remote), phones(&machines.local)), (1, 0), "the phone is box's");
+}
+
+#[test]
+fn two_machines_push_unregister() {
+    let (machines, _) = push_machines();
+    let gone = machines.local.json(&["push", "unregister", "d1", "--machine", REMOTE]);
+    assert_eq!((gone["machine"].as_str(), gone["removed"].as_bool()), (Some(REMOTE), Some(true)), "{gone}");
+    assert_eq!(phones(&machines.remote), 0);
+}
+
+#[test]
+fn two_machines_push_list() {
+    let (machines, relay) = push_machines();
+    let listed = machines.local.json(&["push", "list", "--machine", REMOTE]);
+    assert_eq!((listed["machine"].as_str(), listed["relay"].as_str(), listed["phones"][0]["machine"].as_str()), (Some(REMOTE), Some(relay.as_str()), Some(REMOTE)), "{listed}");
+    assert!(machines.local.json(&["push", "list"])["phones"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn two_machines_push_test() {
+    let machines = Machines::new();
+    // Push is off on box alone, so its answer shows that box was asked and no network is used.
+    machines.remote.write_daemon_json(&json!({"push": {"relay": ""}}));
+    machines.link(json!({}));
+    machines.local.json(&["push", "register", "--machine", REMOTE, "--device", "d1", "--name", "Phone", "--handle", "h1", "--relay", "https://relay.example", "--key", PHONE_KEY]);
+    let answer = machines.local.json(&["push", "test", "d1", "--machine", REMOTE]);
+    assert_eq!((answer["machine"].as_str(), answer["sent"].as_bool()), (Some(REMOTE), Some(false)), "{answer}");
+    assert!(answer["message"].as_str().unwrap().contains("push is off"), "{answer}");
+}
+
 #[test]
 fn two_machines_session_prune() {
     let f = Fixture::new(State::Recycled, State::Recycled);

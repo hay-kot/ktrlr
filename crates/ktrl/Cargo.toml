@@ -33,6 +33,8 @@ sha2 = "0.10"
 [dev-dependencies]
 async-channel = "2"
 ktrlr-spawn = { path = "../spawn" }
+# The push tests open the notes as a phone does.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 ktrlr-test-support = { path = "../test-support" }
 ktrlr-cloud-proto = { path = "../cloud-proto" }
 ktrlr-cloud-server = { path = "../cloud-server" }

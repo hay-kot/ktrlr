@@ -15,6 +15,7 @@ pub mod notifications;
 pub mod paths;
 pub mod pins;
 pub mod ports;
+pub mod push;
 pub mod runs;
 pub mod tags;
 pub mod tasks;

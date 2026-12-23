@@ -11,6 +11,8 @@ use std::time::Duration;
 use core_client::startup::is_startup_prompt;
 use core_client::types::{Labels, Terminal};
 use core_client::watch::{Change, EventKind};
+use ktrlr_ops::agent::conversation::AgentView;
+use serde_json::Value;
 use sessions::view::{ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
 use sessions::{LOCAL_MACHINE, NewNotification, NotificationTarget, machine_of};
 
@@ -108,6 +110,12 @@ pub(crate) struct Tracker {
     terminals: BTreeMap<String, Tracked>,
     /// The first snapshot is the state before the daemon looked: it is not news.
     primed: bool,
+    /// The addresses whose agent stopped waiting since the last `take_answered`.
+    answered: Vec<String>,
+}
+
+fn waits(word: Option<&str>) -> bool {
+    matches!(word, Some("blocked" | "error"))
 }
 
 impl Tracker {
@@ -117,7 +125,14 @@ impl Tracker {
             Change::Snapshot(terminals) => {
                 let quiet = !self.primed;
                 self.primed = true;
-                self.terminals.retain(|address, _| terminals.iter().any(|t| &t.address == address && t.is_live()));
+                let answered = &mut self.answered;
+                self.terminals.retain(|address, known| {
+                    let live = terminals.iter().any(|t| &t.address == address && t.is_live());
+                    if !live && waits(known.word.as_deref()) {
+                        answered.push(address.clone());
+                    }
+                    live
+                });
                 for t in terminals {
                     self.record(t, quiet, &mut raised);
                 }
@@ -135,6 +150,9 @@ impl Tracker {
                     if let Some(known) = self.terminals.get_mut(&event.terminal) {
                         let new = status.as_ref().map(|s| s.state.clone());
                         let found = (!known.sub_agent).then(|| alert(known.word_before(new.as_deref()), new.as_deref())).flatten();
+                        if waits(known.word.as_deref()) && !waits(new.as_deref()) {
+                            self.answered.push(event.terminal.clone());
+                        }
                         known.word = new;
                         known.at_startup = is_startup_prompt(status.as_ref(), records);
                         known.msg = status.as_ref().and_then(|s| s.msg.clone());
@@ -151,9 +169,7 @@ impl Tracker {
                         known.title = Some(title.clone()).filter(|t| !t.is_empty());
                     }
                 }
-                EventKind::Finished { .. } | EventKind::Removed => {
-                    self.terminals.remove(&event.terminal);
-                }
+                EventKind::Finished { .. } | EventKind::Removed => self.forget(&event.terminal),
                 EventKind::Turn { .. } | EventKind::Lost | EventKind::Other { .. } => {}
             },
             Change::Closed => {}
@@ -161,14 +177,27 @@ impl Tracker {
         raised
     }
 
+    pub(crate) fn take_answered(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.answered)
+    }
+
+    fn forget(&mut self, address: &str) {
+        if self.terminals.remove(address).is_some_and(|known| waits(known.word.as_deref())) {
+            self.answered.push(address.to_owned());
+        }
+    }
+
     fn record(&mut self, t: &Terminal, quiet: bool, raised: &mut Vec<Raised>) {
         // A finished terminal's status clears with its program; that is not an agent that stopped.
         if !t.is_live() {
-            self.terminals.remove(&t.address);
+            self.forget(&t.address);
             return;
         }
         let before = self.terminals.get(&t.address);
         let mut now = Tracked::from_record(t, before);
+        if before.is_some_and(|b| waits(b.word.as_deref())) && !waits(now.word.as_deref()) {
+            self.answered.push(t.address.clone());
+        }
         // A core restart resumes terminals without a status, under a new process: not an agent that stopped.
         let same_process = now.pid.is_some() && before.is_some_and(|b| b.pid == now.pid);
         let prev = before.filter(|_| same_process).and_then(|b| b.word_before(now.word.as_deref()));
@@ -221,11 +250,66 @@ pub(crate) fn view_agent_moved(state: &mut State, session: &str, agent: &str) {
         Some(word) => state.live.view_agent_words.insert(key, word),
         None => state.live.view_agent_words.remove(&key),
     };
+    if waits(prev) && !waits(word) {
+        crate::push::agent_answered(state, LOCAL_MACHINE, session, agent);
+    }
     let Some(found) = word.and_then(|word| alert(prev, Some(word))) else { return };
     let Ok(record) = state.sessions.get(session) else { return };
     let raised = Raised { alert: found, machine: LOCAL_MACHINE.to_owned(), terminal: None, session: Some(session.to_owned()), agent_name: Some(agent.to_owned()), agent: None, msg: None, title: None };
     if let Err(e) = crate::notifications::append(state, &notification(&raised, Some(&record.name))) {
         tracing::error!(error = %e.message, "cannot record an agent alert");
+    }
+}
+
+#[derive(Default)]
+struct LinkedAgent {
+    word: Option<String>,
+    /// Its session shows a starting conversation as working, which must not end with a "finished".
+    starting: bool,
+}
+
+/// The conversation agents of linked machines, by machine, then session and agent. A linked machine's terminals reach the watch
+/// above through core; its conversation agents show only in its session events.
+#[derive(Default)]
+pub(crate) struct Linked(BTreeMap<String, BTreeMap<(String, String), LinkedAgent>>);
+
+impl Linked {
+    /// Keeps the agents of `machine`'s sessions that `keep` accepts.
+    pub(crate) fn retain(&mut self, machine: &str, keep: impl Fn(&str) -> bool) {
+        if let Some(agents) = self.0.get_mut(machine) {
+            agents.retain(|(session, _), _| keep(session));
+        }
+    }
+
+    /// A `conversation.changed` of the machine, which alone tells a start from work.
+    pub(crate) fn conversation(&mut self, machine: &str, view: &Value) {
+        let agent = view["agent_name"].as_str().or_else(|| view["terminal"].as_str());
+        let (Some(session), Some(agent)) = (view["session"].as_str(), agent) else { return };
+        let key = (session.to_owned(), agent.to_owned());
+        self.0.entry(machine.to_owned()).or_default().entry(key).or_default().starting = view["status"] == "starting";
+    }
+}
+
+/// The alerts of the conversation agents in a linked machine's session row, by the rule of `view_agent_moved`. An agent in
+/// the terminal view has its alerts from the watch of core's terminals. `quiet` records without alerting.
+pub(crate) fn linked_session(state: &mut State, machine: &str, row: &Value, quiet: bool) {
+    let Some(session) = row["id"].as_str() else { return };
+    let Some(agents) = row["agents"].as_array() else { return };
+    for view in agents {
+        let Some(name) = view["name"].as_str() else { continue };
+        let known = state.linked_agents.0.entry(machine.to_owned()).or_default().entry((session.to_owned(), name.to_owned())).or_default();
+        let in_view = view["view"] == AgentView::Conversation.as_str();
+        let word = in_view.then(|| view["status"].as_str().map(|word| if known.starting { "idle" } else { word }.to_owned())).flatten();
+        let prev = std::mem::replace(&mut known.word, word.clone());
+        // Whatever was known before: a reconnect forgets the agents, and the answer may have come while the link was down.
+        if !waits(word.as_deref()) {
+            crate::push::agent_answered(state, machine, session, name);
+        }
+        let Some(found) = word.as_deref().and_then(|word| alert(prev.as_deref(), Some(word))).filter(|_| !quiet) else { continue };
+        let raised = Raised { alert: found, machine: machine.to_owned(), terminal: None, session: Some(session.to_owned()), agent_name: Some(name.to_owned()), agent: None, msg: None, title: None };
+        if let Err(e) = crate::notifications::append(state, &notification(&raised, row["name"].as_str())) {
+            tracing::error!(error = %e.message, "cannot record an agent alert of a linked machine");
+        }
     }
 }
 
@@ -247,8 +331,12 @@ fn watch(inner: &Arc<Inner>) {
                 backoff = Duration::from_secs(1);
                 loop {
                     let changes = stream.next();
-                    let raised: Vec<Raised> = changes.iter().flat_map(|c| tracker.apply(c)).collect();
-                    record(inner, &raised);
+                    // One change at a time: an agent answered and asking again in one batch keeps its new note.
+                    for change in &changes {
+                        let raised = tracker.apply(change);
+                        answered(inner, &tracker.take_answered());
+                        record(inner, &raised);
+                    }
                     if changes.iter().any(|c| matches!(c, Change::Closed)) {
                         break;
                     }
@@ -258,6 +346,17 @@ fn watch(inner: &Arc<Inner>) {
         }
         inner.nap(backoff);
         backoff = (backoff * 2).min(Duration::from_secs(30));
+    }
+}
+
+fn answered(inner: &Arc<Inner>, addresses: &[String]) {
+    if addresses.is_empty() {
+        return;
+    }
+    let mut state = inner.state();
+    for address in addresses {
+        let bare = address.split_once('/').map_or(address.as_str(), |(_, bare)| bare);
+        crate::push::terminal_answered(&mut state, machine_of(address), bare);
     }
 }
 

@@ -136,6 +136,7 @@ impl Daemon {
         inner.conversation_groups.kill_all();
         crate::scheduler::wake(inner);
         crate::inbox::wake(inner);
+        inner.push_signal.stop();
         crate::run_service::cancel_all(inner);
         if let Some(socket) = lock(&inner.socket).clone() {
             let _ = Stream::connect(socket);

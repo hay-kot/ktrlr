@@ -33,6 +33,12 @@
 
 - [Backend only] A Ktrlr Cloud server with your Apple push key can pass notifications to the iPhone app. It stores nothing about a phone, and it cannot read what a notification says. The app and `ktrl` do not use it yet.
 
+### Notifications
+
+#### Features
+
+- [UI coming] The daemon can send a push notification to an iPhone when an agent, a question or a pull request needs you, on this computer or a linked one. It waits while you use a desktop app, and only the phone can read what it says. Manage phones with `ktrl push list`, `test` and `unregister`, and set or turn off the relay with `push.relay` in `daemon.json`. The iPhone app does not register itself yet.
+
 ## [0.1.339] - 2026-12-24
 
 ### Plugins

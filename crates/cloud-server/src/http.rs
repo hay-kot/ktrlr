@@ -542,7 +542,7 @@ async fn push_send(State(state): State<AppState>, ConnectInfo(peer): ConnectInfo
     let body = push_body(body)?;
     let push = state.config.borrow().push.clone().ok_or(Unavailable)?;
     let notification = Notification::new(&body.note, &body.collapse_id, body.badge).map_err(|why| ApiFail::new(StatusCode::BAD_REQUEST, why))?;
-    let device = state.relay.open(&body.handle).ok_or_else(|| ApiFail::new(StatusCode::BAD_REQUEST, "handle is not one this server made"))?;
+    let device = state.relay.open(&body.handle).ok_or_else(|| ApiFail::new(StatusCode::UNPROCESSABLE_ENTITY, "handle is not one this server made"))?;
     state.push_limit(&state.limits.push_sends_per_device, &device.limit_key())?;
     let signer = state.relay.signer(&push, device.environment)?;
     state.relay.send(&signer, &device, &notification).await?;

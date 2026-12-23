@@ -4,10 +4,13 @@
 //! `KEEP` stay.
 
 pub use ktrlr_kernel::notifications::{KEEP, Notification, NotificationEvent, NotificationKind, NotificationLevel, NotificationTarget};
-use rusqlite::{Row, params, params_from_iter, types::Value as SqlValue};
+use rusqlite::{OptionalExtension, Row, params, params_from_iter, types::Value as SqlValue};
 
 use crate::model::{SessionError, Timestamp};
 use crate::store::SessionStore;
+
+/// What follows the agent's or session's name in the title of a `needs_you` row.
+pub const NEEDS_YOU: &str = " needs you";
 
 /// A notification before the store gives it an id and a time.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,7 +34,7 @@ pub struct NewNotification {
 impl NewNotification {
     /// An agent stopped to ask the person something or to wait for approval.
     pub fn needs_you(machine: &str, name: &str, target: NotificationTarget) -> Self {
-        Self::agent(machine, NotificationLevel::Needs, NotificationEvent::NeedsYou, format!("{name} needs you"), target)
+        Self::agent(machine, NotificationLevel::Needs, NotificationEvent::NeedsYou, format!("{name}{NEEDS_YOU}"), target)
     }
 
     /// An agent finished its turn.
@@ -143,6 +146,23 @@ impl SessionStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The row with this id, unless the history dropped it.
+    pub fn notification(&self, id: i64) -> Result<Option<Notification>, SessionError> {
+        Ok(self.conn.query_row(&format!("SELECT {COLUMNS} FROM notifications WHERE id = ?"), [id], row).optional()?)
+    }
+
+    /// How many things wait for the person: unread `needs` rows, with rows about the same session, agent and terminal counted once.
+    pub fn waiting_on_person(&self) -> Result<u64, SessionError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(DISTINCT CASE WHEN target_session IS NULL AND target_terminal IS NULL THEN 'row:' || id \
+             ELSE machine || '/' || ifnull(target_session, '') || '/' || ifnull(target_agent, '') || '/' || ifnull(target_terminal, '') END) \
+             FROM notifications WHERE read_at IS NULL AND level = 'needs'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count as u64)
+    }
+
     /// How many rows nobody has read.
     pub fn unread_notifications(&self) -> Result<u64, SessionError> {
         let count: i64 = self.conn.query_row("SELECT COUNT(*) FROM notifications WHERE read_at IS NULL", [], |r| r.get(0))?;
@@ -222,7 +242,7 @@ mod tests {
             store
                 .conn
                 .execute_batch(&format!(
-                    "ALTER TABLE sessions DROP COLUMN source_item; ALTER TABLE sessions ADD COLUMN agent_session_id TEXT; DROP TABLE session_agents; DROP TABLE conversation_inbox; DROP TABLE conversation_queue_stops; DROP TABLE share_decisions; {drops}INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');"
+                    "ALTER TABLE sessions DROP COLUMN source_item; ALTER TABLE sessions ADD COLUMN agent_session_id TEXT; DROP TABLE session_agents; DROP TABLE conversation_inbox; DROP TABLE conversation_queue_stops; DROP TABLE share_decisions; DROP TABLE push_phones; {drops}INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');"
                 ))
                 .unwrap();
             store.conn.pragma_update(None, "user_version", crate::store::migration_index(&format!("ADD COLUMN {column}")) as u32).unwrap();
@@ -340,7 +360,7 @@ mod tests {
             let mut store = SessionStore::open(&path).unwrap();
             store.append_notification(&raised("local", "old", NotificationTarget::default()), Timestamp(1)).unwrap();
             // Put the database back before the rebuild: the old table has the narrow CHECK.
-            store.conn.execute_batch("ALTER TABLE sessions DROP COLUMN source_item; ALTER TABLE sessions ADD COLUMN agent_session_id TEXT; DROP TABLE session_agents; DROP TABLE conversation_inbox; DROP TABLE conversation_queue_stops; DROP TABLE share_decisions; DROP TABLE notifications; CREATE TABLE notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL DEFAULT 'local', at INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('agent','task','mod','system')), level TEXT NOT NULL CHECK (level IN ('info','needs')), event TEXT NOT NULL CHECK (event IN ('needs_you','finished','stopped','raised')), title TEXT NOT NULL, body TEXT, source TEXT, target_session TEXT, target_terminal TEXT, target_task TEXT, read_at INTEGER); INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'system', 'info', 'raised', 'old');").unwrap();
+            store.conn.execute_batch("ALTER TABLE sessions DROP COLUMN source_item; ALTER TABLE sessions ADD COLUMN agent_session_id TEXT; DROP TABLE session_agents; DROP TABLE conversation_inbox; DROP TABLE conversation_queue_stops; DROP TABLE share_decisions; DROP TABLE push_phones; DROP TABLE notifications; CREATE TABLE notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL DEFAULT 'local', at INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('agent','task','mod','system')), level TEXT NOT NULL CHECK (level IN ('info','needs')), event TEXT NOT NULL CHECK (event IN ('needs_you','finished','stopped','raised')), title TEXT NOT NULL, body TEXT, source TEXT, target_session TEXT, target_terminal TEXT, target_task TEXT, read_at INTEGER); INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'system', 'info', 'raised', 'old');").unwrap();
             store.conn.pragma_update(None, "user_version", crate::store::migration_index("'inbox')),\n  level TEXT NOT NULL CHECK (level IN ('info','needs'))") as u32).unwrap();
         }
         let mut store = SessionStore::open(&path).unwrap();
