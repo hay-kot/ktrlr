@@ -86,10 +86,7 @@ struct SettingsScreen: View {
             }
             .themedRows()
             #endif
-            Section("About") {
-                LabeledContent("Core", value: version())
-            }
-            .themedRows()
+            AboutSection()
         }
         .themedList()
     }

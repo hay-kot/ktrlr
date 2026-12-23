@@ -56,9 +56,10 @@ version = "2.3.4"
 }
 
 // Keep in step with `notices` in scripts/notices.ts.
-const NOTICES: [(&str, &str, &[&str]); 2] = [
-    ("THIRD-PARTY-NOTICES", "licenses/inventory.json", &["Cargo dependencies", "quickjs-jit-sys", "gpui-pre"]),
-    ("deploy/cloud/THIRD-PARTY-NOTICES", "licenses/cloud-inventory.json", &["Cargo dependencies", "lettre", "rusqlite", "solid-js"]),
+const NOTICES: [(&str, &str, &str, &[&str]); 3] = [
+    ("THIRD-PARTY-NOTICES", "licenses/inventory.json", "Cargo.lock", &["Cargo dependencies", "quickjs-jit-sys", "gpui-pre"]),
+    ("deploy/cloud/THIRD-PARTY-NOTICES", "licenses/cloud-inventory.json", "Cargo.lock", &["Cargo dependencies", "lettre", "rusqlite", "solid-js"]),
+    ("ios/Ktrlr/THIRD-PARTY-NOTICES.txt", "licenses/ios-inventory.json", "crates/ktrlr-mobile/Cargo.lock", &["Cargo dependencies", "russh", "uniffi", "Ghostty"]),
 ];
 
 #[test]
@@ -75,14 +76,14 @@ fn third_party_notices_are_current_and_complete() {
         .filter(|package| metadata["workspace_members"].as_array().unwrap().contains(&package["id"]))
         .map(|package| package["name"].as_str().unwrap())
         .collect();
-    for (output, inventory, expected) in NOTICES {
+    for (output, inventory, lock, expected) in NOTICES {
         let notices = read(output);
         let inventory: serde_json::Value = serde_json::from_str(&read(inventory)).unwrap();
         let mut inputs = BTreeSet::new();
         for path in inventory["inputs"].as_array().unwrap() {
             inputs.insert(path.as_str().unwrap());
         }
-        assert!(inputs.contains("Cargo.lock"));
+        assert!(inputs.contains(lock));
         for component in inventory["components"].as_array().unwrap() {
             for path in component["files"].as_array().unwrap() {
                 let path = path.as_str().unwrap();
@@ -92,7 +93,7 @@ fn third_party_notices_are_current_and_complete() {
         }
         for path in inputs {
             let content = read(path);
-            let content = if path == "Cargo.lock" {
+            let content = if path.ends_with("Cargo.lock") {
                 lock_inputs(&content, &workspace_names)
             } else if path == "Cargo.toml" {
                 manifest_inputs(&content)

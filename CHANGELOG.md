@@ -10,6 +10,7 @@
 
 #### Improvements
 
+- Settings > About in the iPhone app shows the app's version, links to the privacy policy, support and the source code, and the licences of what the app is built with.
 - The iPhone app no longer offers **On Wi-Fi named** for an address, because it cannot read the name of the Wi-Fi yet. An address is tried automatically or never. An address that already has the rule keeps it.
 
 #### Fixes

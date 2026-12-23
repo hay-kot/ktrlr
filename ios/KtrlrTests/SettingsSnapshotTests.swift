@@ -81,6 +81,9 @@ final class SettingsSnapshotTests: XCTestCase {
             try shoot("routes", look, store, device: studio, RoutesScreen(deviceID: studio.id))
             try shoot("theme", look, store, ThemePickerScreen(isDark: true))
             try shoot("lock-after", look, store, LockAfterScreen())
+            try shoot("about", look, store, VStack(spacing: 0) { List { AboutSection() }.themedList() })
+            try shoot("licences", look, store, LicencesScreen())
+            try shoot("licence", look, store, LicenceText(licence: try XCTUnwrap(Licence.bundled.first { $0.name.hasPrefix("russh ") })))
             try shoot("key", look, store, DeviceKeyScreen())
         }
     }

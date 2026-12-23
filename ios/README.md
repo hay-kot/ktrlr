@@ -204,6 +204,10 @@ The terminal follows the theme on screen. `TermPalette(theme:)` (`ios/Ktrlr/Term
 
 The app icon is the largest image of `assets/icons/Ktrlr.icns`, reworked for iOS as a full-bleed tile: the macOS margin and outline are gone and the tile's own gradient fills the square, which iOS masks to its rounded shape. It lives at `ios/Ktrlr/Assets.xcassets/AppIcon.appiconset/Icon-1024.png`.
 
+## About
+
+Settings > About shows the app's version and build number, the core's version, the privacy, support and source links (`AboutSection`), and the Licences page. That page reads `ios/Ktrlr/THIRD-PARTY-NOTICES.txt`, which `mise run notices` writes from the phone's own lockfile and `licenses/ios-inventory.json` (`licenses/README.md`). `Licence.parse` depends on the layout of that file, so change it together with `scripts/ios-notices.hbs` and `scripts/notices.ts`.
+
 ## Builds
 
 This machine is shared by several sessions. Run cargo only through `mise run cargo` (the tasks above do), and run the tasks through the build guard so builds queue instead of running at once.

@@ -1,6 +1,6 @@
-// Writes THIRD-PARTY-NOTICES and deploy/cloud/THIRD-PARTY-NOTICES with cargo-about.
-// `--check` builds nothing and needs no cargo-about: it checks that both files
-// carry the hash of every input and every component's license text, as
+// Writes the third-party notices of the app, the cloud image and the iPhone app
+// with cargo-about. `--check` builds nothing and needs no cargo-about: it checks
+// that each file carries the hash of every input and every component's license text, as
 // tests/notices.rs does, so the pre-push hook can run it.
 //
 // Usage: bun scripts/notices.ts [--check]
@@ -29,6 +29,17 @@ export const NOTICES = [
       "scripts/cloud-notices.hbs",
     ],
     output: "deploy/cloud/THIRD-PARTY-NOTICES",
+  },
+  {
+    // The iPhone app's core has its own lockfile, and Settings > About > Licences shows this file.
+    title: "Ktrlr for iPhone third-party notices",
+    inventory: "licenses/ios-inventory.json",
+    about: [
+      "--manifest-path", "crates/ktrlr-mobile/Cargo.toml",
+      "--config", "licenses/ios-about.toml",
+      "scripts/ios-notices.hbs",
+    ],
+    output: "ios/Ktrlr/THIRD-PARTY-NOTICES.txt",
   },
 ];
 
@@ -85,7 +96,7 @@ async function inputHashLines(inventory: Inventory, names: Set<string>): Promise
   const lines = [];
   for (const path of inputs) {
     const content = await read(path);
-    const input = path === "Cargo.lock" ? lockInputs(content, names) : path === "Cargo.toml" ? manifestInputs(content) : content;
+    const input = path.endsWith("Cargo.lock") ? lockInputs(content, names) : path === "Cargo.toml" ? manifestInputs(content) : content;
     lines.push(`Input-SHA256: ${createHash("sha256").update(input).digest("hex")} ${path}`);
   }
   return lines;
