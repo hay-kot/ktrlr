@@ -139,7 +139,7 @@ To change the order, drag a row. Or press <kbd>Tab</kbd> until a row has focus, 
 
 Ktrlr writes one queued message each time a turn ends, in order. **Stop** keeps the queue. Ktrlr does not start the next message at once, so press **Send now** to send it.
 
-With pi, a message that pi has not read yet when you press **Stop** goes to the front of the queue. Pi does not get it until you send it again or the next turn ends.
+With pi, a message that pi has not read yet when you press **Stop** goes to the front of the queue. Pi does not get it until you send it again or the next turn ends. If pi gives back a text that Ktrlr did not send, such as one from an extension, it shows as not sent.
 
 The queue stays on the session's machine and survives a restart of Ktrlr.
 

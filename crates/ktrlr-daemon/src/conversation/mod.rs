@@ -169,6 +169,8 @@ pub(crate) struct ModelNews {
     pub(crate) conversation: Option<String>,
     /// The texts of the messages that still waited in the agent when it was stopped, in the order it held them.
     pub(crate) handed_back: Vec<String>,
+    /// The texts of the messages the agent took, so it cannot hand them back any more.
+    pub(crate) taken: Vec<String>,
 }
 
 /// Why an agent left its conversation.
@@ -392,14 +394,34 @@ struct Pending {
     way: Way,
 }
 
-/// A message sent into a running turn. The agent may still hold it when the person stops the turn, and then hands back only
-/// its text (`ModelNews::handed_back`).
-struct Steered {
+/// A message the agent has not shown it took. The agent may still hold it when the person stops the turn, and then hands back
+/// only its text (`ModelNews::handed_back`).
+struct Unread {
     /// Its item.
     id: String,
     draft: Draft,
     runs: Vec<shell::Run>,
     verbatim: bool,
+    /// The text as the agent got it: the draft's, with its files and the `!command` runs.
+    text: String,
+}
+
+impl Unread {
+    fn reads_as(&self, text: &str) -> bool {
+        self.text == text || skills::pi_message(text).is_some_and(|(typed, _)| typed == self.text)
+    }
+
+    /// The agent may write it out as a template, so its text comes back as another one.
+    fn is_command(&self) -> bool {
+        self.text.starts_with('/')
+    }
+}
+
+/// A message the agent handed back when it was stopped.
+struct HandedBack {
+    message: Unread,
+    /// False for a text that is none of the messages Ktrlr sent: an extension wrote it, or rewrote the person's.
+    known: bool,
 }
 
 enum Way {
@@ -493,10 +515,11 @@ struct Conversation {
     pending_shell: Vec<shell::Run>,
     /// Messages the agent may not have yet.
     pending: Vec<Pending>,
-    /// The messages that joined the running turn, in the order they were sent.
-    steered: Vec<Steered>,
+    /// The messages the agent has not shown it took, in the order they were sent. Kept past the turn's end: a stopped agent can
+    /// hand them back after it.
+    unread: Vec<Unread>,
     /// Messages a replay showed the agent handed back, until it catches up: the earlier daemon may have queued them already.
-    handed_back: Vec<Steered>,
+    handed_back: Vec<HandedBack>,
     /// Messages the agent never took, as items with `not_sent`. Apart from the transcript, which is what the agent knows;
     /// a file keeps them across a restart of the agent or the daemon (`unsent`).
     not_sent: Vec<Item>,
@@ -556,28 +579,53 @@ impl Conversation {
         self.activity = None;
         self.stopping = None;
         self.unbegun = false;
-        self.steered.clear();
     }
 
-    /// Takes the messages whose `texts` the agent handed back out of the transcript. The texts are the end of what it was sent, so
-    /// both are walked from the end: an earlier message with the same words did reach the agent. What went out can hold more than
-    /// the person typed (attachments, `!command` runs), and the agent writes out a template, so a `/` message matches by its place.
-    fn take_handed_back(&mut self, texts: &[String]) -> Vec<Steered> {
-        let mut back = Vec::new();
-        let mut end = self.steered.len();
+    /// The agent took the message that reads `text`. When it is none of them, it is a template the agent wrote out.
+    fn took(&mut self, text: &str) {
+        let at = self.unread.iter().position(|unread| unread.reads_as(text)).or_else(|| self.unread.iter().position(Unread::is_command));
+        if let Some(at) = at {
+            self.unread.remove(at);
+        }
+    }
+
+    /// Takes the messages whose `texts` the agent handed back out of the transcript, in the order they were sent. The agent can hold
+    /// them in another order. Of two messages with the same text the later one is back: the agent takes the earlier one first. The
+    /// texts left over are the templates it wrote out, and then ones that Ktrlr did not send.
+    fn take_handed_back(&mut self, texts: &[String]) -> Vec<HandedBack> {
+        let mut back = HashSet::new();
+        let mut others = Vec::new();
         for text in texts.iter().rev() {
-            let typed = |s: &Steered| !s.draft.text.is_empty() && text.contains(&s.draft.text);
-            let rewritten = |s: &Steered| s.draft.text.is_empty() || s.draft.text.starts_with('/');
-            let sent = &self.steered[..end];
-            let Some(at) = sent.iter().rposition(typed).or_else(|| sent.iter().rposition(rewritten)) else { continue };
-            back.insert(0, self.steered.remove(at));
-            end = at;
+            match self.unread.iter().rposition(|unread| !back.contains(&unread.id) && unread.reads_as(text)) {
+                Some(at) => drop(back.insert(self.unread[at].id.clone())),
+                None => others.push(text),
+            }
         }
-        for steered in &back {
-            self.pending.retain(|p| p.id != steered.id);
-            self.transcript.retain(|item| item.id != steered.id);
+        let mut strays = Vec::new();
+        for text in others.into_iter().rev() {
+            match self.unread.iter().find(|unread| unread.is_command() && !back.contains(&unread.id)) {
+                Some(unread) => drop(back.insert(unread.id.clone())),
+                None => strays.push(text),
+            }
         }
-        back
+        let (messages, unread): (Vec<Unread>, Vec<Unread>) = std::mem::take(&mut self.unread).into_iter().partition(|unread| back.contains(&unread.id));
+        self.unread = unread;
+        self.pending.retain(|p| !back.contains(&p.id));
+        self.transcript.retain(|item| !back.contains(&item.id));
+        let place = self.record_place();
+        let stray = |(n, text): (usize, &String)| {
+            let draft = Draft { text: text.clone(), attachments: Vec::new() };
+            HandedBack { message: Unread { id: format!("returned-{place}-{n}"), draft, runs: Vec::new(), verbatim: text.starts_with(KEEP_PLAIN), text: text.clone() }, known: false }
+        };
+        let strays: Vec<HandedBack> = strays.into_iter().enumerate().map(stray).collect();
+        messages.into_iter().map(|message| HandedBack { message, known: true }).chain(strays).collect()
+    }
+
+    /// Names the record that is applied now, the same in a later daemon's replay of it.
+    fn record_place(&self) -> String {
+        let link = self.process.as_ref().and_then(|p| p.host.as_ref());
+        let hosted = link.and_then(|link| Some(format!("{}-{}", link.dir.file_name()?.to_string_lossy(), link.noting_offset())));
+        hosted.unwrap_or_else(sessions::new_uuid)
     }
 
     /// Ends the turn and gives back the messages on their way, when the process is gone. Answers the status before, and
@@ -587,6 +635,7 @@ impl Conversation {
         let back = self.give_back(ENDED_UNREAD, |_| true);
         let cut = self.end_cut_off_turn(if self.unbegun { ConversationStatus::Idle } else { was }, now_ms());
         self.end_turn();
+        self.unread.clear();
         (was, back || cut)
     }
 
@@ -601,6 +650,7 @@ impl Conversation {
             self.leaving.lost(&pending.id);
             let shown = self.transcript.get(&pending.id).cloned();
             self.transcript.retain(|item| item.id != pending.id);
+            self.unread.retain(|unread| unread.id != pending.id);
             runs.append(&mut pending.runs);
             // A skill or command the person typed shows as its own kind of row; given back, it is their words again.
             let mut item = shown.filter(|item| item.kind == ItemKind::User).unwrap_or_else(|| Item { text: pending.draft.text.clone(), ..adapter::item(pending.id.clone(), ItemKind::User) });
@@ -2155,8 +2205,8 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> R
         }
         let last = records.len().saturating_sub(1);
         let tickets: Vec<Ticket> = records.iter().enumerate().map(|(n, record)| stdin.push(record, (n == last).then_some(id.as_str()))).collect();
-        if !began {
-            conversation.steered.push(Steered { id: id.clone(), draft: draft.clone(), runs: runs.clone(), verbatim });
+        if let Some(text) = conversation.driver.as_ref().and_then(|d| records.iter().find_map(|record| d.message_text(record))) {
+            conversation.unread.push(Unread { id: id.clone(), draft: draft.clone(), runs: runs.clone(), verbatim, text });
         }
         conversation.pending.push(Pending { id: id.clone(), began, draft, runs, way: tickets.last().cloned().map_or(Way::Held, Way::Sent) });
         // The agent says that it left only once the command ran, and a message sent before that goes to the new conversation.
@@ -2506,11 +2556,20 @@ fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Res
 fn end_unless_stopped(inner: &Arc<Inner>, key: &ConvKey, generation: u64, stop: u64, taken: Option<Ticket>) {
     let patience = inner.options.agent_patience;
     let refused = taken.is_some_and(|ticket| ticket.wait(Limits::both(patience.takes_stop)).is_err());
-    let deadline = Instant::now() + patience.stops;
+    let (release, deadline) = (Instant::now() + patience.takes_stop, Instant::now() + patience.stops);
+    let mut held = true;
     let waits = || inner.state().conversations.by_key.get(key).is_some_and(|c| c.stopping == Some(stop)) && !inner.stopping.load(Ordering::SeqCst);
     while waits() {
         if refused || Instant::now() >= deadline {
             return end_agent(inner, key, generation, "The agent did not react to Stop, so Ktrlr ended it. Your next message starts it where it left off.");
+        }
+        if held && Instant::now() >= release {
+            held = false;
+            let mut state = inner.state();
+            let conversation = state.conversations.by_key.get_mut(key).filter(|c| c.stopping == Some(stop));
+            if let Some((driver, process)) = conversation.and_then(|c| c.driver.as_mut().zip(c.process.as_ref())) {
+                driver.release_interrupt().iter().for_each(|record| drop(process.stdin.push(record, None)));
+            }
         }
         std::thread::sleep(WAIT_POLL);
     }
@@ -3004,9 +3063,6 @@ fn restore_item(inner: &Arc<Inner>, key: &ConvKey, generation: u64, item: &Item,
     if let Some(draft) = draft {
         conversation.sent_to_leave(&item.id, &draft.text);
         let began = !in_turn(conversation.status);
-        if !began {
-            conversation.steered.push(Steered { id: item.id.clone(), draft: draft.clone(), runs: Vec::new(), verbatim: draft.text.starts_with(KEEP_PLAIN) });
-        }
         conversation.pending.push(Pending { id: item.id.clone(), began, draft: draft.clone(), runs: Vec::new(), way: Way::Replayed });
     }
     conversation.transcript.entry(&item.id, || item.clone());
@@ -3027,13 +3083,17 @@ fn restore_item(inner: &Arc<Inner>, key: &ConvKey, generation: u64, item: &Item,
     }
 }
 
-/// Replays that message `id` went to the agent whole.
-fn message_arrived(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str) {
+/// Replays that message `id` went to the agent whole, with `record`.
+fn message_arrived(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str, record: Option<&Value>) {
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     // Its record completes every message held before it too.
     if let Some(at) = conversation.pending.iter().position(|p| p.id == id) {
         conversation.pending[..=at].iter_mut().for_each(|p| p.way = Way::Arrived);
+        if let Some(text) = conversation.driver.as_ref().zip(record).and_then(|(driver, record)| driver.message_text(record)) {
+            let draft = conversation.pending[at].draft.clone();
+            conversation.unread.push(Unread { id: id.to_owned(), verbatim: draft.text.starts_with(KEEP_PLAIN), draft, runs: Vec::new(), text });
+        }
     }
 }
 
@@ -3044,14 +3104,21 @@ fn message_gone(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str) {
     let began = conversation.pending.iter().any(|p| p.id == id && p.began);
     conversation.leaving.lost(id);
     conversation.pending.retain(|p| p.id != id);
-    conversation.steered.retain(|s| s.id != id);
-    conversation.handed_back.retain(|s| s.id != id);
+    conversation.unread.retain(|unread| unread.id != id);
+    conversation.handed_back.retain(|back| back.message.id != id);
     conversation.transcript.retain(|item| item.id != id);
     if began && in_turn(conversation.status) {
         conversation.status = ConversationStatus::Idle;
         conversation.end_turn();
         turn_changes::drop_open(conversation);
         turn_changes::keep(inner, &state, key);
+    }
+}
+
+/// Keeps for a later replay that the messages `ids` are the person's again.
+fn note_gone(state: &State, key: &ConvKey, ids: &[String]) {
+    if let Some(link) = state.conversations.by_key.get(key).and_then(|c| c.process.as_ref()).and_then(|p| p.host.as_ref()) {
+        ids.iter().for_each(|id| link.note_gone(id));
     }
 }
 
@@ -3097,7 +3164,8 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
     }
     conversation.refresh_activity();
     let handed_back = std::mem::take(&mut conversation.handed_back);
-    queue::put_back(&mut state, key, handed_back);
+    let gone = queue::put_back(inner, &mut state, key, handed_back);
+    note_gone(&state, key, &gone);
     if !lost.is_empty() {
         unsent::keep(inner, &state, key);
         turn_changes::keep(inner, &state, key);
@@ -3161,7 +3229,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         conversation.leaving = leaving;
     }
     let waited = conversation.waits_to_leave();
-    let mut handed_back = conversation.take_handed_back(&news.handed_back);
+    news.taken.iter().for_each(|text| conversation.took(text));
+    let mut handed_back = if news.handed_back.is_empty() { Vec::new() } else { conversation.take_handed_back(&news.handed_back) };
     if conversation.replaying {
         conversation.handed_back.append(&mut handed_back);
     }
@@ -3257,7 +3326,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     // A replay publishes nothing until it catches up (`caught_up`).
     let restarted = restarted || !handed_back.is_empty();
     status_moved |= !handed_back.is_empty();
-    queue::put_back(&mut state, key, handed_back);
+    let gone = queue::put_back(inner, &mut state, key, handed_back);
     if !replaying {
         if restarted {
             publish_restarted(&mut state, key);
@@ -3283,6 +3352,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     let stale = adopted.filter(|id| agent_rows::row(&state, session_id, &key.agent).is_ok_and(|row| row.conversation.as_deref() != Some(id.as_str())));
     committed();
+    // After the commit: a replay must read the record that handed them back before it reads that they are gone.
+    note_gone(&state, key, &gone);
     drop(state);
     if let Some(id) = stale
         && let Err(e) = agent_rows::change(inner, session_id, &key.agent, move |row| row.conversation = Some(id))
@@ -4049,6 +4120,56 @@ mod tests {
             conversation.transcript.entry(id, || Item { id: id.into(), ..row });
         }
         conversation
+    }
+
+    fn unread(messages: &[(&str, &str)]) -> Conversation {
+        let message =
+            |(id, text): &(&str, &str)| Unread { id: (*id).to_owned(), draft: Draft { text: (*text).to_owned(), ..Draft::default() }, runs: Vec::new(), verbatim: false, text: (*text).to_owned() };
+        Conversation { unread: messages.iter().map(message).collect(), ..Conversation::default() }
+    }
+
+    fn handed_back(conversation: &mut Conversation, texts: &[&str]) -> Vec<(String, bool)> {
+        let texts: Vec<String> = texts.iter().map(|text| (*text).to_owned()).collect();
+        conversation.take_handed_back(&texts).into_iter().map(|back| (if back.known { back.message.id } else { back.message.draft.text }, back.known)).collect()
+    }
+
+    fn known(ids: &[&str]) -> Vec<(String, bool)> {
+        ids.iter().map(|id| ((*id).to_owned(), true)).collect()
+    }
+
+    #[test]
+    fn a_message_comes_back_by_its_whole_text_and_a_template_by_what_is_left() {
+        let tidy = "Tidy the diff and leave no issue out.";
+        assert_eq!(handed_back(&mut unread(&[("no", "no"), ("tidy", "/tidy")]), &[tidy]), known(&["tidy"]));
+        assert_eq!(handed_back(&mut unread(&[("a", "A"), ("tidy", "/tidy"), ("b", "B")]), &["A", "B", tidy]), known(&["a", "tidy", "b"]), "pi can queue them in another order");
+        assert_eq!(handed_back(&mut unread(&[("first", "again"), ("second", "again")]), &["again"]), known(&["second"]));
+    }
+
+    #[test]
+    fn a_text_that_is_no_message_of_ours_is_told_apart_and_no_message_leaves_for_it() {
+        let mut conversation = unread(&[("a", "A")]);
+        assert_eq!(handed_back(&mut conversation, &["from an extension"]), [("from an extension".to_owned(), false)]);
+        assert_eq!(conversation.unread.len(), 1);
+    }
+
+    #[test]
+    fn a_message_the_agent_took_does_not_come_back() {
+        let mut conversation = unread(&[("a", "A"), ("skill", "/skill:wrap ship it"), ("tidy", "/tidy")]);
+        conversation.took("A");
+        conversation.took("Tidy the diff.");
+        conversation.took("<skill name=\"wrap\" location=\"l\">\nbody\n</skill>\n\nship it");
+        assert!(conversation.unread.is_empty());
+        let mut conversation = unread(&[("skill", "/skill:wrap ship it"), ("tidy", "/tidy")]);
+        conversation.took("<skill name=\"wrap\" location=\"l\">\nbody\n</skill>\n\nship it");
+        assert_eq!(handed_back(&mut conversation, &["Tidy the diff."]), known(&["tidy"]));
+    }
+
+    #[test]
+    fn a_message_given_back_as_not_sent_does_not_come_back_twice() {
+        let mut conversation = unread(&[("s", "stuck")]);
+        conversation.pending.push(Pending { id: "s".into(), began: false, draft: Draft { text: "stuck".into(), ..Draft::default() }, runs: Vec::new(), way: Way::Held });
+        assert!(conversation.give_back("r", |_| true));
+        assert!(conversation.unread.is_empty());
     }
 
     #[test]

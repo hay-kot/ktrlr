@@ -426,6 +426,10 @@ pub(crate) struct Fold {
     /// A run is going: a prompt sent now must say how pi queues it.
     running: bool,
     requests: u64,
+    /// The prompts pi has not answered: request id to the text and whether it was sent as a steer.
+    unanswered: BTreeMap<String, (String, bool)>,
+    /// A stop whose abort waits until pi has answered every steer (`interrupt`).
+    stop_waits: bool,
     /// The ids of the dialogs pi waits on: an interrupt cancels them, since pi blocks until each has a response.
     dialogs: BTreeSet<String>,
     /// What pi said about its models since the runtime last took it.
@@ -433,6 +437,33 @@ pub(crate) struct Fold {
 }
 
 impl Fold {
+    fn note_prompt(&mut self, record: &Value) {
+        if let (Some(id), Some(text)) = (record["id"].as_str(), self.message_text(record)) {
+            self.unanswered.insert(id.to_owned(), (text, record["streamingBehavior"] == "steer"));
+        }
+    }
+
+    fn waits_for_steers(&self) -> bool {
+        self.unanswered.values().any(|(_, steer)| *steer)
+    }
+
+    /// pi answered a prompt. One it refused, or that an extension handled, never shows as a message. The last answer a stop waits
+    /// for lets the stop go out.
+    fn prompt_answered(&mut self, record: &Value) -> Vec<Value> {
+        let answered = record["id"].as_str().and_then(|id| self.unanswered.remove(id));
+        if let Some((text, _)) = answered
+            && (record["success"] == false || record["data"]["disposition"] == "handled")
+        {
+            self.news.taken.push(text);
+        }
+        if self.waits_for_steers() { Vec::new() } else { self.release_interrupt() }
+    }
+
+    fn request(&mut self, name: &str, command: &str) -> Value {
+        self.requests += 1;
+        json!({ "id": format!("{name}-{}", self.requests), "type": command })
+    }
+
     fn update(&mut self, items: &mut Transcript, event: &Value) -> Vec<String> {
         let Some(message) = &self.streaming else { return Vec::new() };
         let Some(index) = event["contentIndex"].as_u64().and_then(|i| usize::try_from(i).ok()) else { return Vec::new() };
@@ -502,6 +533,9 @@ impl FoldApi for Fold {
     /// Applies one record: the ids of the items it changed, what the runtime has to do, and the records to write back.
     fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
         let mut replies = Vec::new();
+        if record["type"] == "response" && record["command"] == "prompt" {
+            replies.extend(self.prompt_answered(record));
+        }
         let (changed, signal) = match record["type"].as_str().unwrap_or_default() {
             "agent_start" => {
                 self.running = true;
@@ -509,6 +543,11 @@ impl FoldApi for Fold {
             }
             "message_start" if record["message"]["role"] == "assistant" => {
                 self.streaming = Some(record["message"].clone());
+                (Vec::new(), Signal::None)
+            }
+            // pi drops a waiting message from its queue right before this record, not at its `message_end`.
+            "message_start" if record["message"]["role"] == "user" => {
+                self.news.taken.push(text_of(&record["message"]["content"]));
                 (Vec::new(), Signal::None)
             }
             "message_update" => (self.update(items, &record["assistantMessageEvent"]), Signal::None),
@@ -610,18 +649,39 @@ impl FoldApi for Fold {
         }
         if self.running {
             prompt["streamingBehavior"] = json!("steer");
+        } else {
+            self.stop_waits = false;
         }
+        self.note_prompt(&prompt);
         vec![prompt]
+    }
+
+    fn message_text(&self, record: &Value) -> Option<String> {
+        record["message"].as_str().filter(|_| record["type"] == "prompt").map(str::to_owned)
     }
 
     /// The queue first, or pi still gives the model a message that waits in it: some in the run that stops, the rest with
     /// the next prompt. The abort, then a cancel for each dialog still open: the abort does not release a dialog pi waits on.
+    ///
+    /// pi queues a steer some time after it reads it, so a clear right behind one misses it, and the aborted run ends within
+    /// milliseconds and takes it. With a steer unanswered the abort therefore waits for the answer, and the queue is cleared once
+    /// more before it (`prompt_answered`). An extension can keep that answer back, so the wait has an end (`release_interrupt`) and a
+    /// second stop does not wait.
     fn interrupt(&mut self) -> Vec<Value> {
-        self.requests += 1;
-        let clear = json!({ "id": format!("clear-{}", self.requests), "type": "clear_queue" });
-        let abort = json!({ "id": format!("abort-{}", self.requests), "type": "abort" });
+        let clear = self.request("clear", "clear_queue");
+        self.stop_waits = !self.stop_waits && self.waits_for_steers();
+        let abort = (!self.stop_waits).then(|| self.request("abort", "abort"));
         let cancels = std::mem::take(&mut self.dialogs).into_iter().map(|id| json!({ "type": "extension_ui_response", "id": id, "cancelled": true }));
-        [clear, abort].into_iter().chain(cancels).collect()
+        std::iter::once(clear).chain(abort).chain(cancels).collect()
+    }
+
+    fn release_interrupt(&mut self) -> Vec<Value> {
+        if !std::mem::take(&mut self.stop_waits) {
+            return Vec::new();
+        }
+        // A steer that never went in whole gets no answer: it must not hold the next stop too.
+        self.unanswered.clear();
+        vec![self.request("clear", "clear_queue"), self.request("abort", "abort")]
     }
 
     /// The response to an extension dialog: the first answer is the pick or the typed text. No answers and no allow
@@ -651,6 +711,10 @@ impl FoldApi for Fold {
     }
 
     fn replay_sent(&mut self, record: &Value) -> Option<String> {
+        self.note_prompt(record);
+        if let Some(n) = record["id"].as_str().and_then(|id| id.strip_prefix("prompt-")?.parse().ok()) {
+            self.requests = self.requests.max(n);
+        }
         record["id"].as_str().filter(|_| record["type"] == "extension_ui_response").map(str::to_owned)
     }
 }
@@ -879,8 +943,8 @@ impl AgentAdapter for Adapter {
 
     /// pi's own echo of a prompt folds to nothing (`message_end` keeps no user message live), so a replay shows the
     /// person's messages once, from the daemon's notes. A reply the old daemon sent (a cancelled editor dialog, a stats
-    /// request) is not sent again: a replay sends nothing. A fresh fold's request ids can repeat the old daemon's, which
-    /// is harmless: the fold matches pi's responses by command, not by id.
+    /// request) is not sent again: a replay sends nothing. A fresh fold counts its request ids on from the
+    /// replayed prompts, since it matches pi's answers to them by id. The other responses it matches by command.
     fn reattach_fold(&self, _inner: &Arc<Inner>, _slot: &Slot, _settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
         Ok(Box::new(Fold::default()))
     }
@@ -1252,6 +1316,47 @@ mod tests {
         assert_eq!(fold.steer(), Steer::Native);
         fold.apply(&mut Transcript::default(), &json!({"type":"agent_settled","aborted":false}));
         assert!(fold.send("third", &Attachments::default())[0].get("streamingBehavior").is_none());
+    }
+
+    #[test]
+    fn a_stop_behind_an_unanswered_steer_holds_its_abort_until_pi_answered() {
+        let mut items = Transcript::default();
+        let types = |records: Vec<Value>| records.iter().map(|r| r["type"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let steered = |items: &mut Transcript| {
+            let mut fold = Fold::default();
+            fold.apply(items, &json!({"type":"agent_start"}));
+            let ids: Vec<Value> = ["one", "two"].iter().map(|text| fold.send(text, &Attachments::default())[0]["id"].clone()).collect();
+            (fold, ids)
+        };
+        let queued = |id: &Value| json!({"id":id,"type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}});
+        let (mut fold, ids) = steered(&mut items);
+        assert_eq!(types(fold.interrupt()), ["clear_queue"]);
+        assert!(fold.apply(&mut items, &queued(&ids[0])).2.is_empty());
+        assert_eq!(types(fold.apply(&mut items, &queued(&ids[1])).2), ["clear_queue", "abort"]);
+        assert_eq!(types(fold.interrupt()), ["clear_queue", "abort"], "every steer is answered");
+
+        let (mut fold, _) = steered(&mut items);
+        fold.interrupt();
+        assert_eq!(types(fold.interrupt()), ["clear_queue", "abort"], "a second stop does not wait");
+
+        let (mut fold, _) = steered(&mut items);
+        assert!(fold.release_interrupt().is_empty(), "no stop waits");
+        fold.interrupt();
+        assert_eq!(types(fold.release_interrupt()), ["clear_queue", "abort"]);
+        assert_eq!(types(fold.interrupt()), ["clear_queue", "abort"], "a steer pi never answers holds one stop, not the next");
+    }
+
+    #[test]
+    fn a_message_pi_shows_or_never_queues_is_taken() {
+        let mut fold = Fold::default();
+        let mut items = Transcript::default();
+        fold.apply(&mut items, &json!({"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"look"},{"type":"image"}],"timestamp":1}}));
+        assert_eq!(fold.take_news().taken, ["look"]);
+        fold.apply(&mut items, &json!({"type":"message_end","message":{"role":"user","content":"look","timestamp":1}}));
+        assert!(fold.take_news().taken.is_empty(), "once per message");
+        let id = fold.send("/deploy", &Attachments::default())[0]["id"].clone();
+        fold.apply(&mut items, &json!({"id":id,"type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}));
+        assert_eq!(fold.take_news().taken, ["/deploy"]);
     }
 
     #[test]

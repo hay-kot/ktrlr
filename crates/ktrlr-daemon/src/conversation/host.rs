@@ -421,12 +421,13 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
     let mut nap = NAP_MIN;
     let mut exit: Option<Option<i32>> = None;
     let catch_up = |noted: &mut std::collections::VecDeque<Noted>, upto: Option<u64>| {
+        let mut sent = None;
         while let Some(next) = noted.front().filter(|n| upto.is_none_or(|at| n.at <= at)) {
             if let Some(item) = &next.item {
                 super::restore_item(inner, key, generation, item, next.draft.as_ref());
             }
             if let Some(id) = &next.message {
-                super::message_arrived(inner, key, generation, id);
+                super::message_arrived(inner, key, generation, id, sent.as_ref());
             }
             if let Some(id) = &next.gone {
                 super::message_gone(inner, key, generation, id);
@@ -434,7 +435,7 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
             if let Some(record) = &next.sent {
                 super::replay_sent(inner, key, generation, record);
             }
-            noted.pop_front();
+            sent = noted.pop_front().and_then(|note| note.sent).or(sent);
         }
     };
     loop {

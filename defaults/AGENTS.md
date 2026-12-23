@@ -4026,7 +4026,8 @@ unavailable (exit 5) with the reason and both paths.
   one at a time. It starts no turn: the agent gets the command and its output
   (up to 30,000 characters, start and end kept) at the start of the next
   `send`. `ktrl conversation interrupt <session>` stops a running command, or
-  else the current turn. `ktrl conversation mode
+  else the current turn. With pi, a message it has not read yet then leaves
+  the transcript and goes first in the view's `queue`. `ktrl conversation mode
   <session> <mode>` sets the agent's permission mode (one of the view's
   `modes`), which the session keeps across switches. `ktrl conversation model
   <session> [--model <model>] [--effort <level>]` sets the agent's model, its

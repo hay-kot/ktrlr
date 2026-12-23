@@ -210,12 +210,23 @@ pub(crate) trait Fold: Send {
     /// The records that send the person's text.
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value>;
 
+    /// The person's text in `record`, one of `send`'s, as the agent got it. Only from an agent that hands back the messages it has
+    /// not read when it is stopped (`ModelNews::handed_back`).
+    fn message_text(&self, _record: &Value) -> Option<String> {
+        None
+    }
+
     /// The record that answers the approval `request`. `held` is what `held_for` kept for it. `mode` is a permission mode
     /// the agent takes with the allow; only an agent that `sets_mode_live` is given one.
     fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>, mode: Option<&str>) -> Value;
 
     /// The records that interrupt the running turn; none when there is nothing to interrupt.
     fn interrupt(&mut self) -> Vec<Value>;
+
+    /// The records of an interrupt the fold still holds back, for when what it waits for does not come.
+    fn release_interrupt(&mut self) -> Vec<Value> {
+        Vec::new()
+    }
 
     /// The records that stop background task `task` (a `tool.background` id); none from an agent that cannot.
     fn stop_task(&mut self, _task: &str) -> Vec<Value> {
