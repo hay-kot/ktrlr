@@ -641,12 +641,14 @@ mod guide_tests {
     /// The pages that tell an agent or a person which ktrl command to run.
     const GUIDES: &[&str] = &["README.md", "AGENTS.md", "defaults/AGENTS.md", "src/SKILL.md", "crates/ktrlr-daemon/src", "docs", "site/docs", ".claude/skills"];
 
-    fn pages(path: &Path, out: &mut Vec<PathBuf>) {
-        if path.is_dir() {
-            std::fs::read_dir(path).unwrap().flatten().for_each(|entry| pages(&entry.path(), out));
-        } else if path.extension().is_some_and(|e| e == "md") {
-            out.push(path.to_owned());
-        }
+    /// The Markdown pages of the guides. Git lists them, so what a site build left in `site/docs` is not read: its copy of the
+    /// changelog names flags that are long gone.
+    fn pages(repo: &Path) -> Vec<PathBuf> {
+        let list = ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--"];
+        let paths = test_support::git(repo, &[list.as_slice(), GUIDES].concat());
+        let pages = paths.split('\0').filter(|path| path.ends_with(".md")).map(|path| repo.join(path));
+        // The index still lists a page that was deleted and not staged.
+        pages.filter(|page| page.exists()).collect()
     }
 
     /// The code of a Markdown page, one string per fence and per inline span, each on one line.
@@ -709,9 +711,9 @@ mod guide_tests {
         assert_eq!(unknown(&root, planted), ["`ktrl task create` has no --nope", "`ktrl workspace create` has no --command"]);
 
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut files = Vec::new();
-        GUIDES.iter().for_each(|guide| pages(&repo.join(guide), &mut files));
+        let mut files = pages(&repo);
         files.sort();
+        assert!(files.iter().any(|file| file.ends_with("site/docs/start/install.md")), "the scan finds the site's pages");
         let problems: Vec<String> =
             files.iter().flat_map(|file| unknown(&root, &std::fs::read_to_string(file).unwrap()).into_iter().map(|p| format!("{}: {p}", file.strip_prefix(&repo).unwrap().display()))).collect();
         assert!(problems.is_empty(), "\n{}", problems.join("\n"));
