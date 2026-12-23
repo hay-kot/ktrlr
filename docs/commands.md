@@ -2094,11 +2094,12 @@ End a share now: its guests hear that it ended. Sharing is off by default and no
 
 ## `share.invite`
 
-Make a new one-time code for a share that has none (a guest used it, it expired or a wrong guess turned it off). share is its id with its machine (`box/sh-1a2b3c4d`). A share holds one code at a time and at most four guests. Sharing is off by default and not usable yet.
+Make a new one-time code for a share that has none (a guest used it, it expired or a wrong guess turned it off). share is its id with its machine (`box/sh-1a2b3c4d`). role (optional) is what the guest who uses the code may do: viewer or participant (the default). A share holds one code at a time and at most four guests. Sharing is off by default and not usable yet.
 
 | Argument | Required |
 |---|---|
 | `share` | yes |
+| `role` | no |
 
 ## `share.remove`
 

@@ -161,8 +161,8 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
     };
     let (engine, _creating, turned_off, asked_for) = {
         let mut state = inner.state();
-        if let Some(existing) = state.shares.view_for(&key) {
-            return Ok(existing);
+        if let Some(answer) = existing_share(&state, &key, input.role) {
+            return answer;
         }
         refuse_unsettled(&state)?;
         refuse_too_many_pending(&state)?;
@@ -178,9 +178,9 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
     let held = held_by(&state);
     // The code server took its time, and the world moved: another create may have made this conversation's share, sharing may have been
     // turned off, the conversation may be gone, or other creates may have filled the room. A create that makes nothing frees its code at once.
-    if let Some(existing) = state.shares.view_for(&key) {
+    if let Some(answer) = existing_share(&state, &key, input.role) {
         free_code(&engine, allocated.channel);
-        return Ok(existing);
+        return answer;
     }
     let refusal = if state.shares.turned_off != turned_off || !lock(&inner.config).share.enabled {
         Some(sharing_off_meanwhile())
@@ -357,6 +357,18 @@ fn log_decision(state: &mut State, id: &str, proposal: &str, on_behalf_of: Optio
     if let Err(e) = state.sessions.record_share_decision(&row) {
         tracing::warn!("cannot log the decision on proposal {proposal} of share {id}: {e}");
     }
+}
+
+/// `share.create` on a conversation that has a share answers that share, unless the call names a role the share's code does not give:
+/// only a new code can, and answering would hand out the old one as if it gave that role.
+fn existing_share(state: &State, key: &ConvKey, role: Option<ShareRole>) -> Option<Result<ShareView, RpcError>> {
+    let hosted = state.shares.active().find(|hosted| hosted.is_for(key))?;
+    let Some(role) = role.filter(|role| hosted.code.is_none() || hosted.code_role != *role) else { return Some(Ok(hosted.view(state.shares.now()))) };
+    Some(Err(conflict(format!("this conversation is already shared as {}, and its code does not make a {}", hosted.id, role.word())).hint(format!(
+        "ktrl share invite {} --role {} gives a new code once the current one is used or off",
+        hosted.id,
+        role.word()
+    ))))
 }
 
 fn conflict(message: impl Into<String>) -> RpcError {

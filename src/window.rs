@@ -2514,7 +2514,7 @@ impl AppWindow {
             if !self.conversation_views.contains_key(&pane) {
                 let view = cx.new(|cx| crate::conversation_view::ConversationView::from_props(&props, window, cx));
                 let at = pane.clone();
-                let subscription = cx.subscribe_in(&view, window, move |this, _, event: &crate::conversation_view::ConversationViewEvent, window, cx| match event {
+                let subscription = cx.subscribe_in(&view, window, move |this, view, event: &crate::conversation_view::ConversationViewEvent, window, cx| match event {
                     crate::conversation_view::ConversationViewEvent::ToTerminal(send) => this.run("conversation.switch", json!({ "pane": at, "view": "terminal", "send": send }), window, cx),
                     crate::conversation_view::ConversationViewEvent::OpenImage(props) => this.open_conversation_image(&at, props.clone(), window, cx),
                     crate::conversation_view::ConversationViewEvent::OpenDrive(link) => {
@@ -2532,9 +2532,7 @@ impl AppWindow {
                     crate::conversation_view::ConversationViewEvent::StopShare { share } => this.ask_to_stop_share(share, window, cx),
                     crate::conversation_view::ConversationViewEvent::RemoveGuest { share, guest, name } => this.ask_to_remove_guest(share, *guest, name, window, cx),
                     crate::conversation_view::ConversationViewEvent::InviteShare { share } => this.run("share.invite", json!({ "share": share }), window, cx),
-                    crate::conversation_view::ConversationViewEvent::SetGuestRole { share, guest, role } => {
-                        this.share_call("share.role", json!({ "share": share, "guest": guest, "role": role.word() }), window, cx)
-                    }
+                    crate::conversation_view::ConversationViewEvent::SetGuestRole { share, guest, role } => this.guest_role_call(view.clone(), share, *guest, *role, window, cx),
                     crate::conversation_view::ConversationViewEvent::ExtendShare { share } => this.run("share.extend", json!({ "share": share }), window, cx),
                     crate::conversation_view::ConversationViewEvent::AnswerProposal { share, proposal, digest, approve } => {
                         let op = if *approve { "share.approve" } else { "share.reject" };
@@ -9291,7 +9289,6 @@ impl AppWindow {
             "share.invite" => "Couldn't make a new code",
             "share.remove" => "Couldn't remove the guest",
             "share.extend" => "Couldn't add an hour",
-            "share.role" => "Couldn't change the guest's role",
             _ => "Couldn't stop sharing",
         };
         let (op, calls) = (op.to_owned(), self.session_calls.clone());
@@ -9299,6 +9296,19 @@ impl AppWindow {
             let result = cx.background_executor().spawn(async move { calls.lifecycle(&op, params) }).await;
             if let Err(e) = result {
                 let _ = this.update_in(cx, |this, window, cx| this.open_error_toast(title, &e.message, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// `share.role` from the role list on a guest's row. A failure raises a toast and puts the daemon's role back in the list.
+    fn guest_role_call(&mut self, view: Entity<crate::conversation_view::ConversationView>, share: &str, guest: u8, role: crate::sharing::state::Role, window: &mut Window, cx: &mut Context<Self>) {
+        let (calls, params, share) = (self.session_calls.clone(), json!({ "share": share, "guest": guest, "role": role.word() }), share.to_owned());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { calls.lifecycle("share.role", params) }).await;
+            if let Err(e) = result {
+                let _ = view.update(cx, |view, cx| view.forget_role_pick(&share, guest, cx));
+                let _ = this.update_in(cx, |this, window, cx| this.open_error_toast("Couldn't change the guest's role", &e.message, window, cx));
             }
         })
         .detach();

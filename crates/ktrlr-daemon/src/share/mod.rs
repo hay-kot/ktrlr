@@ -541,12 +541,6 @@ impl Shares {
         Ok((engine.clone(), Creating(engine)))
     }
 
-    /// The view of the share this conversation has that has not ended.
-    pub(crate) fn view_for(&self, key: &ConvKey) -> Option<ShareView> {
-        let now = self.now();
-        self.active().find(|h| h.is_for(key)).map(|h| h.view(now))
-    }
-
     pub(crate) fn view(&self, id: &str) -> Option<ShareView> {
         let now = self.now();
         self.hosted.get(id).map(|h| h.view(now))

@@ -120,6 +120,11 @@ impl Default for GuestTiming {
 /// The proposals a joined share keeps: the newest, and decided ones go first.
 pub(super) const MAX_PROPOSALS: usize = 64;
 
+/// How long views carry the host's last role change: as long as the app shows it (`ROLE_NOTE_SHOWN` in `src/sharing/joined.rs`). An app
+/// that opens the share later must not show an old change as news, and it cannot age the note itself: this daemon's clock may be on
+/// another machine.
+const ROLE_NOTE_KEPT_MS: u64 = 5_000;
+
 /// The longest image id and media type a guest takes from a host; a frame past either is skipped.
 const MAX_IMAGE_ID_BYTES: usize = 128;
 const MAX_MEDIA_TYPE_BYTES: usize = 64;
@@ -469,7 +474,7 @@ pub(super) struct Joined {
     proposals: Vec<JoinedProposal>,
     role: Option<ShareRole>,
     can: Vec<Can>,
-    /// The host's last role change as a line, with the time it arrived on the share clock.
+    /// The host's last role change as a line, with the time it arrived on the share clock. Views carry it for `ROLE_NOTE_KEPT_MS`.
     role_note: Option<(String, u64)>,
     task: Option<Task>,
     commands: mpsc::UnboundedSender<Command>,
@@ -527,7 +532,8 @@ impl Joined {
         matches!(self.state, JoinedState::Ended | JoinedState::Failed)
     }
 
-    pub(super) fn view(&self) -> JoinedView {
+    pub(super) fn view(&self, now: u64) -> JoinedView {
+        let role_note = self.role_note.as_ref().filter(|(_, at)| now.saturating_sub(*at) < ROLE_NOTE_KEPT_MS);
         JoinedView {
             id: self.id.clone(),
             machine: sessions::LOCAL_MACHINE.to_owned(),
@@ -547,8 +553,8 @@ impl Joined {
             proposals: self.proposals.clone(),
             role: self.role,
             can: self.can.iter().map(|can| roles::can_word(*can).to_owned()).collect(),
-            role_note: self.role_note.as_ref().map(|(note, _)| note.clone()),
-            role_note_at: self.role_note.as_ref().map(|(_, at)| *at),
+            role_note: role_note.map(|(note, _)| note.clone()),
+            role_note_at: role_note.map(|(_, at)| *at),
             rows: Vec::new(),
         }
     }
@@ -719,11 +725,12 @@ impl Shares {
     pub(super) fn joined_views(&self) -> Vec<JoinedView> {
         let mut all: Vec<&Joined> = self.joined.values().collect();
         all.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
-        all.into_iter().map(Joined::view).collect()
+        let now = self.now();
+        all.into_iter().map(|joined| joined.view(now)).collect()
     }
 
     pub(super) fn joined_view(&self, id: &str) -> Option<JoinedView> {
-        self.joined.get(id).map(Joined::view)
+        self.joined.get(id).map(|joined| joined.view(self.now()))
     }
 
     /// The media type and base64 bytes of image `image` in joined share `joined`, or none while they have not come or the host sent a note.
@@ -834,7 +841,7 @@ pub(super) fn joined_with_rows(inner: &Arc<Inner>, joined: &str) -> Result<Joine
     let (mut view, rows) = {
         let state = inner.state();
         let held = state.shares.joined.get(id).ok_or_else(|| not_found(id))?;
-        (held.view(), held.transcript.items())
+        (held.view(state.shares.now()), held.transcript.items())
     };
     view.rows = rows.iter().map(|item| Item::clone(item)).collect();
     Ok(view)
@@ -857,9 +864,10 @@ pub(super) fn leave(inner: &Arc<Inner>, input: JoinedRef) -> Result<JoinedView, 
     let id = own_id(&input.joined).to_owned();
     let done = {
         let mut state = inner.state();
+        let now = state.shares.now();
         let Some(joined) = state.shares.joined.get_mut(&id) else { return Err(not_found(&id)) };
         if joined.is_over() {
-            let view = joined.view();
+            let view = joined.view(now);
             state.shares.joined.remove(&id);
             return Ok(view);
         }
@@ -940,7 +948,7 @@ pub(super) fn withdraw(inner: &Arc<Inner>, input: JoinedProposalRef) -> Result<J
         return Err(conflict("the share is not live, so a message cannot be withdrawn now"));
     }
     joined.commands.send(Command::Send(GuestMsg::Withdraw { id: input.proposal })).map_err(|_| conflict("the link to the host is closed"))?;
-    Ok(joined.view())
+    Ok(joined.view(state.shares.now()))
 }
 
 /// Ends a joined share from the daemon's side, if it is not over already: as left, unless the task had already ended it another way.
@@ -1657,6 +1665,19 @@ mod tests {
     }
 
     #[test]
+    fn a_role_change_note_rides_in_views_for_five_seconds_after_it_arrives_and_then_goes() {
+        let mut joined = welcomed();
+        joined.apply(Event::Role { role: Some(ShareRole::Viewer), can: Vec::new(), note: "Priya made you a Viewer".into() }, T0);
+        let note = |joined: &Joined, now: u64| {
+            let view = joined.view(now);
+            (view.role_note, view.role_note_at)
+        };
+        assert_eq!(note(&joined, T0 + ROLE_NOTE_KEPT_MS - 1), (Some("Priya made you a Viewer".to_owned()), Some(T0)));
+        assert_eq!(note(&joined, T0 + ROLE_NOTE_KEPT_MS), (None, None), "an app that opens the share later sees no old change");
+        assert_eq!(joined.view(T0 + ROLE_NOTE_KEPT_MS).role, Some(ShareRole::Viewer), "the role itself stays");
+    }
+
+    #[test]
     fn a_row_with_a_known_id_replaces_that_row_in_place_and_a_new_one_goes_last() {
         let mut joined = welcomed();
         joined.apply(snap(vec![row("a", "1"), row("b", "2"), row("c", "3")], false), 4);
@@ -1671,18 +1692,18 @@ mod tests {
     #[test]
     fn a_snapshot_replaces_every_row_and_bumps_the_revision_and_the_rows_after_it_continue_it() {
         let mut joined = welcomed();
-        assert_eq!(joined.view().revision, 0);
+        assert_eq!(joined.view(T0).revision, 0);
         joined.apply(snap(vec![row("a", "1"), row("b", "2")], true), 4);
-        assert_eq!((joined.view().revision, joined.view().working), (1, true));
+        assert_eq!((joined.view(T0).revision, joined.view(T0).working), (1, true));
         joined.apply(rowev("c", "3"), 5);
         // The host sends the rest of a long transcript as row frames after the snapshot that carries the first part.
         joined.apply(snap(vec![row("x", "new")], false), 6);
         assert_eq!(ids(&joined), ["x"], "the old rows are gone");
-        assert_eq!((joined.view().revision, joined.view().working), (2, false));
+        assert_eq!((joined.view(T0).revision, joined.view(T0).working), (2, false));
         joined.apply(rowev("y", "rest"), 7);
         assert_eq!(ids(&joined), ["x", "y"]);
         assert_eq!(joined.transcript.items().len(), 2);
-        assert!(joined.view().rows.is_empty(), "a list carries no rows");
+        assert!(joined.view(T0).rows.is_empty(), "a list carries no rows");
     }
 
     #[test]
@@ -1692,41 +1713,41 @@ mod tests {
         assert_eq!(joined.apply(snap(vec![row("a", "1")], true), 3), Applied::Ignored);
         assert_eq!(joined.apply(rowev("b", "2"), 3), Applied::Ignored);
         assert_eq!(joined.apply(Event::Working(true), 3), Applied::Ignored);
-        let view = joined.view();
+        let view = joined.view(T0);
         assert_eq!((view.state, view.revision, joined.transcript.items().len(), view.working), (JoinedState::Waiting, 0, 0, false));
     }
 
     #[test]
     fn a_joined_share_walks_pairing_waiting_live_offline_and_ended_and_takes_nothing_after_the_end() {
         let mut joined = joined();
-        assert_eq!(joined.view().state, JoinedState::Pairing);
+        assert_eq!(joined.view(T0).state, JoinedState::Pairing);
         joined.apply(Event::Paired { words: ["amber".into(), "kelp".into()] }, 2);
-        let view = joined.view();
+        let view = joined.view(T0);
         assert_eq!((view.state, view.words), (JoinedState::Waiting, Some(["amber".to_owned(), "kelp".to_owned()])));
         joined.apply(Event::Welcomed { host: "hayden".into(), agent: "claude".into(), ends_at: Some(9), you: 2, role: Some(ShareRole::Participant), can: vec![Can::Propose] }, 3);
-        let view = joined.view();
+        let view = joined.view(T0);
         assert_eq!((view.state, view.host.as_deref(), view.agent.as_deref(), view.you, view.ends_at), (JoinedState::Live, Some("hayden"), Some("claude"), Some(2), Some(9)));
         joined.apply(Event::Offline { error: "gone".into() }, 4);
-        assert_eq!((joined.view().state, joined.view().error.as_deref()), (JoinedState::Offline, Some("gone")));
+        assert_eq!((joined.view(T0).state, joined.view(T0).error.as_deref()), (JoinedState::Offline, Some("gone")));
         joined.apply(Event::Back, 5);
-        assert_eq!((joined.view().state, joined.view().error), (JoinedState::Live, None));
+        assert_eq!((joined.view(T0).state, joined.view(T0).error), (JoinedState::Live, None));
         assert_eq!(joined.apply(Event::Ended(JoinedEndReason::Stopped), 6), Applied::Changed);
-        let view = joined.view();
+        let view = joined.view(T0);
         assert_eq!((view.state, view.ended), (JoinedState::Ended, Some(JoinedEnded { reason: JoinedEndReason::Stopped, at: 6 })));
         assert_eq!(joined.apply(Event::Offline { error: "late".into() }, 7), Applied::Ignored);
         assert_eq!(joined.apply(rowev("a", "late"), 7), Applied::Ignored);
-        assert_eq!(joined.view().state, JoinedState::Ended);
+        assert_eq!(joined.view(T0).state, JoinedState::Ended);
     }
 
     #[test]
     fn a_failed_share_says_why_and_a_host_cannot_make_the_names_it_sends_long() {
         let mut joined = joined();
         joined.apply(Event::Failed(WRONG_CODE.into()), 2);
-        let view = joined.view();
+        let view = joined.view(T0);
         assert_eq!((view.state, view.error.as_deref(), view.ended), (JoinedState::Failed, Some(WRONG_CODE), None));
         let mut long = self::joined();
         long.apply(Event::Welcomed { host: "h".repeat(100_000), agent: "a".repeat(100_000), ends_at: None, you: 1, role: Some(ShareRole::Participant), can: vec![Can::Propose] }, 2);
-        let view = long.view();
+        let view = long.view(T0);
         assert_eq!((view.host.unwrap().len(), view.agent.unwrap().len()), (MAX_SHOWN_CHARS, MAX_SHOWN_CHARS));
     }
 
@@ -2077,12 +2098,12 @@ mod tests {
         *joined.finale.lock().unwrap() = Some(Event::Ended(JoinedEndReason::HostShutdown));
         let event = joined.leave_event();
         joined.apply(event, 9);
-        assert_eq!(joined.view().ended.map(|ended| ended.reason), Some(JoinedEndReason::HostShutdown));
+        assert_eq!(joined.view(T0).ended.map(|ended| ended.reason), Some(JoinedEndReason::HostShutdown));
 
         let mut plain = welcomed();
         let event = plain.leave_event();
         plain.apply(event, 9);
-        assert_eq!(plain.view().ended.map(|ended| ended.reason), Some(JoinedEndReason::Left));
+        assert_eq!(plain.view(T0).ended.map(|ended| ended.reason), Some(JoinedEndReason::Left));
     }
 
     /// The first thing the guest reports after the host sent `message` as its first frame.
@@ -2129,7 +2150,7 @@ mod tests {
         assert_eq!(joined.apply(Event::Ends(T0 + 5), 2), Applied::Ignored, "before the welcome there is nothing to move");
         joined.apply(Event::Welcomed { host: "hayden".into(), agent: "claude".into(), ends_at: Some(9), you: 1, role: Some(ShareRole::Participant), can: vec![Can::Propose] }, 3);
         assert_eq!(joined.apply(Event::Ends(T0 + 5), 4), Applied::Changed);
-        assert_eq!(joined.view().ends_at, Some(T0 + 5));
+        assert_eq!(joined.view(T0).ends_at, Some(T0 + 5));
         assert_eq!(joined.apply(Event::Ends(T0 + 5), 5), Applied::Ignored, "the same end again");
 
         let Event::Ends(at) = first_event_after_welcome(HostMsg::Ends { ends_at: T0 + 7 }) else { panic!("an end") };
@@ -2270,7 +2291,7 @@ mod tests {
         assert_eq!(told(&mut joined, wire_proposal("p1", 2, "theirs", WireState::Waiting)), Applied::Changed, "the same id from another guest is another proposal");
         assert_eq!(told(&mut joined, wire_proposal("p1", 2, "theirs", WireState::Waiting)), Applied::Ignored, "nothing changed");
         assert_eq!(told(&mut joined, wire_proposal("p1", 2, "theirs", WireState::Approved)), Applied::Changed);
-        let view = joined.view();
+        let view = joined.view(T0);
         let shown: Vec<_> = view.proposals.iter().map(|p| (p.author, p.mine, p.state)).collect();
         assert_eq!(shown, [(1, true, ProposalState::Waiting), (2, false, ProposalState::Approved)]);
     }
@@ -2303,14 +2324,14 @@ mod tests {
             told(&mut joined, wire_proposal(&format!("p{n}"), 2, "x", state));
         }
         told(&mut joined, wire_proposal("new", 2, "x", WireState::Waiting));
-        let ids: Vec<String> = joined.view().proposals.iter().map(|p| p.id.clone()).collect();
+        let ids: Vec<String> = joined.view(T0).proposals.iter().map(|p| p.id.clone()).collect();
         assert_eq!(ids.len(), MAX_PROPOSALS);
         assert!(!ids.contains(&"p1".to_owned()) && ids.contains(&"p0".to_owned()), "the oldest decided one went, the older waiting one stayed");
         assert_eq!(ids.last().map(String::as_str), Some("new"));
         for n in 0..MAX_PROPOSALS {
             told(&mut joined, wire_proposal(&format!("w{n}"), 2, "x", WireState::Waiting));
         }
-        assert_eq!(joined.view().proposals.len(), MAX_PROPOSALS, "even when every one waits, the oldest go");
+        assert_eq!(joined.view(T0).proposals.len(), MAX_PROPOSALS, "even when every one waits, the oldest go");
     }
 
     #[test]
@@ -2324,7 +2345,7 @@ mod tests {
         told(&mut joined, wire_proposal("p2", 2, "x", WireState::Waiting));
         told(&mut joined, wire_proposal("p3", 2, "x", WireState::Approved));
         joined.apply(Event::Ended(JoinedEndReason::Stopped), 9);
-        let states: Vec<_> = joined.view().proposals.iter().map(|p| (p.id.clone(), p.state)).collect();
+        let states: Vec<_> = joined.view(T0).proposals.iter().map(|p| (p.id.clone(), p.state)).collect();
         assert_eq!(states, [("mine".to_owned(), ProposalState::Dropped), ("p2".to_owned(), ProposalState::Dropped), ("p3".to_owned(), ProposalState::Approved)]);
     }
 
@@ -2346,7 +2367,7 @@ mod tests {
         for n in 0..MAX_PROPOSALS * 2 {
             told(&mut joined, wire_proposal(&format!("w{n}"), 2, "x", WireState::Waiting));
         }
-        let ids: Vec<String> = joined.view().proposals.iter().map(|p| p.id.clone()).collect();
+        let ids: Vec<String> = joined.view(T0).proposals.iter().map(|p| p.id.clone()).collect();
         assert_eq!(ids.len(), MAX_PROPOSALS);
         assert!((0..3).all(|n| ids.contains(&format!("mine{n}"))), "the guest's own waiting ones stay: {ids:?}");
     }

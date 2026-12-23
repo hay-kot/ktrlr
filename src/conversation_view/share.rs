@@ -58,6 +58,7 @@ impl ConversationView {
         if moved {
             let kept: Vec<(String, u8)> = self.live_share().iter().flat_map(|s| s.guests.iter().filter(|g| shown_guest(g.state)).map(|g| (s.qualified_id(), g.id))).collect();
             self.role_selects.retain(|key, _| kept.contains(key));
+            self.role_picks.retain(|key, _| kept.contains(key));
             let asking: Vec<u8> = self.live_share().iter().flat_map(|s| s.guests.iter().filter(|g| g.state == GuestState::Requesting).map(|g| g.id)).collect();
             self.answering.retain(|guest| asking.contains(guest));
         }
@@ -226,7 +227,8 @@ impl ConversationView {
     }
 
     /// The guest's role list, made the first time the popover draws the guest and kept in step with the role the daemon last said. A
-    /// pick shows at once and the daemon's next view confirms it, or puts the old role back when the call failed.
+    /// pick shows at once and stays while its call runs, since the popover redraws every second and a share on another machine answers
+    /// slower; the daemon's news confirms it, or `forget_role_pick` puts the daemon's role back when the call failed.
     fn sync_role_select(&mut self, share: &str, guest: &Guest, window: &mut Window, cx: &mut Context<Self>) {
         let key = (share.to_owned(), guest.id);
         if !self.role_selects.contains_key(&key) {
@@ -237,17 +239,32 @@ impl ConversationView {
                 select
             });
             let (share, id) = key.clone();
-            let picked = cx.subscribe(&select, move |_, _, SelectEvent::Change(item), cx| {
+            let picked = cx.subscribe(&select, move |this, _, SelectEvent::Change(item), cx| {
                 if let Some(role) = Role::from_word(&item.value) {
+                    this.role_picks.insert((share.clone(), id), role);
                     cx.emit(ConversationViewEvent::SetGuestRole { share: share.clone(), guest: id, role });
                 }
             });
             self.role_selects.insert(key.clone(), (select, picked));
         }
+        match self.role_picks.get(&key) {
+            Some(picked) if *picked != guest.role => return,
+            Some(_) => {
+                self.role_picks.remove(&key);
+            }
+            None => {}
+        }
         let select = &self.role_selects[&key].0;
         let wanted = Role::PICKABLE.into_iter().find(|role| *role == guest.role);
         if select.read(cx).selected().and_then(|item| Role::from_word(&item.value)) != wanted {
             select.update(cx, |select, cx| select.set_selected(wanted.map(|role| SelectItem::new(role.word(), role.label())), cx));
+        }
+    }
+
+    /// Drops a pick whose `share.role` failed, so the list shows the daemon's role again.
+    pub fn forget_role_pick(&mut self, share: &str, guest: u8, cx: &mut Context<Self>) {
+        if self.role_picks.remove(&(share.to_owned(), guest)).is_some() {
+            cx.notify();
         }
     }
 
@@ -716,6 +733,37 @@ mod tests {
         news(&host, cx, share_of("role-s", "sh-role", json!([{ "id": 2, "name": "Sam", "state": "allowed", "words": ["c", "d"], "role": "participant" }])));
         assert_eq!(shown(cx, 1), None, "a guest who is gone loses their list");
         assert_eq!(shown(cx, 2), Some(Some("Participant".to_owned())), "and the daemon's word is what the list shows");
+    }
+
+    #[gpui::test]
+    fn a_role_pick_stays_while_its_call_runs_and_a_failed_call_puts_the_daemons_role_back(cx: &mut TestAppContext) {
+        let guests = json!([{ "id": 1, "name": "Alex", "state": "allowed", "words": ["a", "b"] }]);
+        let (host, cx) = open_shared(cx, "pick-s", share_of("pick-s", "sh-pick", guests.clone()));
+        click(cx, "conversation-share");
+        click(cx, "conversation-share-role-1");
+        cx.simulate_keystrokes("up enter");
+        let view = view_of(&host, cx);
+        let shown = |cx: &mut VisualTestContext| {
+            cx.read(|cx| view.read(cx).role_selects.get(&("local/sh-pick".to_owned(), 1)).and_then(|(select, _)| select.read(cx).selected().map(|item| item.label.to_string())))
+        };
+        let redraw = |cx: &mut VisualTestContext| {
+            view.update(cx, |view, cx| view.tick_share(std::time::Instant::now() + std::time::Duration::from_secs(60), cx));
+            draw(cx);
+        };
+        redraw(cx);
+        assert_eq!(shown(cx).as_deref(), Some("Viewer"), "the clock's redraw keeps the pick while the daemon still says participant");
+
+        view.update(cx, |view, cx| view.forget_role_pick("local/sh-pick", 1, cx));
+        redraw(cx);
+        assert_eq!(shown(cx).as_deref(), Some("Participant"), "a failed call puts the daemon's role back");
+
+        click(cx, "conversation-share-role-1");
+        cx.simulate_keystrokes("up enter");
+        let mut confirmed = share_of("pick-s", "sh-pick", guests);
+        confirmed["guests"][0]["role"] = json!("viewer");
+        news(&host, cx, confirmed);
+        assert!(cx.read(|cx| view.read(cx).role_picks.is_empty()), "the daemon's news settles the pick");
+        assert_eq!(shown(cx).as_deref(), Some("Viewer"));
     }
 
     #[gpui::test]

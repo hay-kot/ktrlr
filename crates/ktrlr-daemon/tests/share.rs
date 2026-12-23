@@ -2872,9 +2872,30 @@ fn a_guest_made_a_viewer_live_sees_its_role_and_a_note_and_can_no_longer_propose
     assert_eq!((kind(&refused), refused["message"].as_str()), ("conflict", Some("you can only read this share")), "{refused}");
 
     p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "participant"})).unwrap();
-    joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "participant" && v["can"] == json!(["propose"]));
+    let back = joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "participant" && v["can"] == json!(["propose"]));
     let id = p.propose("three");
     p.host_sees(&id, "waiting");
+
+    p.guest.set_clock(back["role_note_at"].as_u64().expect("the second change has its note") + 5_000);
+    let later = p.gconn.call("share.joined", json!({"joined": p.joined})).unwrap();
+    assert!(later["role_note"].is_null() && later["role_note_at"].is_null(), "an app that opens the share later sees no old change: {later}");
+}
+
+#[test]
+fn creating_again_with_a_role_the_shares_code_does_not_give_is_a_conflict_that_points_to_invite() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    let again = conn.call("share.create", json!({"session": shared, "role": "participant"})).unwrap();
+    assert_eq!((again["id"].clone(), again["code"].clone()), (created["id"].clone(), created["code"].clone()), "the role its code gives answers the share: {again}");
+
+    let refused = conn.call("share.create", json!({"session": shared, "role": "viewer"})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    let hint = refused["data"]["hint"].as_str().unwrap_or_default();
+    assert!(hint.contains("ktrl share invite") && hint.contains("--role viewer"), "{refused}");
+    let shown = conn.call("share.show", json!({"share": created["id"]})).unwrap();
+    assert_eq!(shown["code"], created["code"], "the refusal changed nothing: {shown}");
 }
 
 #[test]

@@ -348,6 +348,9 @@ pub struct ConversationView {
     share_calls: std::collections::BTreeSet<&'static str>,
     /// The role list on each guest's row in the share popover, by share and guest, with its subscription. A guest who is gone loses theirs.
     role_selects: std::collections::HashMap<(String, u8), (Entity<crate::ui::Select>, Subscription)>,
+    /// Roles picked on a guest's row that the daemon has not confirmed yet: the list shows the pick, not the daemon's older word, until
+    /// the news agrees or the call fails.
+    role_picks: std::collections::HashMap<(String, u8), crate::sharing::state::Role>,
     /// What the popover counts its times against, moved once a second while it is open.
     share_now: std::time::Instant,
     /// The popover's clock, alive while it is open.
@@ -1073,6 +1076,7 @@ impl ConversationView {
             answering: std::collections::BTreeSet::new(),
             share_calls: std::collections::BTreeSet::new(),
             role_selects: std::collections::HashMap::new(),
+            role_picks: std::collections::HashMap::new(),
             share_now: std::time::Instant::now(),
             share_clock: None,
             share_focus: cx.focus_handle().tab_stop(true),
