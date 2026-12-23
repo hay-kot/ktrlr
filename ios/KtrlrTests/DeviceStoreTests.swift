@@ -43,4 +43,17 @@ final class DeviceStoreTests: XCTestCase {
         try Data("not json".utf8).write(to: url)
         XCTAssertTrue(DeviceStore(url: url).devices.isEmpty)
     }
+
+    func testAFileThatCannotBeReadStillCountsForTheLock() throws {
+        XCTAssertFalse(DeviceStore(url: url).mayHoldDevices, "no file, no hub")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: url)
+        let store = DeviceStore(url: url)
+        XCTAssertTrue(store.mayHoldDevices)
+        let device = Device(name: "Studio", host: "studio", user: "demo")
+        store.add(device)
+        XCTAssertTrue(store.mayHoldDevices)
+        store.remove(device.id)
+        XCTAssertFalse(store.mayHoldDevices)
+    }
 }

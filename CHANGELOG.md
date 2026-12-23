@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Machines
+
+#### Fixes
+
+- The iPhone app opens on a phone with no passcode while no computer is added. The lock starts with the first computer you add. The first page now links to ktrlr.app.
+
 ### Sessions
 
 #### Fixes

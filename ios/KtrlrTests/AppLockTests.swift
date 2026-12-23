@@ -67,15 +67,42 @@ final class AppLockTests: XCTestCase {
         defaults = UserDefaults(suiteName: "app.ktrlr.ios.tests.\(UUID().uuidString)")
     }
 
-    private func lock(_ results: [AuthResult] = [.success(nil)]) -> (AppLock, ScriptedAuthenticator) {
+    private func lock(_ results: [AuthResult] = [.success(nil)], hasSavedHub: @escaping () -> Bool = { true }) -> (AppLock, ScriptedAuthenticator) {
         let authenticator = ScriptedAuthenticator(results)
-        return (AppLock(authenticator: authenticator, defaults: defaults, now: start), authenticator)
+        return (AppLock(hasSavedHub: hasSavedHub, authenticator: authenticator, defaults: defaults, now: start), authenticator)
     }
 
     func testItStartsLockedAndCovered() {
         let (lock, _) = lock()
         XCTAssertTrue(lock.isLocked)
         XCTAssertTrue(lock.isCovered)
+    }
+
+    func testWithNoSavedHubItNeverCoversOrAsks() async {
+        let (lock, authenticator) = lock(hasSavedHub: { false })
+        authenticator.promptsOnShow = true
+        XCTAssertFalse(lock.isLocked)
+        lock.didBecomeActive(now: start)
+        lock.lockAfter = .immediately
+        lock.willResignActive()
+        XCTAssertFalse(lock.isCovered)
+        lock.didEnterBackground(now: start)
+        lock.didBecomeActive(now: start.addingTimeInterval(3600))
+        await lock.unlock()
+        XCTAssertFalse(lock.isCovered)
+        XCTAssertEqual(authenticator.asked, 0)
+    }
+
+    func testItProtectsFromTheFirstSavedHubOn() {
+        var saved = false
+        let (lock, _) = lock(hasSavedHub: { saved })
+        saved = true
+        XCTAssertFalse(lock.isCovered, "adding a hub does not lock the person out of what they are doing")
+        lock.willResignActive()
+        XCTAssertTrue(lock.isCovered)
+        lock.didEnterBackground(now: start)
+        lock.didBecomeActive(now: start.addingTimeInterval(61))
+        XCTAssertTrue(lock.isLocked)
     }
 
     func testAnUnlockedAppIsCoveredWhileInactiveAndNotAfter() async {
@@ -139,7 +166,7 @@ final class AppLockTests: XCTestCase {
     }
 
     func testADisabledLockNeverCovers() {
-        let off = AppLock(enabled: false, defaults: defaults)
+        let off = AppLock(enabled: false, hasSavedHub: { true }, defaults: defaults)
         XCTAssertFalse(off.isCovered)
         off.willResignActive()
         XCTAssertFalse(off.isCovered)

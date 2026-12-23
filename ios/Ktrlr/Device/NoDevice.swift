@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// What a hub-backed page shows before any device is added: what a hub is, and the way to add one.
+/// What a hub-backed page shows before any device is added: what a hub is, the way to add one, and where ktrlr comes from.
 struct NoDevice: View {
     @Environment(DeviceManager.self) private var devices
     @Environment(\.theme) private var theme
+    private static let site = URL(string: "https://ktrlr.app")!
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -26,6 +27,14 @@ struct NoDevice: View {
             .buttonStyle(.plain)
             .padding(.top, 4)
             .accessibilityIdentifier("empty-add-device")
+            Link(destination: Self.site) {
+                Text("Get ktrlr for your computer at \(Text("ktrlr.app").foregroundStyle(theme.color("foreground")).underline())")
+                    .font(.subheadline)
+                    .foregroundStyle(theme.color("muted"))
+                    .multilineTextAlignment(.leading)
+                    .frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("empty-get-ktrlr")
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)

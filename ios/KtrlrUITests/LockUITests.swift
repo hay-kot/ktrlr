@@ -4,9 +4,13 @@ import XCTest
 /// when tapped. The policy has unit tests; this checks what the person sees. Needs no hub. TEST_RUNNER_POKE_SHOT_DIR, when set,
 /// receives screenshots.
 final class LockUITests: XCTestCase {
-    private func launch(_ lock: String = "stub") -> XCUIApplication {
+    /// The lock protects a saved hub, so the app starts with one that nothing answers for.
+    private static let savedHub = #"[{"id":"8B0C2C0E-52B1-4E0C-9C39-6D1C7C1D7A11","name":"Studio","user":"demo","host":"studio.invalid"}]"#
+
+    private func launch(_ lock: String = "stub", hub: Bool = true) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment = ["KTRLR_LOCK": lock, "KTRLR_RESET_DEVICES": "1"]
+        if hub { app.launchEnvironment["KTRLR_SEED_DEVICES"] = Self.savedHub }
         app.launch()
         return app
     }
@@ -43,6 +47,23 @@ final class LockUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Ktrlr is locked"].exists)
         try shot(app, "lock-cover.png")
         unlock(app)
+        app.terminate()
+    }
+
+    /// `stub-fail` stands for a phone with no passcode, which can never unlock.
+    func testTheFirstRunOpensOnAPhoneThatCannotUnlock() throws {
+        continueAfterFailure = false
+        let app = launch("stub-fail", hub: false)
+        XCTAssertTrue(app.buttons["empty-add-device"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["empty-add-device"].isHittable, "nothing covers the first run")
+        XCTAssertFalse(app.otherElements["lock-cover"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["empty-get-ktrlr"].isHittable)
+        try shot(app, "first-run.png")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        app.activate()
+        XCTAssertTrue(app.buttons["empty-add-device"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.otherElements["lock-cover"].exists, "still none after the background")
         app.terminate()
     }
 

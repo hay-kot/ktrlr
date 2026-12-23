@@ -66,7 +66,7 @@ final class SettingsSnapshotTests: XCTestCase {
         let devices = DeviceManager(store: deviceStore, makeKeys: { keys })
         let styled = NavigationStack { view }
             .environment(store).environment(AppNavigation()).environment(devices).environment(TrunkMemory(defaults: defaults))
-            .environment(AppLock(enabled: false, defaults: defaults))
+            .environment(AppLock(enabled: false, hasSavedHub: { true }, defaults: defaults))
             .environment(\.theme, look.theme).dynamicTypeSize(look.type).tint(look.theme.color("accent"))
         let drawn = draw(styled, in: CGSize(width: 402, height: 874), fitted: false, settle: settle, style: look.theme.isLight ? .light : .dark, folder: "SETTINGS_SNAPSHOTS", name: "\(name)-\(look.name)")
         XCTAssertEqual(drawn.size.width, 402)

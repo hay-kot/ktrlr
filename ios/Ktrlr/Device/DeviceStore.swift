@@ -76,12 +76,19 @@ struct Device: Codable, Equatable, Identifiable {
 @MainActor @Observable
 final class DeviceStore {
     private(set) var devices: [Device]
+    private var isUnreadable: Bool
     private let url: URL
 
     init(url: URL) {
         self.url = url
-        devices = (try? JSONDecoder().decode([Device].self, from: Data(contentsOf: url))) ?? []
+        let saved = try? JSONDecoder().decode([Device].self, from: Data(contentsOf: url))
+        devices = saved ?? []
+        isUnreadable = saved == nil && FileManager.default.fileExists(atPath: url.path)
     }
+
+    /// What the app lock asks. A file that is there and cannot be read may hold a hub, so it counts as one: the lock must not open
+    /// because a read failed.
+    var mayHoldDevices: Bool { !devices.isEmpty || isUnreadable }
 
     nonisolated static var standardURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -113,6 +120,7 @@ final class DeviceStore {
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(devices).write(to: url, options: [.atomic, .completeFileProtection])
+            isUnreadable = false
         } catch {
             // A device that cannot be saved is still used until the app quits; the next launch asks again.
             NSLog("ktrlr: cannot save devices: \(error.localizedDescription)")

@@ -60,8 +60,9 @@ final class KeyAuthentication: @unchecked Sendable {
     }
 }
 
-/// Whether the app shows its data. It starts locked, locks again after the time away the setting allows, and covers the window
-/// whenever the app is not active so the app switcher never snapshots data.
+/// Whether the app shows its data. With a saved hub it starts locked, locks again after the time away the setting allows, and
+/// covers the window whenever the app is not active so the app switcher never snapshots data. Without one there is nothing to
+/// protect, and a phone with no passcode must still be able to open the app and look around.
 @MainActor @Observable
 final class AppLock {
     static let defaultsKey = "lockAfter"
@@ -77,6 +78,7 @@ final class AppLock {
     /// The lock is off only in debug builds that did not ask for it (see `standard`).
     let enabled: Bool
     let keyAuthentication = KeyAuthentication()
+    private let hasSavedHub: () -> Bool
     private let authenticator: any Authenticator
     private let defaults: UserDefaults
     private var backgroundedAt: Date?
@@ -84,32 +86,33 @@ final class AppLock {
     @ObservationIgnored private var window: LockWindow?
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
 
-    init(enabled: Bool = true, authenticator: any Authenticator = DeviceAuthenticator(), defaults: UserDefaults = .standard, now: Date = Date()) {
+    init(enabled: Bool = true, hasSavedHub: @escaping () -> Bool, authenticator: any Authenticator = DeviceAuthenticator(), defaults: UserDefaults = .standard, now: Date = Date()) {
         self.enabled = enabled
+        self.hasSavedHub = hasSavedHub
         self.authenticator = authenticator
         self.defaults = defaults
         let saved = defaults.string(forKey: Self.defaultsKey).flatMap(LockAfter.init(rawValue:)) ?? .standard
         lockAfter = saved
-        isLocked = enabled && LockPolicy.shouldLock(after: saved, backgroundedAt: nil, now: now)
+        isLocked = enabled && hasSavedHub() && LockPolicy.shouldLock(after: saved, backgroundedAt: nil, now: now)
     }
 
-    /// Release builds always lock. A debug build locks only with `KTRLR_LOCK` set, so the poke bridge and the other UI tests are not
+    /// Release builds always have the lock. A debug build locks only with `KTRLR_LOCK` set, so the poke bridge and the other UI tests are not
     /// stopped by a cover: `real` uses the device authenticator, `stub` an authenticator that succeeds when Unlock is tapped, and
     /// `stub-fail` one that refuses.
-    static func standard() -> AppLock {
+    static func standard(hasSavedHub: @escaping () -> Bool) -> AppLock {
         #if DEBUG
         switch ProcessInfo.processInfo.environment["KTRLR_LOCK"] {
-        case "real": return AppLock()
-        case "stub": return AppLock(authenticator: StubAuthenticator(grants: true))
-        case "stub-fail": return AppLock(authenticator: StubAuthenticator(grants: false))
-        default: return AppLock(enabled: false)
+        case "real": return AppLock(hasSavedHub: hasSavedHub)
+        case "stub": return AppLock(hasSavedHub: hasSavedHub, authenticator: StubAuthenticator(grants: true))
+        case "stub-fail": return AppLock(hasSavedHub: hasSavedHub, authenticator: StubAuthenticator(grants: false))
+        default: return AppLock(enabled: false, hasSavedHub: hasSavedHub)
         }
         #else
-        return AppLock()
+        return AppLock(hasSavedHub: hasSavedHub)
         #endif
     }
 
-    var isCovered: Bool { enabled && (isLocked || isInactive) }
+    var isCovered: Bool { enabled && hasSavedHub() && (isLocked || isInactive) }
     var offersUnlock: Bool { isLocked && !isAuthenticating }
 
     // MARK: Scene events
@@ -154,7 +157,7 @@ final class AppLock {
     }
 
     private func lock() {
-        guard enabled else { return }
+        guard enabled, hasSavedHub() else { return }
         isLocked = true
         promptedSinceLocked = false
         failure = nil

@@ -13,7 +13,7 @@ struct KtrlrApp: App {
 
     init() {
         let deviceStore = DeviceStore(url: Self.devicesFile())
-        let lock = AppLock.standard()
+        let lock = AppLock.standard { deviceStore.mayHoldDevices }
         let keyAuthentication = lock.keyAuthentication
         let devices = DeviceManager(store: deviceStore, makeKeys: { try KeyStore(authentication: keyAuthentication) })
         lock.attachToSystem()
