@@ -1,5 +1,6 @@
 //! The demo daemon's end of the wire: one task per connection the hub opens, all over one state.
 
+use super::core::DemoCores;
 use super::ops;
 use super::seed;
 use super::world::World;
@@ -41,6 +42,16 @@ pub(super) struct DemoLinks(Arc<Demo>);
 impl DemoLinks {
     pub(super) fn new() -> DemoLinks {
         DemoLinks(Arc::new(Demo { world: Mutex::new(seed::world()), tasks: Mutex::default() }))
+    }
+
+    /// The core channel over the same state.
+    pub(super) fn cores(&self) -> DemoCores {
+        DemoCores(self.0.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn state(&self) -> std::sync::Weak<Demo> {
+        Arc::downgrade(&self.0)
     }
 }
 

@@ -1,22 +1,23 @@
-//! The hub over its demo daemon, as the app drives it: the first snapshot, the conversations, the answers, a streamed reply
-//! and the session lifecycle. Time is paused, so the demo's pacing costs nothing and each test waits on what the listeners hear.
+//! The hub over its demo, as the app drives it: the first snapshot, the conversations, the answers, a streamed reply, the
+//! session lifecycle and the terminals. Each test waits on what the listeners hear. Time is paused where the daemon alone
+//! paces the demo, so its pacing costs nothing; the terminals run on their own threads, in real time.
 
-#[path = "support/heard.rs"]
-mod heard;
+mod support;
 
-use heard::{Listened, listener};
 use ktrlr_mobile::chat::{ChatRole, ChatStatus, ChatTurn, ChatView};
 use ktrlr_mobile::conversation::{Conversation, ConversationListener, SendOutcome};
 use ktrlr_mobile::hub::{Hub, LinkState};
 use ktrlr_mobile::lifecycle::{RecycleOutcome, SessionAction};
 use ktrlr_mobile::model::{HubError, Session, Snapshot};
-use ktrlr_mobile::needs_you::{NeedsYouItem, NeedsYouSource};
+use ktrlr_mobile::needs_you::{Answer, NeedsYouItem, NeedsYouSource};
 use ktrlr_mobile::new_session::{NewSessionForm, NewSessionMode};
 use ktrlr_mobile::parts::NewPart;
-use std::collections::BTreeSet;
+use ktrlr_mobile::terminal::{TermKey, TermKeyCode, Terminal, TerminalListener};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use support::heard::{Listened, listener};
 use tokio::sync::mpsc;
 
 struct Chat(Mutex<mpsc::UnboundedSender<ChatView>>);
@@ -241,6 +242,172 @@ async fn an_idle_demo_stays_connected() {
     tokio::time::sleep(Duration::from_secs(200)).await;
     assert!(matches!(hub.link(), LinkState::Connected { .. }));
     assert_eq!(hub.snapshot().as_of_ms, before.as_of_ms, "and it never had to read again");
+}
+
+struct Watch {
+    dirty: mpsc::UnboundedSender<()>,
+    closed: mpsc::UnboundedSender<String>,
+}
+
+impl TerminalListener for Watch {
+    fn on_dirty(&self) {
+        let _ = self.dirty.send(());
+    }
+
+    fn on_closed(&self, reason: String) {
+        let _ = self.closed.send(reason);
+    }
+}
+
+/// An open terminal and the screen it has drawn so far.
+struct Screen {
+    terminal: Arc<Terminal>,
+    rows: BTreeMap<u16, String>,
+    cols: u16,
+    dirty: mpsc::UnboundedReceiver<()>,
+    closed: mpsc::UnboundedReceiver<String>,
+}
+
+impl Screen {
+    async fn open(hub: &Hub, address: &str) -> Screen {
+        let (dirty_tx, dirty) = mpsc::unbounded_channel();
+        let (closed_tx, closed) = mpsc::unbounded_channel();
+        let listener = Arc::new(Watch { dirty: dirty_tx, closed: closed_tx });
+        let terminal = hub.open_terminal(address.to_owned(), 60, 30, support::hive_palette(), listener).await.expect("open a demo terminal");
+        Screen { terminal, rows: BTreeMap::new(), cols: 0, dirty, closed }
+    }
+
+    fn read(&mut self) -> String {
+        let frame = self.terminal.frame();
+        self.cols = frame.cols;
+        self.rows.retain(|index, _| *index < frame.rows);
+        for row in frame.dirty {
+            self.rows.insert(row.index, row.runs.iter().map(|run| run.text.as_str()).collect::<String>().trim_end().to_owned());
+        }
+        self.rows.values().cloned().collect::<Vec<_>>().join("\n").trim_end().to_owned()
+    }
+
+    async fn until(&mut self, wanted: impl Fn(&str) -> bool) -> String {
+        loop {
+            let text = self.read();
+            if wanted(&text) {
+                return text;
+            }
+            self.dirty.recv().await.expect("the terminal is gone");
+        }
+    }
+
+    async fn shows(&mut self, words: &str) -> String {
+        self.until(|text| text.contains(words)).await
+    }
+
+    fn enter(&self, line: &str) {
+        self.terminal.text(format!("{line}\n"));
+    }
+
+    fn key(&self, key: TermKeyCode, ctrl: bool) {
+        self.terminal.key(TermKey { key, ctrl, alt: false, shift: false });
+    }
+}
+
+fn shell_of(snapshot: &Snapshot, session: &str) -> String {
+    named(snapshot, session).terminals[0].address.clone()
+}
+
+const PROMPT: &str = "demo@demo-mac ~/code/recipes %";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_answers_and_shows_the_same_screen_when_it_is_opened_again() {
+    let (hub, _heard) = demo().await;
+    let snapshot = hub.snapshot();
+
+    let mut website = Screen::open(&hub, &shell_of(&snapshot, "dark-mode")).await;
+    let first = website.shows("Type help.").await;
+    assert!(first.contains("% git log") && first.contains("start the website"), "{first}");
+    assert!(first.ends_with("demo@demo-mac ~/code/website %"), "{first}");
+    let mut boxed = Screen::open(&hub, &shell_of(&snapshot, "image-pipeline")).await;
+    assert!(!boxed.shows("demo@demo-box ~/code/").await.contains("Type help."), "only the first terminal hints");
+
+    let address = snapshot.loose_terminals[0].address.clone();
+    let mut loose = Screen::open(&hub, &address).await;
+    loose.shows(PROMPT).await;
+    loose.enter("help");
+    loose.until(|text| text.contains("this list") && text.ends_with(PROMPT)).await;
+    hub.answer(Answer::TerminalDigit { terminal: address.clone(), digit: 7 }).await.unwrap();
+    loose.until(|text| text.ends_with("% 7")).await;
+    loose.key(TermKeyCode::Backspace, false);
+
+    // Narrower than the prompt, so what is typed wraps and the backspaces have to go back up a line.
+    loose.terminal.resize(30, 30, 9, 18);
+    loose.terminal.text("echo abcdefgh".into());
+    loose.shows("abcdefgh").await;
+    assert_eq!(loose.cols, 30);
+    for _ in 0.."abcdefgh".len() {
+        loose.key(TermKeyCode::Backspace, false);
+    }
+    loose.enter("kept");
+    loose.until(|text| text.lines().any(|line| line == "kept")).await;
+    loose.terminal.close();
+
+    let mut again = Screen::open(&hub, &address).await;
+    let old = again.shows("this list").await;
+    assert!(old.lines().any(|line| line == "kept") && !old.contains("abcdefgh"), "{old}");
+    again.enter("echo back again");
+    again.until(|text| text.lines().any(|line| line == "back again")).await;
+    again.key(TermKeyCode::Up, false);
+    again.until(|text| text.ends_with("% echo back again")).await;
+}
+
+fn held_name<'a>(snapshot: &'a Snapshot, address: &str) -> Option<&'a str> {
+    snapshot.loose_terminals.iter().find(|t| t.address == address)?.held.as_ref()?.name.as_deref()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminals_start_take_a_name_and_close_and_the_snapshot_follows() {
+    let (hub, mut heard) = demo().await;
+    let HubError::Failed { kind, .. } = hub.start_terminal("local".into(), Some("/nowhere".into())).await.unwrap_err();
+    assert_eq!(kind, "spawn_failed");
+
+    let started = hub.start_terminal("demo-box".into(), Some("~/code/website".into())).await.unwrap();
+    assert!(started.address.starts_with("demo-box/t") && started.name == "zsh", "{started:?}");
+    heard.snapshot(|s| s.loose_terminals.iter().any(|t| t.address == started.address && t.machine == "demo-box")).await;
+    let mut screen = Screen::open(&hub, &started.address).await;
+    screen.shows("demo@demo-box ~/code/website %").await;
+    hub.rename_terminal("demo-box".into(), started.address.clone(), "site logs".into()).await.unwrap();
+    heard.snapshot(|s| held_name(s, &started.address) == Some("site logs")).await;
+    hub.close_terminal(started.address.clone()).await.unwrap();
+    heard.snapshot(|s| s.loose_terminals.iter().all(|t| t.address != started.address)).await;
+    assert_eq!(screen.closed.recv().await.as_deref(), Some("exited"));
+
+    let id = named(&hub.snapshot(), "dark-mode").id.clone();
+    let part = hub.open_part(id.clone(), NewPart::Terminal).await.unwrap();
+    let address = part.strip_prefix("terminal:").unwrap().to_owned();
+    heard.snapshot(|s| named(s, "dark-mode").terminals.iter().any(|t| t.address == address)).await;
+    hub.rename_part(id.clone(), part.clone(), "preview".into()).await.unwrap();
+    heard.snapshot(|s| named(s, "dark-mode").held.iter().any(|held| held.id == part && held.name.as_deref() == Some("preview"))).await;
+    hub.close_part(id.clone(), part).await.unwrap();
+    heard.snapshot(|s| named(s, "dark-mode").terminals.iter().all(|t| t.address != address)).await;
+
+    let mut shell = Screen::open(&hub, &shell_of(&hub.snapshot(), "dark-mode")).await;
+    hub.run_session_action(id, SessionAction::Stop).await.unwrap();
+    assert_eq!(shell.closed.recv().await.as_deref(), Some("exited"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_run_prints_in_steps_and_ctrl_c_stops_it() {
+    let (hub, _heard) = demo().await;
+    let mut screen = Screen::open(&hub, &hub.snapshot().loose_terminals[0].address).await;
+    screen.shows(PROMPT).await;
+
+    screen.enter("bun test");
+    screen.shows("bun test (demo)").await;
+    screen.shows("(pass) scales cups to pints").await;
+    screen.key(TermKeyCode::Character { text: "c".into() }, true);
+    // That the rest never prints is the shell's own test, which needs no clock: this run may end before the key gets there.
+    screen.until(|text| text.contains("^C") && text.ends_with(PROMPT)).await;
+
+    screen.enter("bun test");
+    screen.until(|text| text.contains("Ran 4 tests") && text.ends_with(PROMPT)).await;
 }
 
 fn sources(directory: &Path) -> Vec<PathBuf> {

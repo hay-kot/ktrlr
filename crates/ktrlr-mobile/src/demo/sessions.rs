@@ -39,8 +39,9 @@ pub(super) fn resume(world: &mut World, id: &str) -> Result<(), RpcError> {
 fn halt(world: &mut World, id: &str) -> Result<(), RpcError> {
     let session = world.session(id)?;
     session.stopped = true;
-    session.shells.clear();
+    let shells = std::mem::take(&mut session.shells);
     let agents: Vec<String> = session.agents.iter().filter(|a| !a.closed).map(|a| a.name.clone()).collect();
+    shells.iter().for_each(|address| world.close_console(address));
     for agent in &agents {
         world.agent(id, agent)?.cut_off();
         world.conversation_changed(id, agent, true);
@@ -73,7 +74,8 @@ pub(super) fn recycle(_: &Arc<Demo>, world: &mut World, params: &Value) -> Reply
     if session.kind == "chat" {
         return Err(RpcError::new(ErrorKind::Unsupported, "A chat has no checkout to recycle."));
     }
-    let machine = session.machine;
+    let (machine, shells) = (session.machine, session.shells.clone());
+    shells.iter().for_each(|address| world.close_console(address));
     world.withdraw_asks(id, None);
     world.sessions.retain(|s| s.id != id);
     world.publish(machine, "session.deleted", json!({"id": id}));

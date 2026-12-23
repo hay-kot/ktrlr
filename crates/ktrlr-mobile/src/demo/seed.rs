@@ -106,7 +106,8 @@ pub(super) fn world() -> World {
     meal_plan(&mut world);
     search_ranking(&mut world);
     let address = world.terminal_address(LOCAL);
-    world.terminals.push(json!({"address": address, "machine": LOCAL, "state": "live", "argv": ["/bin/zsh"], "labels": {}}));
+    let cwd = format!("{HOME}/code/recipes");
+    world.terminals.push(json!({"address": address, "machine": LOCAL, "state": "live", "cwd": cwd, "argv": ["/bin/zsh"], "labels": {}}));
     world
 }
 

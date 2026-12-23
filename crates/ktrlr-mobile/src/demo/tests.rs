@@ -3,15 +3,17 @@
 use super::link::DemoLinks;
 use super::op_names;
 use super::world::rfc3339;
-use crate::hub::answer_call;
+use crate::hub::{Hub, HubListener, HubOptions, LinkState, answer_call};
 use crate::lifecycle::{SessionAction, action_call};
-use crate::model::parse_rfc3339_ms;
+use crate::model::{Snapshot, parse_rfc3339_ms};
 use crate::needs_you::Answer;
 use crate::rpc::{Notices, RpcClient};
+use crate::terminal::{TermPalette, TerminalListener};
 use crate::transport::LinkFactory;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 struct Caller {
     client: RpcClient,
@@ -58,9 +60,11 @@ async fn every_op_of_the_table_answers_the_params_the_client_builds() {
     demo.ok("notification.list", json!({"unread": true, "kind": "mod"})).await;
     let terminals = demo.ok("terminal.list", json!({})).await;
     let loose = terminals["terminals"][0]["address"].clone();
-    demo.ok("terminal.read", json!({"terminal": loose, "lines": 0})).await;
     let (method, params) = answer_call(&Answer::TerminalDigit { terminal: loose.as_str().unwrap().into(), digit: 1 });
-    assert_eq!(demo.refused(method, params).await, ErrorKind::Unsupported);
+    demo.ok(method, params).await;
+    let read = demo.ok("terminal.read", json!({"terminal": loose, "lines": 0})).await;
+    assert_eq!(read["text"], "demo@demo-mac ~/code/recipes % 1");
+    assert_eq!(demo.refused("terminal.read", json!({"terminal": "t999"})).await, ErrorKind::NotFound);
     demo.ok("daemon.paths", json!({"machine": "demo-box"})).await;
     for method in ["repo.list", "agent.check"] {
         demo.ok(method, json!({"machine": "local"})).await;
@@ -129,6 +133,44 @@ async fn dropping_the_links_ends_the_tasks_that_hold_the_state() {
     demo.client.hello().await.unwrap();
     drop(links);
     demo.client.closed().await;
+}
+
+struct Silent;
+
+impl HubListener for Silent {
+    fn on_link(&self, _: LinkState) {}
+
+    fn on_snapshot(&self, _: Snapshot) {}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_hub_leaves_nothing_of_the_demo_behind() {
+    let links = DemoLinks::new();
+    let (state, cores) = (links.state(), links.cores());
+    let options = HubOptions { read_names: true, ..HubOptions::default() };
+    let hub = Hub::new_with(Arc::new(links), Some(Arc::new(cores)), Arc::new(Silent), None, options);
+    hub.start().await;
+    while hub.snapshot().loose_terminals.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let address = hub.snapshot().loose_terminals[0].address.clone();
+    let terminal = hub.open_terminal(address, 40, 20, palette(), Arc::new(Silent)).await.unwrap();
+
+    drop(hub);
+    while state.upgrade().is_some() {
+        tokio::task::yield_now().await;
+    }
+    drop(terminal);
+}
+
+impl TerminalListener for Silent {
+    fn on_dirty(&self) {}
+
+    fn on_closed(&self, _: String) {}
+}
+
+fn palette() -> TermPalette {
+    TermPalette { fg: 0xffffff, bg: 0, cursor: 0xffffff, selection: 0x444444, ansi: vec![0x888888; 16] }
 }
 
 #[test]

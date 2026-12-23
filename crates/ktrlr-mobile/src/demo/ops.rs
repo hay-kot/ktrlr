@@ -1,7 +1,7 @@
 //! The ops the demo daemon answers: every one the phone calls over its daemon link, and the reads among them here.
 
 use super::link::Demo;
-use super::world::{BOX, HOME, LOCAL, World, not_found, text};
+use super::world::{BOX, HOME, LOCAL, World, text};
 use super::{conversation, sessions};
 use ktrlr_proto::{ErrorKind, GENERATION, RpcError};
 use serde_json::{Value, json};
@@ -86,20 +86,33 @@ fn terminal_list(_: &Arc<Demo>, world: &mut World, _: &Value) -> Reply {
 }
 
 fn terminal_read(_: &Arc<Demo>, world: &mut World, params: &Value) -> Reply {
-    let address = text(params, "terminal");
-    let loose = world.terminals.iter().any(|t| t["address"] == address);
-    if !loose && !world.sessions.iter().any(|s| s.shells.iter().any(|shell| shell == address)) {
-        return Err(not_found("that terminal"));
+    let history = params["lines"].as_u64().unwrap_or_default() as usize;
+    Ok(json!({"text": world.terminal_text(text(params, "terminal"), history)?, "complete": true, "how": "screen"}))
+}
+
+/// The bytes a terminal gets for a key `terminal.keys` names. A name it does not know is typed as text.
+fn key_bytes(name: &str) -> &[u8] {
+    match name {
+        "enter" => b"\r",
+        "escape" => b"\x1b",
+        "backspace" => b"\x7f",
+        "up" => b"\x1b[A",
+        "down" => b"\x1b[B",
+        "ctrl+c" => b"\x03",
+        "ctrl+d" => b"\x04",
+        text => text.as_bytes(),
     }
-    Ok(json!({"text": "demo@demo-mac ~ % "}))
+}
+
+fn terminal_keys(_: &Arc<Demo>, world: &mut World, params: &Value) -> Reply {
+    let keys = params["keys"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    let bytes: Vec<u8> = keys.flat_map(|name| key_bytes(name).to_vec()).collect();
+    world.type_into(text(params, "terminal"), &bytes)?;
+    Ok(json!({"turn": 0}))
 }
 
 fn unsupported(message: &str) -> Reply {
     Err(RpcError::new(ErrorKind::Unsupported, message))
-}
-
-fn terminal_keys(_: &Arc<Demo>, _: &mut World, _: &Value) -> Reply {
-    unsupported("The demo cannot type into a terminal.")
 }
 
 fn attach(_: &Arc<Demo>, _: &mut World, _: &Value) -> Reply {

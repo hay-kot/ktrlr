@@ -1,13 +1,22 @@
-//! The demo: a ktrl daemon that lives in memory, so the app runs with no computer. It speaks the protocol over in-memory
-//! pipes, and the hub above it cannot tell the difference. Everything it shows is made up, and it reaches no file, no network
-//! and no process.
+//! The demo: a ktrl daemon and a herdr-core that live in memory, so the app runs with no computer. They speak their
+//! protocols over in-memory pipes, and the hub above them cannot tell the difference. Everything they show is made up, and
+//! they reach no file, no network and no process.
 
+mod commands;
 mod conversation;
+mod core;
+mod document;
+mod files;
+mod git;
+mod keys;
 mod link;
 mod ops;
 mod script;
 mod seed;
 mod sessions;
+mod shell;
+mod style;
+mod terminals;
 #[cfg(test)]
 mod tests;
 mod world;
@@ -23,8 +32,9 @@ impl Hub {
     /// hub and whatever was opened from it.
     #[uniffi::constructor]
     pub fn demo(listener: Arc<dyn HubListener>) -> Arc<Hub> {
-        let options = HubOptions { kex: "demo".into(), ..HubOptions::default() };
-        // The demo has no core channel yet, so its terminals answer `unsupported`; a scripted `CoreStreams` goes here.
-        Hub::new_with(Arc::new(link::DemoLinks::new()), None, listener, None, options)
+        let options = HubOptions { kex: "demo".into(), read_names: true, ..HubOptions::default() };
+        let links = link::DemoLinks::new();
+        let cores = links.cores();
+        Hub::new_with(Arc::new(links), Some(Arc::new(cores)), listener, None, options)
     }
 }
