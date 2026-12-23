@@ -11,4 +11,5 @@ notify = "7"
 tracing = "0.1"
 
 [dev-dependencies]
+ktrlr-test-support = { path = "../test-support" }
 tempfile = "3"

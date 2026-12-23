@@ -1225,17 +1225,23 @@ mod tests {
     fn a_watch_that_is_slow_to_start_does_not_keep_a_stopped_daemon_open() {
         let root = tempfile::tempdir().unwrap();
         let daemon = crate::Daemon::open_for_test(root.path());
-        let roots = Arc::clone(&daemon.inner.workspaces.roots);
-        // Held as a setup thread holds it while fseventsd takes its time.
-        let slow = lock(&roots);
+        let (entered, starts) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let mut slow = Roots::new(true, |_| {});
+        slow.before_start = Some(Box::new(move || {
+            let _ = entered.send(());
+            let _ = held.recv();
+        }));
+        *lock(&daemon.inner.workspaces.roots) = Some(slow);
         lock(&daemon.inner.workspaces.service).watched = None;
         reload(&daemon.inner);
+        starts.recv_timeout(test_support::PATIENCE).expect("the setup reached the slow start");
 
         let open = Arc::downgrade(&daemon.inner);
         daemon.stop();
         drop(daemon);
         test_support::wait_for("the stopped daemon to close", || open.strong_count() == 0);
-        drop(slow);
+        drop(release);
     }
 
     fn seeded_for_rekey(root: &Path) -> crate::Daemon {

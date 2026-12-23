@@ -4,33 +4,54 @@
 //! ran many daemons (the daemon's own tests) had 1,300 starts waiting there, most of them for daemons that had stopped, and
 //! whatever waited behind them stayed open (t-1rxif1kc).
 
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 /// How many starts of this process may wait on fseventsd together. Four keep it busy (48 starts took 29 s one at a time, 10 s four
 /// at a time and 12 s all at once), and more are needed only to get a fair share of it beside other processes.
 const AT_ONCE: usize = 16;
 
-static STARTING: Mutex<usize> = Mutex::new(0);
-static ENDED: Condvar = Condvar::new();
+static TURNS: Turns = Turns::new();
 
-fn starting() -> MutexGuard<'static, usize> {
-    STARTING.lock().unwrap_or_else(PoisonError::into_inner)
+struct Queue {
+    starting: usize,
+    waiting: usize,
 }
 
-struct Turn;
+struct Turns {
+    queue: Mutex<Queue>,
+    ended: Condvar,
+}
 
-impl Turn {
-    fn wait() -> Turn {
-        let mut starting = ENDED.wait_while(starting(), |starting| *starting >= AT_ONCE).unwrap_or_else(PoisonError::into_inner);
-        *starting += 1;
-        Turn
+impl Turns {
+    const fn new() -> Self {
+        Turns { queue: Mutex::new(Queue { starting: 0, waiting: 0 }), ended: Condvar::new() }
+    }
+
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait(&self) -> Turn<'_> {
+        let mut queue = self.queue();
+        queue.waiting += 1;
+        let mut queue = self.ended.wait_while(queue, |queue| queue.starting >= AT_ONCE).unwrap_or_else(PoisonError::into_inner);
+        queue.waiting -= 1;
+        queue.starting += 1;
+        Turn(self)
+    }
+
+    fn start<T>(&self, wanted: impl FnOnce() -> bool, start: impl FnOnce() -> Option<T>) -> Option<T> {
+        let _turn = self.wait();
+        if wanted() { start() } else { None }
     }
 }
 
-impl Drop for Turn {
+struct Turn<'a>(&'a Turns);
+
+impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        *starting() -= 1;
-        ENDED.notify_one();
+        self.0.queue().starting -= 1;
+        self.0.ended.notify_one();
     }
 }
 
@@ -38,8 +59,26 @@ impl Drop for Turn {
 /// `AT_ONCE` starts run together and `wanted` is asked when the turn comes, so a start whose owner went away meanwhile costs nothing.
 /// It can block for many seconds: call it off any path a caller waits on, and hold nothing that has to close.
 pub fn start_in_turn<T>(wanted: impl FnOnce() -> bool, start: impl FnOnce() -> Option<T>) -> Option<T> {
-    let _turn = cfg!(target_os = "macos").then(Turn::wait);
-    if wanted() { start() } else { None }
+    if cfg!(target_os = "macos") {
+        TURNS.start(wanted, start)
+    } else if wanted() {
+        start()
+    } else {
+        None
+    }
+}
+
+/// Tells a start that waits for its turn whether the thread that would use the watch still runs. That thread owns this value, so it
+/// drops when the thread ends, however it ends.
+#[derive(Default)]
+pub struct Running(Arc<()>);
+
+impl Running {
+    /// The `wanted` of [`start_in_turn`]: true until this value drops.
+    pub fn wanted(&self) -> impl Fn() -> bool + Send + use<> {
+        let running = Arc::downgrade(&self.0);
+        move || running.strong_count() > 0
+    }
 }
 
 /// A live watch that stops on a thread of its own when it is dropped. For a watch kept in state that others drop or lock: on
@@ -64,7 +103,10 @@ impl<W: Send + 'static> Drop for StopsApart<W> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
+
+    use test_support::wait_for;
 
     use super::*;
 
@@ -74,12 +116,19 @@ mod tests {
         assert_eq!(start_in_turn(|| true, || Some(1)), Some(1));
     }
 
-    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_watch_is_wanted_until_its_thread_ends() {
+        let running = Running::default();
+        let wanted = running.wanted();
+        assert!(wanted());
+        drop(running);
+        assert!(!wanted());
+    }
+
     #[test]
     fn a_start_is_dropped_when_its_owner_goes_away_while_it_waits_for_its_turn() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
+        // Not the process's own turns, which other tests take too.
+        let turns = Arc::new(Turns::new());
         let (entered, runs) = channel();
         let start = || {
             let (entered, (release, held)) = (entered.clone(), channel::<()>());
@@ -87,14 +136,16 @@ mod tests {
                 entered.send(()).unwrap();
                 held.recv().ok()
             };
-            (release, std::thread::spawn(move || start_in_turn(|| true, start)))
+            let turns = Arc::clone(&turns);
+            (release, std::thread::spawn(move || turns.start(|| true, start)))
         };
         let others: Vec<_> = (0..AT_ONCE).map(|_| start()).collect();
         others.iter().for_each(|_| runs.recv().unwrap());
 
         let wanted = Arc::new(AtomicBool::new(true));
-        let asked = Arc::clone(&wanted);
-        let waiting = std::thread::spawn(move || start_in_turn(|| asked.load(Ordering::SeqCst), || Some(())));
+        let (asked, queue) = (Arc::clone(&wanted), Arc::clone(&turns));
+        let waiting = std::thread::spawn(move || queue.start(|| asked.load(Ordering::SeqCst), || Some(())));
+        wait_for("the start over the limit to wait for its turn", || turns.queue().waiting == 1);
         wanted.store(false, Ordering::SeqCst);
         for (release, other) in others {
             release.send(()).unwrap();

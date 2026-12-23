@@ -23,6 +23,9 @@ pub(crate) struct Roots {
     /// The folders asked for, as given and as the OS names them (FSEvents reports `/private/tmp` for `/tmp`).
     wanted: Arc<RwLock<BTreeSet<PathBuf>>>,
     os: os::Watches,
+    /// Runs where a slow fseventsd would block, so a test can hold a start there.
+    #[cfg(test)]
+    pub(crate) before_start: Option<Box<dyn Fn() + Send>>,
 }
 
 impl Roots {
@@ -40,7 +43,14 @@ impl Roots {
             }
             handler(event);
         });
-        Roots { handler, file_events, wanted, os: os::Watches::default() }
+        Roots {
+            handler,
+            file_events,
+            wanted,
+            os: os::Watches::default(),
+            #[cfg(test)]
+            before_start: None,
+        }
     }
 
     /// Watches `dirs` and their direct entries from now on. Blocks while a new watch starts, which takes seconds on a loaded macOS,
@@ -51,6 +61,10 @@ impl Roots {
             return false;
         }
         *self.wanted.write().unwrap_or_else(|e| e.into_inner()) = dirs.iter().flat_map(|dir| [dir.clone(), std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone())]).collect();
+        #[cfg(test)]
+        if let Some(before_start) = &self.before_start {
+            before_start();
+        }
         self.os.set(dirs, &self.handler, wanted)
     }
 

@@ -4,7 +4,7 @@
 
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
 use notify::{RecursiveMode, Watcher};
@@ -13,7 +13,7 @@ mod look;
 mod turn;
 
 pub use look::{LOOK_EVERY, LOOK_WHEN_PROVEN, LookPace};
-pub use turn::{StopsApart, start_in_turn};
+pub use turn::{Running, StopsApart, start_in_turn};
 
 /// Editors save in several steps (truncate, write, rename); one load after the burst is enough.
 const DEBOUNCE: Duration = Duration::from_millis(100);
@@ -60,15 +60,14 @@ pub fn start(thread_name: &str, folder: &Path, file: &'static str, file_events: 
     let folder = folder.to_path_buf();
     let events = tx.clone();
     let setup_name = format!("{thread_name}-setup");
-    // Lives as long as the thread, so a setup that waits for its turn can tell that the watch ended.
-    let running = Arc::new(());
+    let running = Running::default();
     std::thread::Builder::new().name(thread_name.into()).spawn(move || {
         let path = folder.join(file);
         // Set up apart: it can take longer than a test waits for an edit to apply, and the stat check must run meanwhile.
         if file_events {
-            let wanted = Arc::downgrade(&running);
+            let wanted = running.wanted();
             let spawned = std::thread::Builder::new().name(setup_name).spawn(move || {
-                if let Some(watcher) = start_in_turn(|| wanted.strong_count() > 0, || watch_folder(&folder, file, events.clone())) {
+                if let Some(watcher) = start_in_turn(wanted, || watch_folder(&folder, file, events.clone())) {
                     let _ = events.send(Signal::Watching(watcher));
                 }
             });
@@ -180,6 +179,24 @@ mod tests {
                 break;
             }
         }
+    }
+
+    #[test]
+    fn a_file_watch_goes_live_and_applies_an_edit_the_stat_check_cannot_see() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, next) = (dir.path().join("daemon.json"), dir.path().join("next.json"));
+        std::fs::write(&file, "old").unwrap();
+        std::fs::write(&next, "new").unwrap();
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::fs::File::options().write(true).open(&next).unwrap().set_modified(modified).unwrap();
+        assert_eq!(stamp(&file), stamp(&next));
+        let (tx, rx) = mpsc::channel();
+        let read = file.clone();
+        let _watch = watch("config-live-test", dir.path(), "daemon.json", move || tx.send(std::fs::read_to_string(&read).unwrap_or_default()).is_ok()).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(60)).unwrap(), "old");
+
+        std::fs::rename(&next, &file).unwrap();
+        test_support::wait_for("the file watch to apply the edit", || rx.try_iter().any(|text| text == "new"));
     }
 
     /// The thread owns `reload`, so the closure's sender drops, and the receiver disconnects, only when the thread ends.

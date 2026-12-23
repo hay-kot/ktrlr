@@ -122,7 +122,7 @@ fn prune(state: &mut State, now: Instant) {
 fn watch_folder_soon(inner: &Arc<Inner>, dir: PathBuf, look: mpsc::Sender<()>) {
     let reach = Arc::downgrade(inner);
     let spawned = std::thread::Builder::new().name("file-watch-setup".into()).spawn(move || {
-        let Some(watcher) = start_in_turn(|| crate::is_running(&reach), || watch_folder(&dir, look.clone())) else { return };
+        let Some(watcher) = start_in_turn(|| needs_folder(&reach, &dir), || watch_folder(&dir, look.clone())) else { return };
         let Some(inner) = reach.upgrade() else { return };
         let mut state = lock(&inner.file_watch.state);
         if state.dirs.contains_key(&dir) {
@@ -135,6 +135,11 @@ fn watch_folder_soon(inner: &Arc<Inner>, dir: PathBuf, look: mpsc::Sender<()>) {
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "cannot start a file watch");
     }
+}
+
+/// Whether the daemon runs and a lease still holds the folder: the last one can end while the start waits for its turn.
+fn needs_folder(reach: &Weak<Inner>, dir: &Path) -> bool {
+    crate::is_running(reach) && reach.upgrade().is_some_and(|inner| lock(&inner.file_watch.state).dirs.contains_key(dir))
 }
 
 fn watch_folder(dir: &Path, look: mpsc::Sender<()>) -> Option<RecommendedWatcher> {
@@ -220,5 +225,22 @@ mod tests {
         prune(&mut state, now);
         assert_eq!(state.files.keys().collect::<Vec<_>>(), vec![Path::new("/a/two.md")]);
         assert_eq!(state.dirs, HashMap::from([(PathBuf::from("/a"), 1)]));
+    }
+
+    #[test]
+    fn a_folder_is_needed_while_a_lease_holds_it_and_the_daemon_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(root.path());
+        let (reach, now) = (Arc::downgrade(&daemon.inner), Instant::now());
+        watched(&mut lock(&daemon.inner.file_watch.state), "/a/one.md", "/a", now + LEASE);
+        assert!(needs_folder(&reach, Path::new("/a")));
+        assert!(!needs_folder(&reach, Path::new("/b")));
+
+        prune(&mut lock(&daemon.inner.file_watch.state), now + LEASE);
+        assert!(!needs_folder(&reach, Path::new("/a")), "the lease ended");
+
+        watched(&mut lock(&daemon.inner.file_watch.state), "/a/one.md", "/a", now + LEASE);
+        daemon.stop();
+        assert!(!needs_folder(&reach, Path::new("/a")), "the daemon stopped");
     }
 }
