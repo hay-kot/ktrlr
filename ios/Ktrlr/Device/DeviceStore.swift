@@ -42,7 +42,7 @@ struct Device: Codable, Equatable, Identifiable {
         if let routes = try values.decodeIfPresent([DeviceRoute].self, forKey: .routes) {
             self.routes = routes
         } else {
-            // Before routes a device was one address that was always used, which is what "any other network" does with no Wi-Fi rule.
+            // Before routes a device was one address that was always used, which is what `anyOtherNetwork` does with no Wi-Fi rule.
             let host = try values.decode(String.self, forKey: .host)
             let port = try values.decodeIfPresent(UInt16.self, forKey: .port) ?? 22
             routes = [DeviceRoute(host: host, port: port)]

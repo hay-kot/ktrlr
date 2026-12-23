@@ -50,15 +50,14 @@ hooks=$(xcrun strings - "$binary" | grep -o 'KTRLR_[A-Z_]*' | sort -u | grep -vx
 
 uuid() { xcrun dwarfdump --uuid "$1" | awk '{ print $2 }'; }
 [ -f "$symbols" ] || fail "the archive has no dSYM"
-[ "$(uuid "$binary")" = "$(uuid "$symbols")" ] || fail "the dSYM is not of this binary"
+[ -n "$(uuid "$binary")" ] && [ "$(uuid "$binary")" = "$(uuid "$symbols")" ] || fail "the dSYM is not of this binary"
 # Rust's mangled names start with _ZN or _R. The Swift bindings have ktrlr_mobile in their names too.
-address=$(xcrun nm "$symbols" | awk '/ [tT] _+(ZN|R).*ktrlr_mobile/ { print $1; exit }')
-[ -n "$address" ] || fail "the dSYM has no symbol of the Rust core"
-frame=$(xcrun atos -o "$symbols" -arch arm64 "0x$address")
-case $frame in
-  *.rs:[0-9]*) echo "ios-archive: the dSYM names Rust frames, such as $frame" ;;
-  *) fail "the dSYM does not name a Rust frame: $frame" ;;
-esac
+# A few of them have no line of their own, because the linker merged them, so it asks for many.
+xcrun nm "$symbols" | awk '/ [tT] _+(ZN|R).*ktrlr_mobile/ && n++ < 100 { print "0x" $1 }' > "$out/addresses"
+[ -s "$out/addresses" ] || fail "the dSYM has no symbol of the Rust core"
+frame=$(xcrun atos -o "$symbols" -arch arm64 -f "$out/addresses" | grep -m1 '\.rs:[0-9]' || true)
+[ -n "$frame" ] || fail "the dSYM does not name a Rust frame"
+echo "ios-archive: the dSYM names Rust frames, such as $frame"
 
 if [ -z "$team" ]; then
   echo "ios-archive: build $build is in $archive, unsigned. Set a team to export a file for the App Store."

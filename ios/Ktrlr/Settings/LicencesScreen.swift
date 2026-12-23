@@ -47,12 +47,17 @@ struct LicenceText: View {
         VStack(spacing: 0) {
             PageHeader(title: licence.name) { PageMark() }
             ScrollView {
-                Text(licence.text)
-                    .font(.footnote)
-                    .foregroundStyle(theme.color("foreground"))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
+                // One Text of the longest licence (48,000 characters) is taller than a layer can draw.
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(licence.text.components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, paragraph in
+                        Text(paragraph)
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(theme.color("foreground"))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
             }
         }
         .background(theme.color("background"))

@@ -72,7 +72,7 @@
     },
     {
       "name": "musl (math routines in the Zig runtime)",
-      "source": "Zig 0.16.0 lib/libc/musl/COPYRIGHT; official Linux app builds use system glibc, not musl.",
+      "source": "Zig 0.16.0 lib/libc/musl/COPYRIGHT",
       "files": [
         "licenses/musl.txt"
       ]
