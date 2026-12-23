@@ -249,7 +249,7 @@ ktrlr do drive.open --project local/drive/acme/api --path plans/export.md
 ssh box ktrl core stdio
 ```
 
-`ktrl core stdio` connects stdin and stdout to the machine's herdr-core, in ktrlr's core session. A client that reaches the machine over ssh uses it to show that machine's terminals. The experimental iPhone app does this.
+`ktrl core stdio` connects stdin and stdout to the machine's herdr-core, in ktrlr's core session. A client that reaches the machine over ssh uses it to show that machine's terminals. The iPhone app does this.
 
 The relay speaks herdr-core's own framed protocol (`hc connect`). It adds no op, and the daemon does not take part. It ends when either side closes. `KTRLR_HC` sets the `hc` binary and `KTRLR_HC_SESSION` sets the core session. If herdr-core is not installed, start the ktrlr app on the machine once.
 

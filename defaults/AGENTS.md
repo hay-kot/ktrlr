@@ -2777,7 +2777,7 @@ when the feature is on again; only closing a tab removes it.
 - `phone.pair {"machine"?: "box"}` opens Pair a phone (also Settings >
   Machines > Pair a phone, for this computer): a QR code and a `ktrlr://pair`
   link with the machine's ssh user, host, port and host key, which the
-  experimental Ktrlr iPhone app scans in Add a device. It pins the host key
+  Ktrlr iPhone app scans in Add a device. It pins the host key
   from the code. Another address (a Tailscale name) is in the code only when
   the machine has one. The code holds no secret: the phone's public key
   still goes into `~/.ssh/authorized_keys` on the machine by hand. The

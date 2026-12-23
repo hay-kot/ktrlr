@@ -63,7 +63,7 @@ if [ -n "$SSH_CONNECTION" ] && [ -z "$HC_SESSION" ]; then export HC_SESSION=ktrl
 
 ## Pair the iPhone app
 
-The Ktrlr iPhone app is experimental. A pairing code gives it the computer's address and ssh host key, so you do not type them.
+The Ktrlr iPhone app is not in the App Store yet. To build it from source, follow [its README](https://github.com/hay-kot/ktrlr/blob/main/ios/README.md). A pairing code gives it the computer's address and ssh host key, so you do not type them.
 
 1. In ktrlr on the computer, open **Settings > Machines** and click **Pair a phone**.
 2. In the iPhone app, open **Add a device** and tap **Scan the code**. Point the camera at the code.

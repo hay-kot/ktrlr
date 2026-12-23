@@ -162,7 +162,7 @@ mise run install
 ```
 
 `mise tasks` lists every task.
-On a Mac, `mise run test` ends with the experimental iOS app's tests, which need the pinned `hc` the app unpacks on its first run and, for the Swift part, Xcode: `KTRLR_MOBILE_TESTS=none mise run test` leaves them out ([ios/README.md](ios/README.md)).
+On a Mac, `mise run test` ends with the iOS app's tests, which need the pinned `hc` the app unpacks on its first run and, for the Swift part, Xcode: `KTRLR_MOBILE_TESTS=none mise run test` leaves them out ([ios/README.md](ios/README.md)).
 The platform installer builds a release and adds the app to your desktop.
 On Linux it links to this checkout, so keep the checkout in place.
 Quit and reopen Ktrlr to use the new build.

@@ -1,6 +1,6 @@
 # ktrlr for iOS
 
-The iOS app is an experiment. It is not in a release, nothing ships it, and it can change or go away without notice.
+The iPhone app is on its way to the App Store (`docs/app-store.md`). No release ships it yet, so build it from here.
 
 A SwiftUI app on a shared Rust core. The core (`crates/ktrlr-mobile`) is a client of the ktrl daemon's JSON-RPC protocol, exposed to Swift through UniFFI. The app is a view over that core and holds no domain logic. One tree of every machine, repository, session, agent and terminal is the whole app: it reads the hub live, a chat or terminal opens under a one-row header that names its session, New session starts one, and Add a device connects the app to a real hub over ssh; Settings lists the device and its key.
 

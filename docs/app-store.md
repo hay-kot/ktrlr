@@ -135,4 +135,5 @@ The app links to both pages, so they must be live before the review. The drafts 
 6. **Hayden:** upload the file with Transporter or `xcrun altool`.
 7. **Hayden:** install the build from TestFlight. Pair a real computer, lock and unlock the app, and check that Face ID asks once.
 8. **Hayden:** fill in the version with the text, the pictures and the answers on this page. Submit it for review, with release by hand.
+9. When the app is in the store, put its link in `site/docs/guides/remote-access.md` in place of the line that says it is not there yet, and update the first line of `ios/README.md`.
 

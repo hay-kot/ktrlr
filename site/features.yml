@@ -115,12 +115,12 @@ features:
   - { id: ports, area: Machines, title: Port forwarding and localhost links, page: guides/machines.md#forward-a-port, status: page, media: none, since: 0.1.68 }
   - { id: ports-listening, area: Machines, title: Listening ports of remote sessions in the machine menu, page: guides/machines.md#forward-a-port, status: page, media: none, since: 0.1.257 }
   - { id: remote-access, area: Machines, title: Reach ktrlr from a phone or another computer, page: guides/remote-access.md, status: page, media: none, since: 0.1.39 }
-  - { id: phone-pair, area: Machines, title: Pair a phone with a QR code (experimental iPhone app), page: guides/remote-access.md#pair-the-iphone-app, status: page, media: none, since: 0.1.306 }
-  - { id: phone-demo, area: Machines, title: Try the iPhone app without a computer (experimental iPhone app), page: guides/remote-access.md#try-the-iphone-app-without-a-computer, status: page, media: none, since: 0.1.338 }
-  - { id: phone-agent-picker, area: Sessions, title: One tree of sessions with their agents and terminals on the iPhone app (experimental), page: guides/remote-access.md#find-your-way-in-the-iphone-app, status: page, media: none, since: 0.1.314 }
-  - { id: phone-parts, area: Sessions, title: Start, rename and close a session's agents and terminals from the iPhone app (experimental), page: guides/remote-access.md#add-an-agent-or-terminal-from-the-iphone, status: page, media: none, since: 0.1.325 }
-  - { id: phone-terminal, area: Sessions, title: Start a plain terminal from the iPhone app (experimental), page: guides/remote-access.md#start-a-terminal-from-the-iphone, status: page, media: none, since: 0.1.316 }
-  - { id: phone-resume, area: Sessions, title: Resume a past conversation in a new session from the iPhone app (experimental), page: guides/remote-access.md#resume-a-conversation-from-the-iphone, status: page, media: none, since: 0.1.316 }
+  - { id: phone-pair, area: Machines, title: Pair a phone with a QR code (iPhone app), page: guides/remote-access.md#pair-the-iphone-app, status: page, media: none, since: 0.1.306 }
+  - { id: phone-demo, area: Machines, title: Try the iPhone app without a computer (iPhone app), page: guides/remote-access.md#try-the-iphone-app-without-a-computer, status: page, media: none, since: 0.1.338 }
+  - { id: phone-agent-picker, area: Sessions, title: One tree of sessions with their agents and terminals on the iPhone app, page: guides/remote-access.md#find-your-way-in-the-iphone-app, status: page, media: none, since: 0.1.314 }
+  - { id: phone-parts, area: Sessions, title: Start, rename and close a session's agents and terminals from the iPhone app, page: guides/remote-access.md#add-an-agent-or-terminal-from-the-iphone, status: page, media: none, since: 0.1.325 }
+  - { id: phone-terminal, area: Sessions, title: Start a plain terminal from the iPhone app, page: guides/remote-access.md#start-a-terminal-from-the-iphone, status: page, media: none, since: 0.1.316 }
+  - { id: phone-resume, area: Sessions, title: Resume a past conversation in a new session from the iPhone app, page: guides/remote-access.md#resume-a-conversation-from-the-iphone, status: page, media: none, since: 0.1.316 }
   - { id: session-create-resume, area: Sessions, title: Start a session on a past conversation (ktrl session create --resume), page: guides/sessions.md#resume-a-past-conversation, status: page, media: none, since: 0.1.316 }
   - { id: debug, area: Machines, title: ktrl debug stats and profile, page: guides/machines.md#troubleshoot-a-machine, status: page, media: none, since: 0.1.200 }
 
