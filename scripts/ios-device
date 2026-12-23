@@ -7,6 +7,7 @@
 # lands in the public repo. KTRLR_DEVICE picks the iPhone (a UDID or a name); default: the first paired physical iPhone.
 # KTRLR_IOS_BUNDLE_ID (or the gitignored ios/.bundle-id) overrides the app ID: an app ID belongs to the first team that
 # registers it, so a second team needs its own. A free personal team's profile lasts 7 days: run this again to re-sign.
+# Push needs a paid team, so the build leaves its entitlements out unless KTRLR_IOS_PUSH=1.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -29,10 +30,16 @@ udid=$(jq -r --arg want "$want" '
   ][0].hardwareProperties.udid // empty' "$devices")
 [ -n "$udid" ] || { echo "ios-device: no paired iPhone found${want:+ named $want}; plug it in and trust this Mac" >&2; exit 1; }
 
+entitlements=Ktrlr/Ktrlr.entitlements
+if [ "${KTRLR_IOS_PUSH:-}" != 1 ]; then
+  entitlements=Ktrlr/KtrlrNoPush.entitlements
+  echo "ios-device: signing without push (a free personal team cannot sign it); KTRLR_IOS_PUSH=1 keeps it in"
+fi
+
 mise run ios-core
 nice -n 10 xcodebuild build -project ios/Ktrlr.xcodeproj -scheme Ktrlr -configuration Debug \
   -destination "platform=iOS,id=$udid" -derivedDataPath ios/build-device -allowProvisioningUpdates \
-  DEVELOPMENT_TEAM="$team" PRODUCT_BUNDLE_IDENTIFIER="$bundle" CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic
+  DEVELOPMENT_TEAM="$team" KTRLR_APP_ID="$bundle" KTRLR_APP_ENTITLEMENTS="$entitlements" CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic
 
 app=ios/build-device/Build/Products/Debug-iphoneos/Ktrlr.app
 xcrun devicectl device install app --device "$udid" "$app"

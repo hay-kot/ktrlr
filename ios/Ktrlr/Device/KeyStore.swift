@@ -152,9 +152,9 @@ final class KeyStore: KeySigner, @unchecked Sendable {
     }
 }
 
-/// Where the key material lives. The Keychain, except for the software key when the app has no Keychain entitlement: the simulator
-/// build is not code signed, so the Keychain answers errSecMissingEntitlement, and the throwaway simulator key goes to a protected
-/// file instead. A signed build never takes that path, and the Secure Enclave handle always needs the Keychain.
+/// Where the key material lives. The Keychain, except for the software key when the app has no Keychain entitlement: an unsigned
+/// simulator build gets errSecMissingEntitlement, and the throwaway simulator key goes to a protected file instead. A signed
+/// build writes no such file but still reads one an unsigned install left, and the Secure Enclave handle always needs the Keychain.
 private enum Keychain {
     private static func query(_ service: String, _ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]

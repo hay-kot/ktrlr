@@ -12,6 +12,9 @@ struct KtrlrApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        #if DEBUG
+        DebugPush.start()
+        #endif
         let deviceStore = DeviceStore(url: Self.devicesFile())
         let lock = AppLock.standard { deviceStore.mayHoldDevices }
         let keyAuthentication = lock.keyAuthentication

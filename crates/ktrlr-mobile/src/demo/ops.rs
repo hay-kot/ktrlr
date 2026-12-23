@@ -1,7 +1,7 @@
 //! The ops the demo daemon answers: every one the phone calls over its daemon link, and the reads among them here.
 
 use super::link::Demo;
-use super::world::{BOX, HOME, LOCAL, World, text};
+use super::world::{BOX, HOME, LOCAL, World, now_ms, rfc3339, text};
 use super::{conversation, sessions};
 use ktrlr_proto::{ErrorKind, GENERATION, RpcError};
 use serde_json::{Value, json};
@@ -20,6 +20,10 @@ const OPS: &[(&str, Handler)] = &[
     ("terminal.keys", terminal_keys),
     ("workspace.list", workspace_list),
     ("notification.list", notification_list),
+    ("notification.read", notification_read),
+    ("push.list", push_list),
+    ("push.register", push_register),
+    ("push.unregister", push_unregister),
     ("daemon.paths", daemon_paths),
     ("repo.list", repo_list),
     ("agent.check", agent_check),
@@ -131,6 +135,35 @@ fn workspace_list(_: &Arc<Demo>, _: &mut World, _: &Value) -> Reply {
 fn notification_list(_: &Arc<Demo>, world: &mut World, params: &Value) -> Reply {
     let wanted = |row: &&Value| params["kind"].as_str().is_none_or(|kind| row["kind"] == kind) && (params["unread"] != true || row["read_at"].is_null());
     Ok(json!({"notifications": world.notifications.iter().filter(wanted).collect::<Vec<_>>()}))
+}
+
+fn notification_read(_: &Arc<Demo>, world: &mut World, params: &Value) -> Reply {
+    let bare = |id: &Value| id.as_str().map(|id| id.rsplit('/').next().unwrap_or(id).to_owned());
+    let machine = params["machine"].as_str().unwrap_or(LOCAL);
+    let targeted = |row: &Value| row["machine"] == machine && ["session", "agent", "terminal"].iter().all(|key| params[*key].is_null() || bare(&row[*key]) == bare(&params[*key]));
+    let now = rfc3339(now_ms());
+    let mut read = Vec::new();
+    for row in world.notifications.iter_mut().filter(|row| row["read_at"].is_null() && targeted(row)) {
+        row["read_at"] = json!(now);
+        read.push(row["id"].clone());
+    }
+    if !read.is_empty() {
+        world.publish(machine, "notification", json!({"machine": machine, "op": "read", "ids": read}));
+    }
+    Ok(json!({"changed": read.len()}))
+}
+
+/// The demo has no relay, so the app never offers to register with it.
+fn push_list(_: &Arc<Demo>, _: &mut World, _: &Value) -> Reply {
+    Ok(json!({"machine": LOCAL, "relay": "", "phones": []}))
+}
+
+fn push_register(_: &Arc<Demo>, _: &mut World, _: &Value) -> Reply {
+    unsupported("The demo sends no notifications.")
+}
+
+fn push_unregister(_: &Arc<Demo>, _: &mut World, params: &Value) -> Reply {
+    Ok(json!({"machine": LOCAL, "device": params["device"], "removed": false}))
 }
 
 fn daemon_paths(_: &Arc<Demo>, _: &mut World, params: &Value) -> Reply {

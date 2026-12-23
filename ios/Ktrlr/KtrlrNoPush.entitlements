@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- For a free personal team, which cannot sign the push entitlements (scripts/ios-device). -->
+	<!-- The app's own group stays first: an item saved without a group, such as the ssh key, lands there. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(KTRLR_APP_ID)</string>
+		<string>$(AppIdentifierPrefix)$(KTRLR_APP_ID).shared</string>
+	</array>
+</dict>
+</plist>

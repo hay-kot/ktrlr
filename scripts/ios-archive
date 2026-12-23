@@ -35,17 +35,28 @@ else
 fi
 nice -n 10 xcodebuild archive -project ios/Ktrlr.xcodeproj -scheme Ktrlr -configuration Release \
   -destination "generic/platform=iOS" -derivedDataPath "$out/derived" -archivePath "$archive" \
-  PRODUCT_BUNDLE_IDENTIFIER="$bundle" CURRENT_PROJECT_VERSION="$build" "$@"
+  KTRLR_APP_ID="$bundle" CURRENT_PROJECT_VERSION="$build" "$@"
 
 app=$archive/Products/Applications/Ktrlr.app
 binary=$app/Ktrlr
 symbols=$archive/dSYMs/Ktrlr.app.dSYM/Contents/Resources/DWARF/Ktrlr
+appex=$app/PlugIns/KtrlrPush.appex
+appex_symbols=$archive/dSYMs/KtrlrPush.appex.dSYM/Contents/Resources/DWARF/KtrlrPush
 
 [ "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$build" ] || fail "the app's build number is not $build"
 scripts/ios-privacy-check "$app"
 
+plist() { plutil -extract "$2" raw "$1/Info.plist"; }
+[ -f "$appex/KtrlrPush" ] || fail "the app holds no notification service extension"
+[ "$(plist "$appex" CFBundleIdentifier)" = "$bundle.push" ] || fail "the extension's bundle id is not $bundle.push"
+for key in CFBundleShortVersionString CFBundleVersion; do
+  [ "$(plist "$appex" $key)" = "$(plist "$app" $key)" ] || fail "the extension's $key is not the app's"
+done
+[ -f "$appex_symbols" ] || fail "the archive has no dSYM of the extension"
+! xcrun nm "$appex_symbols" | grep -q ktrlr_mobile || fail "the extension holds the Rust core"
+
 # KTRLR_HC is in the command the hub runs, and the shared core client reads KTRLR_HC_SESSION. The debug hooks have other names.
-hooks=$(xcrun strings - "$binary" | grep -o 'KTRLR_[A-Z_]*' | sort -u | grep -vx -e KTRLR_HC -e KTRLR_HC_SESSION || true)
+hooks=$(cat "$binary" "$appex/KtrlrPush" | xcrun strings - | grep -o 'KTRLR_[A-Z_]*' | sort -u | grep -vx -e KTRLR_HC -e KTRLR_HC_SESSION || true)
 [ -z "$hooks" ] || fail "the release binary holds debug hooks: $hooks"
 
 uuid() { xcrun dwarfdump --uuid "$1" | awk '{ print $2 }'; }

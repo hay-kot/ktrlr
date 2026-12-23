@@ -58,6 +58,11 @@ async fn every_op_of_the_table_answers_the_params_the_client_builds() {
         demo.ok(method, json!({})).await;
     }
     demo.ok("notification.list", json!({"unread": true, "kind": "mod"})).await;
+    demo.ok("notification.read", json!({"machine": "local", "session": "s-none"})).await;
+    assert_eq!(demo.ok("push.list", json!({"machine": "local"})).await["relay"], "");
+    let phone = json!({"machine": "local", "device": "d1", "name": "Phone", "handle": "h", "relay": "r", "key": "k", "show_question": false});
+    assert_eq!(demo.refused("push.register", phone).await, ErrorKind::Unsupported);
+    assert_eq!(demo.ok("push.unregister", json!({"machine": "local", "device": "d1"})).await["removed"], false);
     let terminals = demo.ok("terminal.list", json!({})).await;
     let loose = terminals["terminals"][0]["address"].clone();
     let (method, params) = answer_call(&Answer::TerminalDigit { terminal: loose.as_str().unwrap().into(), digit: 1 });
@@ -124,6 +129,20 @@ async fn every_op_of_the_table_answers_the_params_the_client_builds() {
 
     assert_eq!(demo.called, op_names().into_iter().map(str::to_owned).collect(), "a new op in the table needs a call here");
     assert_eq!(demo.client.call("session.teleport", json!({})).await.unwrap_err().kind(), ErrorKind::UnknownMethod);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_marks_the_rows_of_its_target_once() {
+    let links = DemoLinks::new();
+    let (mut demo, _notices) = Caller::new(&links).await;
+    let sessions = demo.ok("session.list", json!({})).await;
+    let session = id_of(&sessions, "import-from-url");
+    links.state().upgrade().unwrap().world().notify_done(&session);
+
+    let target = json!({"machine": "local", "session": session.rsplit('/').next()});
+    assert_eq!(demo.ok("notification.read", target.clone()).await["changed"], 1);
+    assert_eq!(demo.ok("notification.read", target).await["changed"], 0);
+    assert_eq!(demo.ok("notification.list", json!({"unread": true})).await["notifications"], json!([]));
 }
 
 #[tokio::test(start_paused = true)]

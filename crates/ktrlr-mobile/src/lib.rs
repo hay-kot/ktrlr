@@ -15,6 +15,7 @@ pub mod pairing;
 pub mod parts;
 pub mod past_conversations;
 pub mod poke;
+pub mod push;
 pub mod route;
 pub mod rpc;
 pub mod signer;

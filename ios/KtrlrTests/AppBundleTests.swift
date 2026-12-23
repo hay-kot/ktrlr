@@ -25,6 +25,18 @@ final class AppBundleTests: XCTestCase {
         }
     }
 
+    func testTheNotificationExtensionIsInsideAndMatchesTheApp() throws {
+        let plugins = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
+        let appex = try XCTUnwrap(Bundle(url: plugins.appendingPathComponent("KtrlrPush.appex")))
+        XCTAssertEqual(appex.bundleIdentifier, try XCTUnwrap(Bundle.main.bundleIdentifier) + ".push")
+        for key in ["CFBundleShortVersionString", "CFBundleVersion", "KtrlrNoteKeyGroup"] {
+            XCTAssertEqual(appex.object(forInfoDictionaryKey: key) as? String, try info(key, String.self), key)
+        }
+        let ext = try XCTUnwrap(appex.object(forInfoDictionaryKey: "NSExtension") as? [String: String])
+        XCTAssertEqual(ext["NSExtensionPointIdentifier"], "com.apple.usernotifications.service")
+        XCTAssertEqual(ext["NSExtensionPrincipalClass"], "KtrlrPush.NotificationService")
+    }
+
     func testItDeclaresItsOwnEncryption() throws {
         XCTAssertTrue(try info("ITSAppUsesNonExemptEncryption", Bool.self))
     }

@@ -78,6 +78,7 @@ final class DeviceManager {
     func remove(_ device: Device, from hub: HubStore) {
         hub.detach()
         store.remove(device.id)
+        PushKeyStore().delete(device.id)
         HubCache.remove(for: device.id.uuidString)
         changedKeyDismissed = false
     }
