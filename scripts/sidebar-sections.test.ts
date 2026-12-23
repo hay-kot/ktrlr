@@ -13,7 +13,7 @@ async function sections(root: unknown, off: string[] = []) {
   const overlays: unknown[] = [];
   const heights: number[] = [];
   const { findNode } = await loadUi();
-  const mod = await load("sections.js", ["sidebarSections", "toggleSection", "openSectionsMenu", "moveTarget", "moveSection", "isCollapsed", "toggleCollapsed", "isAuto", "toggleAuto", "canAuto", "SectionHeight", "groupedSections"], {
+  const mod = await load("sections.js", ["sidebarSections", "toggleSection", "openSectionsMenu", "moveTarget", "moveSection", "isCollapsed", "toggleCollapsed", "isAuto", "toggleAuto", "canAuto", "SectionHeight", "groupedSections", "footerDrawsRule"], {
     layout: () => root, nodeEnabled: (id: string) => !off.includes(id), findNode,
     run: (...args: unknown[]) => actions.push(args), openOverlay: (spec: unknown) => overlays.push(spec),
     setSectionHeight: (px: number) => heights.push(px),
@@ -46,6 +46,16 @@ test("the Sections menu groups sections under headings: Pinned alone, then Work,
     ["Other", ["notes"]],
   ]);
   expect(s.groupedSections(all.filter(x => x.id === "drive")).map((g: { heading: string }) => g.heading)).toEqual(["Files"]);
+});
+
+test("the footer's hairline: the shipped layouts draw it as their own row, any other layout gets it from the foot part", async () => {
+  const foot = { mod: "sidebar", props: { part: "foot" } };
+  expect((await sections(await page("code"))).footerDrawsRule()).toBe(false);
+  expect((await sections(await page("main"))).footerDrawsRule()).toBe(false);
+  const oneBlock = { id: "sidebar", type: "column", children: [{ id: "sidebar-footer", type: "block", content: foot }] };
+  expect((await sections(oneBlock)).footerDrawsRule()).toBe(true);
+  const renamed = { id: "side", type: "column", children: [{ id: "my-foot", type: "block", content: foot }] };
+  expect((await sections(renamed)).footerDrawsRule()).toBe(true);
 });
 
 test("Workflows has its own icon, not the Sessions branch", async () => {

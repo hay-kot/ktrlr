@@ -80,7 +80,7 @@ pub enum ButtonTone {
 /// The page bar's one icon button. `icon` is an asset path (`mods/<mod>/<name>.svg`). The count's badge is always
 /// there and fades out at 0, so a count that comes and goes never moves the bar. Clicks belong to the caller.
 /// `text` (a mod's short reading, "42%") sits right of the icon in the icon's ink; the button is at least as wide as
-/// both and grows to fill its parent's row.
+/// both and as wide as its parent.
 pub fn bar_button(id: impl Into<SharedString>, icon: &str, label: impl Into<SharedString>, count: usize, enabled: bool, tone: ButtonTone, text: Option<SharedString>) -> Stateful<Div> {
     let id: SharedString = id.into();
     let label: SharedString = label.into();
@@ -91,11 +91,12 @@ pub fn bar_button(id: impl Into<SharedString>, icon: &str, label: impl Into<Shar
     };
     let brightens = enabled && tone == ButtonTone::Plain;
     let group = SharedString::from(format!("{id}-group"));
-    let button = div().id(id).group(group.clone()).relative().flex_none().flex().items_center().justify_center().rounded(z(BUTTON_RADIUS));
+    let selector = id.to_string();
+    let button = div().id(id).debug_selector(move || selector).group(group.clone()).relative().flex_none().flex().items_center().justify_center().rounded(z(BUTTON_RADIUS));
     let button = match &text {
-        // It grows to the width its parent gives it, so in a slot it fills the mod's `slot_width` and its hover fill
-        // ends where the next gap starts, whatever the reading is now.
-        Some(_) => button.flex_grow(1.0).flex_shrink_0().h(z(BUTTON)).min_w(z(BUTTON)).px(z(BUTTON_TEXT_PAD)).gap(z(BUTTON_TEXT_GAP)),
+        // As wide as its parent, so in a slot it is the mod's `slot_width` and its hover fill ends where the next gap
+        // starts, whatever the reading is now. A mod's root is no flex row, so flex_grow would not reach the slot.
+        Some(_) => button.w_full().flex_shrink_0().h(z(BUTTON)).min_w(z(BUTTON)).px(z(BUTTON_TEXT_PAD)).gap(z(BUTTON_TEXT_GAP)),
         None => button.size(z(BUTTON)),
     };
     button

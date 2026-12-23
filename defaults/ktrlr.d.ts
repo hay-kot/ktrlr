@@ -869,7 +869,7 @@ export function shell(): {
  *      bar uses it, so they share one size and centre line. Wrap it in a div for the click.
  *      tone: "danger" draws the icon in the theme's red (something is wrong).
  *      text: a short reading right of the icon ("42%"), in the icon's ink. The button is at least as wide as both and
- *      fills the row it sits in, so in a slot it fills the mod.json `slot_width`: give the widest the reading gets.
+ *      is as wide as its parent, so in a slot it fills the mod.json `slot_width`: give the widest the reading gets.
  *    Badge.new("pending", { count: 3 })      a filled count (badge, badge_foreground)
  *    Chip.new("lane", { label: "ktrlr" })   a quiet label (chip, chip_foreground)
  *    Chip.new("rec", { label: "Recommended", tone: "success" })   a toned label: success (green,

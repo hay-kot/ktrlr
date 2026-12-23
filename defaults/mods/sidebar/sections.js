@@ -73,6 +73,11 @@ export class SectionHeight {
   }
 }
 
+// The footer's hairline ends a long list instead of letting it run into the footer. The shipped layouts draw it as
+// their own row (`sidebar-footer-rule`) over the whole footer, slot mods included; any other layout, older ones and
+// personal ones that put the foot part elsewhere, gets it from the foot part.
+export const footerDrawsRule = (root = layout()) => !findNode(root, "sidebar-footer-rule");
+
 // Order is a layout click too: per page, across restarts.
 export const moveSection = (id, to) => run("layout.move", { id, to });
 

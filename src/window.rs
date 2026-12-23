@@ -24128,7 +24128,7 @@ export default class Section extends View {
     }
 
     /// hc-nodhzioi: `{ "slot": "bar" }` in a layout shows each mod whose mod.json
-    /// says `"slot": "bar"`, at its `slot_size`, with props `{ slot }`; a bar slot
+    /// says `"slot": "bar"`, at its `slot_width` or `slot_size`, with props `{ slot }`; a bar slot
     /// nothing fills keeps only the bar's end and copies no mod, and a mod whose
     /// feature is off leaves it.
     #[gpui::test]
@@ -24919,8 +24919,9 @@ export default class Pill extends View {
         }
         let script = r#"
 import { View, div } from "gpui-kit";
+import { BarButton } from "ktrlr";
 export default class Pill extends View {
-  render() { return div().w(28).h(28); }
+  render() { return div().id("pill").on_click(() => {}).child(BarButton.new("pill-button", { icon: "icons/ui/share.svg", label: "Usage", text: "42%" })); }
 }
 "#;
         let layout = json!({
@@ -24939,7 +24940,7 @@ export default class Pill extends View {
             ]
         });
         let (view, cx) = open_window(cx, "pill", script, layout);
-        std::fs::write(crate::mods::mods_dir().join("pill/mod.json"), r#"{ "place": "none", "slot": "footer", "slot_width": 28, "overlay": { "kind": "popup", "width": 300, "height": 200 } }"#)
+        std::fs::write(crate::mods::mods_dir().join("pill/mod.json"), r#"{ "place": "none", "slot": "footer", "slot_width": 64, "overlay": { "kind": "popup", "width": 300, "height": 200 } }"#)
             .unwrap();
         view.update_in(cx, |this, window, cx| {
             this.sync_folders(window, cx);
@@ -24956,6 +24957,9 @@ export default class Pill extends View {
         let z = crate::settings::z;
         assert_eq!(slot.left() - sidebar.left(), z(crate::ui::shell::BAR_EDGE), "the footer's edge before it");
         assert!(foot.right() == sidebar.right() && slot.right() <= foot.left(), "the settings button keeps the right end");
+        assert_eq!(slot.size.width, z(64.0), "the mod's slot_width");
+        let button = cx.debug_bounds("pill-button").expect("the BarButton drawn");
+        assert_eq!((button.left(), button.size.width), (slot.left(), slot.size.width), "a BarButton with text fills its slot_width");
 
         view.update_in(cx, |this, window, cx| this.run_as("mod.open", json!({"name":"pill"}), false, window, cx));
         cx.run_until_parked();

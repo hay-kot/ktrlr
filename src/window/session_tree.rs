@@ -10,6 +10,7 @@ use super::row_window;
 use super::section_size;
 use super::{AppWindow, Kind, Span, c};
 use crate::daemon::{PinEntry, PinKind};
+use crate::layout::RAIL;
 use crate::sessions::tree::{Action, GroupSlot, LooseTerminal, NodeId, Row, dropped_order, group_slots, spaced_groups};
 use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, SessionTerminal, TerminalFacts, Workspace};
 use crate::settings::{self, z};
@@ -35,8 +36,6 @@ pub(super) const SCHEDULES_SECTION_VIEW: &str = "schedules-panel";
 pub(super) const RUNS_SECTION_VIEW: &str = "runs-panel";
 /// The Code sidebar's Drive section (`{ "view": "drive-panel" }`), behind the Drive feature.
 pub(super) const DRIVE_SECTION_VIEW: &str = "drive-panel";
-/// Below this the sidebar is a rail: sessions as marks, no tree.
-const RAIL: f32 = 160.0;
 /// The sidebar column whose titled children are its sections (sidebar's sections.js).
 pub(super) const SECTIONS: &str = "sidebar-lists";
 const BAND: &str = "sessions-band";

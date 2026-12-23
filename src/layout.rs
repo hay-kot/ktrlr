@@ -43,16 +43,18 @@ pub enum Content {
         props: Value,
     },
     /// A place mods fill: every mod whose `mod.json` names this slot shows here
-    /// side by side, each its own `slot_size` wide (`"bar"`: the page bar's
-    /// right end). Expanded when the layout is shown, never written back.
+    /// side by side (`"bar"`: the page bar's right end; `"footer"`: the
+    /// sidebar's footer). A `slot_width` mod is that wide and the slot spaces
+    /// it; a `slot_size` mod is a whole cell that pads itself. Expanded when the
+    /// layout is shown, never written back.
     Slot {
         slot: String,
     },
 }
 
-/// The narrowest a column is and still not a sidebar folded to its rail
-/// (`session_tree::RAIL`, `expanded` in ktrlr-ui).
-const RAIL: f32 = 160.0;
+/// Below this a sidebar is folded to its rail: sessions as marks, no tree, no
+/// footer mods. Mods read the same number through `expanded` in ktrlr-ui.
+pub(crate) const RAIL: f32 = 160.0;
 
 /// A mod that fills a layout slot (mod.json `slot`).
 #[derive(Clone, Debug, PartialEq)]
