@@ -1563,6 +1563,7 @@ impl AppWindow {
                         this.toast_plugin_problems(window, cx);
                         this.toast_share_requests(window, cx);
                         this.toast_share_departures(window, cx);
+                        this.toast_share_role_changes(window, cx);
                         this.reopen_guest_tabs(window, cx);
                         this.open_drive_shows(window, cx);
                         this.deliver_notifications(window, cx);
@@ -2531,6 +2532,9 @@ impl AppWindow {
                     crate::conversation_view::ConversationViewEvent::StopShare { share } => this.ask_to_stop_share(share, window, cx),
                     crate::conversation_view::ConversationViewEvent::RemoveGuest { share, guest, name } => this.ask_to_remove_guest(share, *guest, name, window, cx),
                     crate::conversation_view::ConversationViewEvent::InviteShare { share } => this.run("share.invite", json!({ "share": share }), window, cx),
+                    crate::conversation_view::ConversationViewEvent::SetGuestRole { share, guest, role } => {
+                        this.share_call("share.role", json!({ "share": share, "guest": guest, "role": role.word() }), window, cx)
+                    }
                     crate::conversation_view::ConversationViewEvent::ExtendShare { share } => this.run("share.extend", json!({ "share": share }), window, cx),
                     crate::conversation_view::ConversationViewEvent::AnswerProposal { share, proposal, digest, approve } => {
                         let op = if *approve { "share.approve" } else { "share.reject" };
@@ -9032,7 +9036,7 @@ impl AppWindow {
         self.close_share_dialog(window, cx);
         let name = crate::daemon::with_sessions(|d| d.items.get(&session).and_then(|s| s["name"].as_str().map(str::to_owned))).unwrap_or_else(|| session.clone());
         let subtitle = format!("{name} / {agent}");
-        let dialog = cx.new(|cx| crate::sharing::dialog::ShareDialog::new(std::sync::Arc::new(crate::sharing::dialog::DaemonBackend), session, agent, subtitle, cx));
+        let dialog = cx.new(|cx| crate::sharing::dialog::ShareDialog::new(std::sync::Arc::new(crate::sharing::dialog::DaemonBackend), session, agent, subtitle, window, cx));
         let subscription = cx.subscribe_in(&dialog, window, |this, _, _: &crate::sharing::dialog::ShareDialogEvent, window, cx| this.close_share_dialog(window, cx));
         self.share_dialog = Some((dialog, subscription));
         cx.notify();
@@ -9287,6 +9291,7 @@ impl AppWindow {
             "share.invite" => "Couldn't make a new code",
             "share.remove" => "Couldn't remove the guest",
             "share.extend" => "Couldn't add an hour",
+            "share.role" => "Couldn't change the guest's role",
             _ => "Couldn't stop sharing",
         };
         let (op, calls) = (op.to_owned(), self.session_calls.clone());
@@ -9373,6 +9378,13 @@ impl AppWindow {
         for departure in crate::daemon::take_departures() {
             let notification = json!({ "title": format!("{} left", departure.name), "level": "info" });
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        }
+    }
+
+    /// One toast for each guest whose role a caller other than a person changed, since nobody at the app asked for it.
+    fn toast_share_role_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for change in crate::daemon::take_role_changes() {
+            self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": crate::sharing::request::role_toast(&change) }), window, cx);
         }
     }
 
@@ -11062,6 +11074,9 @@ impl AppWindow {
                 let op = name.to_owned();
                 let Some(share) = Self::owned(a, "share") else { return self.fail(format!("{name} needs share")) };
                 let mut params = json!({ "share": share });
+                if let Some(role) = Self::owned(a, "role").filter(|_| name == "share.invite") {
+                    params["role"] = json!(role);
+                }
                 if matches!(name, "share.allow" | "share.deny" | "share.remove") {
                     let Some(guest) = a.get("guest").and_then(Value::as_u64) else { return self.fail(format!("{name} needs guest")) };
                     params["guest"] = json!(guest);

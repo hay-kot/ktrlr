@@ -13,9 +13,9 @@ use serde_json::{Value, json};
 use crate::conversation_view::space;
 use crate::new_session::Failure;
 use crate::settings::{color as c, z};
-use crate::sharing::state::{CodeOff, Guest, GuestState, MAX_GUESTS, Share, ShareState};
+use crate::sharing::state::{CodeOff, Guest, GuestState, MAX_GUESTS, Role, Share, ShareState};
 use crate::ui::form::error_band;
-use crate::ui::{self, Button, ButtonKind, Dialog, Icon, tokens};
+use crate::ui::{self, Button, ButtonKind, Dialog, Icon, Select, SelectEvent, SelectItem, tokens};
 
 /// What `share.settings` says about a machine.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,8 +36,8 @@ pub trait Backend: Send + Sync + 'static {
     fn stop(&self, share: &str) -> Result<(), Failure>;
     /// `share.allow` or `share.deny` for one guest of a share, by qualified id.
     fn answer(&self, share: &str, guest: u8, allow: bool) -> Result<(), Failure>;
-    /// `share.invite` by qualified id: the share with its new code.
-    fn invite(&self, share: &str) -> Result<Share, Failure>;
+    /// `share.invite` by qualified id: the share with its new code, for a guest who joins with `role`.
+    fn invite(&self, share: &str, role: Role) -> Result<Share, Failure>;
     /// The share as the app knows it now: guests who ask, a code used up or an end change it after `create` answered.
     fn current(&self, share: &str) -> Option<Share>;
 }
@@ -82,8 +82,12 @@ impl Backend for DaemonBackend {
         Ok(())
     }
 
-    fn invite(&self, share: &str) -> Result<Share, Failure> {
-        let reply = crate::daemon::call("share.invite", json!({ "share": share }))?;
+    fn invite(&self, share: &str, role: Role) -> Result<Share, Failure> {
+        let mut input = json!({ "share": share });
+        if role != Role::Participant {
+            input["role"] = json!(role.word());
+        }
+        let reply = crate::daemon::call("share.invite", input)?;
         Self::share_of(&reply)
     }
 
@@ -157,6 +161,8 @@ pub struct ShareDialog {
     step: Step,
     ends: Ends,
     history: bool,
+    /// What the guest who uses the code may do. The code step's New code asks for the same role.
+    role: Entity<Select>,
     /// A call is on its way: the primary says so and takes no click.
     working: Option<&'static str>,
     failure: Option<Failure>,
@@ -168,7 +174,7 @@ pub struct ShareDialog {
     copies: u64,
     focus: FocusHandle,
     _clock: Option<Task<()>>,
-    _keys: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<ShareDialogEvent> for ShareDialog {}
@@ -179,16 +185,30 @@ pub fn machine_of_session(session: &str) -> &str {
 }
 
 impl ShareDialog {
-    pub fn new(backend: Arc<dyn Backend>, session: String, agent: String, subtitle: String, cx: &mut Context<Self>) -> Self {
+    pub fn new(backend: Arc<dyn Backend>, session: String, agent: String, subtitle: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let machine = machine_of_session(&session).to_owned();
         let weak = cx.entity().downgrade();
-        let keys = cx.intercept_keystrokes(move |event, _, cx| {
-            let k = &event.keystroke;
-            let handled = weak.update(cx, |this, cx| this.key(&k.key, &k.modifiers, cx)).unwrap_or(false);
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let handled = weak.update(cx, |this, cx| this.key(&event.keystroke, window, cx)).unwrap_or(false);
             if handled {
                 cx.stop_propagation();
             }
         });
+        let role = cx.new(|cx| Select::new("share-role", window, cx));
+        role.update(cx, |select, cx| {
+            let items: Vec<SelectItem> = Role::PICKABLE.into_iter().map(|role| SelectItem::new(role.word(), role.label()).detail(role.detail())).collect();
+            select.set_selected(items.iter().find(|item| item.value == Role::default().word()).cloned(), cx);
+            select.set_items(items, cx);
+        });
+        let subscriptions = vec![
+            keys,
+            cx.observe(&role, |_, _, cx| cx.notify()),
+            // The pick leaves the keyboard on the dialog, so the next Enter makes the code and does not open the list again.
+            cx.subscribe_in(&role, window, |this, _, SelectEvent::Change(_), window, cx| {
+                this.focus.focus(window, cx);
+                cx.notify();
+            }),
+        ];
         let mut dialog = ShareDialog {
             backend,
             session,
@@ -198,6 +218,7 @@ impl ShareDialog {
             step: Step::Checking,
             ends: Ends::default(),
             history: true,
+            role,
             working: None,
             failure: None,
             now: Instant::now(),
@@ -206,7 +227,7 @@ impl ShareDialog {
             copies: 0,
             focus: cx.focus_handle(),
             _clock: None,
-            _keys: keys,
+            _subscriptions: subscriptions,
         };
         dialog.check_settings(cx);
         dialog
@@ -237,7 +258,11 @@ impl ShareDialog {
     }
 
     /// The dialog's keys; true when it took one. Esc and Enter belong to the dialog while it is open, as in every dialog.
-    fn key(&mut self, key: &str, modifiers: &Modifiers, cx: &mut Context<Self>) -> bool {
+    fn key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (key, modifiers) = (keystroke.key.as_str(), &keystroke.modifiers);
+        if matches!(self.step, Step::Form) && self.working.is_none() && self.role.update(cx, |select, cx| select.handle_key(keystroke, window, cx)) {
+            return true;
+        }
         if matches!(self.step, Step::Form) && self.working.is_none() && !modifiers.modified() && matches!(key, "left" | "right") {
             self.step_ends(key == "right");
             cx.notify();
@@ -315,7 +340,11 @@ impl ShareDialog {
         }
         self.working = Some("Creating...");
         self.failure = None;
-        let input = json!({ "session": self.session, "agent": self.agent, "ends": self.ends.wire(), "history": self.history });
+        let mut input = json!({ "session": self.session, "agent": self.agent, "ends": self.ends.wire(), "history": self.history });
+        let role = self.picked_role(cx);
+        if role != Role::Participant {
+            input["role"] = json!(role.word());
+        }
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
             let answer = cx.background_executor().spawn(async move { backend.create(input) }).await;
@@ -334,6 +363,11 @@ impl ShareDialog {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The role the host picked for the next guest.
+    fn picked_role(&self, cx: &App) -> Role {
+        self.role.read(cx).selected().and_then(|item| Role::from_word(&item.value)).unwrap_or_default()
     }
 
     fn ask_to_stop(&mut self, cx: &mut Context<Self>) {
@@ -374,9 +408,9 @@ impl ShareDialog {
         }
         self.working = Some("Making a new code...");
         self.failure = None;
-        let (backend, id) = (self.backend.clone(), share.qualified_id());
+        let (backend, id, role) = (self.backend.clone(), share.qualified_id(), self.picked_role(cx));
         cx.spawn(async move |this, cx| {
-            let answer = cx.background_executor().spawn(async move { backend.invite(&id) }).await;
+            let answer = cx.background_executor().spawn(async move { backend.invite(&id, role) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.working = None;
                 match answer {
@@ -551,7 +585,7 @@ fn code_line(share: &Share, now: Instant) -> String {
 /// What the dialog says when a wrong guess turned the code off (the design's E3).
 const WRONG_CODE: &str = "Someone tried this code with the wrong words, so it is off. Nobody got in. Make a new code and send it again.";
 
-const FORM_INTRO: &str = "Guests read this conversation. You allow each guest before they get in.";
+const FORM_INTRO: &str = "You allow each guest before they get in.";
 
 /// What the dialog says about the guests.
 fn waiting_line(share: &Share) -> String {
@@ -650,7 +684,8 @@ impl ShareDialog {
             })),
         )
         .into_any_element()]);
-        vec![intro, ui::form::form_field("Ends", false, ends).into_any_element(), earlier.into_any_element()]
+        let role = div().flex().flex_col().gap(z(space::TIGHT)).child(self.role.clone()).child(note(self.picked_role(cx).detail()));
+        vec![ui::form::form_field("Role", false, role).into_any_element(), ui::form::form_field("Ends", false, ends).into_any_element(), earlier.into_any_element(), intro]
     }
 
     fn code_body(&self, share: &Share, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -755,7 +790,7 @@ impl ShareDialog {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Backend, CodeOff, Ends, FORM_INTRO, Settings, Share, ShareDialog, ShareDialogEvent, Step, WRONG_CODE, code_line, countdown, opt_in_words, relay_name, waiting_line};
+    use super::{Backend, CodeOff, Ends, FORM_INTRO, Role, Settings, Share, ShareDialog, ShareDialogEvent, Step, WRONG_CODE, code_line, countdown, opt_in_words, relay_name, waiting_line};
     use crate::new_session::Failure;
     use gpui::{AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div};
     use serde_json::{Value, json};
@@ -834,8 +869,8 @@ mod tests {
             self.calls.lock().unwrap().push(format!("{} {share} {guest}", if allow { "allow" } else { "deny" }));
             Ok(())
         }
-        fn invite(&self, id: &str) -> Result<Share, Failure> {
-            self.calls.lock().unwrap().push(format!("invite {id}"));
+        fn invite(&self, id: &str, role: Role) -> Result<Share, Failure> {
+            self.calls.lock().unwrap().push(if role == Role::Participant { format!("invite {id}") } else { format!("invite {id} {}", role.word()) });
             Ok(self.invited.lock().unwrap().clone().unwrap_or_else(|| share("pending", json!([]))))
         }
         fn current(&self, _: &str) -> Option<Share> {
@@ -858,8 +893,8 @@ mod tests {
     fn open<'a>(cx: &'a mut TestAppContext, backend: Fake, session: &str) -> (Entity<Host>, &'a mut VisualTestContext) {
         cx.update(ktrlr_shell::init);
         let session = session.to_owned();
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            let dialog = cx.new(|cx| ShareDialog::new(Arc::new(backend), session, "claude".into(), "fix-login / claude".into(), cx));
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let dialog = cx.new(|cx| ShareDialog::new(Arc::new(backend), session, "claude".into(), "fix-login / claude".into(), window, cx));
             let events = cx.subscribe(&dialog, |this: &mut Host, _, event: &ShareDialogEvent, _| this.events.push(event.clone()));
             Host { dialog, events: Vec::new(), _events: events }
         });
@@ -969,6 +1004,51 @@ mod tests {
 
         cx.simulate_keystrokes("enter");
         assert_eq!(events(&host, cx), [ShareDialogEvent::Close], "Enter is Done once the code shows: the share keeps waiting");
+    }
+
+    #[gpui::test]
+    fn the_role_select_offers_viewer_and_participant_only_and_keys_pick_the_one_create_sends(cx: &mut TestAppContext) {
+        let fake = Fake::new(true);
+        let created = fake.created.clone();
+        let (host, cx) = open(cx, fake, "s-1");
+        draw(cx);
+        let items =
+            host.read_with(cx, |host, cx| host.dialog.read(cx).role.read(cx).items_for_test().iter().map(|i| (i.label.to_string(), i.detail.clone().map(|d| d.to_string()))).collect::<Vec<_>>());
+        assert_eq!(
+            items,
+            [("Viewer".to_owned(), Some("Reads along. Can't write anything.".to_owned())), ("Participant".to_owned(), Some("Reads along and suggests messages. You approve each one.".to_owned())),],
+            "only the roles that work, each with what it lets a guest do"
+        );
+        assert_eq!(host.read_with(cx, |host, cx| host.dialog.read(cx).picked_role(cx)), Role::Participant, "Participant is the default");
+
+        click(cx, "share-role");
+        cx.simulate_keystrokes("up enter");
+        assert!(events(&host, cx).is_empty(), "the keys went to the list, not to the dialog");
+        assert_eq!(host.read_with(cx, |host, cx| host.dialog.read(cx).picked_role(cx)), Role::Viewer);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            *created.lock().unwrap(),
+            [json!({ "session": "s-1", "agent": "claude", "ends": "1h", "history": true, "role": "viewer" })],
+            "a pick leaves the keyboard on the dialog, so Enter makes the code"
+        );
+    }
+
+    #[gpui::test]
+    fn a_participant_create_sends_no_role_and_new_code_asks_for_the_role_picked(cx: &mut TestAppContext) {
+        let fake = Fake::new(true);
+        let (calls, known, created) = (fake.calls.clone(), fake.known.clone(), fake.created.clone());
+        let (host, cx) = open(cx, fake, "s-1");
+        click(cx, "share-role");
+        cx.simulate_keystrokes("up enter");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(created.lock().unwrap()[0]["role"], "viewer");
+        *known.lock().unwrap() = Some(without_code(None, json!([])));
+        draw(cx);
+        click(cx, "share-new-code");
+        assert_eq!(calls.lock().unwrap().last().map(String::as_str), Some("invite local/sh-1 viewer"));
+        assert!(matches!(step(&host, cx), Step::Code(_)));
     }
 
     #[gpui::test]
@@ -1130,7 +1210,7 @@ mod tests {
 
     #[test]
     fn the_words_promise_only_what_sharing_does_now() {
-        assert_eq!(FORM_INTRO, "Guests read this conversation. You allow each guest before they get in.");
+        assert_eq!(FORM_INTRO, "You allow each guest before they get in.");
         let waiting = waiting_line(&share("pending", json!([])));
         assert_eq!(waiting, "Waiting for a guest. You allow each guest before they get in.");
         for words in [FORM_INTRO, waiting.as_str()] {

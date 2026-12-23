@@ -66,6 +66,69 @@ pub enum CodeOff {
     Unknown,
 }
 
+/// What a guest may do in a share. A word this app does not know reads as `Other`, never as a role that can do more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Viewer,
+    #[default]
+    Participant,
+    #[serde(other)]
+    Other,
+}
+
+impl Role {
+    /// The roles the host can pick, in the order the lists show them.
+    pub const PICKABLE: [Role; 2] = [Role::Viewer, Role::Participant];
+
+    /// The word the `share.*` ops take.
+    pub fn word(self) -> &'static str {
+        match self {
+            Role::Viewer => "viewer",
+            Role::Participant | Role::Other => "participant",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Role::Viewer => "Viewer",
+            Role::Participant => "Participant",
+            Role::Other => "Another role",
+        }
+    }
+
+    /// What the role lets a guest do, as the pickers say it.
+    pub fn detail(self) -> &'static str {
+        match self {
+            Role::Viewer => "Reads along. Can't write anything.",
+            Role::Participant | Role::Other => "Reads along and suggests messages. You approve each one.",
+        }
+    }
+
+    pub fn from_word(word: &str) -> Option<Role> {
+        Role::PICKABLE.into_iter().find(|role| role.word() == word)
+    }
+}
+
+/// Who set a guest's role by hand, as the daemon names the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeciderKind {
+    Person,
+    Agent,
+    Unverified,
+    /// A kind a newer daemon wrote: never read as a person.
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct RoleBy {
+    pub kind: DeciderKind,
+    #[serde(default)]
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Guest {
     pub id: u8,
@@ -82,6 +145,11 @@ pub struct Guest {
     /// `Share::anchored` turns it into `lost_deadline`.
     #[serde(default)]
     pub back_within_ms: Option<u64>,
+    #[serde(default)]
+    pub role: Role,
+    /// Absent while the role is the one the guest's code gave.
+    #[serde(default)]
+    pub role_by: Option<RoleBy>,
     /// When the host's grace for this guest runs out on this app's monotonic clock.
     #[serde(skip)]
     pub lost_deadline: Option<Instant>,
@@ -146,6 +214,11 @@ impl Guest {
     /// The line under a guest who asks. The words show the link is up and are no proof of who is on it: anyone with the code gets them.
     pub fn words_line(&self) -> String {
         format!("Connected with the code. Words: {}", self.shown_words())
+    }
+
+    /// The line under a guest who asks: the role they join with, and the words that show the link is up.
+    pub fn request_line(&self) -> String {
+        format!("Joins as {}. Words: {}", self.role.label(), self.shown_words())
     }
 
     /// The one or two letters of the guest's tile.
@@ -284,6 +357,17 @@ pub struct JoinRequest {
     pub name: String,
     pub words: Vec<String>,
     pub agent: String,
+    pub role: Role,
+}
+
+/// A role a caller that is not a person set: the host's "<who> made <guest> a Viewer" toast.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoleChange {
+    pub share: String,
+    pub guest: String,
+    pub role: Role,
+    /// The caller as the daemon names it, cleaned.
+    pub by: String,
 }
 
 /// A guest who stayed away past the host's grace: the host's "<name> left" toast.
@@ -302,6 +386,7 @@ pub struct Shares {
     announced: BTreeSet<(String, u8)>,
     requests: Vec<JoinRequest>,
     departures: Vec<Departure>,
+    role_changes: Vec<RoleChange>,
     /// False until `share.list` answers once.
     pub loaded: bool,
     /// How many times the shares changed.
@@ -328,6 +413,7 @@ impl Shares {
         self.note_requests(&share);
         let id = share.qualified_id();
         Self::note_departures(&mut self.departures, self.items.get(&id), &share);
+        Self::note_role_changes(&mut self.role_changes, self.items.get(&id), &share);
         self.items.insert(id, share);
         self.changes += 1;
     }
@@ -364,6 +450,7 @@ impl Shares {
             self.note_requests(&share);
             let id = share.qualified_id();
             Self::note_departures(&mut self.departures, before.get(&id), &share);
+            Self::note_role_changes(&mut self.role_changes, before.get(&id), &share);
             self.items.insert(id, share);
         }
         self.announced.retain(|(id, _)| self.items.contains_key(id));
@@ -377,7 +464,7 @@ impl Shares {
         self.announced.retain(|(announced, guest)| *announced != id || asking.iter().any(|g| g.id == *guest));
         for guest in asking {
             if self.announced.insert((id.clone(), guest.id)) {
-                self.requests.push(JoinRequest { share: id.clone(), guest: guest.id, name: guest.name.clone(), words: guest.words.clone(), agent: share.agent.clone() });
+                self.requests.push(JoinRequest { share: id.clone(), guest: guest.id, name: guest.name.clone(), words: guest.words.clone(), agent: share.agent.clone(), role: guest.role });
             }
         }
     }
@@ -391,6 +478,24 @@ impl Shares {
                 departures.push(Departure { share: share.qualified_id(), name: guest.shown_name() });
             }
         }
+    }
+
+    /// Notes a guest whose role changed to something other than what a person set: the host should hear of it, since nobody at the app
+    /// asked for it. A share the app did not hold before has nothing to compare, so nothing is noted.
+    fn note_role_changes(changes: &mut Vec<RoleChange>, before: Option<&Share>, share: &Share) {
+        let Some(before) = before.filter(|_| !share.is_over()) else { return };
+        for guest in &share.guests {
+            let Some(by) = guest.role_by.as_ref().filter(|by| by.kind != DeciderKind::Person) else { continue };
+            if before.guest(guest.id).is_some_and(|was| was.role != guest.role) {
+                let who = clean_text(&by.name);
+                changes.push(RoleChange { share: share.qualified_id(), guest: guest.shown_name(), role: guest.role, by: if who.is_empty() { "An agent".to_owned() } else { who } });
+            }
+        }
+    }
+
+    /// The role changes by callers that are not a person since the last call, oldest first.
+    pub fn take_role_changes(&mut self) -> Vec<RoleChange> {
+        std::mem::take(&mut self.role_changes)
     }
 
     /// The guests who left after being lost since the last call, oldest first.
@@ -496,7 +601,7 @@ mod tests {
         shares.apply(&view("sh-1", "local", "s-1", json!([requesting(1, "Alex")])));
         shares.apply(&view("sh-1", "local", "s-1", json!([requesting(1, "Alex")])));
         let news = shares.take_requests();
-        assert_eq!(news, [JoinRequest { share: "local/sh-1".into(), guest: 1, name: "Alex".into(), words: vec!["lemon".into(), "orbit".into()], agent: "claude".into() }]);
+        assert_eq!(news, [JoinRequest { share: "local/sh-1".into(), guest: 1, name: "Alex".into(), words: vec!["lemon".into(), "orbit".into()], agent: "claude".into(), role: Role::Participant }]);
         assert!(shares.take_requests().is_empty());
         shares.replace(&json!({ "shares": [view("sh-1", "local", "s-1", json!([requesting(1, "Alex")]))], "machines": [] }));
         assert!(shares.take_requests().is_empty(), "a reconnect does not ask again");
@@ -670,7 +775,8 @@ mod tests {
 
     #[test]
     fn initials_come_from_the_first_two_words() {
-        let guest = |name: &str| Guest { id: 1, name: name.into(), state: GuestState::Allowed, words: Vec::new(), path: None, back_within_ms: None, lost_deadline: None };
+        let guest =
+            |name: &str| Guest { id: 1, name: name.into(), state: GuestState::Allowed, words: Vec::new(), path: None, back_within_ms: None, role: Role::default(), role_by: None, lost_deadline: None };
         assert_eq!(guest("Alex Kim").initials(), "AK");
         assert_eq!(guest("sam").initials(), "S");
         assert_eq!(guest("   ").initials(), "?");
@@ -686,6 +792,8 @@ mod tests {
             state: GuestState::Requesting,
             path: None,
             back_within_ms: None,
+            role: Role::default(),
+            role_by: None,
             lost_deadline: None,
             words: vec!["le\u{200d}mon".into(), "\u{202e}orbit".into(), "\u{200b}".into()],
         };
@@ -721,6 +829,68 @@ mod tests {
         let mut raw = view(id, "local", "s-1", json!(guests));
         raw["state"] = json!(state);
         raw
+    }
+
+    fn role_view(role: &str, by: Option<(&str, &str)>) -> Value {
+        let mut guest = json!({ "id": 1, "name": "Alex", "state": "allowed", "role": role });
+        if let Some((kind, name)) = by {
+            guest["role_by"] = json!({ "kind": kind, "name": name });
+        }
+        view("sh-1", "local", "s-1", json!([guest]))
+    }
+
+    #[test]
+    fn a_guest_reads_its_role_and_who_set_it_and_a_guest_with_none_is_a_participant() {
+        let raw = role_view("viewer", Some(("agent", "claude in Fix login (s-1)")));
+        let share: Share = serde_json::from_value(raw).unwrap();
+        assert_eq!(share.guests[0].role, Role::Viewer);
+        assert_eq!(share.guests[0].role_by.as_ref().map(|by| by.kind), Some(DeciderKind::Agent));
+        let bare: Share = serde_json::from_value(with_guests("sh-1", "live", &[(1, "allowed")])).unwrap();
+        assert_eq!((bare.guests[0].role, bare.guests[0].role_by.clone()), (Role::Participant, None));
+        let newer: Share = serde_json::from_value(role_view("editor", Some(("role", "x")))).unwrap();
+        assert_eq!(
+            (newer.guests[0].role, newer.guests[0].role_by.as_ref().map(|by| by.kind)),
+            (Role::Other, Some(DeciderKind::Other)),
+            "a word from a newer daemon is never a person and never a known role"
+        );
+    }
+
+    #[test]
+    fn a_role_an_agent_changed_is_queued_and_one_a_person_changed_is_not() {
+        let mut shares = Shares::default();
+        shares.apply(&role_view("participant", None));
+        shares.apply(&role_view("viewer", Some(("person", "app"))));
+        assert!(shares.take_role_changes().is_empty(), "a person's change is the host's own and needs no toast");
+        shares.apply(&role_view("participant", Some(("agent", "claude in Fix login (s-1)"))));
+        let news = shares.take_role_changes();
+        assert_eq!(news, [RoleChange { share: "local/sh-1".into(), guest: "Alex".into(), role: Role::Participant, by: "claude in Fix login (s-1)".into() }]);
+        shares.apply(&role_view("participant", Some(("agent", "claude in Fix login (s-1)"))));
+        assert!(shares.take_role_changes().is_empty(), "the same view again is not a second change");
+        for kind in ["unverified", "role"] {
+            let role = if kind == "role" { "participant" } else { "viewer" };
+            let mut shares = Shares::default();
+            shares.apply(&role_view(if role == "viewer" { "participant" } else { "viewer" }, None));
+            shares.apply(&role_view(role, Some((kind, ""))));
+            assert_eq!(shares.take_role_changes().len(), 1, "{kind} is not a person");
+        }
+    }
+
+    #[test]
+    fn a_share_the_app_just_learned_of_queues_no_role_change() {
+        let mut shares = Shares::default();
+        shares.replace(&json!({ "shares": [role_view("viewer", Some(("agent", "claude in x (s-1)")))], "machines": [] }));
+        assert!(shares.take_role_changes().is_empty());
+    }
+
+    #[test]
+    fn a_requesting_guest_says_the_role_it_joins_with() {
+        let mut raw = requesting(1, "Alex");
+        raw["role"] = json!("viewer");
+        let guest: Guest = serde_json::from_value(raw).unwrap();
+        assert_eq!(guest.request_line(), "Joins as Viewer. Words: lemon-orbit");
+        let mut shares = Shares::default();
+        shares.apply(&view("sh-1", "local", "s-1", json!([{ "id": 1, "name": "Alex", "state": "requesting", "role": "viewer", "words": ["a", "b"] }])));
+        assert_eq!(shares.take_requests()[0].role, Role::Viewer);
     }
 
     #[test]

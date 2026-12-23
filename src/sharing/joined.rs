@@ -3,11 +3,15 @@
 //! with its own rows. The app holds no sharing logic of its own: every change goes through the `share.*` ops.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::state::{clean_text, qualify};
+use super::state::{Role, clean_text, qualify};
+
+/// How long the line that says the host changed the guest's role stays in the bar.
+pub const ROLE_NOTE_SHOWN: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -88,9 +92,49 @@ pub struct JoinedView {
     pub created_at: u64,
     #[serde(default)]
     pub proposals: Vec<super::proposals::Proposal>,
+    /// What the host lets this guest do. Absent before the welcome, and from a host that has no roles.
+    #[serde(default)]
+    pub role: Option<Role>,
+    /// What the guest may send, as words (`propose`). The composer draws from this, never from the role's name.
+    #[serde(default)]
+    pub can: Vec<String>,
+    #[serde(default)]
+    pub role_note: Option<String>,
+    /// When the guest's daemon made the note, on its clock. The app times the note from when it saw it (`role_note_seen`), since that
+    /// daemon may be on another machine.
+    #[serde(default)]
+    pub role_note_at: Option<u64>,
+    /// When this app first saw this note.
+    #[serde(skip)]
+    pub role_note_seen: Option<Instant>,
 }
 
 impl JoinedView {
+    /// Whether the guest may suggest messages. A host that sent no role and no list is an older one: its guests always could.
+    pub fn can_propose(&self) -> bool {
+        self.can.iter().any(|can| can == "propose") || (self.role.is_none() && self.can.is_empty())
+    }
+
+    /// The words of the host's change of this guest's role, until `ROLE_NOTE_SHOWN` has passed at `now`.
+    pub fn shown_role_note(&self, now: Instant) -> Option<String> {
+        let (note, seen) = (self.role_note.as_deref()?, self.role_note_seen?);
+        let note = clean_text(note);
+        (now.saturating_duration_since(seen) < ROLE_NOTE_SHOWN && !note.is_empty()).then_some(note)
+    }
+
+    /// How long the note has left at `now`, for the timer that takes it off the bar.
+    pub fn role_note_left(&self, now: Instant) -> Option<Duration> {
+        let seen = self.role_note_seen.filter(|_| self.role_note.is_some())?;
+        ROLE_NOTE_SHOWN.checked_sub(now.saturating_duration_since(seen)).filter(|left| !left.is_zero())
+    }
+
+    /// The view with its note timed from `now` when it carries a note the view before it did not.
+    fn with_note_timed(mut self, before: Option<&JoinedView>, now: Instant) -> JoinedView {
+        let new_note = self.role_note_at.is_some() && before.is_none_or(|before| before.role_note_at != self.role_note_at);
+        self.role_note_seen = if new_note { Some(now) } else { before.and_then(|before| before.role_note_seen) };
+        self
+    }
+
     /// The id the `share.*` ops take: always with its machine.
     pub fn qualified_id(&self) -> String {
         qualify(&self.machine, &self.id)
@@ -169,7 +213,7 @@ impl Entry {
         if self.view.is_over() && !view.is_over() {
             return;
         }
-        self.view = view;
+        self.view = view.with_note_timed(Some(&self.view), Instant::now());
     }
 }
 
@@ -211,7 +255,7 @@ impl Joined {
             view.machine = machine.to_owned();
         }
         let id = view.qualified_id();
-        let entry = self.items.entry(id.clone()).or_insert_with(|| Entry { view: view.clone(), rows_revision: None, pending: Vec::new(), born: 0, stamp: 0 });
+        let entry = self.items.entry(id.clone()).or_insert_with(|| Entry { view: view.clone().with_note_timed(None, Instant::now()), rows_revision: None, pending: Vec::new(), born: 0, stamp: 0 });
         if entry.born == 0 {
             entry.born = self.births + 1;
             self.births += 1;
@@ -335,6 +379,42 @@ mod tests {
 
     fn view(id: &str, state: &str, revision: u64) -> Value {
         json!({ "id": id, "machine": "local", "state": state, "name": "Alex", "host": "Priya", "agent": "claude", "working": false, "revision": revision, "created_at": 5 })
+    }
+
+    fn with_note(at: u64) -> Value {
+        let mut raw = view("sj-1", "live", 1);
+        raw["role"] = json!("viewer");
+        raw["can"] = json!([]);
+        raw["role_note"] = json!("Priya made you a Viewer");
+        raw["role_note_at"] = json!(at);
+        raw
+    }
+
+    #[test]
+    fn a_viewer_cannot_propose_and_a_host_without_roles_is_a_host_whose_guests_could() {
+        let mut joined = Joined::default();
+        joined.apply("local", &with_note(1));
+        assert!(!joined.get("local/sj-1").unwrap().can_propose());
+        joined.apply("local", &json!({ "id": "sj-1", "machine": "local", "state": "live", "role": "participant", "can": ["propose", "typing"] }));
+        assert!(joined.get("local/sj-1").unwrap().can_propose());
+        joined.apply("local", &view("sj-2", "live", 0));
+        assert!(joined.get("local/sj-2").unwrap().can_propose(), "an older host sends neither role nor can");
+    }
+
+    #[test]
+    fn the_role_note_shows_for_five_seconds_from_when_the_app_saw_it_and_a_repeat_does_not_restart_it() {
+        let mut joined = Joined::default();
+        joined.apply("local", &with_note(7));
+        let seen = joined.get("local/sj-1").unwrap().role_note_seen.expect("a note is timed when it arrives");
+        let words = |joined: &Joined, after: u64| joined.get("local/sj-1").unwrap().shown_role_note(seen + Duration::from_millis(after));
+        assert_eq!(words(&joined, 0).as_deref(), Some("Priya made you a Viewer"));
+        assert_eq!(words(&joined, 4_999).as_deref(), Some("Priya made you a Viewer"));
+        assert_eq!(words(&joined, 5_000), None, "gone after five seconds");
+        joined.apply("local", &with_note(7));
+        assert_eq!(joined.get("local/sj-1").unwrap().role_note_seen, Some(seen), "the same note again keeps its first time");
+        joined.apply("local", &with_note(9));
+        assert!(joined.get("local/sj-1").unwrap().role_note_seen > Some(seen), "a new note starts again");
+        assert_eq!(joined.get("local/sj-1").unwrap().role_note_left(seen + Duration::from_secs(1)).is_some(), true);
     }
 
     #[test]

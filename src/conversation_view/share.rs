@@ -13,10 +13,10 @@ use super::{ConversationView, ConversationViewEvent, space};
 use crate::daemon;
 use crate::settings::{color as c, z};
 use crate::sharing::dialog::countdown;
-use crate::sharing::state::MAX_GUESTS;
+use crate::sharing::state::{MAX_GUESTS, Role};
 use crate::sharing::{Guest, GuestState, Share, ShareState};
 use crate::ui::guest_avatar::guest_avatar;
-use crate::ui::{self, Button, ButtonKind, Icon, sidebar_icons, tokens};
+use crate::ui::{self, Button, ButtonKind, Icon, Select, SelectEvent, SelectItem, sidebar_icons, tokens};
 
 const ANCHOR: &str = "conversation-share";
 /// Tiles drawn in the chip before the rest become "+n".
@@ -25,6 +25,8 @@ const TILES: usize = 3;
 const ANSWER_WAIT: Duration = Duration::from_secs(3);
 /// The second line of a guest row is always this tall, drawn or not, so a row's height never depends on its words.
 const DETAIL_LINE: f32 = tokens::text::DETAIL * 1.4;
+/// The width of the role list on a guest's row: its longest word with the chevron.
+const ROLE_LIST: f32 = 104.0;
 const INVITE: &str = "invite";
 const EXTEND: &str = "extend";
 
@@ -54,6 +56,8 @@ impl ConversationView {
             self.share_clock = None;
         }
         if moved {
+            let kept: Vec<(String, u8)> = self.live_share().iter().flat_map(|s| s.guests.iter().filter(|g| shown_guest(g.state)).map(|g| (s.qualified_id(), g.id))).collect();
+            self.role_selects.retain(|key, _| kept.contains(key));
             let asking: Vec<u8> = self.live_share().iter().flat_map(|s| s.guests.iter().filter(|g| g.state == GuestState::Requesting).map(|g| g.id)).collect();
             self.answering.retain(|guest| asking.contains(guest));
         }
@@ -164,14 +168,22 @@ impl ConversationView {
 
     /// The popover under the chip: when the share ends, each guest with where they stand and what the host can do about it, then
     /// Invite another and Stop sharing. Rows keep their height whatever a guest's state, so nothing moves when one changes.
-    pub(super) fn share_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn share_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.share_open {
             return None;
         }
         let share = self.live_share()?;
         let this = cx.entity().downgrade();
         let id = share.qualified_id();
-        let rows: Vec<AnyElement> = share.guests.iter().filter(|g| shown_guest(g.state)).map(|g| guest_row(&id, g, self.row_facts(&share, g), cx)).collect();
+        for guest in share.guests.iter().filter(|g| has_role_list(g.state)) {
+            self.sync_role_select(&id, guest, window, cx);
+        }
+        let rows: Vec<AnyElement> = share
+            .guests
+            .iter()
+            .filter(|g| shown_guest(g.state))
+            .map(|g| guest_row(&id, g, self.row_facts(&share, g), self.role_selects.get(&(id.clone(), g.id)).map(|(select, _)| select.clone()), cx))
+            .collect();
         let empty = rows.is_empty();
         let stop_id = id.clone();
         let body = div()
@@ -211,6 +223,41 @@ impl ConversationView {
                     }))),
             );
         Some(deferred(ui::popover::place(self.anchors.below(ANCHOR, Point::default())).child(body)).with_priority(2).into_any_element())
+    }
+
+    /// The guest's role list, made the first time the popover draws the guest and kept in step with the role the daemon last said. A
+    /// pick shows at once and the daemon's next view confirms it, or puts the old role back when the call failed.
+    fn sync_role_select(&mut self, share: &str, guest: &Guest, window: &mut Window, cx: &mut Context<Self>) {
+        let key = (share.to_owned(), guest.id);
+        if !self.role_selects.contains_key(&key) {
+            let select = cx.new(|cx| {
+                let mut select = Select::new(format!("conversation-share-role-{}", guest.id), window, cx);
+                select.set_compact(true);
+                select.set_items(Role::PICKABLE.into_iter().map(|role| SelectItem::new(role.word(), role.label()).detail(role.detail())).collect(), cx);
+                select
+            });
+            let (share, id) = key.clone();
+            let picked = cx.subscribe(&select, move |_, _, SelectEvent::Change(item), cx| {
+                if let Some(role) = Role::from_word(&item.value) {
+                    cx.emit(ConversationViewEvent::SetGuestRole { share: share.clone(), guest: id, role });
+                }
+            });
+            self.role_selects.insert(key.clone(), (select, picked));
+        }
+        let select = &self.role_selects[&key].0;
+        let wanted = Role::PICKABLE.into_iter().find(|role| *role == guest.role);
+        if select.read(cx).selected().and_then(|item| Role::from_word(&item.value)) != wanted {
+            select.update(cx, |select, cx| select.set_selected(wanted.map(|role| SelectItem::new(role.word(), role.label())), cx));
+        }
+    }
+
+    /// Forwards a key to the role list that has the keyboard or is open. True when one took it.
+    pub(super) fn role_select_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.share_open {
+            return false;
+        }
+        let selects: Vec<Entity<Select>> = self.role_selects.values().map(|(select, _)| select.clone()).collect();
+        selects.iter().any(|select| select.update(cx, |select, cx| select.handle_key(keystroke, window, cx)))
     }
 
     fn row_facts(&self, share: &Share, guest: &Guest) -> RowFacts {
@@ -294,7 +341,7 @@ struct RowFacts {
     lost_left: Option<Duration>,
 }
 
-fn guest_row(share: &str, guest: &Guest, facts: RowFacts, cx: &mut Context<ConversationView>) -> AnyElement {
+fn guest_row(share: &str, guest: &Guest, facts: RowFacts, roles: Option<Entity<Select>>, cx: &mut Context<ConversationView>) -> AnyElement {
     let asking = guest.state == GuestState::Requesting;
     let (id, share) = (guest.id, share.to_owned());
     let name = div().truncate().text_color(c("foreground")).child(guest.shown_name());
@@ -318,7 +365,11 @@ fn guest_row(share: &str, guest: &Guest, facts: RowFacts, cx: &mut Context<Conve
     } else {
         let name = guest.shown_name();
         let remove = cx.listener(move |_, _, _, cx| cx.emit(ConversationViewEvent::RemoveGuest { share: share.clone(), guest: id, name: name.clone() }));
-        vec![Button::new(SharedString::from(format!("conversation-share-remove-{id}")), "Remove", ButtonKind::Secondary).in_row().danger_ink().on_click(remove).into_any_element()]
+        let role_list = roles.map(|select| div().flex_none().w(z(ROLE_LIST)).child(select).into_any_element());
+        role_list
+            .into_iter()
+            .chain([Button::new(SharedString::from(format!("conversation-share-remove-{id}")), "Remove", ButtonKind::Secondary).in_row().danger_ink().on_click(remove).into_any_element()])
+            .collect()
     };
     div()
         .id(("conversation-share-row", usize::from(id)))
@@ -331,6 +382,11 @@ fn guest_row(share: &str, guest: &Guest, facts: RowFacts, cx: &mut Context<Conve
         .child(who)
         .children(trailing)
         .into_any_element()
+}
+
+/// A guest who is in or lost has a role the host can change; one who asks joins with the role of the code and gets no list.
+fn has_role_list(state: GuestState) -> bool {
+    matches!(state, GuestState::Allowed | GuestState::Lost)
 }
 
 /// A lost guest fades like any inactive row; the others draw at full opacity.
@@ -367,7 +423,7 @@ fn detail_line(guest: &Guest, facts: &RowFacts) -> impl IntoElement {
         .child(words)
 }
 
-/// The line under a guest who asks: that they used the code, and the words that show the link is up.
+/// The line under a guest who asks: the role they join with, and the words that show the link is up.
 fn check_words(guest: &Guest) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("conversation-share-words-{}", guest.id)))
@@ -378,7 +434,7 @@ fn check_words(guest: &Guest) -> impl IntoElement {
         .truncate()
         .text_size(z(tokens::text::DETAIL))
         .text_color(c("dim"))
-        .child(guest.words_line())
+        .child(guest.request_line())
 }
 
 #[cfg(test)]
@@ -429,6 +485,7 @@ mod tests {
                 ConversationViewEvent::StopShare { share } => this.asked.push(format!("stop {share}")),
                 ConversationViewEvent::RemoveGuest { share, guest, name } => this.asked.push(format!("remove {share} {guest} {name}")),
                 ConversationViewEvent::InviteShare { share } => this.asked.push(format!("invite {share}")),
+                ConversationViewEvent::SetGuestRole { share, guest, role } => this.asked.push(format!("role {share} {guest} {}", role.word())),
                 ConversationViewEvent::ExtendShare { share } => this.asked.push(format!("extend {share}")),
                 _ => {}
             });
@@ -620,6 +677,8 @@ mod tests {
         assert!(first[1].1.starts_with("lost connection, ") && first[1].1.ends_with(" left"), "{first:?}");
         assert!(cx.debug_bounds("conversation-share-remove-1").is_some() && cx.debug_bounds("conversation-share-remove-2").is_some(), "Remove for a guest who is in and for one who is lost");
         assert!(cx.debug_bounds("conversation-share-remove-3").is_none() && cx.debug_bounds("conversation-share-allow-3").is_some(), "a guest who asks has Allow and Deny instead");
+        assert!(cx.debug_bounds("conversation-share-role-1").is_some() && cx.debug_bounds("conversation-share-role-2").is_some(), "a guest who is in and one who is lost each have a role list");
+        assert!(cx.debug_bounds("conversation-share-role-3").is_none(), "a guest who asks has none: the line under the name says the role they join with");
         let heights: Vec<_> = (1..=3).map(|id| cx.debug_bounds(Box::leak(format!("conversation-share-row-{id}").into_boxed_str())).unwrap().size.height).collect();
         assert!(heights.windows(2).all(|pair| pair[0] == pair[1]), "rows keep one height whatever their state: {heights:?}");
 
@@ -637,6 +696,41 @@ mod tests {
         assert_eq!(lines(cx)[0], (1, "1 message waiting".to_owned()), "no path known: only what waits, in the singular");
         click(cx, "conversation-share-remove-1");
         assert_eq!(asked(&host, cx), ["remove local/sh-rows 1 Alex Kim"], "Remove asks the window, which asks the person first");
+    }
+
+    #[gpui::test]
+    fn the_role_list_on_a_guests_row_picks_by_keys_and_asks_the_window_to_set_it_and_a_guest_who_goes_loses_it(cx: &mut TestAppContext) {
+        let guests = json!([{ "id": 1, "name": "Alex", "state": "allowed", "words": ["a", "b"] }, { "id": 2, "name": "Sam", "state": "lost", "words": ["c", "d"], "role": "viewer" }]);
+        let (host, cx) = open_shared(cx, "role-s", share_of("role-s", "sh-role", guests.clone()));
+        click(cx, "conversation-share");
+        click(cx, "conversation-share-role-1");
+        cx.simulate_keystrokes("up enter");
+        assert_eq!(asked(&host, cx), ["role local/sh-role 1 viewer"], "Up and Enter pick Viewer for that guest and the window runs share.role");
+        assert!(cx.debug_bounds("conversation-share-menu").is_some(), "picking leaves the popover open");
+        let shown = |cx: &mut VisualTestContext, id: u8| {
+            let view = view_of(&host, cx);
+            cx.read(|cx| view.read(cx).role_selects.get(&("local/sh-role".to_owned(), id)).map(|(select, _)| select.read(cx).selected().map(|item| item.label.to_string())))
+        };
+        assert_eq!(shown(cx, 2), Some(Some("Viewer".to_owned())), "a guest the host made a viewer shows Viewer");
+
+        news(&host, cx, share_of("role-s", "sh-role", json!([{ "id": 2, "name": "Sam", "state": "allowed", "words": ["c", "d"], "role": "participant" }])));
+        assert_eq!(shown(cx, 1), None, "a guest who is gone loses their list");
+        assert_eq!(shown(cx, 2), Some(Some("Participant".to_owned())), "and the daemon's word is what the list shows");
+    }
+
+    #[gpui::test]
+    fn a_row_that_asks_names_the_role_the_guest_joins_with_and_keeps_the_height_of_the_others(cx: &mut TestAppContext) {
+        let guests = json!([
+            { "id": 1, "name": "Alex", "state": "requesting", "words": ["amber", "tiger"], "role": "viewer" },
+            { "id": 2, "name": "Sam", "state": "requesting", "words": ["amber", "tiger"] },
+            { "id": 3, "name": "Jo", "state": "allowed", "words": ["c", "d"] },
+        ]);
+        let (_host, cx) = open_shared(cx, "join-s", share_of("join-s", "sh-join", guests));
+        click(cx, "conversation-share");
+        let heights: Vec<_> = (1..=3).map(|id| cx.debug_bounds(Box::leak(format!("conversation-share-row-{id}").into_boxed_str())).unwrap().size.height).collect();
+        assert!(heights.windows(2).all(|pair| pair[0] == pair[1]), "a row that asks and one that is in are as tall as each other: {heights:?}");
+        let words = crate::sharing::state::Guest { role: crate::sharing::state::Role::Viewer, ..serde_json::from_value(json!({ "id": 1, "name": "Alex", "words": ["amber", "tiger"] })).unwrap() };
+        assert_eq!(words.request_line(), "Joins as Viewer. Words: amber-tiger");
     }
 
     #[test]

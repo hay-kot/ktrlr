@@ -2637,6 +2637,10 @@ pub fn take_departures() -> Vec<crate::sharing::Departure> {
     shared().shares.take_departures()
 }
 
+pub fn take_role_changes() -> Vec<crate::sharing::state::RoleChange> {
+    shared().shares.take_role_changes()
+}
+
 /// The join requests that came since the last call.
 pub fn take_join_requests() -> Vec<crate::sharing::JoinRequest> {
     shared().shares.take_requests()

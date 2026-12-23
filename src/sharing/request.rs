@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::state::{JoinRequest, shown_name};
+use super::state::{JoinRequest, RoleChange, clean_text, shown_name};
 
 /// The toast's overlay id, so a guest answered somewhere else takes the toast away.
 pub fn overlay_id(share: &str, guest: u8) -> String {
@@ -16,7 +16,7 @@ pub fn toast(request: &JoinRequest) -> Value {
     let args = json!({ "share": request.share, "guest": request.guest });
     json!({
         "title": format!("{name} wants to join {}", request.agent),
-        "body": format!("Says they are {name}, and has your code. Anyone you gave the code to can pair, so allow only someone you meant to invite. Words: {words}."),
+        "body": format!("Joins as {}. Says they are {name}, and has your code. Anyone you gave the code to can pair, so allow only someone you meant to invite. Words: {words}.", request.role.label()),
         "level": "needs",
         "sticky": true,
         "actions": [
@@ -26,22 +26,44 @@ pub fn toast(request: &JoinRequest) -> Value {
     })
 }
 
+/// The notification for a guest's role that a caller other than a person changed. It is plain text, like the join toast.
+pub fn role_toast(change: &RoleChange) -> Value {
+    json!({ "title": format!("{} made {} a {}", clean_text(&change.by), shown_name(&change.guest), change.role.label()), "level": "info" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sharing::state::{NAME_LIMIT, is_invisible};
+    use crate::sharing::state::{NAME_LIMIT, Role, is_invisible};
 
     fn request(name: &str) -> JoinRequest {
-        JoinRequest { share: "box/sh-1".into(), guest: 2, name: name.into(), words: vec!["lemon".into(), "orbit".into()], agent: "claude".into() }
+        JoinRequest { share: "box/sh-1".into(), guest: 2, name: name.into(), words: vec!["lemon".into(), "orbit".into()], agent: "claude".into(), role: Role::Participant }
     }
 
     #[test]
     fn the_toast_says_who_asks_and_that_the_code_was_used() {
         let toast = toast(&request("Alex Kim"));
         assert_eq!(toast["title"], "Alex Kim wants to join claude");
-        assert_eq!(toast["body"], "Says they are Alex Kim, and has your code. Anyone you gave the code to can pair, so allow only someone you meant to invite. Words: lemon-orbit.");
+        assert_eq!(
+            toast["body"],
+            "Joins as Participant. Says they are Alex Kim, and has your code. Anyone you gave the code to can pair, so allow only someone you meant to invite. Words: lemon-orbit."
+        );
         assert_eq!(toast["level"], "needs");
         assert_eq!(toast["sticky"], true);
+    }
+
+    #[test]
+    fn the_toast_names_the_role_the_guest_joins_with() {
+        let mut viewer = request("Alex");
+        viewer.role = Role::Viewer;
+        assert!(toast_body(&viewer).starts_with("Joins as Viewer. Says they are Alex"), "{}", toast_body(&viewer));
+    }
+
+    #[test]
+    fn a_role_changed_by_an_agent_says_who_made_whom_what() {
+        let change = RoleChange { share: "local/sh-1".into(), guest: "Alex".into(), role: Role::Viewer, by: "claude in Fix login (s-1)".into() };
+        assert_eq!(role_toast(&change)["title"], "claude in Fix login (s-1) made Alex a Viewer");
+        assert_eq!(role_toast(&change)["level"], "info");
     }
 
     #[test]
@@ -55,7 +77,10 @@ mod tests {
     fn a_name_loses_the_characters_that_turn_text_around_or_draw_nothing() {
         let toast = toast(&request("Al\u{202e}ex\u{200b} Kim\u{2066}\u{feff}"));
         assert_eq!(toast["title"], "Alex Kim wants to join claude");
-        assert_eq!(toast["body"], "Says they are Alex Kim, and has your code. Anyone you gave the code to can pair, so allow only someone you meant to invite. Words: lemon-orbit.");
+        assert_eq!(
+            toast["body"],
+            "Joins as Participant. Says they are Alex Kim, and has your code. Anyone you gave the code to can pair, so allow only someone you meant to invite. Words: lemon-orbit."
+        );
         let mut spoofed = request("Sam");
         spoofed.words = vec!["le\u{200d}mon".into(), "\u{202e}orbit".into()];
         let body = toast_body(&spoofed);

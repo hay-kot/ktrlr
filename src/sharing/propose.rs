@@ -27,7 +27,12 @@ pub enum Standing {
     Live,
     /// Offline or ended: the words that say why nothing can be sent.
     Closed(String),
+    /// The host lets this guest read and not write: the tooltip that says who set it.
+    ReadOnly(String),
 }
+
+/// The composer's placeholder for a guest who may only read.
+pub const READING_ALONG: &str = "You are reading along.";
 
 pub struct Composer {
     field: Entity<TextareaState>,
@@ -101,7 +106,7 @@ impl Composer {
     pub(crate) fn look(&self, host: &str, standing: &Standing, waiting: usize, cx: &App) -> (SendLook, Option<String>, String) {
         let text = self.text(cx);
         match standing {
-            Standing::Closed(why) => (SendLook::Held, None, why.clone()),
+            Standing::Closed(why) | Standing::ReadOnly(why) => (SendLook::Held, None, why.clone()),
             Standing::Live if self.sending.is_some() => (SendLook::Held, None, "Sending".to_owned()),
             Standing::Live if text.len() > MAX_BYTES => (SendLook::Held, Some(TOO_LONG.to_owned()), TOO_LONG.to_owned()),
             Standing::Live if waiting >= MAX_WAITING => (SendLook::Held, None, waiting_limit_tip(host)),
@@ -112,12 +117,19 @@ impl Composer {
 
     /// The box and its control row. `host` names who approves; `waiting` is how many of the guest's own messages wait.
     pub fn render_box(&mut self, host: &str, agent: &str, standing: &Standing, waiting: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let words = format!("Suggest a message. {host} approves it before {agent} sees it.");
+        let words = match standing {
+            Standing::ReadOnly(_) => READING_ALONG.to_owned(),
+            _ => format!("Suggest a message. {host} approves it before {agent} sees it."),
+        };
         if words != self.placeholder {
             self.placeholder.clone_from(&words);
             self.field.update(cx, |field, cx| field.set_placeholder(words, window, cx));
         }
         let live = *standing == Standing::Live;
+        let read_only = match standing {
+            Standing::ReadOnly(why) => Some(why.clone()),
+            _ => None,
+        };
         self.field.update(cx, |field, cx| field.set_disabled(!live, cx));
         let (look, hint, tip) = self.look(host, standing, waiting, cx);
         let ink = c("foreground");
@@ -161,6 +173,7 @@ impl Composer {
             .border_color(c("border"))
             .bg(c("raised"))
             .when(!live, |d| d.opacity(tokens::fade::DISABLED))
+            .when_some(read_only, |d, why| d.tooltip(ui::tip(why)))
             .child(div().min_w_0().px(z(4.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(&self.field)))
             .child(div().flex().items_end().gap(z(space::TIGHT)).children(hint).child(div().flex_1()).child(send))
             .into_any_element()

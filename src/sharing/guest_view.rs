@@ -3,6 +3,8 @@
 //! was last seen, dimmed, with why it ended, and Leave becomes Close. A share whose link dropped shows the connection strip. The view
 //! asks the window to leave or close; the window runs `share.leave`.
 
+use std::time::{Duration, Instant};
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
@@ -41,6 +43,10 @@ pub struct GuestView {
     _composer: Subscription,
     /// A Leave is on its way: its button waits so a second click is not a second call.
     leaving: bool,
+    /// Takes the role note off the bar when its time is up. Dropped when a newer note replaces it.
+    _note_clock: Option<Task<()>>,
+    /// Added to the clock the role note is timed by: a test moves time on without waiting.
+    clock_skew: Duration,
     _watch: Task<()>,
 }
 
@@ -55,6 +61,8 @@ impl GuestView {
             _conversation: None,
             _composer: sends,
             leaving: false,
+            _note_clock: None,
+            clock_skew: Duration::ZERO,
             _watch: daemon::watch_view_in(window, cx, |this: &mut Self, window, cx| this.sync(window, cx)),
         };
         view.sync(window, cx);
@@ -92,11 +100,35 @@ impl GuestView {
         if view.is_over() || self.leaving && view.state != JoinedState::Live {
             self.leaving = false;
         }
+        self.time_role_note(&view, cx);
+        cx.notify();
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now() + self.clock_skew
+    }
+
+    /// The note is data with an end: a timer redraws the bar when it runs out, since nothing else would.
+    fn time_role_note(&mut self, view: &JoinedView, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
+        }
+        self._note_clock = view.role_note_left(self.now()).map(|left| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(left).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+        });
+    }
+
+    #[cfg(test)]
+    fn move_time_on(&mut self, by: Duration, cx: &mut Context<Self>) {
+        self.clock_skew += by;
         cx.notify();
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = self.current().filter(|view| view.state == JoinedState::Live) else { return };
+        let Some(view) = self.current().filter(|view| view.state == JoinedState::Live && view.can_propose()) else { return };
         let (text, sending) = self.composer.read_with(cx, |composer, cx| (composer.text(cx), composer.is_sending()));
         if text.is_empty() || sending || text.len() > MAX_BYTES || own_waiting(&view.proposals) >= MAX_WAITING {
             return;
@@ -143,6 +175,8 @@ impl GuestView {
         } else {
             Button::new("guest-leave", "Leave", ButtonKind::Secondary).compact().disabled(self.leaving).on_click(cx.listener(|this, _, _, cx| this.leave(cx)))
         };
+        let role_chip = view.role.filter(|_| !over).map(|role| div().id("guest-role").debug_selector(|| "guest-role".into()).flex_none().child(ui::chip(role.label(), None, ui::Tone::Neutral)));
+        let aside = self.view_aside(view, over);
         let state_chip = if over {
             Some(ui::chip("Share ended", None, ui::Tone::Neutral))
         } else if view.state == JoinedState::Offline {
@@ -164,14 +198,20 @@ impl GuestView {
                     .text_color(c("foreground"))
                     .child(format!("{host} / {}", view.agent_name())),
             )
-            .children(
-                view.path_words()
-                    .filter(|_| !over)
-                    .map(|path| div().id("guest-path").debug_selector(|| "guest-path".into()).flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(path)),
-            )
+            .children(aside.map(|(id, words)| div().id(id).debug_selector(move || id.into()).flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(words)))
+            .children(role_chip)
             .children(state_chip.map(|chip| div().id("guest-state").debug_selector(|| "guest-state".into()).flex_none().child(chip)))
             .child(div().flex_1())
             .child(leave)
+    }
+
+    /// The one line of dim words the bar keeps after the title: what the host just did to the role while the note shows, else the path.
+    /// One slot for both, so the bar never gains a row or a width when the note comes.
+    fn view_aside(&self, view: &JoinedView, over: bool) -> Option<(&'static str, String)> {
+        if over {
+            return None;
+        }
+        view.shown_role_note(self.now()).map(|note| ("guest-role-note", note)).or_else(|| view.path_words().map(|path| ("guest-path", path)))
     }
 
     fn footer(&self, view: &JoinedView) -> AnyElement {
@@ -218,15 +258,22 @@ impl GuestView {
             .text_size(z(tokens::text::DETAIL))
             .text_color(c("dim"))
             .child(div().flex_1().min_w_0().truncate().child(format!("{host}'s agent {}", view.agent_name())))
-            .child(div().id("guest-approves").debug_selector(|| "guest-approves".into()).flex_none().child(format!("{host} approves each message")))
+            .child(div().id("guest-approves").debug_selector(|| "guest-approves".into()).flex_none().child(approval_caption(view)))
             .child(div().flex_none().child(format!("Shared by {host}{ends}")))
             .into_any_element()
     }
 }
 
+/// What the footer says about who decides on a guest's messages.
+fn approval_caption(view: &JoinedView) -> String {
+    let host = view.host_name();
+    if view.can_propose() { format!("{host} approves each message") } else { format!("{host} lets you read along") }
+}
+
 /// Whether the composer can send, and the words that say why it cannot.
 fn standing_of(view: &JoinedView) -> Standing {
     match view.state {
+        JoinedState::Live if !view.can_propose() => Standing::ReadOnly(format!("{} set you to {}", view.host_name(), view.role.map_or("Viewer", |role| role.label()))),
         JoinedState::Live => Standing::Live,
         JoinedState::Offline => Standing::Closed(format!("Not connected to {}", view.host_name())),
         _ => Standing::Closed("This share has ended".to_owned()),
@@ -637,6 +684,58 @@ mod tests {
         for selector in ["conversation-composer-area", "conversation-share", "conversation-send-ready", "conversation-attach"] {
             assert!(!drawn(cx, selector), "{selector}: no attachments, model, mode or shell for a guest");
         }
+    }
+
+    fn bounds_of(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Bounds<gpui::Pixels> {
+        cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"))
+    }
+
+    #[gpui::test]
+    fn a_viewers_composer_stays_in_place_faded_and_held_with_the_hosts_words_and_the_same_bounds(cx: &mut TestAppContext) {
+        let id = hold("sj-role", "live", json!({ "role": "participant", "can": ["propose"] }), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        let (composer_before, area_before, footer_before) = (bounds_of(cx, "guest-composer"), bounds_of(cx, "guest-composer-area"), bounds_of(cx, "guest-info"));
+        assert!(drawn(cx, "guest-composer-send-rest") && drawn(cx, "guest-role"), "a participant has the role chip and a send that waits for text");
+
+        news(&host, cx, "sj-role", "live", json!({ "role": "viewer", "can": [], "revision": 1 }));
+        assert_eq!(
+            (bounds_of(cx, "guest-composer"), bounds_of(cx, "guest-composer-area"), bounds_of(cx, "guest-info")),
+            (composer_before, area_before, footer_before),
+            "no layout shift: the composer keeps its place and size"
+        );
+        assert!(drawn(cx, "guest-composer-send-held"), "the send is held, not gone");
+        let view = view_of(&host, cx);
+        let composer = cx.read(|cx| view.read(cx).composer.clone());
+        assert_eq!(cx.read(|cx| composer.read(cx).placeholder().to_owned()), "You are reading along.");
+        assert!(drawn(cx, "guest-role"), "the chip stays");
+        type_in(&host, cx, "hello");
+        assert!(!drawn(cx, "guest-composer-send-ready"), "a viewer's words never make Send ready");
+        view.update(cx, |view, cx| view.send(cx));
+        assert!(events(&host, cx).is_empty(), "and nothing is proposed");
+    }
+
+    #[test]
+    fn the_footer_says_who_decides_by_what_the_host_lets_the_guest_do() {
+        let view = |raw: Value| serde_json::from_value::<crate::sharing::joined::JoinedView>(raw).unwrap();
+        assert_eq!(super::approval_caption(&view(json!({ "id": "a", "host": "Priya", "role": "participant", "can": ["propose"] }))), "Priya approves each message");
+        assert_eq!(super::approval_caption(&view(json!({ "id": "a", "host": "Priya", "role": "viewer", "can": [] }))), "Priya lets you read along");
+        assert_eq!(super::approval_caption(&view(json!({ "id": "a", "host": "Priya" }))), "Priya approves each message", "an older host");
+        let standing = super::standing_of(&view(json!({ "id": "a", "host": "Priya", "state": "live", "role": "viewer", "can": [] })));
+        assert_eq!(standing, crate::sharing::propose::Standing::ReadOnly("Priya set you to Viewer".to_owned()));
+    }
+
+    #[gpui::test]
+    fn the_role_note_shows_in_the_paths_place_for_five_seconds_and_then_the_path_is_back(cx: &mut TestAppContext) {
+        let id = hold("sj-note", "live", json!({ "role": "viewer", "can": [], "role_note": "Priya made you a Viewer", "role_note_at": 5 }), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        assert!(drawn(cx, "guest-role-note") && !drawn(cx, "guest-path"), "the note takes the path's place in the bar");
+        let view = view_of(&host, cx);
+        view.update(cx, |view, cx| view.move_time_on(std::time::Duration::from_secs(4), cx));
+        draw(cx);
+        assert!(drawn(cx, "guest-role-note"), "still there at four seconds");
+        view.update(cx, |view, cx| view.move_time_on(std::time::Duration::from_secs(2), cx));
+        draw(cx);
+        assert!(!drawn(cx, "guest-role-note") && drawn(cx, "guest-path"), "gone at six, and the path is back");
     }
 
     #[gpui::test]

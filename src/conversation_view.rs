@@ -76,6 +76,12 @@ pub enum ConversationViewEvent {
     InviteShare {
         share: String,
     },
+    /// A pick in the role list on a guest's row in the share popover: `share.role`.
+    SetGuestRole {
+        share: String,
+        guest: u8,
+        role: crate::sharing::state::Role,
+    },
     /// +1 hour in the share popover: `share.extend`.
     ExtendShare {
         share: String,
@@ -340,6 +346,8 @@ pub struct ConversationView {
     /// Invite another and +1 hour clicks that have not had time to come back as news: their buttons wait, so a second click does not
     /// add a second hour.
     share_calls: std::collections::BTreeSet<&'static str>,
+    /// The role list on each guest's row in the share popover, by share and guest, with its subscription. A guest who is gone loses theirs.
+    role_selects: std::collections::HashMap<(String, u8), (Entity<crate::ui::Select>, Subscription)>,
     /// What the popover counts its times against, moved once a second while it is open.
     share_now: std::time::Instant,
     /// The popover's clock, alive while it is open.
@@ -903,6 +911,10 @@ impl ConversationView {
         let keys = cx.intercept_keystrokes({
             move |event, window, cx| {
                 let Some(this) = this.upgrade() else { return };
+                if this.update(cx, |this, cx| this.role_select_key(&event.keystroke, window, cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.read(cx).share_open {
                     this.update(cx, |this, cx| this.set_share_open(false, cx));
                     cx.stop_propagation();
@@ -1060,6 +1072,7 @@ impl ConversationView {
             joined: None,
             answering: std::collections::BTreeSet::new(),
             share_calls: std::collections::BTreeSet::new(),
+            role_selects: std::collections::HashMap::new(),
             share_now: std::time::Instant::now(),
             share_clock: None,
             share_focus: cx.focus_handle().tab_stop(true),
@@ -4249,7 +4262,7 @@ impl Render for ConversationView {
         let root = div().id("conversation-view").group(DROP_GROUP).relative().size_full().flex().flex_col().bg(c("surface")).child(measure);
         let root = if self.guest.is_some() { root.child(body).children(error) } else { root.child(self.header(&view, cx)).child(body).children(error).children(composer_area) };
         root.children(self.chip_menu(&view, cx))
-            .children(self.share_popover(cx))
+            .children(self.share_popover(window, cx))
             .children(self.completion_popup(cx))
             .children(self.quote_pick_button(cx))
             .when(can_write, |d| d.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.add_files(paths.paths().to_vec(), cx))).child(drop_zone()))
