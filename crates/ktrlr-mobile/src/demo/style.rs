@@ -2,8 +2,8 @@
 
 use unicode_width::UnicodeWidthChar;
 
-/// Every line of output is narrower than this.
-pub(super) const WIDTH: usize = 60;
+/// Every line of output is narrower than this: an iPhone shows some 52 columns at the default text size.
+pub(super) const WIDTH: usize = 50;
 
 fn colored(code: u8, text: &str) -> String {
     format!("\x1b[{code}m{text}\x1b[0m")

@@ -12,6 +12,11 @@ final class BannerCenter {
         if next != policy { policy = next }
     }
 
+    /// Forgets what it has seen, for a hub that is another one.
+    func reset() {
+        policy = BannerPolicy()
+    }
+
     func dismiss(_ id: String) {
         policy.dismiss(id)
     }

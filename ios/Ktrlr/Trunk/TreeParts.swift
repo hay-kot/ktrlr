@@ -344,6 +344,6 @@ extension View {
 extension DeviceManager {
     /// A machine as the phone names it: the hub by the name of the device it was added as.
     func label(of machine: String) -> String {
-        machine == "local" ? store.active?.name ?? machineLabel(machine: machine) : machineLabel(machine: machine)
+        machine == "local" ? hubName ?? machineLabel(machine: machine) : machineLabel(machine: machine)
     }
 }

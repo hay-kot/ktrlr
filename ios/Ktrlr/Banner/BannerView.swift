@@ -100,6 +100,7 @@ private extension View {
 /// A new question: who asks and where, the question, the options the phone can answer in one tap, and a way into the session.
 struct NeedsYouBanner: View {
     @Environment(HubStore.self) private var store
+    @Environment(DeviceManager.self) private var devices
     @Environment(BannerCenter.self) private var center
     @Environment(AppNavigation.self) private var nav
     let entry: BannerEntry
@@ -163,7 +164,7 @@ struct NeedsYouBanner: View {
         .bannerCard(cornerRadius: 26)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("banner")
-        .bannerBehavior(entry, seconds: settled ? 1.5 : 12, announcement: "Needs you. \(item.title) on \(item.machine) asks: \(item.question)", haptic: .alert)
+        .bannerBehavior(entry, seconds: settled ? 1.5 : 12, announcement: "Needs you. \(item.title) on \(devices.label(of: item.machine)) asks: \(item.question)", haptic: .alert)
     }
 
     private var header: some View {
@@ -171,7 +172,7 @@ struct NeedsYouBanner: View {
     }
 
     private var place: String {
-        [item.repo.isEmpty ? nil : item.repo, item.machine].compactMap { $0 }.joined(separator: " \u{00b7} ")
+        [item.repo.isEmpty ? nil : item.repo, devices.label(of: item.machine)].compactMap { $0 }.joined(separator: " \u{00b7} ")
     }
 
     @ViewBuilder
@@ -206,10 +207,13 @@ struct NeedsYouBanner: View {
 
 /// A turn that finished while the person was elsewhere: one line, no buttons, gone sooner. A tap opens the session.
 struct FinishedBanner: View {
+    @Environment(DeviceManager.self) private var devices
     @Environment(BannerCenter.self) private var center
     @Environment(AppNavigation.self) private var nav
     let entry: BannerEntry
     let session: Session
+
+    private var machine: String { devices.label(of: session.machine) }
 
     var body: some View {
         Button {
@@ -225,7 +229,7 @@ struct FinishedBanner: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
-                Text(session.machine)
+                Text(machine)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -237,10 +241,10 @@ struct FinishedBanner: View {
         .buttonStyle(.plain)
         .bannerCard(cornerRadius: 22)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(session.name) finished on \(session.machine)")
+        .accessibilityLabel("\(session.name) finished on \(machine)")
         .accessibilityHint("Opens the session")
         .accessibilityIdentifier("banner-finished")
-        .bannerBehavior(entry, seconds: 5, announcement: "\(session.name) finished on \(session.machine)", haptic: .light)
+        .bannerBehavior(entry, seconds: 5, announcement: "\(session.name) finished on \(machine)", haptic: .light)
     }
 }
 

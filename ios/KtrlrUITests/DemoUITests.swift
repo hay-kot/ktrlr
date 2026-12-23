@@ -1,0 +1,238 @@
+import XCTest
+
+/// The demo, which needs no hub. TEST_RUNNER_POKE_SHOT_DIR, when set, receives screenshots. Every wait is on something the app shows.
+final class DemoUITests: XCTestCase {
+    private static let dark = ["-appearance.mode", "dark"]
+    private static let light = ["-appearance.mode", "light"]
+    private static let largeText = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXL"]
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    private func launch(_ arguments: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["KTRLR_RESET_DEVICES": "1"]
+        app.launchArguments = arguments
+        app.launch()
+        XCTAssertTrue(app.buttons["empty-add-device"].waitForExistence(timeout: 60), "the app starts at first run")
+        return app
+    }
+
+    private func startDemo(_ app: XCUIApplication) {
+        let button = app.buttons["empty-try-demo"]
+        XCTAssertTrue(button.waitForExistence(timeout: 30))
+        button.tap()
+        app.waitUntilConnected()
+    }
+
+    /// The strip and its Leave button are there, can be tapped, and have their own room above what `below` names.
+    private func checkStrip(_ app: XCUIApplication, above below: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let strip = app.descendants(matching: .any)["demo-strip"].firstMatch
+        let leave = app.buttons["demo-leave"]
+        XCTAssertTrue(strip.waitForExistence(timeout: 30), "the strip is on the page", file: file, line: line)
+        XCTAssertTrue(leave.isHittable, "Leave can be tapped", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(leave.frame.height, 44, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(leave.frame.width, 44, file: file, line: line)
+        XCTAssertTrue(app.staticTexts["Demo. Nothing here is real."].exists, file: file, line: line)
+        XCTAssertTrue(below.waitForExistence(timeout: 30), file: file, line: line)
+        XCTAssertGreaterThanOrEqual(below.frame.minY, leave.frame.maxY - 1, "the strip covers nothing", file: file, line: line)
+    }
+
+    func testTheTreeAChatWithItsDiffAMessageAndAPermission() throws {
+        let app = launch(Self.dark)
+        startDemo(app)
+        checkStrip(app, above: app.buttons["sidebar"])
+
+        openSession(app, "dark-mode")
+        checkStrip(app, above: app.buttons["branch-back"])
+        openDiff(app)
+
+        send(app, "Add a switch too")
+        XCTAssertTrue(text(app, containing: "Add your computer to ktrlr").waitForExistence(timeout: 60), "the streamed answer arrives whole")
+        XCTAssertTrue(text(app, containing: "no agent read your message").exists)
+        app.goBack()
+
+        openSession(app, "import-from-url")
+        let allow = element(app, "chat-ask-option-1")
+        XCTAssertTrue(allow.waitForExistence(timeout: 30), "the permission is docked")
+        try save(app, "demo-permission-dark.png")
+        allow.tap()
+        XCTAssertTrue(text(app, containing: "The migration ran.").waitForExistence(timeout: 60), "the agent goes on")
+        app.waitUntilGone(element(app, "chat-ask"), "the dock leaves with the answer")
+    }
+
+    func testAnAskFromNeedsYouAndATerminal() throws {
+        let app = launch(Self.dark)
+        startDemo(app)
+
+        openNeedsYou(app)
+        checkStrip(app, above: app.buttons["page-back"])
+        let family = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-option-' AND identifier ENDSWITH '-2' AND label CONTAINS 'Family'")).firstMatch
+        XCTAssertTrue(family.waitForExistence(timeout: 30), "the ask lists its options")
+        family.tap()
+        app.waitUntilGone(family, "the answered ask leaves the list")
+        // The turn the answer started finishes elsewhere, so a banner comes, under the strip.
+        let banner = app.buttons["banner-finished"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 60), "the turn finishes while another page shows")
+        checkStrip(app, above: banner)
+        try save(app, "demo-banner-dark.png")
+        banner.tap()
+        XCTAssertTrue(text(app, containing: "it is. I put it in the middle").waitForExistence(timeout: 60), "the agent took the answer")
+        app.goBack()
+
+        openTerminal(app)
+        checkStrip(app, above: app.buttons["branch-back"])
+        typeHelp(app)
+    }
+
+    func testSettingsLeaveAndARelaunch() throws {
+        var app = launch()
+        app.openSettings()
+        let tryDemo = app.buttons["settings-try-demo"]
+        XCTAssertTrue(tryDemo.waitForExistence(timeout: 30), "Settings offers the demo too")
+        tryDemo.tap()
+        app.waitUntilConnected()
+
+        app.openSettings()
+        checkStrip(app, above: app.buttons["page-back"])
+        let hub = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Demo' OR label == 'Hub, Demo'")).firstMatch
+        XCTAssertTrue(hub.exists, "the hub is named Demo")
+        XCTAssertFalse(app.staticTexts["Debug bridge"].exists)
+        XCTAssertTrue(app.buttons["settings-machines"].exists)
+        XCTAssertTrue(app.buttons["settings-add-device"].exists)
+        XCTAssertFalse(app.buttons["settings-try-demo"].exists)
+        app.buttons["settings-leave-demo"].tap()
+        checkFirstRun(app)
+
+        startDemo(app)
+        openSession(app, "dark-mode")
+        app.buttons["demo-leave"].tap()
+        checkFirstRun(app)
+
+        startDemo(app)
+        app.terminate()
+        app = launch()
+        checkFirstRun(app)
+    }
+
+    func testScreenshotsInDark() throws {
+        try screenshots(Self.dark, "dark")
+    }
+
+    func testScreenshotsInLight() throws {
+        try screenshots(Self.light, "light")
+    }
+
+    func testTheStripAtALargeTextSize() throws {
+        for (mode, name) in [(Self.dark, "dark"), (Self.light, "light")] {
+            let app = launch(mode + Self.largeText)
+            try save(app, "demo-first-run-large-\(name).png")
+            app.buttons["empty-try-demo"].tap()
+            app.waitUntilConnected()
+            checkStrip(app, above: app.buttons["sidebar"])
+            try save(app, "demo-tree-large-\(name).png")
+            openSession(app, "dark-mode")
+            checkStrip(app, above: app.buttons["branch-back"])
+            try save(app, "demo-chat-large-\(name).png")
+            app.terminate()
+        }
+    }
+
+    private func screenshots(_ mode: [String], _ name: String) throws {
+        guard ProcessInfo.processInfo.environment["POKE_SHOT_DIR"] != nil else { throw XCTSkip("saves screenshots only: needs TEST_RUNNER_POKE_SHOT_DIR") }
+        let app = launch(mode)
+        try save(app, "demo-first-run-\(name).png")
+        startDemo(app)
+        try save(app, "demo-tree-\(name).png")
+
+        openSession(app, "dark-mode")
+        openDiff(app)
+        try save(app, "demo-chat-\(name).png")
+        app.goBack()
+
+        openNeedsYou(app)
+        XCTAssertTrue(element(app, "needs-you-list").waitForExistence(timeout: 30))
+        try save(app, "demo-needs-you-\(name).png")
+        app.buttons["page-back"].tap()
+
+        openTerminal(app)
+        typeHelp(app)
+        try save(app, "demo-terminal-\(name).png")
+        app.goBack()
+
+        app.openSettings()
+        XCTAssertTrue(app.buttons["settings-leave-demo"].waitForExistence(timeout: 30))
+        try save(app, "demo-settings-\(name).png")
+    }
+
+    private func checkFirstRun(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(app.buttons["empty-add-device"].waitForExistence(timeout: 30), "back at first run", file: file, line: line)
+        XCTAssertFalse(app.buttons["demo-leave"].exists, "no strip", file: file, line: line)
+        XCTAssertFalse(app.buttons["page-back"].exists, "no page is left pushed", file: file, line: line)
+        XCTAssertFalse(app.buttons["branch-back"].exists, "no chat is left pushed", file: file, line: line)
+    }
+
+    private func openSession(_ app: XCUIApplication, _ name: String) {
+        let row = app.buttons["session-\(name)"]
+        app.reach(row, "\(name) is in the tree")
+        row.tap()
+        XCTAssertTrue(element(app, "chat-composer").waitForExistence(timeout: 60), "\(name) opens on its chat")
+    }
+
+    /// The edit of the dark-mode chat is folded with the calls around it.
+    private func openDiff(_ app: XCUIApplication) {
+        let run = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'chat-run-'")).firstMatch
+        XCTAssertTrue(run.waitForExistence(timeout: 30), "the calls fold into one line")
+        run.tap()
+        let edit = element(app, "chat-tool-seed-3")
+        XCTAssertTrue(edit.waitForExistence(timeout: 30), "the edit has its row")
+        edit.tap()
+        XCTAssertTrue(element(app, "chat-diff-file").waitForExistence(timeout: 30), "the diff shows")
+    }
+
+    private func send(_ app: XCUIApplication, _ message: String) {
+        let composer = element(app, "chat-composer")
+        composer.tap()
+        composer.typeText(message)
+        let send = app.buttons["chat-send"]
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: send)], timeout: 30), .completed)
+        send.tap()
+        XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 30), "the message shows")
+    }
+
+    private func openNeedsYou(_ app: XCUIApplication) {
+        app.openSidebar()
+        app.buttons["sidebar-needs-you"].tap()
+        XCTAssertTrue(app.buttons["page-back"].waitForExistence(timeout: 30))
+    }
+
+    private func openTerminal(_ app: XCUIApplication) {
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'terminal-'")).firstMatch
+        app.reach(row, "the plain terminal is in the tree")
+        row.tap()
+        XCTAssertTrue(app.terminalView.waitForExistence(timeout: 60), "the terminal opens")
+    }
+
+    private func typeHelp(_ app: XCUIApplication) {
+        let terminal = app.terminalView
+        terminal.tap()
+        terminal.typeText("help\n")
+        let answered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'This shell is part of the demo'"), object: terminal)
+        XCTAssertEqual(XCTWaiter().wait(for: [answered], timeout: 30), .completed, "the shell answers: \(String(describing: terminal.value))")
+    }
+
+    private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    private func text(_ app: XCUIApplication, containing words: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+    }
+
+    private func save(_ app: XCUIApplication, _ name: String) throws {
+        guard let directory = ProcessInfo.processInfo.environment["POKE_SHOT_DIR"] else { return }
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        try app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
+    }
+}

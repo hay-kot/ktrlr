@@ -12,6 +12,8 @@ final class DeviceManager {
     var pairingCode: String?
     /// The person closed the changed-key sheet without removing the device; the Settings row still says why the link is shut.
     var changedKeyDismissed = false
+    /// The app runs on the made-up hub in memory. Nothing of it is saved, so a relaunch starts at the first run.
+    private(set) var isDemo = false
     private let makeKeys: () throws -> KeyStore
     private var cachedKeys: KeyStore?
 
@@ -21,6 +23,26 @@ final class DeviceManager {
     }
 
     var devices: [Device] { store.devices }
+
+    /// The hub's name on screen.
+    var hubName: String? { isDemo ? "demo-mac" : store.active?.name }
+
+    /// The demo is for a phone with no hub. A devices file that cannot be read may hold one.
+    func canStartDemo(on hub: HubStore) -> Bool { !store.mayHoldDevices && !hub.hasHub }
+
+    /// Makes no key, saves no device and keeps no cache.
+    func startDemo(on hub: HubStore) {
+        guard canStartDemo(on: hub) else { return }
+        isDemo = true
+        hub.attach(ssh: false) { Hub.demo(listener: $0) }
+        hub.start()
+    }
+
+    func leaveDemo(on hub: HubStore) {
+        guard isDemo else { return }
+        isDemo = false
+        hub.detach()
+    }
 
     /// The device key, made on first use. It throws when the Keychain or the Secure Enclave refuses.
     func keys() throws -> KeyStore {
@@ -38,6 +60,7 @@ final class DeviceManager {
 
     func add(_ device: Device, to hub: HubStore) throws {
         let keys = try keys()
+        isDemo = false
         store.add(device)
         attach(device, keys: keys, to: hub)
         hub.start()

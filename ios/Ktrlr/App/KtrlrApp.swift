@@ -67,6 +67,7 @@ struct RootView: View {
     @Environment(BannerCenter.self) private var banners
     @Environment(DeviceManager.self) private var devices
     @Environment(AppLock.self) private var lock
+    @Environment(TrunkMemory.self) private var memory
 
     private var bannerInput: BannerInput {
         BannerInput(hasLiveData: store.pushedSnapshots > 0, items: store.bannerItems, sessions: store.bannerSessions, location: nav.location)
@@ -83,22 +84,38 @@ struct RootView: View {
     var body: some View {
         @Bindable var nav = nav
         @Bindable var devices = devices
-        SidebarHost {
-            NavigationStack(path: $nav.path) {
-                TrunkScreen()
-                    .navigationDestination(for: SessionRef.self) { BranchScreen(ref: $0).id($0.id) }
-                    .navigationDestination(for: LooseTerminalRef.self) { LooseTerminalScreen(terminal: $0) }
-                    .navigationDestination(for: Place.self) { place in
-                        switch place {
-                        case .needsYou: NeedsYouScreen()
-                        case .settings: SettingsScreen()
-                        case .machines: MachinesScreen()
-                        case .routes(let device): RoutesScreen(deviceID: device)
-                        case .theme(let dark): ThemePickerScreen(isDark: dark)
-                        case .lockAfter: LockAfterScreen()
-                        }
-                    }
+        VStack(spacing: 0) {
+            if devices.isDemo {
+                // Above the pages, so a banner that slides in or is swiped away passes under it.
+                DemoStrip().zIndex(1)
             }
+            SidebarHost {
+                NavigationStack(path: $nav.path) {
+                    TrunkScreen()
+                        .navigationDestination(for: SessionRef.self) { BranchScreen(ref: $0).id($0.id) }
+                        .navigationDestination(for: LooseTerminalRef.self) { LooseTerminalScreen(terminal: $0) }
+                        .navigationDestination(for: Place.self) { place in
+                            switch place {
+                            case .needsYou: NeedsYouScreen()
+                            case .settings: SettingsScreen()
+                            case .machines: MachinesScreen()
+                            case .routes(let device): RoutesScreen(deviceID: device)
+                            case .theme(let dark): ThemePickerScreen(isDark: dark)
+                            case .lockAfter: LockAfterScreen()
+                            }
+                        }
+                }
+            }
+            // Going into or out of the demo starts the pages afresh, so no sheet, filter or draft crosses over.
+            .id(devices.isDemo)
+            .overlay(alignment: .top) {
+                if !lock.isCovered { BannerHost() }
+            }
+        }
+        .onChange(of: devices.isDemo) { _, isDemo in
+            nav.showTree()
+            memory.setDemo(isDemo)
+            banners.reset()
         }
         .onOpenURL { url in
             guard url.scheme == "ktrlr", url.host() == "pair" else { return }
@@ -121,9 +138,6 @@ struct RootView: View {
             if !isEmpty { nav.closeSidebar() }
         }
         .onChange(of: store.link) { _, link in devices.record(link: link) }
-        .overlay(alignment: .top) {
-            if !lock.isCovered { BannerHost() }
-        }
         .onChange(of: bannerInput, initial: true) { _, input in banners.update(input) }
     }
 }

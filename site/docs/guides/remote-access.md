@@ -85,6 +85,12 @@ To show the code of another machine, run `phone.pair` with the machine's name. T
 ktrlr do phone.pair '{"machine": "box"}'
 ```
 
+### Try the iPhone app without a computer
+
+On the first page of the iPhone app, tap **Try the demo**. The app then shows two made-up computers with sessions, a chat, questions and terminals. You can answer the questions, send a message, start a session and type in a terminal. A terminal knows a few commands: type `help` to see them.
+
+Nothing in the demo is real. It runs inside the app, uses no network and saves nothing. The line at the top of every page says so. Tap **Leave** there to end the demo. The app offers the demo only while you have no computer added.
+
 ### Find your way in the iPhone app
 
 The iPhone app is one tree with the sections of the desktop sidebar: **Chats**, **Sessions** and **Terminals**. Each session's agents and terminals are under it.

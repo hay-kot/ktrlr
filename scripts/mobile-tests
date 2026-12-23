@@ -3,8 +3,9 @@
 #
 #   scripts/mobile-tests
 #
-# The Rust core's tests (crates/ktrlr-mobile, its own workspace), then the Swift unit tests on the simulator. The core's tests
-# run the repo's ktrl and scripted daemons, so a desktop change that breaks the phone fails here and not on Hayden's phone.
+# The Rust core's tests (crates/ktrlr-mobile, its own workspace), then the Swift unit tests and the demo's UI test on the
+# simulator. The core's tests run the repo's ktrl and scripted daemons, so a desktop change that breaks the phone fails here
+# and not on Hayden's phone.
 #
 # KTRLR_MOBILE_TESTS picks how much runs: `all` (default), `rust` (no Xcode needed) or `none`. Without Xcode, its iOS
 # simulator or the rust target for it, the Swift tests are skipped with a line that says why. KTRLR_SIM picks the simulator.
@@ -38,4 +39,6 @@ fi
 
 sh scripts/ios-core
 nice -n 10 xcodebuild test -quiet -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination "$(sh scripts/ios-sim destination)" -derivedDataPath ios/build
+# The demo needs no hub, so it is the one UI test that runs here.
+nice -n 10 xcodebuild test -quiet -project ios/Ktrlr.xcodeproj -scheme KtrlrPoke -destination "$(sh scripts/ios-sim destination)" -derivedDataPath ios/build -only-testing:KtrlrUITests/DemoUITests
 echo "mobile-tests: the Rust and Swift tests passed"

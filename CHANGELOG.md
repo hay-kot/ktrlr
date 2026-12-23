@@ -4,8 +4,13 @@
 
 ### Machines
 
+#### Features
+
+- Try the iPhone app without a computer: tap **Try the demo** on its first page. It shows made-up sessions, chats, questions and terminals that you can answer and type in. Nothing in it is real or saved, and **Leave** ends it.
+
 #### Fixes
 
+- A banner in the iPhone app names your computer by the name you gave it, not `local`.
 - The iPhone app opens on a phone with no passcode while no computer is added. The lock starts with the first computer you add. The first page now links to ktrlr.app.
 
 ### Sessions

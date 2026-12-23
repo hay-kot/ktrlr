@@ -97,18 +97,37 @@ struct SettingsScreen: View {
     @ViewBuilder
     private var emptySection: some View {
         Section {
-            #if DEBUG
-            if store.hasHub {
-                LabeledContent("Hub", value: "Debug bridge")
+            if devices.isDemo {
+                LabeledContent("Hub", value: "Demo")
                 machinesLink
+                Button {
+                    devices.leaveDemo(on: store)
+                } label: {
+                    Label("Leave demo", systemImage: "xmark.circle")
+                }
+                .accessibilityIdentifier("settings-leave-demo")
+            } else {
+                #if DEBUG
+                if store.hasHub {
+                    LabeledContent("Hub", value: "Debug bridge")
+                    machinesLink
+                }
+                #endif
             }
-            #endif
             Button {
                 devices.isAdding = true
             } label: {
                 Label("Add a device", systemImage: "plus.circle")
             }
             .accessibilityIdentifier("settings-add-device")
+            if devices.canStartDemo(on: store) {
+                Button {
+                    devices.startDemo(on: store)
+                } label: {
+                    Label("Try the demo", systemImage: "play.circle")
+                }
+                .accessibilityIdentifier("settings-try-demo")
+            }
         } header: {
             Text("Hub")
         } footer: {

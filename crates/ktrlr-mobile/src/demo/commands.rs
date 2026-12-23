@@ -24,12 +24,12 @@ pub(super) enum Outcome {
 
 const HELP: &[&str] = &[
     "This shell is part of the demo. It knows:",
-    "  help                     this list",
-    "  ls, cd, pwd, cat         look around the made-up files",
-    "  git status, log, diff    what changed",
-    "  bun test                 a short test run",
+    "  help                   this list",
+    "  ls, cd, pwd, cat       the made-up files",
+    "  git status, log, diff  what changed",
+    "  bun test               a short test run",
     "  clear, echo, date",
-    "Ctrl-C stops a command. Close the terminal from the app.",
+    "Ctrl-C stops a command.",
 ];
 
 pub(super) fn run(context: &Context, line: &str) -> Outcome {
