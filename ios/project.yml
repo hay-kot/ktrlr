@@ -10,6 +10,9 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     CODE_SIGNING_ALLOWED: NO
+    MARKETING_VERSION: 1.0.0
+    # Every upload needs a higher number, so the archive recipe passes the commit count.
+    CURRENT_PROJECT_VERSION: 1
 targets:
   Ktrlr:
     type: application
@@ -25,17 +28,24 @@ targets:
     info:
       path: Ktrlr/Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # The app brings its own SSH, so it does not claim the exemption for apps that only use the system's encryption.
+        ITSAppUsesNonExemptEncryption: true
         CFBundleURLTypes:
           - CFBundleURLName: app.ktrlr.ios.pair
             CFBundleURLSchemes: [ktrlr]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.ktrlr.ios
+        TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_CFBundleDisplayName: Ktrlr
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Ktrlr connects to your own computers over SSH. It needs this to reach one on the same network as your iPhone.
         INFOPLIST_KEY_NSCameraUsageDescription: Ktrlr uses the camera to scan the pairing code your desktop shows.
         INFOPLIST_KEY_NSFaceIDUsageDescription: Ktrlr uses Face ID to unlock the app and to sign in to your hub with this iPhone's key.
   KtrlrUITests:

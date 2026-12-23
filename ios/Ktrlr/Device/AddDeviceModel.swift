@@ -69,7 +69,7 @@ final class AddDeviceModel {
     var portText = "22"
     var user = ""
     /// The rule of the first address, asked only with a second one. Alone it is used on every network.
-    var primaryRule = RuleDraft(kind: .wifi)
+    var primaryRule = RuleDraft(kind: .anyOther)
     var primaryRouteName = ""
     /// A second address of the same hub (a Tailscale name next to a home LAN one), or nil for none.
     var second: RouteDraft?
@@ -161,7 +161,7 @@ final class AddDeviceModel {
         host = ""
         portText = "22"
         primaryRouteName = ""
-        primaryRule = RuleDraft(kind: .wifi)
+        primaryRule = RuleDraft(kind: .anyOther)
         second = nil
         codeKey = nil
         codeHosts = []

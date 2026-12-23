@@ -8,6 +8,10 @@
 
 - Try the iPhone app without a computer: tap **Try the demo** on its first page. It shows made-up sessions, chats, questions and terminals that you can answer and type in. Nothing in it is real or saved, and **Leave** ends it.
 
+#### Improvements
+
+- The iPhone app no longer offers **On Wi-Fi named** for an address, because it cannot read the name of the Wi-Fi yet. An address is tried automatically or never. An address that already has the rule keeps it.
+
 #### Fixes
 
 - A banner in the iPhone app names your computer by the name you gave it, not `local`.

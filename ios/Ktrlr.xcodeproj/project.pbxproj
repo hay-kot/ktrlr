@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		006653FCD7995000D089E4DF /* NewSessionUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63C3C602D278C315C77D1712 /* NewSessionUITests.swift */; };
+		01F75219DBFAEDE53296D6CF /* AppBundleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D8187F73EEC29F27D09EA3F /* AppBundleTests.swift */; };
 		03BABA1757363343C36ECA0C /* AddDeviceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07C8F35D4B9349482E5FD049 /* AddDeviceSheet.swift */; };
 		068478BDECF2D3FBDAF6547C /* KeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4D11885F83AD23A785E1B71 /* KeyStore.swift */; };
 		0CE05BEDE13A227A7D7733D9 /* HubCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D42B8E135CBDAE27D17C39D /* HubCache.swift */; };
@@ -143,6 +144,7 @@
 		DBF2BD18BB5F05534DC46BED /* TrunkMemory.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE789E71E87D8A896B2D9B2B /* TrunkMemory.swift */; };
 		DC400D4DC1C2352A061CD402 /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C11E69A9BEA35746C5F04C /* ChatStore.swift */; };
 		DE08667C0CCE6F705C67CBC7 /* RuleEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47EFC8E9CC3FEE4DFB6EDE1D /* RuleEditor.swift */; };
+		DE350AAD5877CDAE62AE4BF7 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 92CCA5F73D55CBD84DEEFFF6 /* PrivacyInfo.xcprivacy */; };
 		DE38A9084596FDB700BEC9F1 /* ConnectionStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC1894EF3A9B232EE337C8F4 /* ConnectionStrip.swift */; };
 		DFFC157FA80F8FE70E5FC556 /* TerminalPaletteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E62E24DE1EF0D08225AAFE9D /* TerminalPaletteTests.swift */; };
 		E378AADF001F4D2474BE5199 /* HostKeyFingerprint.swift in Sources */ = {isa = PBXBuildFile; fileRef = 478D94CE3797880207D51157 /* HostKeyFingerprint.swift */; };
@@ -230,6 +232,7 @@
 		3513CAE62A8561D6DC7B8D0F /* ThemePickerScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemePickerScreen.swift; sourceTree = "<group>"; };
 		3AC712ADC2E2706BEA65F964 /* ComposerPickers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerPickers.swift; sourceTree = "<group>"; };
 		3CE3B651960055C678C4F6A5 /* SessionNeedsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionNeedsTests.swift; sourceTree = "<group>"; };
+		3D8187F73EEC29F27D09EA3F /* AppBundleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppBundleTests.swift; sourceTree = "<group>"; };
 		3E064871462BBE43B5DE0AB1 /* NeedsYouUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeedsYouUITests.swift; sourceTree = "<group>"; };
 		45163480027C318A59F1D7D8 /* NewTerminalModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewTerminalModelTests.swift; sourceTree = "<group>"; };
 		452EA092E2315D42DF2F448D /* DemoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoTests.swift; sourceTree = "<group>"; };
@@ -277,6 +280,7 @@
 		8F6D6162B86EFE97DE591D8F /* DebugDevices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugDevices.swift; sourceTree = "<group>"; };
 		90AEB8185349EAB697EC801D /* ToolCallRowSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolCallRowSnapshotTests.swift; sourceTree = "<group>"; };
 		91373D9450EBE369E28C409D /* TerminalPolishUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPolishUITests.swift; sourceTree = "<group>"; };
+		92CCA5F73D55CBD84DEEFFF6 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		9462777B46F5AB33B014B5CD /* BranchScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BranchScreen.swift; sourceTree = "<group>"; };
 		9786B39C568EBF0CABB8E537 /* LockAfterScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockAfterScreen.swift; sourceTree = "<group>"; };
 		97B7704AACD1DFA829EB47C1 /* MarkdownSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownSnapshotTests.swift; sourceTree = "<group>"; };
@@ -594,6 +598,7 @@
 			children = (
 				34F69125D3771B8E49639CAE /* AddDeviceModelTests.swift */,
 				CC9999DADBD603D51CECEF93 /* AddressFormSnapshotTests.swift */,
+				3D8187F73EEC29F27D09EA3F /* AppBundleTests.swift */,
 				60ED00BE0122414D16710C3A /* AppearanceTests.swift */,
 				E072239D01F3EB125B6034E8 /* AppIconTests.swift */,
 				1A13082F7213BBD2D5A708AC /* AppLockTests.swift */,
@@ -697,6 +702,7 @@
 			children = (
 				D805B1E0C45FD64950E550AE /* Assets.xcassets */,
 				74191C1CD51B54B829D50A22 /* Info.plist */,
+				92CCA5F73D55CBD84DEEFFF6 /* PrivacyInfo.xcprivacy */,
 				A9E98D763737BAD10337EAAB /* App */,
 				A9B6B170F2324DEE41B36A1B /* Banner */,
 				7356E01D328F34670AE1DB75 /* Device */,
@@ -821,6 +827,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C74245345E795231FC319AA8 /* Assets.xcassets in Resources */,
+				DE350AAD5877CDAE62AE4BF7 /* PrivacyInfo.xcprivacy in Resources */,
 				84ED14D7AFDCF7F6D0D71015 /* SymbolsNerdFont-Regular.ttf in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -859,6 +866,7 @@
 			files = (
 				6BEADDBC85ADBB411B43EC88 /* AddDeviceModelTests.swift in Sources */,
 				61C0E7797B92A73F02D2D6EF /* AddressFormSnapshotTests.swift in Sources */,
+				01F75219DBFAEDE53296D6CF /* AppBundleTests.swift in Sources */,
 				313239FC79AEB9F6B9528118 /* AppIconTests.swift in Sources */,
 				73AD4EFBA2BF33B491379465 /* AppLockTests.swift in Sources */,
 				2BC8D1BD293163AD255E4EB4 /* AppearanceTests.swift in Sources */,
@@ -1092,6 +1100,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGNING_ALLOWED = NO;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -1104,6 +1113,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.0.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -1149,6 +1159,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGNING_ALLOWED = NO;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -1167,6 +1178,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.0.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -1205,15 +1217,17 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Ktrlr;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Ktrlr uses the camera to scan the pairing code your desktop shows.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Ktrlr uses Face ID to unlock the app and to sign in to your hub with this iPhone's key.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Ktrlr connects to your own computers over SSH. It needs this to reach one on the same network as your iPhone.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.ktrlr.ios;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};
@@ -1227,15 +1241,17 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Ktrlr;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Ktrlr uses the camera to scan the pairing code your desktop shows.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Ktrlr uses Face ID to unlock the app and to sign in to your hub with this iPhone's key.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Ktrlr connects to your own computers over SSH. It needs this to reach one on the same network as your iPhone.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.ktrlr.ios;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};

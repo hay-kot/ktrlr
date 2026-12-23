@@ -22,7 +22,7 @@ enum DeviceRouteRule: Codable, Equatable {
     var summary: String {
         switch self {
         case .onWifi(let names): names.isEmpty ? "On Wi-Fi named (no name yet)" : "On Wi-Fi named \(names.joined(separator: ", "))"
-        case .anyOtherNetwork: "On any other network"
+        case .anyOtherNetwork: "Automatically"
         case .never: "Never automatically"
         }
     }
@@ -55,9 +55,15 @@ struct DeviceRoute: Codable, Equatable, Identifiable {
 struct RuleDraft: Equatable {
     enum Kind: String, CaseIterable, Identifiable {
         case wifi = "On Wi-Fi named"
-        case anyOther = "On any other network"
+        case anyOther = "Automatically"
         case never = "Never automatically"
         var id: String { rawValue }
+
+        /// The rules the person can pick. The app cannot read the Wi-Fi name yet, so the Wi-Fi rule shows only on an address that
+        /// already has it.
+        static func offered(for current: Kind) -> [Kind] {
+            allCases.filter { $0 != .wifi || current == .wifi }
+        }
     }
 
     var kind = Kind.anyOther
@@ -84,7 +90,7 @@ struct RuleDraft: Equatable {
         case .wifi:
             let list = names.isEmpty ? "the names you enter" : names.joined(separator: " or ")
             return "Used on Wi-Fi named \(list). Separate names with commas. Names are case-sensitive."
-        case .anyOther: return "Used on any other network."
+        case .anyOther: return "Tried on its own, in the order of the list."
         case .never: return "Never picked automatically. The app keeps it but does not dial it on its own."
         }
     }

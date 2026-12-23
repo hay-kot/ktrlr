@@ -84,7 +84,7 @@ struct RoutesScreen: View {
                     }
                     .accessibilityIdentifier("routes-add")
                 } footer: {
-                    Text("The app uses the first route that fits the network it is on, and does not dial the others. All routes must show the same host key.")
+                    Text("The app tries the automatic routes from the top until one answers. All routes must show the same host key.")
                 }
                 .themedRows()
             }

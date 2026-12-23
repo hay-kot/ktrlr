@@ -56,12 +56,11 @@ final class AddDeviceModelTests: XCTestCase {
         let model = model(probe)
         XCTAssertEqual(model.routes?.map(\.rule), [.anyOtherNetwork], "one address is used on every network")
         model.addSecondAddress()
-        XCTAssertNil(model.routes, "the first address needs a Wi-Fi name and the second a host")
+        XCTAssertNil(model.routes, "the second address needs a host")
         model.primaryRouteName = "Home Wi-Fi"
-        model.primaryRule.namesText = "Home"
         model.second?.name = "Tailscale"
         model.second?.host = "studio.tail1234.ts.net"
-        XCTAssertEqual(model.routes?.map(\.rule), [.onWifi(["Home"]), .anyOtherNetwork])
+        XCTAssertEqual(model.routes?.map(\.rule), [.anyOtherNetwork, .anyOtherNetwork], "both are tried, in order")
         await model.connect()
         guard case .trust(let offer) = model.phase else { return XCTFail("expected the trust sheet, got \(model.phase)") }
         await model.trust(offer)

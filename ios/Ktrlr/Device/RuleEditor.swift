@@ -36,9 +36,17 @@ struct RuleEditor: View {
     @Environment(\.theme) private var theme
     @Binding var rule: RuleDraft
     let idPrefix: String
+    /// Set once, so the row of a saved Wi-Fi rule stays while the person tries the others.
+    @State private var offered: [RuleDraft.Kind]
+
+    init(rule: Binding<RuleDraft>, idPrefix: String) {
+        _rule = rule
+        self.idPrefix = idPrefix
+        _offered = State(initialValue: RuleDraft.Kind.offered(for: rule.wrappedValue.kind))
+    }
 
     var body: some View {
-        ForEach(RuleDraft.Kind.allCases) { kind in
+        ForEach(offered) { kind in
             Button {
                 rule.kind = kind
             } label: {

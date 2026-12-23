@@ -1,0 +1,35 @@
+#!/bin/sh
+# Compares the system calls that Apple asks a reason for with the reasons in the app's privacy manifest:
+#
+#   scripts/ios-privacy-check <Ktrlr.app>
+#
+# Give it a Release build for a device. A Debug build still links code that the release build drops, so it names more.
+# The call lists are Apple's "Describing use of required reason API".
+set -eu
+
+app=${1:?usage: ios-privacy-check <Ktrlr.app>}
+manifest=$app/PrivacyInfo.xcprivacy
+[ -f "$manifest" ] || { echo "ios-privacy-check: no PrivacyInfo.xcprivacy in $app" >&2; exit 1; }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+{ xcrun nm -u "$app/Ktrlr"; xcrun strings - "$app/Ktrlr"; } > "$work/names"
+
+uses() {
+  if grep -Eqx "$2" "$work/names"; then echo "NSPrivacyAccessedAPICategory$1"; fi
+}
+{
+  uses UserDefaults '_OBJC_CLASS_\$_NSUserDefaults'
+  uses FileTimestamp '_(stat|fstat|fstatat|lstat|getattrlist|getattrlistat|fgetattrlist|getattrlistbulk)|_NSFile(Creation|Modification)Date|_NSURL(ContentModification|Creation)DateKey|fileModificationDate'
+  uses SystemBootTime '_mach_absolute_time|systemUptime'
+  uses DiskSpace '_(statfs|statvfs|fstatfs|fstatvfs)|_NSFileSystem(Free)?Size|_NSURLVolume(AvailableCapacity.*|TotalCapacity)Key'
+  uses ActiveKeyboards 'activeInputModes'
+} | sort > "$work/used"
+plutil -convert json -o - "$manifest" | jq -r '.NSPrivacyAccessedAPITypes[].NSPrivacyAccessedAPIType' | sort > "$work/declared"
+
+if ! diff "$work/declared" "$work/used" > "$work/diff"; then
+  echo "ios-privacy-check: ios/Ktrlr/PrivacyInfo.xcprivacy does not match the binary (< declared only, > used only):" >&2
+  cat "$work/diff" >&2
+  exit 1
+fi
+echo "ios-privacy-check: the manifest matches the binary"

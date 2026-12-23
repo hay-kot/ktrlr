@@ -42,7 +42,7 @@ final class AddressFormSnapshotTests: XCTestCase {
         XCTAssertEqual(
             RuleDraft(kind: .wifi, namesText: "Home, Home 5G").explanation,
             "Used on Wi-Fi named Home or Home 5G. Separate names with commas. Names are case-sensitive.")
-        XCTAssertEqual(RuleDraft(kind: .anyOther).explanation, "Used on any other network.")
+        XCTAssertEqual(RuleDraft(kind: .anyOther).explanation, "Tried on its own, in the order of the list.")
         XCTAssertTrue(RuleDraft(kind: .never).explanation.hasPrefix("Never picked automatically"))
     }
 }
