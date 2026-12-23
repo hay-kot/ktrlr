@@ -110,7 +110,7 @@ features:
   - { id: workflow-nodes, area: Workflows, title: Cron, chat, session and task nodes, page: guides/workflows.md#start-work-from-a-workflow, status: page, media: none, since: 0.1.156 }
   - { id: notifications, area: Notifications, title: Notifications, toasts, quiet hours and sounds, page: guides/notifications.md, status: verified, media: shot, since: 0.1.59 }
 
-  - { id: push-notifications, area: Notifications, title: Push notifications to the iPhone app, page: guides/notifications.md#push-to-the-iphone-app, status: missing, media: none, since: 0.1.338 }
+  - { id: push-notifications, area: Notifications, title: Push notifications to the iPhone app, page: guides/notifications.md#push-to-the-iphone-app, status: page, media: none, since: 0.1.338 }
 
   # Machines
   - { id: machines, area: Machines, title: Add a machine and work on it, page: guides/machines.md, status: page, media: shot, since: 0.1.32 }

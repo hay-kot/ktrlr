@@ -11,7 +11,8 @@ Last changed: PUBLISH-DATE
 
 ## The short version
 
-- The iPhone app collects no data. It has no account, no ads, no analytics and no tracking.
+- The iPhone app sends the ktrlr author no data unless you turn on notifications. It has no account, no ads, no analytics and no tracking.
+- With notifications on, a relay that the ktrlr author runs passes them to Apple. It cannot read them and stores nothing.
 - Your iPhone connects to your own computers over SSH. The ktrlr author does not see that traffic.
 - The desktop app sends one anonymous count a day. You can turn it off.
 - This website counts page views without cookies.
@@ -23,9 +24,10 @@ Last changed: PUBLISH-DATE
 - **Your computers.** The app saves the name, address, user name and host key of each computer you add.
 - **An SSH key.** The app makes one key. The Secure Enclave of your iPhone holds it, and the key cannot leave the iPhone.
 - **The last list of sessions.** The app keeps a copy of the last list it read from your computer: names, folders, branches, states, and the questions and permission requests that wait for you. These can hold commands and file paths. The app shows this list before the connection is up.
+- **Notification keys.** With notifications on, the app keeps one key for each computer in the Keychain. The key opens the notifications from that computer.
 - **Your choices.** These are the theme, the text size, folded sections and similar settings.
 
-To delete the list of sessions and a computer's address, open **Settings** and tap **Remove device**. To delete your choices, delete the app. The key can stay in the Keychain of your iPhone after you delete the app, and the app uses it again if you install it again. To end the key's access, delete its line from `~/.ssh/authorized_keys` on your computer.
+To delete the list of sessions, a computer's address and its notification key, open **Settings** and tap **Remove device**. To delete your choices, delete the app. The key can stay in the Keychain of your iPhone after you delete the app, and the app uses it again if you install it again. To end the key's access, delete its line from `~/.ssh/authorized_keys` on your computer.
 
 An iPhone backup can contain the saved computers and your choices. It does not contain a key that works on another device.
 
@@ -48,6 +50,17 @@ The demo runs inside the app. It uses no network and saves nothing.
 ### Crash reports
 
 The app has no crash reporter of its own. If you share analytics with app developers in the iOS settings, Apple sends the ktrlr author anonymous crash reports.
+
+### Notifications
+
+Notifications are off until you turn them on. When they are on, your computer sends each one to a relay that the ktrlr author runs at cloud.ktrlr.app. The relay passes it to Apple, and Apple passes it to your iPhone.
+
+- **At the start,** your iPhone sends the relay the push address that Apple gave it. The relay returns the address in a sealed form that only the relay can open. Your computer keeps the sealed form.
+- **The text** is encrypted on your computer and decrypted on your iPhone. The relay and Apple cannot read it. They see its size, the time and the number for the app's badge.
+- **The relay** sees the internet addresses of your iPhone and your computer. It writes no address to disk. It counts requests in its memory to limit misuse.
+- **On the lock screen,** a notification shows the name of the session or the program. It shows the question only if you turn on **Show the question**.
+
+To stop, turn notifications off in the app's **Settings**. If you turn them off in the iOS settings, your computer stops the next time the app connects to it.
 
 ## The desktop app
 

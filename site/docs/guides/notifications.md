@@ -82,9 +82,33 @@ ktrl notification raise --title "Disk almost full" --level needs --source backup
 
 `--session` ties it to a session. `ktrl notification raise` also takes `--terminal`, `--task`, `--kind` and `--machine`.
 
+## Push to the iPhone app
+
+The iPhone app shows a notification when something needs you, also while the app is closed. First [pair the app](remote-access.md#pair-the-iphone-app) with the computer that runs your hub.
+
+1. In the app, open **Settings**. Under **Notifications**, turn on **Notifications**.
+2. When iOS asks, tap **Allow**.
+3. Optional: turn on **Show the question**. The text of the question then shows on the lock screen.
+
+The app also offers **Turn on** in **Needs you** the first time a question waits.
+
+- Tap a notification to open its session on the question.
+- A notification covers this computer and the machines it links to.
+- While you use a desktop app, the notification waits until 2 minutes pass with no input.
+- Your computer encrypts the text. The relay and Apple cannot read it. [Security and privacy](../docs/security.md#push-notifications) lists what each one sees.
+
+To check a phone, list the phones and send a test. Replace `<device>` with an id from the list:
+
+```sh
+ktrl push list
+ktrl push test <device>
+```
+
+The relay is `push.relay` in `daemon.json`. Set it to `""` to turn push off for every phone of this hub. An app that you sign yourself needs a paid Apple developer team and [a relay with your own key](../docs/cloud-deploy.md#iphone-push).
+
 ## Push to your phone with ntfy
 
-ktrlr has no push setting. A copy of the toast mod can send each toast to [ntfy](https://ntfy.sh) with one `curl` call. Do this on the computer where the ktrlr app shows your toasts.
+A copy of the toast mod can send each toast to [ntfy](https://ntfy.sh) with one `curl` call. Do this on the computer where the ktrlr app shows your toasts.
 
 1. Copy the shipped toast mod and the layout you use:
 
@@ -129,6 +153,9 @@ The mod pushes only what needs you and what failed. A failed push never stops th
 | `ktrl notification raise --title <title>` | Raise one with a source, kind and target. |
 | `ktrl notification list` | History. `--unread`, `--kind`, `--machine`, `--before`. |
 | `ktrl notification read --all` | Mark read. `--ids`, `--session`, `--terminal`, `--task` select. |
+| `ktrl push list` | The relay and the phones that get pushes. |
+| `ktrl push test <device>` | Send a test and show what the relay said. |
+| `ktrl push unregister <device>` | Stop pushes to a phone. |
 
 The input of each op is in the [protocol reference](../docs/ktrl-protocol.md#op-index).
 
@@ -138,6 +165,7 @@ The input of each op is in the [protocol reference](../docs/ktrl-protocol.md#op-
 | --- | --- |
 | `settings.json` `notifications` | `desktop`, `dock_bounce`, `badge`, `events`, `kinds`, `do_not_disturb`, `quiet_hours`, `mute_tags`, `toasts` (`limit`, `seconds`, `stale_seconds`). Applies live. |
 | `settings.json` `sounds` | `enabled` and `file`. |
+| `daemon.json` `push.relay` | The relay for the iPhone app. `""` turns push off. Applies live. |
 | `sounds/` in the config folder | Copy of a custom sound. |
 
 ## Related

@@ -445,7 +445,7 @@ Properties any node can have:
 - Root only: `"link_handlers": ["my-browser", "my-viewer"]` chooses which mods
   handle Ctrl-clicks (Cmd-clicks on macOS) in terminals, in order. Clone a
   shipped layout before adding link handlers.
-- Phone pushes: no setting. `mod.clone {name: "toast", as: "ntfy-toast"}`,
+- Toasts to a phone through ntfy (the iPhone app gets its own, see "Push to a phone"): no setting. `mod.clone {name: "toast", as: "ntfy-toast"}`,
   set `"toast": "ntfy-toast"` on a personal layout, and in its `init` call
   `exec("curl", ["-fsS", "-H", "Title: ...", "--data-binary", "@-", topicUrl], {stdin: body})`
   for `needs` and `error` levels. Keep the topic URL in a file, not in the mod.
@@ -3864,7 +3864,8 @@ unavailable (exit 5) with the reason and both paths.
   sends one now and answers what the relay said, `ktrl push unregister <device>`
   stops it. A phone registers itself with `ktrl push register` (`--device --name
   --handle --relay --key`, and `--show-question` to get the question's text).
-  With no phone registered, nothing is sent. The phone app does not use this yet.
+  With no phone registered, nothing is sent. The iPhone app registers itself when the
+  person turns on Settings > Notifications there, so an agent never needs `push register`.
 - One call makes one session or many: `ktrl session create --input <file|->`
   takes a JSON object (one session) or an array of them, each with the same
   fields as the flags (`name`, `machine`, `remote` or `path`, `clone`, `branch`, `agent`,

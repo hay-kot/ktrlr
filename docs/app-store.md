@@ -34,6 +34,8 @@ This page holds the text and the answers for App Store Connect, and the steps to
 >
 > See which agent needs you. Answer its question, read the conversation with its changes, or open the terminal and type. Start a session, rename it or stop it from your iPhone.
 >
+> Turn on notifications to hear when an agent needs you while the app is closed. Your computer encrypts them, and only your iPhone can read them.
+>
 > Your iPhone connects straight to your computer over SSH, with a key that stays in the Secure Enclave. There is no account.
 >
 > You need a Mac or Linux computer that runs ktrlr, which is free and open source. No computer at hand? Open the demo and look around.
@@ -65,11 +67,9 @@ The demo's line "Demo. Nothing here is real." is on the five pictures of the dem
 
 **Hayden** gives these answers in App Store Connect.
 
-- Does the app collect data? **No, we do not collect data from this app.**
-- The manifest in the app says the same: no tracking and no collected data. It gives a reason for user defaults (`CA92.1`) and for file information (`C617.1`).
-
-Change this in the version that adds push notifications: Device ID, for App Functionality, not linked to the person and not used for tracking.
-
+- Does the app collect data? **Yes**, one type: **Device ID**. Purpose: **App Functionality**. Linked to the person: **No**. Used for tracking: **No**.
+- The Device ID is the push address that Apple gives the app. The app sends it to our relay only when the person turns on notifications. The relay does not store it, so this answer says more than Apple may ask for.
+- The manifest in the app says the same. It gives a reason for user defaults (`CA92.1`) and for file information (`C617.1`).
 ## Age rating
 
 **Hayden** answers the questionnaire. The expected result is 4+.
@@ -113,6 +113,8 @@ Paste this text in **Notes**. Turn off **Sign-in required**. `mise run ios-store
 > With a real computer, the app connects over SSH to ktrlr, a free open source program that the user installs. Programs run on that computer. The app downloads and runs no code. This video shows the pairing on a real iPhone: VIDEO-LINK
 >
 > The app asks for the camera only to scan a pairing code, and for Face ID to unlock the app and to use its SSH key.
+>
+> Notifications are optional and off at first. The app offers them only when a real computer is connected, so the demo does not ask. They are time sensitive because an agent stops its work until the person answers. The text is encrypted between the user's computer and the iPhone.
 
 **Contact for the review:** REVIEW-CONTACT (a name, a phone number and a mail address). Type it in App Store Connect only, not in this public file.
 
@@ -125,15 +127,34 @@ The app links to both pages, so they must be live before the review. The drafts 
 3. Move both files to `site/docs`, take their names out of `draftPages` in `site/drafts.mts`, and add them to `nav` in `site/zensical.toml`. Remove their two lines from `site/.gitignore`, and change the privacy policy's path in `tests/no_herdr_analytics.rs`.
 4. The next release deploys the site.
 
+## Set up push
+
+The app's notifications need Apple's key on our relay. Do these steps in order, before the first signed build. **Hayden** does steps 1 to 4.
+
+1. Join the paid Apple Developer Program. A free team cannot sign push. Check that the team can register `app.ktrlr.ios` and `app.ktrlr.ios.push`.
+2. In **Certificates, Identifiers & Profiles > Identifiers**, register `app.ktrlr.ios`. Turn on **Push Notifications** and **Time Sensitive Notifications**. Register `app.ktrlr.ios.push` for the notification extension. It needs neither.
+3. In **Keys**, make a key with the **Apple Push Notifications service** for sandbox and production, limited to the topic `app.ktrlr.ios`. Note its key ID and the team ID. Download the `.p8` file, which Apple offers once. Keep it out of this repo.
+4. Update `ktrlr-cloud` on the server first, because an older one does not start with `push` in `cloud.json`. Point `cloud.ktrlr.app` at it. Then follow [iPhone push](cloud-deploy.md#iphone-push) for the key and `cloud.json`. Its `curl` check answers `410` when Apple takes the key. Run it for `sandbox` and for `production`.
+5. Test a real push. The hub needs a `ktrl` that has `ktrl push`.
+    1. Write the team ID to `ios/.team` and run `KTRLR_IOS_PUSH=1 mise run ios-device` with the iPhone connected.
+    2. On the iPhone, connect the hub and turn on **Settings > Notifications**. The line under it names the hub when the iPhone is registered.
+    3. On the hub, run `ktrl push list`, then `ktrl push test <device>` with the app closed. The answer has `"sent": true`. The notification must say "Test notification". If it says "An agent needs you", the extension did not open the note: that is the relay's own text.
+    4. Close the app and lock the iPhone. Let an agent ask a question, and leave the desktop app alone for 2 minutes. Tap the notification. After the unlock, the app opens the question.
+    5. Turn on **Show the question** and let an agent ask again. The question shows on the lock screen.
+    6. Answer on the iPhone. The badge goes down, and the notification goes away.
+    7. Turn notifications off in the app. `ktrl push list` no longer shows the iPhone.
+
+A build from TestFlight uses `production`. Repeat step 5 with it before you submit.
+
 ## Submit
 
-1. **Hayden:** join the Apple Developer Program. Check that the team can register `app.ktrlr.ios`. The bundle ID cannot change after the first upload.
+1. **Hayden:** set up push (above). The bundle ID cannot change after the first upload.
 2. Publish the two pages (above).
 3. **Hayden:** make the app record with the values on this page.
 4. **Hayden:** record the pairing on a real iPhone, about a minute, and upload it as an unlisted video. Put its link in the review notes.
 5. Write the team ID to `ios/.team` and run `mise run ios-archive`. It signs and exports `ios/build-archive/export/Ktrlr.ipa`.
 6. **Hayden:** upload the file with Transporter or `xcrun altool`.
-7. **Hayden:** install the build from TestFlight. Pair a real computer, lock and unlock the app, and check that Face ID asks once.
+7. **Hayden:** install the build from TestFlight. Pair a real computer, lock and unlock the app, and check that Face ID asks once. Test a real push (step 5 of Set up push).
 8. **Hayden:** fill in the version with the text, the pictures and the answers on this page. Submit it for review, with release by hand.
 9. When the app is in the store, put its link in `site/docs/guides/remote-access.md` in place of the line that says it is not there yet, and update the first line of `ios/README.md`.
 

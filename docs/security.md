@@ -90,13 +90,13 @@ The server is the one at the address you gave; [Deploying Ktrlr Cloud](cloud-dep
 
 ## Push notifications
 
-The daemon sends nothing until a phone registers with it (`ktrl push register`, which the iPhone app does over ssh). The app does not do that yet.
+The daemon sends nothing until a phone registers with it. The iPhone app registers over ssh (`push.register`) once you turn on notifications in it. To register, the phone sends the push address that Apple gave it to the relay in one HTTPS request, and the relay answers with a sealed handle.
 
 With a registered phone, each new notification that asks you to act makes one HTTPS request to the relay at `push.relay` in `daemon.json` (default `https://cloud.ktrlr.app/push`, `""` turns it off), which passes it to Apple. While you use a desktop app it waits for 2 minutes without input. `ktrl push test` sends one at once. A linked machine's notifications go from your hub, the machine the phone registered with.
 
-The request holds the phone's relay handle, the note, a hash that groups repeats, and a count of what waits for you. The note is sealed with AES-256-GCM under a key that the phone and your daemon share and the relay never gets. It holds the session's name, "Needs you" or the question if you turned that on, the machine's name, and ids. The relay and Apple see its size and when it was sent.
+The request holds the phone's relay handle, the note, a hash that groups repeats, and a count of what waits for you. The note is sealed with AES-256-GCM under a key that the phone and your daemon share and the relay never gets. It holds the session's name, "Needs you" or the question if you turned that on, the machine's name, and ids. The relay and Apple see its size and when it was sent. The relay also sees the internet address of the daemon and, at registration, of the phone. It writes neither to disk, and counts requests in memory to limit misuse.
 
-The daemon keeps each phone's handle and key in `sessions.db` in the data folder. `ktrl push unregister` deletes them.
+The daemon keeps each phone's handle and key in `sessions.db` in the data folder. `ktrl push unregister` deletes them, and so does turning notifications off in the app. The phone keeps its key in the Keychain, on that phone only.
 
 ## Network encryption
 
