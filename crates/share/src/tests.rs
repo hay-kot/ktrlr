@@ -257,11 +257,15 @@ async fn an_allowed_peer_cannot_hold_more_than_a_few_connections() {
         held.push(host.accept().await.unwrap());
         dialed.push(link);
     }
-    let mut extra = guest.dial(&host_addr).await.unwrap();
-    // The host closes the connection when its handshake ends, so the read fails once the close arrives.
-    let _ = extra.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await;
-    let read = tokio::time::timeout(std::time::Duration::from_secs(60), extra.recv::<serde_json::Value>()).await; // timing: a hang must fail the test, not stall the run
-    assert!(matches!(read, Ok(Err(_))), "the fifth connection must be closed");
+    // The host closes the connection when its handshake ends: before the dial returns, or later, and then the read fails.
+    match guest.dial(&host_addr).await {
+        Err(e) => assert_eq!(e, LinkError::Closed),
+        Ok(mut extra) => {
+            let _ = extra.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await;
+            let read = tokio::time::timeout(std::time::Duration::from_secs(60), extra.recv::<serde_json::Value>()).await; // timing: a hang must fail the test, not stall the run
+            assert!(matches!(read, Ok(Err(_))), "the fifth connection must be closed");
+        }
+    }
 
     host.close().await;
 }
@@ -285,7 +289,11 @@ async fn a_link_the_host_drops_gives_its_slot_back() {
     // The slot comes back a moment after the close, so a try that the host still refuses is tried again.
     let attempts = async {
         loop {
-            let mut next = guest.dial(&host_addr).await.unwrap();
+            let mut next = match guest.dial(&host_addr).await {
+                Ok(next) => next,
+                Err(LinkError::Closed) => continue,
+                Err(e) => panic!("{e:?}"),
+            };
             let _ = next.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await;
             tokio::select! {
                 accepted = host.accept() => break accepted.unwrap(),
