@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- The action menus of sessions, agents and terminals in the iPhone app have no colour on their icons and text any more. **Stop**, **Recycle** and **Close** look like the other rows, and each still asks first.
+
 ## [0.1.337] - 2026-12-22
 
 ### Sessions

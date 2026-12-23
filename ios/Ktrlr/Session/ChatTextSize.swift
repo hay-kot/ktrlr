@@ -67,6 +67,7 @@ struct ChatTextSizeMenu: View {
                 .accessibilityIdentifier("chat-text-default")
         }
         .menuActionDismissBehavior(.disabled)
+        .plainMenuRows()
     }
 }
 

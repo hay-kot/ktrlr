@@ -32,7 +32,6 @@ final class SessionLifecycleTests: XCTestCase {
             let offered = sessionActions(session: session("local/s-1", name: "api", stale: row.stale, state: row.state, refuses: row.refuses))
             XCTAssertEqual(offered, row.want, "\(row.state) refuses=\(row.refuses) stale=\(row.stale)")
         }
-        XCTAssertEqual([SessionAction.start, .stop, .recycle, .rename].filter(\.isDestructive), [.stop, .recycle])
     }
 
     func testStartRunsAtOnceAndStopWaitsForItsConfirmation() async {

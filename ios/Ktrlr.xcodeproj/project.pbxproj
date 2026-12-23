@@ -165,6 +165,7 @@
 		FBA013B9A2C7BFD362001ABB /* TerminalGlyphs.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD174779BBACF7ED9F8FBCE1 /* TerminalGlyphs.swift */; };
 		FC555C28F939AC7B73BD7DE8 /* Appearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA765D3ADF2D7923A7180BAE /* Appearance.swift */; };
 		FD55ECE6B0BB026C36A4B061 /* NetworkWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 852E1D477D82E5CA245173C1 /* NetworkWatcher.swift */; };
+		FFCC9247157CC0A7C1D82E13 /* ActionMenuUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 510AF2153BBFFE81316FFC5C /* ActionMenuUITests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -238,6 +239,7 @@
 		4CF8623CC5F86E6C31616D53 /* ErrorTextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErrorTextTests.swift; sourceTree = "<group>"; };
 		4D42B8E135CBDAE27D17C39D /* HubCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubCache.swift; sourceTree = "<group>"; };
 		4F0A4D23C6B945EB746502DC /* ChatScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatScreen.swift; sourceTree = "<group>"; };
+		510AF2153BBFFE81316FFC5C /* ActionMenuUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActionMenuUITests.swift; sourceTree = "<group>"; };
 		52E8BB891892734C3B21BD0F /* AttachmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentTests.swift; sourceTree = "<group>"; };
 		5326F4E25A8B720F27E56AE7 /* TerminalView+Accessibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TerminalView+Accessibility.swift"; sourceTree = "<group>"; };
 		54FD02C377555035FFA54F3B /* SpriteGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpriteGeometry.swift; sourceTree = "<group>"; };
@@ -409,6 +411,7 @@
 		30724E5756B46FF79F96EB25 /* KtrlrUITests */ = {
 			isa = PBXGroup;
 			children = (
+				510AF2153BBFFE81316FFC5C /* ActionMenuUITests.swift */,
 				E343DE82F0907382D492A0D2 /* AddDeviceUITests.swift */,
 				7F558C88E2D016C843AEC09A /* BannerUITests.swift */,
 				D9D6AE47FF0C5B7A35CD607D /* ChatScrollUITests.swift */,
@@ -820,6 +823,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FFCC9247157CC0A7C1D82E13 /* ActionMenuUITests.swift in Sources */,
 				4226BF40B15DD01B062B6915 /* AddDeviceUITests.swift in Sources */,
 				639151C8E437E3B09AC3A886 /* BannerUITests.swift in Sources */,
 				18C5038CE130D6AAA38A19CD /* ChatScrollUITests.swift in Sources */,

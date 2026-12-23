@@ -314,6 +314,7 @@ private struct SessionBranch: View {
                     withFold { memory.setFolded(isOpen, session.id) }
                 }
                 .accessibilityIdentifier("session-fold")
+                .plainMenuRows()
             }
             AddPartButton(session: session, lifecycle: look.lifecycle)
             SessionActionButtons(session: session, lifecycle: look.lifecycle)

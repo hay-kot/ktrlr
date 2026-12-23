@@ -99,6 +99,8 @@ A part's name lives where the desktop keeps it, in the core document `ktrlr` of 
 
 The stop, close, recycle and failure questions share one small sheet (`ActionSheet.swift`). A failure says "Nothing changed" only when the hub refused the call (`action_failure` in `lifecycle.rs`). A call that went out and got no answer has the error kind `unanswered`, and the sheet says that it may still have happened. Try again reads the hub first and sends the call only when the rows do not show that it happened. The rename of a part is the exception: it reads the document itself and writes the same name again. A new agent or terminal that got no answer works the same way: the next tap reads the rows and opens the new part when it is there.
 
+The rows of these menus carry the menu's own colour, icons too (`plainMenuRows` in `SessionLifecycle.swift`), and no destructive role, which the system draws red: Stop, Recycle and Close ask first. `ios/KtrlrUITests/ActionMenuUITests.swift` opens each menu in dark and light and checks that no row has a hue (its comment lists what it needs).
+
 `SessionLifecycleTests` covers the actions per state, the confirm-first rules and the refusal against a fake hub, and draws the sheet's steps (`TEST_RUNNER_LIFECYCLE_SNAPSHOTS=<folder>` keeps the PNGs). `ios/KtrlrUITests/LifecycleUITests.swift` walks all of it against a scratch hub that `ios/KtrlrUITests/fixture/lifecycle-hub.sh` seeds (two plain folders, a clean clone and a clone with work at risk, from a made-up local remote); it needs `TEST_RUNNER_POKE_LIFECYCLE=1` besides the poke variables, with the bridge started on the same scratch `KTRLR_APP_HOME` and core session.
 
 ## Chat

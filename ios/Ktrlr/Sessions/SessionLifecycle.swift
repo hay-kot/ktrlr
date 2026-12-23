@@ -20,9 +20,6 @@ extension SessionAction {
         }
     }
 
-    /// Ends something the person may still want: shown in the destructive colour and always behind a confirmation.
-    var isDestructive: Bool { self == .stop || self == .recycle }
-
     /// The past tense for "Couldn't ..." messages.
     var verb: String { title.lowercased() }
 }
@@ -377,21 +374,20 @@ final class SessionLifecycle {
 /// The buttons of a session's actions, for a menu or a context menu. Only what the core says the session offers is listed.
 struct SessionActionButtons: View {
     @Environment(HubStore.self) private var store
-    @Environment(\.theme) private var theme
     let session: Session
     let lifecycle: SessionLifecycle
 
     var body: some View {
         ForEach(sessionActions(session: session), id: \.self) { action in
-            Button(role: action.isDestructive ? .destructive : nil) {
+            Button {
                 lifecycle.choose(action, for: session, store: store)
             } label: {
                 Label(action.title, systemImage: action.symbol)
             }
-            .tint(theme.color(action.isDestructive ? "danger" : "accent"))
             .disabled(!store.canWrite || lifecycle.isBusy(session))
             .accessibilityIdentifier("session-action-\(action.verb)")
         }
+        .plainMenuRows()
     }
 }
 
@@ -460,30 +456,40 @@ struct AddPartButton: View {
             Button("New agent or terminal", systemImage: "plus") { lifecycle.adding = session }
                 .disabled(!store.canWrite)
                 .accessibilityIdentifier("session-add")
+                .plainMenuRows()
         }
     }
 }
 
 /// Rename, Copy name and Close. An action the row cannot take is left out.
 struct RowActionButtons: View {
-    @Environment(\.theme) private var theme
     let name: String
     var rename: (() -> Void)?
     let closeTitle: String
     var close: (() -> Void)?
 
     var body: some View {
-        if let rename {
-            Button("Rename", systemImage: "pencil", action: rename)
-                .accessibilityIdentifier("part-action-rename")
+        Group {
+            if let rename {
+                Button("Rename", systemImage: "pencil", action: rename)
+                    .accessibilityIdentifier("part-action-rename")
+            }
+            Button("Copy name", systemImage: "doc.on.doc") { UIPasteboard.general.string = name }
+                .accessibilityIdentifier("part-action-copy")
+            if let close {
+                Button(closeTitle, systemImage: "xmark", action: close)
+                    .accessibilityIdentifier("part-action-close")
+            }
         }
-        Button("Copy name", systemImage: "doc.on.doc") { UIPasteboard.general.string = name }
-            .accessibilityIdentifier("part-action-copy")
-        if let close {
-            Button(closeTitle, systemImage: "xmark", role: .destructive, action: close)
-                .tint(theme.color("danger"))
-                .accessibilityIdentifier("part-action-close")
-        }
+        .plainMenuRows()
+    }
+}
+
+extension View {
+    /// Menu rows in the menu's own colour. Without it their icons take the window's accent tint. Stop, Recycle and Close carry no
+    /// destructive role for the same reason: the system draws that role red, and each of them asks before it ends anything.
+    func plainMenuRows() -> some View {
+        tint(.primary)
     }
 }
 
