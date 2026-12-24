@@ -105,8 +105,8 @@ pub(crate) enum Report {
     LinkEnded { share: String, guest: u8, broke: bool },
     /// The guest's writer dropped its backlog: it needs a fresh snapshot.
     Resync { share: String, guest: u8 },
-    /// The writer's last frame was an end that did not go out: the link broke first.
-    EndUnheard { share: String, guest: u8 },
+    /// The writer's last frame was an end: whether it went out. It did not when the link broke first.
+    EndSent { share: String, guest: u8, heard: bool },
     /// A joined share's task reports: the guest side, applied by `guest::apply`.
     Guest { joined: String, event: super::guest::Event, flight: super::guest::Flight },
     /// Something ended: look whether the engine is still needed.
@@ -171,6 +171,11 @@ impl Allowlist {
         if let Some(endpoint) = self.endpoint.upgrade() {
             endpoint.allow(id);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn count(&self, id: EndpointId) -> usize {
+        crate::lock(&self.counts).get(&id).copied().unwrap_or(0)
     }
 
     /// Gives one allowance back. The id is refused from the last one on.
@@ -441,10 +446,12 @@ async fn write_loop(mut writer: LinkWriter, handle: LinkHandle, mut queue: Queue
     queue.last.close();
     let finished = finished.or_else(|| queue.last.try_recv().ok());
     if let Some(Some(msg)) = finished {
-        if send_frame(&mut writer, &msg, timing.finish_wait).await.is_ok() {
+        let heard = send_frame(&mut writer, &msg, timing.finish_wait).await.is_ok();
+        if matches!(msg, HostMsg::Ended { .. }) {
+            report(&reports, Report::EndSent { share, guest, heard });
+        }
+        if heard {
             let _ = timeout(timing.linger, handle.closed()).await;
-        } else if matches!(msg, HostMsg::Ended { .. }) {
-            report(&reports, Report::EndUnheard { share, guest });
         }
     }
     handle.close("done");

@@ -238,8 +238,8 @@ struct Peer {
 }
 
 /// A guest that was in a share when it ended, until `until` on the share clock. While `held` it did not hear the end (its link was lost,
-/// or the last frame did not reach it) and holds one place on the allow list, so it can dial once more and hear only the end. Until then
-/// its writer still sends the end, and reports when the guest did not hear it.
+/// or the last frame did not reach it) and holds one place on the allow list, so it can dial once more and hear only the end. While
+/// `writer` its writer still sends the end and has not said whether it went out.
 struct Untold {
     endpoint: EndpointId,
     share: String,
@@ -248,6 +248,7 @@ struct Untold {
     at: u64,
     until: u64,
     held: bool,
+    writer: bool,
 }
 
 /// A guest whose link was lost: where it stood before, and when the link ended on the share clock.
@@ -626,7 +627,10 @@ impl Shares {
     }
 
     fn idle(&self) -> bool {
-        self.engine.as_ref().is_some_and(|engine| engine.creating.load(Ordering::SeqCst) == 0) && self.active().next().is_none() && self.active_joined() == 0 && !self.untold.iter().any(|u| u.held)
+        self.engine.as_ref().is_some_and(|engine| engine.creating.load(Ordering::SeqCst) == 0)
+            && self.active().next().is_none()
+            && self.active_joined() == 0
+            && !self.untold.iter().any(|u| u.held || u.writer)
     }
 
     /// The engine, started if no share has one. The caller is counted as creating until the guard drops.
@@ -746,21 +750,21 @@ impl Shares {
             let lost = guest.can_return(guest.endpoint, at);
             let taken = guest.out.as_mut().is_some_and(|out| out.finish(Some(HostMsg::Ended { reason: wire_reason(reason), at })));
             let in_share = matches!(guest.state, ShareGuestState::Requesting | ShareGuestState::Allowed);
-            // A writer that took the end reports it when the guest did not hear it (`Report::EndUnheard`); a lost guest and one whose
-            // writer is gone keep their place on the allow list for the one answer.
+            // A writer that took the end says whether it went out (`Report::EndSent`), and the engine waits for that; a lost guest and
+            // one whose writer is gone keep their place on the allow list for the one answer.
             let unheard = lost || (in_share && !taken);
             let held = std::mem::take(&mut guest.held);
             if held && !(late && unheard) {
                 forget(guest.endpoint);
             }
             if late && (lost || in_share) {
-                untold.push((guest.id, guest.endpoint, held && unheard));
+                untold.push((guest.id, guest.endpoint, held && unheard, in_share && taken));
             }
             guest.out = None;
             guest.lost = None;
         }
-        for (guest, endpoint, held) in untold {
-            self.keep_untold(Untold { endpoint, share: id.to_owned(), guest, reason: wire_reason(reason), at, until: at + UNTOLD_MS, held });
+        for (guest, endpoint, held, writer) in untold {
+            self.keep_untold(Untold { endpoint, share: id.to_owned(), guest, reason: wire_reason(reason), at, until: at + UNTOLD_MS, held, writer });
         }
         self.prune_ended();
         vec![id.to_owned()]
@@ -777,13 +781,22 @@ impl Shares {
         self.untold.push_back(untold);
     }
 
-    /// The writer of a guest could not tell it the share ended: the guest gets its place on the allow list back for the one answer. Only a
-    /// guest `end` kept, so one that was removed, denied or left before the end, or whose window or sharing ended, stays refused.
-    fn end_unheard(&mut self, share: &str, guest: u8) {
-        let Some(engine) = self.engine.clone() else { return };
-        let Some(untold) = self.untold.iter_mut().find(|u| u.share == share && u.guest == guest && !u.held) else { return };
-        untold.held = true;
-        engine.allow(untold.endpoint);
+    /// The writer of a guest told it the share ended (`heard`), or could not: then the guest gets its place on the allow list back for
+    /// the one answer. Only a guest `end` kept, so one that was removed, denied or left before the end, or whose window or sharing ended,
+    /// stays refused.
+    fn end_sent(&mut self, share: &str, guest: u8, heard: bool) {
+        let Some(at) = self.untold.iter().position(|u| u.share == share && u.guest == guest && u.writer) else { return };
+        match self.engine.clone().filter(|_| !heard) {
+            Some(engine) => {
+                let untold = &mut self.untold[at];
+                untold.writer = false;
+                untold.held = true;
+                engine.allow(untold.endpoint);
+            }
+            None => {
+                self.untold.remove(at);
+            }
+        }
     }
 
     /// Answers a hello from a guest that did not hear its share end: the end and its reason, and the link closes. Nothing else is read or
@@ -807,11 +820,14 @@ impl Shares {
         let mut freed = false;
         self.untold.retain(|u| {
             let keep = now.is_some_and(|now| now < u.until);
-            if !keep && u.held {
+            if !keep && (u.held || u.writer) {
                 freed = true;
-                if let Some(engine) = &engine {
-                    engine.forget(u.endpoint);
-                }
+            }
+            if !keep
+                && u.held
+                && let Some(engine) = &engine
+            {
+                engine.forget(u.endpoint);
             }
             keep
         });
@@ -1037,8 +1053,8 @@ impl Shares {
                 }
                 Vec::new()
             }
-            Report::EndUnheard { share, guest } => {
-                self.end_unheard(&share, guest);
+            Report::EndSent { share, guest, heard } => {
+                self.end_sent(&share, guest, heard);
                 Vec::new()
             }
             Report::Resync { .. } | Report::Check | Report::Guest { .. } => Vec::new(),
@@ -1550,10 +1566,38 @@ mod tests {
     }
 
     #[test]
+    fn the_engine_stays_open_until_the_writer_of_an_ended_share_says_whether_its_guest_heard() {
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let mut shares = shares_at(&clock);
+        let (reports, _waiting) = mpsc::sync_channel(8);
+        shares.engine = Some(Arc::new(Engine::start(reports, Arc::default()).unwrap()));
+        let (out, _writer) = Outbox::new(8);
+        let guest = Guest { state: ShareGuestState::Allowed, lost: None, held: true, out: Some(out), ..lost_guest(1, endpoint_id(), ShareGuestState::Allowed, 900) };
+        shares.hosted.insert("sh-1".into(), hosted_of("sh-1", "s-1", vec![guest]));
+        shares.end("sh-1", ShareEndReason::Stopped);
+        assert!(!shares.idle(), "the writer has not said whether the guest heard the end");
+        shares.apply(Report::EndSent { share: "sh-1".into(), guest: 1, heard: false });
+        assert!(!shares.idle() && shares.untold[0].held, "a guest that did not hear the end waits for its one answer");
+        shares.untold.clear();
+
+        let (out, _writer) = Outbox::new(8);
+        let guest = Guest { state: ShareGuestState::Requesting, lost: None, held: true, out: Some(out), ..lost_guest(1, endpoint_id(), ShareGuestState::Allowed, 900) };
+        shares.hosted.insert("sh-2".into(), hosted_of("sh-2", "s-2", vec![guest]));
+        shares.end("sh-2", ShareEndReason::Stopped);
+        shares.apply(Report::EndSent { share: "sh-2".into(), guest: 1, heard: true });
+        assert!(shares.idle() && shares.untold.is_empty(), "a guest that heard the end keeps nothing open");
+    }
+
+    #[test]
     fn the_host_keeps_at_most_thirty_two_guests_to_tell_of_an_end_and_forgets_the_oldest_first() {
         let clock = Arc::new(AtomicU64::new(1_000));
         let mut shares = shares_at(&clock);
+        let (reports, _waiting) = mpsc::sync_channel(8);
+        let engine = Arc::new(Engine::start(reports, Arc::default()).unwrap());
+        let (_, allowlist) = engine.runtime.block_on(engine.endpoint(&EndpointConfig::new(None).loopback())).unwrap();
+        shares.engine = Some(engine);
         let endpoint = endpoint_id();
+        (0..36).for_each(|_| allowlist.allow(endpoint));
         for n in 0..9 {
             let guests = (1..=4).map(|g| Guest { held: true, ..lost_guest(g, endpoint, ShareGuestState::Allowed, 900) }).collect();
             shares.hosted.insert(format!("sh-{n}"), hosted_of(&format!("sh-{n}"), "s-1", guests));
@@ -1562,9 +1606,11 @@ mod tests {
         assert_eq!(shares.untold.len(), MAX_UNTOLD);
         assert_eq!(shares.untold.front().map(|u| u.share.as_str()), Some("sh-1"), "the first share's guests went first");
         assert!(shares.untold.iter().all(|u| u.held && u.reason == EndReason::Stopped && u.until == 1_000 + UNTOLD_MS));
+        assert_eq!(allowlist.count(endpoint), MAX_UNTOLD, "each guest forgotten early gave its place on the allow list back");
         clock.store(1_000 + UNTOLD_MS, Ordering::SeqCst);
         shares.expire();
         assert!(shares.untold.is_empty(), "the window is over");
+        assert_eq!(allowlist.count(endpoint), 0);
     }
 
     /// Shares that read the time from `clock`.

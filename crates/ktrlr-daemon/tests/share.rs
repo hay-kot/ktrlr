@@ -451,8 +451,14 @@ impl Guest {
 
     /// Whether the host turns the guest away when it dials again: its place was given back, or it gets nothing and the link closes.
     fn redial_is_refused(&mut self) -> bool {
+        self.redial_is_refused_within(test_support::PATIENCE)
+    }
+
+    /// `redial_is_refused`, where a dial still under way after `wait` counts as refused: the host never answers the handshake of an
+    /// endpoint it forgot, so the dial runs to the endpoint's own 30 s timeout.
+    fn redial_is_refused_within(&mut self, wait: std::time::Duration) -> bool {
         let rt = self.rt.clone();
-        let dialed = rt.block_on(async { tokio::time::timeout(test_support::PATIENCE, self.endpoint.dial(&self.host)).await }).expect("the dial ends");
+        let Ok(dialed) = rt.block_on(async { tokio::time::timeout(wait, self.endpoint.dial(&self.host)).await }) else { return true };
         match dialed {
             Err(_) => true,
             Ok(mut link) => rt
@@ -1469,8 +1475,28 @@ fn a_removed_guest_and_one_that_never_said_hello_are_refused_after_the_end_thoug
 
     conn.call("share.stop", json!({"share": id})).unwrap();
     conn.call("share.stop", json!({"share": second["id"]})).unwrap();
-    assert!(removed.redial_is_refused(), "a removed guest heard it was removed, not the end");
-    assert!(quiet.redial_is_refused(), "a guest that never said hello was never in the share");
+    let wait = std::time::Duration::from_secs(5); // timing: a refused dial only ends at its own 30 s timeout
+    assert!(removed.redial_is_refused_within(wait), "a removed guest heard it was removed, not the end");
+    assert!(quiet.redial_is_refused_within(wait), "a guest that never said hello was never in the share");
+}
+
+#[test]
+fn a_requesting_guest_that_missed_the_end_hears_what_one_on_a_live_link_hears() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    let (mut live, _) = h.join(&mut conn, &created, "Alex Kim");
+    let invite = conn.call("share.invite", json!({"share": id})).unwrap();
+    let (mut lost, gid) = h.join(&mut conn, &invite, "Sam");
+    assert!(h.daemon.drop_share_guest_link(bare(&id), gid));
+    share_until(&mut conn, &id, |v| guest_of(v, gid)["state"] == "lost");
+
+    conn.call("share.stop", json!({"share": id})).unwrap();
+    let on_live = live.heard_to_the_end();
+    assert!(matches!(on_live.as_slice(), [HostMsg::Ended { reason: EndReason::Stopped, .. }]), "{on_live:?}");
+    assert_eq!(lost.redial_hears(&[]), Some(on_live));
 }
 
 #[test]
