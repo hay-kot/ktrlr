@@ -269,7 +269,12 @@ impl Auth {
         let email = normalize_email(email);
         let code: String = code.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
         let now = self.now();
-        let matched = self.store.with(|c| {
+        // A wrong code is the one write anyone can make without an account, so it must not hold the store while the disk
+        // syncs: at about 3.5 ms a sync, the tries the limits admit would fill the store lock and every request would wait.
+        // A right code goes the same way, so that its answer takes the same time. Its delete is durable before a session
+        // is handed out: the session's own commit below is synced, and a synced WAL commit takes every earlier one with
+        // it. A power cut can bring a code back only for a sign-in that never answered.
+        let matched = self.store.with_unsynced(|c| {
             let tx = c.unchecked_transaction()?;
             let row: Option<(String, i64, i64)> =
                 tx.query_row("SELECT code_hash, attempts, expires_at FROM sign_in_codes WHERE email = ?1", [&email], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
@@ -582,4 +587,60 @@ fn random_secret() -> anyhow::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+
+    use super::*;
+    use crate::config::Policy;
+
+    /// Each statement the store's connection runs from now on, with the `synchronous` it last set (`opened` before any).
+    fn record_statements(store: &Store) -> Arc<Mutex<Vec<(String, String)>>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let mut synchronous = String::from("opened");
+        let record = move |event: TraceEvent<'_>| {
+            let TraceEvent::Stmt(_, sql) = event else { return };
+            if let Some((_, setting)) = sql.split_once("synchronous") {
+                if let Some(setting) = setting.trim_start().strip_prefix('=') {
+                    synchronous = setting.trim().trim_matches(|c| c == '\'' || c == '"').to_uppercase();
+                }
+            }
+            sink.lock().unwrap().push((sql.to_owned(), synchronous.clone()));
+        };
+        store.lock().trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(record)).unwrap();
+        seen
+    }
+
+    fn settings_of(statements: &[(String, String)], start: &str) -> Vec<String> {
+        statements.iter().filter(|(sql, _)| sql.trim_start().starts_with(start)).map(|(_, setting)| setting.clone()).collect()
+    }
+
+    #[test]
+    fn code_checks_commit_unsynced_and_the_session_of_a_sign_in_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let team = Policy { name: "team".into(), matches: vec!["*@example.com".into()], sign_up: true };
+        let (_config, config) = watch::channel(Arc::new(Config { policies: vec![team], ..Config::default() }));
+        let auth = Auth::new(store.clone(), config, Arc::new(|| 1_800_000_000_000), [7; 32]);
+        auth.start_sign_in("ada@example.com").unwrap();
+        let mail = auth.pending_mail().unwrap().pop().expect("a sign-in mail");
+        let code = mail.body.split_whitespace().find(|w| w.len() == 8 && w.chars().all(|c| c.is_ascii_digit())).expect("a code").to_owned();
+        let opened: i64 = store.with(|c| c.query_row("PRAGMA synchronous", [], |r| r.get(0))).unwrap();
+
+        let statements = record_statements(&store);
+        assert!(auth.verify("ada@example.com", "00000000", "6.6.6.6").is_err());
+        assert!(auth.verify("made-up@elsewhere.org", "00000000", "6.6.6.6").is_err());
+        auth.verify("ada@example.com", &code, "6.6.6.6").unwrap();
+        let statements = statements.lock().unwrap();
+
+        assert_eq!(settings_of(&statements, "INSERT OR REPLACE INTO sign_in_attempts"), ["NORMAL", "NORMAL"], "{statements:#?}");
+        assert_eq!(settings_of(&statements, "DELETE FROM sign_in_codes"), ["NORMAL"], "{statements:#?}");
+        assert_eq!(settings_of(&statements, "INSERT INTO web_sessions"), [opened.to_string()], "{statements:#?}");
+        assert_eq!(opened, 2, "FULL: the session's commit waits for the disk");
+    }
 }

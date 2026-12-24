@@ -58,6 +58,8 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"] 
 tokio = { version = "1", features = ["io-util", "test-util"] }
 # A bare WebSocket client, to send what WsMailbox never sends: a token, a cookie, a forwarded address.
 tokio-websockets = { version = "=0.13.4", features = ["client", "getrandom", "rand", "sha1_smol"] }
+# Statement tracing, so a test can see which writes commit without a disk sync. The server never traces.
+rusqlite = { version = "0.43", features = ["bundled", "trace"] }
 # The migration ledger check only: the server links no domain crate.
 ktrlr-kernel = { path = "../kernel" }
 tempfile = "3"

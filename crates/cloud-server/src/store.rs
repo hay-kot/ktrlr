@@ -201,6 +201,22 @@ impl Store {
         Ok(f(&self.lock())?)
     }
 
+    /// [`Store::with`], with commits that do not wait for the disk (`synchronous = NORMAL`). In WAL mode a power loss can
+    /// then lose the last of these commits, but never corrupts the database, and the next synced commit or checkpoint
+    /// makes them durable. Only for writes that may be lost. The connection's own setting is back when this returns,
+    /// also after an error.
+    pub fn with_unsynced<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> anyhow::Result<T> {
+        self.with(|c| {
+            let synchronous: i64 = c.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
+            c.pragma_update(None, "synchronous", "NORMAL")?;
+            let result = f(c);
+            let restored = c.pragma_update(None, "synchronous", synchronous);
+            let value = result?;
+            restored?;
+            Ok(value)
+        })
+    }
+
     pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -428,6 +444,25 @@ mod tests {
         assert_eq!(store.accounts().unwrap(), vec![a.clone()]);
         assert_eq!(store.with(|c| c.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))).unwrap(), schema_version());
         assert_eq!(store.create_account("ada@example.com").unwrap().id, a.id, "email compares without case");
+    }
+
+    #[test]
+    fn an_unsynced_write_commits_without_a_sync_and_leaves_the_connection_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let synchronous = |c: &Connection| c.query_row("PRAGMA synchronous", [], |r| r.get::<_, i64>(0));
+        let before = store.with(synchronous).unwrap();
+        assert_eq!(before, 2, "FULL: every other commit waits for the disk");
+        let inside = store.with_unsynced(|c| {
+            c.execute("INSERT INTO sign_in_codes (email, code_hash, expires_at) VALUES ('a@example.com', 'x', 0)", [])?;
+            synchronous(c)
+        });
+        assert_eq!(inside.unwrap(), 1, "NORMAL");
+        assert_eq!(store.with(synchronous).unwrap(), before);
+        let failed = store.with_unsynced(|c| c.execute("INSERT INTO no_such_table VALUES (1)", []));
+        assert!(failed.is_err());
+        assert_eq!(store.with(synchronous).unwrap(), before, "an error restores it too");
+        assert_eq!(store.with(|c| c.query_row("SELECT count(*) FROM sign_in_codes", [], |r| r.get::<_, i64>(0))).unwrap(), 1);
     }
 
     #[test]
