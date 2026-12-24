@@ -261,16 +261,19 @@ fn ends_a_word(c: char) -> bool {
 }
 
 /// The words of `text` that start with `lead` and have a character after it that `starts` accepts. A word that holds `lead` after another character
-/// (an address like `a@b.c`) is not one. Quotes and brackets in front and punctuation behind are not part of the word.
+/// (an address like `a@b.c`) is not one. Quotes and brackets in front and punctuation behind are not part of the word. A word runs to the next
+/// space, because a file name can hold `、` too.
 fn words_led_by(text: &str, lead: char, starts: impl Fn(char) -> bool) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    for word in text.split(ends_a_word) {
+    let starts_of = |word: &str| -> Vec<usize> { std::iter::once(0).chain(word.char_indices().filter(|(_, c)| ends_a_word(*c)).map(|(at, c)| at + c.len_utf8())).collect() };
+    let candidates = text.split(char::is_whitespace).flat_map(|word| starts_of(word).into_iter().map(move |at| &word[at..]));
+    for word in candidates {
         let word = word.trim_start_matches(['(', '[', '{', '"', '\'', '`', '<']);
         let Some(rest) = word.strip_prefix(lead) else { continue };
         if !rest.chars().next().is_some_and(&starts) {
             continue;
         }
-        let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '`', '>']);
+        let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '`', '>', '。', '、', '？', '！']);
         if !found.iter().any(|seen| seen == word) {
             found.push(word.to_owned());
         }
@@ -779,6 +782,8 @@ mod tests {
         assert_eq!(at_references("@a @a"), ["@a"], "once");
         assert_eq!(at_references("read @\"my notes/a.md\", (@\"/etc/hosts\") and @'b c'"), ["@\"my notes/a.md\"", "@\"/etc/hosts\"", "@'b c'"]);
         assert_eq!(at_references("看。@\"my notes/a.md\"、@src/a.rs"), ["@\"my notes/a.md\"", "@src/a.rs"]);
+        assert_eq!(at_references("read @docs/甲、乙.md。"), ["@docs/甲、乙.md"], "a file name can hold these");
+        assert_eq!(at_references("看。@a.md、@b.md"), ["@a.md、@b.md", "@b.md"]);
         assert_eq!(at_references("@\"no end"), ["@\"no"]);
         assert!(at_references("a@\"b\" or @\"\" or \"@\"").is_empty());
         assert_eq!(dollar_words("run $deploy now, or $HOME/x and \"$_x\""), ["$deploy", "$HOME/x", "$_x"]);
