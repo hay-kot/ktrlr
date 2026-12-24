@@ -2421,14 +2421,23 @@ doesn't show.
 - A pi call that starts subagents lists them in `tool.subagents`: id, title,
   kind, status (`queued`, `running`, `done`, `failed`, `stopped`, `lost`),
   last step, error, tokens and model. Its `tool.kind` is `agent` whatever the
-  tool is called. ktrlr reads the foreground runs of the `pi-subagents`
+  tool is called. ktrlr reads the runs of the `pi-subagents`
   extension, pi's own `subagent` example, and any extension that puts
   `"ktrlr": {"version": 1, "subagents": [{"id", "status", ...}]}` in its
   tool's `details`, on each update and in the result. `status` there is
   `queued`, `running`, `done`, `failed` or `stopped`; `title`, `kind`,
   `last`, `error`, `tokens` and `model` are optional
-  (https://ktrlr.app/guides/pi-extensions/). A background run and any other
-  extension's subagents stay a plain tool call.
+  (https://ktrlr.app/guides/pi-extensions/). Any other extension's subagents
+  stay a plain tool call.
+- A pi subagent in the background goes on after its call: the call is `done`
+  while its row in `tool.subagents` is `running`, and the run line reads
+  "1 subagent in the background". Its end updates that row, also after pi has
+  ended (ktrlr reads the `pi-subagents` status file); `lost` means its process
+  went without a result. A run that a slash command started is a `subagent`
+  item of its own, with an id that starts with `run-`. Another extension goes
+  on reporting with a widget `ktrlr-subagents`: one line
+  `KTRLR_SUBAGENTS_JSON:{"version": 1, "call": "<tool call id>",
+  "subagents": [...]}` for each call that still has subagents at work.
 - A call that a pi tool made (`codemode`, or any tool that runs other tools)
   names that tool's call in `tool.nested_in`. It shows under that call's card
   when the card is open and counts in the run line; one that started subagents

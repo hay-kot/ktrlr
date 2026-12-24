@@ -270,21 +270,30 @@ The line under the box has a subagents chip:
 
 The chip shows only running subagents and the ones that ended since your last message or `/clear`. When none is left, the chip goes.
 
-Click the chip to list each subagent with its status, kind, run time, last step and the tokens it used. A failed pi subagent shows why it failed in place of its last step, and one on another model than the conversation's shows that model. Pick one to go to its card. A background subagent that was still running when Ktrlr restarted shows as stopped, because nothing can tell Ktrlr how it ended.
+Click the chip to list each subagent with its status, kind, run time, last step and the tokens it used. A failed pi subagent shows why it failed in place of its last step, and one on another model than the conversation's shows that model. Pick one to go to its card. A Claude background subagent that was still running when Ktrlr restarted shows as stopped, because nothing can tell Ktrlr how it ended.
 
 ### pi subagents
 
 pi has no subagents of its own. They come from extensions, and ktrlr shows the ones it can read:
 
-- Subagents of [pi-subagents](https://www.npmjs.com/package/pi-subagents) that pi waits for show in the chip, the list and the card. This is tested with version 0.90.0.
+- Subagents of [pi-subagents](https://www.npmjs.com/package/pi-subagents) show in the chip, the list and the card. This is tested with version 0.90.0.
 - So do subagents of the `subagent` example that comes with pi. This is tested with pi 1.8.0. A copy that you changed shows too, while its results keep their shape.
 - So do subagents of any extension that reports them to ktrlr. See [Show a pi extension's subagents](pi-extensions.md).
-- When one call starts several subagents, `pi-subagents` does not report what each one does. The list then shows no last step for them, and their tokens only at the end.
-- A subagent in the background, which is how `pi-subagents` starts one by default, shows as an ordinary tool call that ends at once.
+- When pi waits for several subagents of one call, `pi-subagents` does not report what each one does. The list then shows no last step for them, and their tokens only at the end.
 - Subagents of any other extension show as ordinary tool calls.
-- **Stop** ends the turn and every subagent pi waits for. You cannot stop only one.
+- **Stop** ends the turn and every subagent pi waits for. It does not end one in the background. You cannot stop only one.
 - A subagent runs its tools without asking, as pi does.
 - After you start pi again, a call that another tool made shows no output and no subagents. pi does not save them.
+
+`pi-subagents` starts a subagent in the background by default. Its call ends at once, and the subagent goes on:
+
+- The run's line says "1 subagent in the background" until it ends. The iPhone app says it too.
+- The end shows on the call that started the subagent, not as a new row.
+- A subagent goes on when Ktrlr restarts, and also when pi ends. Ktrlr then reads its status file, a few seconds behind.
+- When pi stops in the middle of a workflow, `pi-subagents` goes on with it as soon as pi runs again. The subagents stay on the same call.
+- A subagent whose process is gone without a result shows as stopped.
+- A subagent that you start with a slash command, such as `/run`, has a row of its own.
+- A workflow is not a subagent. Only the subagents that it starts count.
 
 ## What pi extensions show
 

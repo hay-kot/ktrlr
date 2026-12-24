@@ -83,7 +83,7 @@ To try it, start a pi session in the conversation view and send "Ask two helpers
 
 ## When the call ends
 
-ktrlr ends every subagent that is still `queued` or `running` when the tool call ends:
+ktrlr ends every subagent that is still `queued` or `running` when the tool call ends, unless your extension [goes on reporting it](#report-after-the-call):
 
 | The call | The subagent shows as |
 | --- | --- |
@@ -92,8 +92,30 @@ ktrlr ends every subagent that is still `queued` or `running` when the tool call
 | Ended without an error | Stopped, because nothing told ktrlr how it ended |
 
 - pi drops the `details` of a tool that throws. To keep the last report, return a result with `isError: true`.
-- A subagent that goes on after its call has ended cannot report to ktrlr.
 - You cannot stop one subagent from ktrlr. **Stop** ends the turn, and your tool gets the `signal`.
+
+## Report after the call
+
+A subagent can go on in the background after your tool has returned. Report it with a widget that has the key `ktrlr-subagents`. ktrlr reads this widget and does not draw it.
+
+```ts
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+type Subagent = { id: string; status: string; title?: string; last?: string; error?: string };
+
+/** `atWork` has the subagents of each call, by the id of the call. */
+export function report(ctx: ExtensionContext, atWork: Map<string, Subagent[]>) {
+  const lines = [...atWork].map(([call, subagents]) => `KTRLR_SUBAGENTS_JSON:${JSON.stringify({ version: 1, call, subagents })}`);
+  ctx.ui.setWidget("ktrlr-subagents", lines.length ? lines : undefined);
+}
+```
+
+- The widget has one line for each call that still has subagents at work. `call` is the id that pi gives your tool as the first argument of `execute`.
+- The fields of a subagent are the same as in `details`.
+- Send the widget before your tool returns, and again after each change.
+- When a subagent ends, send its last status. Then remove its call from the widget.
+- When a call is not in the widget any more, ktrlr shows its open subagents as stopped. It does the same when pi ends.
+- pi does not save the widget. When you start pi again on an old conversation, a subagent has the status from the result of your tool. One that was still at work there shows as stopped.
 
 ## Related
 
