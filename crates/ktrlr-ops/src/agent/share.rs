@@ -670,7 +670,7 @@ impl Op for ShareCreate {
                    One code at a time: it works for one guest, and it stops working ten minutes after it is made. A share that no guest ever paired with ends as expired then; a share that had a guest keeps going and shows code_off expired. share.invite makes a new code. \
                    history false hides the messages from before a guest is allowed in. ends is 1h (default), 4h or manual. \
                    A guest who pairs shows in the share as requesting until share.allow or share.deny answers. A daemon restart ends every share; shares are not stored. \
-                   link {uses, expires} makes an invite link for several guests in place of the code: the share answers with invite (the link, its role, uses, used and expiry) and no code. See share.invite. \
+                   link {uses, expires} makes an invite link for several guests in place of the code: the share answers with invite (the link's state: its role, uses, used and expiry; share.link answers the link) and no code. See share.invite. \
                    Events: share.changed carries the share each time it changes.",
     };
     type In = ShareCreateIn;
@@ -963,7 +963,7 @@ impl Op for ShareInvite {
                    at four guests, when the share used every guest id it has (ids are never reused), and when the share ended. Turning a code off because someone tried it with the wrong words (code_off wrong_code in the share) leaves the share as it was: call this to make a new one. \
                    Counts toward the eight shares a machine keeps waiting for a guest. \
                    link {uses, expires} makes an invite link in place of a code, and the answer's invite shows it. A link lets in 1 to 4 guests (uses, default 4) until it expires (ten_minutes, one_hour (default), four_hours or with_share) and each guest still waits for share.allow. \
-                   It carries viewer or participant. A new link replaces the old one, which stops working at once. The link turns off by itself when it expires, when it let in all its guests (used counts at allow) and after five denied or failed pairings on it (off says which); share.uninvite turns it off. \
+                   It carries viewer or participant. A new link replaces the old one, which stops working at once: guests that paired or asked by the old one and wait are dropped, and guests already allowed stay. The link turns off by itself when it expires, when it let in all its guests (used counts at allow) and after five denied or failed pairings on it (off says which); share.uninvite turns it off. \
                    A link works beside a code. A guest who joins by link and is not allowed within two minutes is denied. Sharing is off by default and not usable yet.",
     };
     type In = ShareInviteIn;
@@ -1032,7 +1032,7 @@ impl Op for ShareUninvite {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Turn a share's invite link off",
-        guidance: "The link stops letting guests in: a guest who knocks with it hears that it is off, and the invite in the share shows off `off`. Guests that already joined stay. \
+        guidance: "The link stops letting guests in: a guest who knocks with it hears that it is off, and the invite in the share shows off `off`. A guest that paired or asked by the link and waits for share.allow is dropped, and share.allow refuses it: a link the host gave up lets no one else in. Guests already allowed stay. \
                    A share without an invite link, and one whose link is off already, answer the share unchanged. share.invite with a link makes a new one. \
                    The share id carries its machine (box/sh-1a2b3c4d). Sharing is off by default and not usable yet.",
     };

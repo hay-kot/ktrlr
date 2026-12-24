@@ -2546,6 +2546,9 @@ impl AppWindow {
                     crate::conversation_view::ConversationViewEvent::RemoveGuest { share, guest, name } => this.ask_to_remove_guest(share, *guest, name, window, cx),
                     crate::conversation_view::ConversationViewEvent::InviteShare { share } => this.run("share.invite", json!({ "share": share }), window, cx),
                     crate::conversation_view::ConversationViewEvent::SetGuestRole { share, guest, role } => this.guest_role_call(view.clone(), share, *guest, *role, window, cx),
+                    crate::conversation_view::ConversationViewEvent::NewInviteLink { share, role, uses } => {
+                        this.share_call("share.invite", crate::sharing::dialog::replacement_link(share, *role, *uses), window, cx)
+                    }
                     crate::conversation_view::ConversationViewEvent::UninviteShare { share } => this.share_call("share.uninvite", json!({ "share": share }), window, cx),
                     crate::conversation_view::ConversationViewEvent::CopyInviteLink { share } => this.copy_invite_link(view.clone(), share, window, cx),
                     crate::conversation_view::ConversationViewEvent::ExtendShare { share } => this.run("share.extend", json!({ "share": share }), window, cx),
@@ -9306,6 +9309,7 @@ impl AppWindow {
         let title = match op {
             "share.allow" => "Couldn't let the guest in",
             "share.deny" => "Couldn't turn the guest away",
+            "share.invite" if params.get("link").is_some() => "Couldn't make a new invite",
             "share.invite" => "Couldn't make a new code",
             "share.remove" => "Couldn't remove the guest",
             "share.extend" => "Couldn't add an hour",
@@ -9328,10 +9332,13 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { calls.lifecycle("share.link", params) }).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(reply) => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(reply["link"].as_str().unwrap_or_default().to_owned()));
-                    let _ = view.update(cx, |view, cx| view.invite_link_copied(cx));
-                }
+                Ok(reply) => match crate::sharing::state::link_of(&reply) {
+                    Some(link) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(link));
+                        let _ = view.update(cx, |view, cx| view.invite_link_copied(cx));
+                    }
+                    None => this.open_error_toast("Couldn't copy the invite link", "The daemon answered no link.", window, cx),
+                },
                 Err(e) => this.open_error_toast("Couldn't copy the invite link", &e.message, window, cx),
             });
         })

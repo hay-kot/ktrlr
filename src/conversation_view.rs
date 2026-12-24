@@ -82,6 +82,12 @@ pub enum ConversationViewEvent {
         guest: u8,
         role: crate::sharing::state::Role,
     },
+    /// New invite on the invite row of a link whose room someone else holds: `share.invite` with a link of the old one's role and guest count.
+    NewInviteLink {
+        share: String,
+        role: crate::sharing::state::Role,
+        uses: u8,
+    },
     /// Turn off on the invite row in the share popover: `share.uninvite`.
     UninviteShare {
         share: String,

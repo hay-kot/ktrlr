@@ -166,8 +166,14 @@ impl Invite {
     }
 }
 
-/// What the invite's slot shows: the daemon's views carry no part of the link, and `share.link` answers it only to Copy link.
+/// What the invite's slot shows: the daemon's views carry no part of the link, and `share.link` answers it only to the two Copy buttons
+/// (the dialog's and the share popover's), which put it on the clipboard and nowhere else.
 pub const INVITE_SHOWN: &str = "ktrlr://join#invite-\u{2026}";
+
+/// The link text of a `share.link` answer. None when the answer has none, so a Copy never puts an empty string on the clipboard.
+pub fn link_of(reply: &Value) -> Option<String> {
+    reply["link"].as_str().filter(|link| !link.is_empty()).map(str::to_owned)
+}
 
 /// The link with its secret cut off after a few characters, so a screen share or a photo of the dialog does not carry it.
 pub fn masked_link(link: &str) -> String {

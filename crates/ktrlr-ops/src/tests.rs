@@ -363,3 +363,9 @@ fn an_invite_link_is_made_only_when_a_link_flag_is_given() {
     assert!(input(&["share", "invite", "sh-1", "--link-uses", "5"]).is_err(), "a link lets in four guests at most");
     assert!(input(&["share", "invite", "sh-1", "--link-uses", "0"]).is_err());
 }
+
+#[test]
+fn the_link_answer_stays_out_of_debug_output() {
+    let out = crate::agent::share::ShareLinkOut { link: "ktrlr://join#invite-abcdefghijklmnop".into() };
+    assert!(!format!("{out:?}").contains("abcdefghij"), "{out:?}");
+}

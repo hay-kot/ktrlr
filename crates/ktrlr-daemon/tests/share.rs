@@ -3280,6 +3280,18 @@ fn share_link_answers_the_link_and_no_view_list_or_event_carries_its_secret() {
     assert_eq!(kind(&nconn.call("share.link", json!({"share": code_only["id"]})).unwrap_err()), "not_found", "a share with only a code has no link");
 }
 
+#[test]
+fn a_share_changed_event_of_a_link_share_carries_no_part_of_the_link() {
+    let (host, mut hconn, made) = linked_host(json!({"uses": 2}));
+    let share = made["id"].as_str().unwrap().to_owned();
+    let payload = link_of(&mut hconn, &made).strip_prefix("ktrlr://join#invite-").expect("the link has its prefix").to_owned();
+    let mut events = host.conn();
+    events.call("events.subscribe", json!({"topics": ["shares"]})).unwrap();
+    hconn.call("share.uninvite", json!({"share": share})).unwrap();
+    let announced = events.event_matching(|kind, data| kind == "share.changed" && data["share"]["id"] == share.as_str() && data["share"]["invite"]["off"] == "off");
+    assert!(!contains_text(&announced, &payload), "share.changed carries the link's secret: {announced}");
+}
+
 fn contains_text(value: &Value, needle: &str) -> bool {
     match value {
         Value::String(text) => text.to_lowercase().contains(needle),

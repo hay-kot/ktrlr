@@ -130,6 +130,17 @@ impl Hosted {
         self.peers.iter().filter(|p| p.from_link.as_deref() == Some(room)).count()
     }
 
+    /// Whether guests that came by `room` may still get in: the link is the current one and is not off, denied or out of time. A link that
+    /// let in all its guests still counts, so its guests keep today's answer from `share.allow`.
+    pub(super) fn link_works(&self, room: &str, now: u64) -> bool {
+        self.invite.as_ref().is_some_and(|link| link.room == room && !link.expired(now) && matches!(link.off, None | Some(ShareLinkOff::UsedUp)))
+    }
+
+    /// Whether `guest`, which waits for the host, came by a link that no longer lets guests in. The host may not allow it.
+    pub(super) fn guest_link_dead(&self, guest: u8, now: u64) -> bool {
+        self.guests.iter().find(|g| g.id == guest && g.state == ShareGuestState::Requesting).and_then(|g| g.from_link.as_deref()).is_some_and(|room| !self.link_works(room, now))
+    }
+
     /// Whether the link that `guest` came by let in all its guests: the host may not allow another one by it.
     pub(super) fn guest_link_used_up(&self, guest: u8) -> bool {
         let Some(link) = self.invite.as_ref() else { return false };
@@ -177,12 +188,22 @@ impl Hosted {
             return false;
         }
         link.denied();
-        self.deny_requesters_of_a_dead_link(now, engine);
+        self.drop_guests_of_a_dead_link(now, engine);
         true
     }
 
-    /// `share.uninvite`. The guests that asked by the link and wait are denied: a host that turns a link off because it leaked must not
-    /// be able to click Allow on a stranger. Answers whether the link was working.
+    /// Turns the current link off for good, as a new link replaces it, and drops its guests that did not get in yet. Answers the task that
+    /// held its room.
+    pub(super) fn stop_invite(&mut self, now: u64, engine: Option<&Engine>) -> Option<Task> {
+        let link = self.invite.as_mut()?;
+        let room = link.room.clone();
+        let task = link.stop();
+        self.drop_unadmitted_guests_of(&room, now, engine);
+        task
+    }
+
+    /// `share.uninvite`. The guests that paired or asked by the link and wait are dropped: a host that turns a link off because it leaked must
+    /// not be able to click Allow on a stranger. Answers whether the link was working.
     pub(super) fn uninvite(&mut self, now: u64, engine: Option<&Engine>) -> bool {
         let Some(link) = self.invite.as_mut() else { return false };
         link.settle(now);
@@ -190,19 +211,35 @@ impl Hosted {
             return false;
         }
         link.off = Some(ShareLinkOff::Off);
-        self.deny_requesters_of_a_dead_link(now, engine);
+        self.drop_guests_of_a_dead_link(now, engine);
         true
     }
 
-    /// A link that was turned off, or that five denials turned off, takes the guests that asked by it and wait with it: nobody who got in by a link
-    /// the host gave up reaches Allow. These denials do not count against the link, which is off already.
-    fn deny_requesters_of_a_dead_link(&mut self, now: u64, engine: Option<&Engine>) {
-        let Some(link) = self.invite.as_ref().filter(|link| matches!(link.off, Some(ShareLinkOff::Off | ShareLinkOff::Denials))) else { return };
+    /// A link that was turned off, that five denials turned off or that ran out of time takes the guests that paired or asked by it and wait
+    /// with it: nobody who got in by a link the host gave up reaches Allow. These denials do not count against the link, which is off already.
+    /// A link that let in all its guests is not dead: its guests keep waiting. Answers whether a guest was dropped.
+    fn drop_guests_of_a_dead_link(&mut self, now: u64, engine: Option<&Engine>) -> bool {
+        let Some(link) = self.invite.as_ref().filter(|link| link.expired(now) || matches!(link.off, Some(ShareLinkOff::Off | ShareLinkOff::Denials | ShareLinkOff::Expired))) else { return false };
         let room = link.room.clone();
-        let asking: Vec<u8> = self.guests.iter().filter(|g| g.state == ShareGuestState::Requesting && g.from_link.as_deref() == Some(room.as_str())).map(|g| g.id).collect();
+        self.drop_unadmitted_guests_of(&room, now, engine)
+    }
+
+    /// Closes the pairings of `room` that have not said hello and denies its guests that wait for the host. Guests already allowed stay.
+    fn drop_unadmitted_guests_of(&mut self, room: &str, now: u64, engine: Option<&Engine>) -> bool {
+        let before = self.peers.len();
+        self.peers.retain(|peer| {
+            let of_room = peer.from_link.as_deref() == Some(room);
+            if of_room && let Some(engine) = engine {
+                engine.forget(peer.endpoint);
+            }
+            !of_room
+        });
+        let asking: Vec<u8> = self.guests.iter().filter(|g| g.state == ShareGuestState::Requesting && g.from_link.as_deref() == Some(room)).map(|g| g.id).collect();
+        let dropped = self.peers.len() != before || !asking.is_empty();
         for id in asking {
             self.deny_without_count(id, now, engine);
         }
+        dropped
     }
 
     /// Paired guests of the link that never sent a hello within `PEER_WAIT_MS` count as failed pairings of it, and each one gives its place back.
@@ -210,7 +247,7 @@ impl Hosted {
     pub(super) fn link_peer_gave_up(&mut self, room: &str, now: u64, engine: Option<&Engine>) -> bool {
         let Some(link) = self.invite.as_mut().filter(|link| link.room == room) else { return false };
         link.denied();
-        self.deny_requesters_of_a_dead_link(now, engine);
+        self.drop_guests_of_a_dead_link(now, engine);
         true
     }
 
@@ -231,7 +268,7 @@ impl Hosted {
         if let Some(link) = self.invite.as_mut().filter(|link| Some(link.room.as_str()) == room.as_deref()) {
             link.denied();
         }
-        self.deny_requesters_of_a_dead_link(now, engine);
+        self.drop_guests_of_a_dead_link(now, engine);
         true
     }
 
@@ -254,6 +291,7 @@ impl Hosted {
     /// The timers of the link: its time, and the guests that came by it and were not answered within `LINK_ASK_MS`. Answers whether anything moved.
     pub(super) fn link_tick(&mut self, now: u64, engine: Option<&Engine>) -> bool {
         let mut moved = self.invite.as_mut().is_some_and(|link| link.settle(now));
+        moved |= self.drop_guests_of_a_dead_link(now, engine);
         let lapsed: Vec<u8> = self.guests.iter().filter(|g| g.state == ShareGuestState::Requesting && g.from_link.is_some() && now.saturating_sub(g.asked_at) >= LINK_ASK_MS).map(|g| g.id).collect();
         for id in lapsed {
             moved |= self.deny_requesting(id, now, engine);

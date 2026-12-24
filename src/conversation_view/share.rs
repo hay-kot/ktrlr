@@ -31,6 +31,7 @@ const ROLE_LIST: f32 = 104.0;
 const INVITE: &str = "invite";
 const EXTEND: &str = "extend";
 const COPY_LINK: &str = "copy-link";
+const NEW_INVITE_LINK: &str = "new-invite-link";
 const TURN_OFF_LINK: &str = "turn-off-link";
 
 /// The room the chip keeps for its guests: three tiles and the gaps between them. "Waiting" and one guest take the same room, so the
@@ -222,7 +223,7 @@ impl ConversationView {
             .filter(|g| shown_guest(g.state))
             .map(|g| guest_row(&id, g, self.row_facts(&share, g), self.role_selects.get(&(id.clone(), g.id)).map(|(select, _)| select.clone()), cx))
             .collect();
-        let invite_row = share.invite.as_ref().map(|invite| self.invite_row(&id, invite, cx));
+        let invite_row = share.invite.as_ref().map(|invite| self.invite_row(&id, invite, share.holding_a_place() >= MAX_GUESTS, cx));
         let empty = rows.is_empty() && invite_row.is_none();
         let stop_id = id.clone();
         let body = div()
@@ -318,16 +319,31 @@ impl ConversationView {
 
     /// The share's invite link as a row among the guests: its role, uses and time left while it works, or why it is off. Copy and Turn off
     /// fade in place once it is off, so the row keeps its shape.
-    fn invite_row(&self, share: &str, invite: &Invite, cx: &mut Context<Self>) -> AnyElement {
+    fn invite_row(&self, share: &str, invite: &Invite, full: bool, cx: &mut Context<Self>) -> AnyElement {
         let live = invite.is_live();
         let (copy_share, share) = (share.to_owned(), share.to_owned());
-        let copy = Button::new("conversation-share-invite-copy", if self.invite_link_copies.is_some() { "Copied" } else { "Copy" }, ButtonKind::Secondary).in_row().disabled(!live).on_click(
-            cx.listener(move |this, _, _, cx| {
-                if this.hold_share_call(COPY_LINK, cx) {
-                    cx.emit(ConversationViewEvent::CopyInviteLink { share: copy_share.clone() });
-                }
-            }),
-        );
+        // A link whose room someone else holds has nothing to copy: its button slot makes the replacement instead of moving the row.
+        let copy = if invite.taken && live {
+            let (role, uses) = (invite.role, invite.uses);
+            let new_share = copy_share.clone();
+            let button = Button::new("conversation-share-invite-new", "New invite", ButtonKind::Secondary).in_row().disabled(full || self.share_calls.contains(NEW_INVITE_LINK)).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if this.hold_share_call(NEW_INVITE_LINK, cx) {
+                        cx.emit(ConversationViewEvent::NewInviteLink { share: new_share.clone(), role, uses });
+                    }
+                },
+            ));
+            if full { button.tip("Four guests is the most at once") } else { button }
+        } else {
+            Button::new("conversation-share-invite-copy", if self.invite_link_copies.is_some() { "Copied" } else { "Copy" }, ButtonKind::Secondary)
+                .in_row()
+                .disabled(self.copy_is_faded(invite))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.hold_share_call(COPY_LINK, cx) {
+                        cx.emit(ConversationViewEvent::CopyInviteLink { share: copy_share.clone() });
+                    }
+                }))
+        };
         let turn_off = Button::new("conversation-share-invite-off", "Turn off", ButtonKind::Secondary).in_row().danger_ink().disabled(!live || self.share_calls.contains(TURN_OFF_LINK)).on_click(
             cx.listener(move |this, _, _, cx| {
                 if this.hold_share_call(TURN_OFF_LINK, cx) {
@@ -365,6 +381,11 @@ impl ConversationView {
             .child(copy)
             .child(turn_off)
             .into_any_element()
+    }
+
+    /// Copy fades while the link is off and while its last click has not had time to come back, as the other buttons of the row do.
+    fn copy_is_faded(&self, invite: &Invite) -> bool {
+        !invite.is_live() || self.share_calls.contains(COPY_LINK)
     }
 
     fn row_facts(&self, share: &Share, guest: &Guest) -> RowFacts {
@@ -631,6 +652,7 @@ mod tests {
                 ConversationViewEvent::ExtendShare { share } => this.asked.push(format!("extend {share}")),
                 ConversationViewEvent::UninviteShare { share } => this.asked.push(format!("uninvite {share}")),
                 ConversationViewEvent::CopyInviteLink { share } => this.asked.push(format!("copy-link {share}")),
+                ConversationViewEvent::NewInviteLink { share, role, uses } => this.asked.push(format!("new-invite {share} {} {uses}", role.word())),
                 ConversationViewEvent::Typing { share, on } => this.asked.push(format!("typing {share} {on}")),
                 _ => {}
             });
@@ -1169,6 +1191,39 @@ mod tests {
         assert_eq!(cx.debug_bounds("conversation-share-invite-row"), Some(row), "the row keeps its bounds when the link turns off");
         click(cx, "conversation-share-invite-off");
         assert_eq!(asked(&host, cx), ["copy-link local/sh-invrow", "uninvite local/sh-invrow"], "a link that is off has nothing to turn off");
+    }
+
+    #[gpui::test]
+    fn copy_fades_while_its_click_waits_for_the_answer_and_a_retry_waits_with_it(cx: &mut TestAppContext) {
+        let (host, cx) = open_shared(cx, "copyhold-s", invited("copyhold-s", "sh-copyhold", live(2)));
+        click(cx, "conversation-share");
+        let invite = host.read_with(cx, |host, cx| host.view.read(cx).live_share().and_then(|share| share.invite)).expect("the share has a link");
+        assert!(!host.read_with(cx, |host, cx| host.view.read(cx).copy_is_faded(&invite)), "a working link can be copied");
+        click(cx, "conversation-share-invite-copy");
+        assert!(host.read_with(cx, |host, cx| host.view.read(cx).copy_is_faded(&invite)), "Copy fades while its call is held, as Turn off does");
+        click(cx, "conversation-share-invite-copy");
+        assert_eq!(asked(&host, cx), ["copy-link local/sh-copyhold"], "a click on the faded button asks nothing");
+        cx.executor().advance_clock(super::ANSWER_WAIT);
+        cx.run_until_parked();
+        draw(cx);
+        assert!(!host.read_with(cx, |host, cx| host.view.read(cx).copy_is_faded(&invite)), "after the wait Copy takes a retry");
+    }
+
+    #[gpui::test]
+    fn a_link_whose_room_someone_else_holds_offers_a_new_invite_in_the_copy_slot_and_keeps_the_row_still(cx: &mut TestAppContext) {
+        let (host, cx) = open_shared(cx, "taken-s", invited("taken-s", "sh-taken", live(3)));
+        click(cx, "conversation-share");
+        let row = cx.debug_bounds("conversation-share-invite-row").unwrap();
+        assert!(cx.debug_bounds("conversation-share-invite-copy").is_some() && cx.debug_bounds("conversation-share-invite-new").is_none());
+
+        let mut taken = live(3);
+        taken["taken"] = json!(true);
+        news(&host, cx, invited("taken-s", "sh-taken", taken));
+        assert!(cx.debug_bounds("conversation-share-invite-copy").is_none(), "a link nobody can reach has nothing to copy");
+        assert_eq!(cx.debug_bounds("conversation-share-invite-row").map(|b| b.size.height), Some(row.size.height), "the row keeps its height");
+        click(cx, "conversation-share-invite-new");
+        click(cx, "conversation-share-invite-new");
+        assert_eq!(asked(&host, cx), ["new-invite local/sh-taken viewer 4"], "New invite asks for a link of the old one's role and guest count, once while the answer is on its way");
     }
 
     #[gpui::test]

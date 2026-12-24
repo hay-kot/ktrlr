@@ -173,7 +173,7 @@ fn start_invite_host(state: &State, engine: &Engine, room: Room, role: ShareRole
     let reports = state.shares.reports.clone().ok_or_else(|| unavailable("the daemon is stopping".into()))?;
     let guard = engine.guard_for_task().ok_or_else(|| unavailable("sharing is closing".into()))?;
     let Room { endpoint, allowlist, mailbox, listener, invite, ttl } = room;
-    let host = gateway::InviteHost { endpoint, allowed: allowlist, mailbox, invite: invite.clone(), share: share.to_owned(), reports, guard };
+    let host = gateway::InviteHost { endpoint, allowed: allowlist, mailbox, invite: invite.clone(), share: share.to_owned(), reports, guard, sleep: gateway::real_sleep() };
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let task = engine.runtime.spawn(gateway::invite_host(host, listener, ttl, stopped));
     Ok(InviteLink::new(invite, role, link.uses, link.expires.duration_ms().map(|ms| now + ms), task, stop))
@@ -369,8 +369,10 @@ fn invite_link(inner: &Arc<Inner>, input: &ShareInviteIn, link: &ShareLinkIn) ->
         }
         let turned_off = state.shares.turned_off;
         let (engine, creating) = state.shares.engine_for_create()?;
+        let now = state.shares.now();
         // The old room goes back to the code server before the new one is asked for: a key holds three rooms, and a dropped room stays two minutes.
-        let old_room = state.shares.hosted.get_mut(&id).and_then(|hosted| hosted.invite.as_mut()).and_then(InviteLink::stop);
+        // Its guests that did not get in yet go with it: a host that replaces a leaked link must not see the stranger's card.
+        let old_room = state.shares.hosted.get_mut(&id).and_then(|hosted| hosted.stop_invite(now, Some(&*engine)));
         (engine, creating, turned_off, old_room)
     };
     if let Some(old_room) = old_room {
@@ -532,6 +534,7 @@ fn conflict(message: impl Into<String>) -> RpcError {
 fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError> {
     let id = own_id(&input.share).to_owned();
     let host = state.user.clone();
+    let now = state.shares.now();
     let hosted = state.shares.hosted.get(&id).ok_or_else(|| not_found(&id))?;
     if hosted.ended.is_some() {
         return Err(conflict(format!("share {id} has ended")));
@@ -543,6 +546,10 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
     let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
     if hosted.guest_link_used_up(input.guest) {
         return Err(conflict(format!("the invite link of share {id} let in all its guests already")).hint("ktrl share deny turns this guest away; share.invite makes a new link"));
+    }
+    if hosted.guest_link_dead(input.guest, now) {
+        return Err(conflict(format!("the invite link this guest came by is off, out of time or replaced, so share {id} does not let it in"))
+            .hint("ktrl share deny turns this guest away; share.invite makes a new link"));
     }
     let (program, ends_at, history) = (hosted.program.clone(), hosted.ends_at, hosted.history);
     let guest = hosted

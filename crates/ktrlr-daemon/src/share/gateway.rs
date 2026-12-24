@@ -20,6 +20,7 @@ use ktrlr_ops::agent::share::{JoinedPath, ShareCodeOff};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout};
 
 use super::Source;
@@ -595,6 +596,14 @@ pub(crate) struct InviteHost<M> {
     pub share: String,
     pub reports: Reports,
     pub guard: Guard,
+    /// How the task waits before it takes its room back. A test replaces it with one that records the wait and returns at once.
+    pub sleep: Sleep,
+}
+
+pub(crate) type Sleep = Arc<dyn Fn(Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
+
+pub(crate) fn real_sleep() -> Sleep {
+    Arc::new(|wait| Box::pin(tokio::time::sleep(wait)))
 }
 
 fn next_wait(wait: Duration) -> Duration {
@@ -612,6 +621,8 @@ where
 {
     let room = host.invite.room();
     let mut token = Some(listener.token().to_owned());
+    // Pairings in flight end with this task: a share that ended or a link that was replaced must not leave them holding their endpoint.
+    let mut pairings = JoinSet::new();
     loop {
         let started = tokio::time::Instant::now();
         let ended = tokio::select! {
@@ -619,7 +630,7 @@ where
                 listener.release().await;
                 return;
             }
-            ended = knocks(&host, &room, &mut listener) => ended,
+            ended = knocks(&host, &room, &mut listener, &mut pairings) => ended,
         };
         let mut wait = if ended == MailboxError::Expired || started.elapsed() >= HEALTHY_LISTENER { Duration::ZERO } else { RELISTEN_MIN };
         listener = loop {
@@ -628,7 +639,7 @@ where
             }
             tokio::select! {
                 _ = &mut stop => return,
-                () = tokio::time::sleep(wait) => {}
+                () = (host.sleep)(wait) => {}
             }
             match host.mailbox.listen(&room, token.as_deref(), ttl).await {
                 Ok(taken) => {
@@ -656,7 +667,7 @@ async fn link_wants_room<M>(host: &InviteHost<M>, room: &str) -> bool {
 }
 
 /// Handles the knocks of one listener in order, until its connection ends. Answers why it ended.
-async fn knocks<M>(host: &InviteHost<M>, room: &str, listener: &mut M::Listener) -> MailboxError
+async fn knocks<M>(host: &InviteHost<M>, room: &str, listener: &mut M::Listener, pairings: &mut JoinSet<()>) -> MailboxError
 where
     M: RoomHost + Mailbox + Clone,
 {
@@ -668,7 +679,7 @@ where
         let (reply, verdict) = oneshot::channel();
         report(&host.reports, Report::Knock { share: host.share.clone(), room: room.to_owned(), reply });
         let answered = match verdict.await.unwrap_or(Err(RefuseWhy::Off)) {
-            Ok(()) => meet(host, room, listener, visit).await,
+            Ok(()) => meet(host, room, listener, visit, pairings).await,
             Err(why) => listener.refuse(visit, why).await,
         };
         if let Err(error) = answered {
@@ -678,7 +689,7 @@ where
 }
 
 /// Gives the knocker of `visit` a nameplate of its own on a fresh connection and pairs with it there, in a task, so the next knock is not held up.
-async fn meet<M>(host: &InviteHost<M>, room: &str, listener: &mut M::Listener, visit: u32) -> Result<(), MailboxError>
+async fn meet<M>(host: &InviteHost<M>, room: &str, listener: &mut M::Listener, visit: u32, pairings: &mut JoinSet<()>) -> Result<(), MailboxError>
 where
     M: RoomHost + Mailbox + Clone,
 {
@@ -705,7 +716,8 @@ where
         reports: host.reports.clone(),
         _guard: host.guard.clone(),
     };
-    tokio::spawn(pair_by_invite(pairing, channel));
+    while pairings.try_join_next().is_some() {}
+    pairings.spawn(pair_by_invite(pairing, channel));
     Ok(())
 }
 
@@ -848,6 +860,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use ::share::RoomGuest;
 
     fn item(id: &str, kind: ItemKind) -> Item {
         Item { id: id.into(), kind, text: String::new(), tool: None, event: None, images: Vec::new(), streaming: false, started_at: Some(1), ended_at: Some(2), parent: None, not_sent: None }
@@ -1079,7 +1092,7 @@ mod tests {
         let (mut outbox, _reports, _drained) = start(&rt, &mut wired, Timing::default());
         outbox.push_image("pipe", Some(Source::File(fifo)));
         outbox.push(HostMsg::Row { row: row("r1", "after the image".into()) });
-        let mut next = |wired: &mut Wired| {
+        let next = |wired: &mut Wired| {
             let frame = rt.block_on(async { timeout(test_support::PATIENCE, wired.guest.recv::<Value>()).await }).expect("a frame in time").expect("the link stays open");
             HostMsg::from_frame(frame).unwrap().expect("a known frame")
         };
@@ -1471,6 +1484,8 @@ mod tests {
         mailbox: Scripted,
         listens: tokio::sync::mpsc::UnboundedReceiver<tokio::time::Instant>,
         taken: tokio::sync::mpsc::UnboundedReceiver<bool>,
+        sleeps: Arc<Mutex<Vec<Duration>>>,
+        guard_rx: mpsc::Receiver<()>,
         wanted: Arc<AtomicBool>,
         stop: Option<oneshot::Sender<()>>,
         task: tokio::task::JoinHandle<()>,
@@ -1501,39 +1516,50 @@ mod tests {
                     Report::LinkTaken { taken, .. } => {
                         let _ = taken_tx.send(taken);
                     }
+                    Report::Knock { reply, .. } => {
+                        let _ = reply.send(Ok(()));
+                    }
                     _ => {}
                 }
             }
         });
-        let (guard, _guard_rx) = mpsc::channel(1);
+        let (guard, guard_rx) = mpsc::channel(1);
+        let sleeps = Arc::new(Mutex::new(Vec::new()));
+        let recorded = sleeps.clone();
+        let sleep: Sleep = Arc::new(move |wait| {
+            recorded.lock().unwrap().push(wait);
+            Box::pin(std::future::ready(()))
+        });
         let allowed = Arc::new(Allowlist::new(&endpoint));
-        let host = InviteHost { endpoint, allowed, mailbox: mailbox.clone(), invite, share: "sh-1".into(), reports, guard };
+        let host = InviteHost { endpoint, allowed, mailbox: mailbox.clone(), invite, share: "sh-1".into(), reports, guard, sleep };
         let (stop, stopped) = oneshot::channel();
         // Paused only now: binding the endpoint needs the real clock.
         tokio::time::pause();
         let start = tokio::time::Instant::now();
         let task = tokio::spawn(invite_host(host, listener, Duration::from_secs(3600), stopped));
-        InviteRig { mailbox, listens, taken, wanted, stop: Some(stop), task, room, start }
+        InviteRig { mailbox, listens, taken, sleeps, guard_rx, wanted, stop: Some(stop), task, room, start }
     }
 
     #[tokio::test]
     async fn a_room_that_ran_out_is_taken_back_at_once_and_a_failed_listen_waits_two_seconds_doubling_to_a_minute() {
         let failures = vec![MailboxError::Unreachable("down".into()); 7];
         let mut rig = invite_rig(Some(MailboxError::Expired), failures).await;
-        let mut waits = Vec::new();
-        let mut last = rig.start;
         for _ in 0..8 {
-            let at = rig.listens.recv().await.expect("the task listens again");
-            waits.push(at - last);
-            last = at;
+            rig.listens.recv().await.expect("the task listens again");
         }
-        // The paused clock jumps ahead while the task waits on the report thread's answer, so a wait can only read longer than chosen.
-        let seconds: Vec<u64> = waits.iter().map(Duration::as_secs).collect();
-        assert_eq!(seconds[0], 0, "at once after the expiry: {seconds:?}");
-        for (got, least) in seconds.iter().zip([0, 2, 4, 8, 16, 32, 60, 60]) {
-            assert!(*got >= least, "each failed listen waits at least {least} s: {seconds:?}");
-        }
+        let seconds: Vec<u64> = rig.sleeps.lock().unwrap().iter().map(Duration::as_secs).collect();
+        assert_eq!(seconds, [0, 2, 4, 8, 16, 32, 60, 60], "the waits the task asked for, one before each listen");
         rig.task.abort();
+    }
+
+    #[tokio::test]
+    async fn ending_the_task_stops_a_pairing_that_is_in_flight() {
+        let mut rig = invite_rig(None, Vec::new()).await;
+        rig.mailbox.inner.knock(&rig.room).await.expect("the host answers the knock with a nameplate");
+        let _ = rig.stop.take().unwrap().send(());
+        rig.task.await.unwrap();
+        assert!(rig.guard_rx.recv().await.is_none(), "the pairing let go of its guard");
+        assert!(rig.start.elapsed() < INVITE_PAIR_WAIT, "it was stopped, not left to run out its own time");
     }
 
     #[test]

@@ -40,7 +40,7 @@ pub trait Backend: Send + Sync + 'static {
     fn invite(&self, share: &str, role: Role, link: Option<LinkAsk>) -> Result<Share, Failure>;
     /// `share.uninvite` by qualified id.
     fn uninvite(&self, share: &str) -> Result<(), Failure>;
-    /// `share.link` by qualified id: the invite link's text, the one place the app reads it.
+    /// `share.link` by qualified id: the invite link's text, read only to put it on the clipboard. An answer with no link is a failure.
     fn link(&self, share: &str) -> Result<String, Failure>;
     /// The share as the app knows it now: guests who ask, a code used up or an end change it after `create` answered.
     fn current(&self, share: &str) -> Option<Share>;
@@ -105,7 +105,7 @@ impl Backend for DaemonBackend {
 
     fn link(&self, share: &str) -> Result<String, Failure> {
         let reply = crate::daemon::call("share.link", json!({ "share": share }))?;
-        Ok(reply["link"].as_str().unwrap_or_default().to_owned())
+        super::state::link_of(&reply).ok_or_else(|| Failure { message: "The daemon answered no link.".into(), hint: String::new(), op_id: None })
     }
 
     fn current(&self, share: &str) -> Option<Share> {
@@ -201,6 +201,12 @@ impl LinkExpires {
     fn from_wire(word: &str) -> Option<LinkExpires> {
         LinkExpires::ALL.into_iter().find(|expires| expires.wire() == word)
     }
+}
+
+/// What `share.invite` takes to replace a link someone else holds the room of: the old link's role and guest count, and the form's default
+/// expiry, since the view does not keep the choice the old link was made with.
+pub fn replacement_link(share: &str, role: Role, uses: u8) -> Value {
+    json!({ "share": share, "role": role.word(), "link": LinkAsk { uses, expires: LinkExpires::default() }.json() })
 }
 
 /// The invite link the host asked for: how many guests it lets in and when it stops.
@@ -1058,7 +1064,7 @@ impl ShareDialog {
         let busy = self.working.is_some();
         let full = share.holding_a_place() >= MAX_GUESTS;
         let linked = is_linked(share);
-        let wants_new = if linked { share.invite.as_ref().is_some_and(|invite| !invite.is_live()) } else { share.code.is_none() };
+        let wants_new = if linked { share.invite.as_ref().is_some_and(|invite| !invite.is_live() || invite.taken) } else { share.code.is_none() };
         let new_code = wants_new.then(|| {
             let button = Button::new("share-new-code", if linked { "New invite" } else { "New code" }, ButtonKind::Primary)
                 .compact()
@@ -1786,6 +1792,42 @@ mod tests {
         assert_eq!(calls.lock().unwrap().len(), before, "a link that is off has nothing to turn off");
         click(cx, "share-new-code");
         assert_eq!(calls.lock().unwrap().last().map(String::as_str), Some("invite local/sh-1 link 3 one_hour"), "New invite is share.invite with a link, as the form chose");
+    }
+
+    #[gpui::test]
+    fn a_link_whose_room_someone_else_holds_offers_new_invite_in_the_footer(cx: &mut TestAppContext) {
+        let fake = Fake::new(true);
+        let (made, known) = (fake.made.clone(), fake.known.clone());
+        *made.lock().unwrap() = Some(linked(live_invite(), json!([])));
+        let (_host, cx) = open(cx, fake, "s-1");
+        click(cx, "share-mode-several");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("share-new-code").is_none(), "a link that works needs no new one");
+
+        let mut taken = live_invite();
+        taken["taken"] = json!(true);
+        *known.lock().unwrap() = Some(linked(taken, json!([])));
+        draw(cx);
+        assert!(cx.debug_bounds("share-new-code").is_some(), "its line says to make a new invite, so the button is there");
+    }
+
+    #[test]
+    fn a_replacement_link_keeps_the_old_ones_role_and_guest_count() {
+        let params = crate::sharing::dialog::replacement_link("local/sh-1", crate::sharing::state::Role::Participant, 3);
+        assert_eq!(
+            (params["share"].as_str(), params["role"].as_str(), params["link"]["uses"].as_u64(), params["link"]["expires"].as_str()),
+            (Some("local/sh-1"), Some("participant"), Some(3), Some("one_hour"))
+        );
+    }
+
+    #[test]
+    fn an_answer_with_no_link_is_no_link() {
+        assert_eq!(super::super::state::link_of(&json!({ "link": LINK })).as_deref(), Some(LINK));
+        for answer in [json!({}), json!({ "link": "" }), json!({ "link": null })] {
+            assert_eq!(super::super::state::link_of(&answer), None, "{answer}");
+        }
     }
 
     #[test]

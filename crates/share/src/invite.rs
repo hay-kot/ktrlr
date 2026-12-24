@@ -159,6 +159,14 @@ mod tests {
     }
 
     #[test]
+    fn invite_debug_hides_the_link_text() {
+        let invite = Invite::generate(endpoint(1));
+        let link = invite.link();
+        let payload = link.strip_prefix("ktrlr://join#invite-").unwrap();
+        assert!(!format!("{invite:?}").contains(&payload[..20]), "{invite:?}");
+    }
+
+    #[test]
     fn a_link_has_the_prefix_and_52_lowercase_base32_characters() {
         let link = Invite::generate(endpoint(1)).link();
         let payload = link.strip_prefix("ktrlr://join#invite-").unwrap();

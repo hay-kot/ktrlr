@@ -890,6 +890,12 @@ impl Shares {
         };
         let at = hosted.peers.iter().position(|p| p.endpoint == endpoint).expect("the peer was just found");
         let peer = hosted.peers.remove(at);
+        // A turned-off link drops its peers when it goes off, but a link can also run out of time between two ticks.
+        if peer.from_link.as_deref().is_some_and(|room| !hosted.link_works(room, now)) {
+            engine.forget(peer.endpoint);
+            link.close("this invite link is no longer on");
+            return Vec::new();
+        }
         let id = hosted.next_id().filter(|_| hosted.occupied() < MAX_GUESTS);
         let Some(id) = id else {
             engine.forget(peer.endpoint);
@@ -2730,11 +2736,12 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_from_a_replaced_link_may_be_allowed_though_the_new_link_is_used_up() {
+    fn a_guest_from_a_replaced_link_may_not_be_allowed_whatever_the_new_link_says() {
         let (mut hosted, room, _rt) = linked(1, None);
         let _old = asking_by(&mut hosted, 1, Some("an older room"), 0);
         hosted.link_guest_allowed(Some(&room));
         assert!(!hosted.guest_link_used_up(1));
+        assert!(hosted.guest_link_dead(1, 0), "the old link is gone, so the host may not allow its guest");
     }
 
     #[test]
@@ -2836,6 +2843,160 @@ mod tests {
         assert_eq!(hosted.link_knock(&room, 0).0, Err(::share::RefuseWhy::Off));
     }
 
+    fn peer_of(room: &str) -> Peer {
+        Peer { endpoint: endpoint_id(), name: "Pia".into(), words: ["a".into(), "b".into()], since: 0, role: ShareRole::Viewer, from_link: Some(room.to_owned()) }
+    }
+
+    #[test]
+    fn turning_a_link_off_drops_the_peers_that_paired_by_it() {
+        let (mut hosted, room, _rt) = linked(4, None);
+        hosted.peers.push(peer_of(&room));
+        hosted.peers.push(Peer { from_link: None, ..peer_of(&room) });
+        assert!(hosted.uninvite(0, None));
+        assert_eq!(hosted.peers.len(), 1, "a peer that paired by a link the host turned off must not reach Allow, and a peer of a code is not the link's");
+        assert!(hosted.peers[0].from_link.is_none());
+    }
+
+    #[test]
+    fn five_failures_drop_the_peers_that_paired_by_it() {
+        let (mut hosted, room, _rt) = linked(4, None);
+        hosted.peers.push(peer_of(&room));
+        for _ in 0..4 {
+            hosted.link_knock(&room, 0);
+            hosted.link_failed(&room, true, 0, None);
+        }
+        assert_eq!(hosted.peers.len(), 1, "four failures leave the link on");
+        hosted.link_knock(&room, 0);
+        hosted.link_failed(&room, true, 0, None);
+        assert_eq!(link_off(&hosted, 0), Some(ktrlr_ops::agent::share::ShareLinkOff::Denials));
+        assert!(hosted.peers.is_empty(), "a peer that paired by a link the five failures turned off must not reach Allow");
+    }
+
+    #[test]
+    fn a_link_that_ran_out_of_time_drops_its_peers_and_the_guests_that_ask() {
+        let (mut hosted, room, _rt) = linked(4, Some(1_000));
+        hosted.peers.push(peer_of(&room));
+        let _asking = asking_by(&mut hosted, 1, Some(&room), 0);
+        assert!(!hosted.link_tick(999, None));
+        assert!(hosted.link_tick(1_000, None));
+        assert!(hosted.peers.is_empty());
+        assert_eq!(hosted.guests[0].state, ShareGuestState::Denied);
+        assert!(hosted.guests[0].out.is_none(), "the denied guest's link was finished");
+    }
+
+    #[test]
+    fn a_link_that_ran_out_between_two_ticks_still_drops_its_guests_at_the_next_one() {
+        let (mut hosted, room, _rt) = linked(4, Some(1_000));
+        let _asking = asking_by(&mut hosted, 1, Some(&room), 0);
+        assert_eq!(hosted.link_knock(&room, 1_000).0, Err(::share::RefuseWhy::Expired), "a knock settles the expiry before the tick");
+        assert!(hosted.link_tick(1_001, None));
+        assert_eq!(hosted.guests[0].state, ShareGuestState::Denied);
+    }
+
+    #[test]
+    fn replacing_a_link_drops_the_peers_and_the_guests_that_ask_by_the_old_one_and_keeps_those_let_in() {
+        let (mut hosted, room, _rt) = linked(4, None);
+        hosted.peers.push(peer_of(&room));
+        let _asking = asking_by(&mut hosted, 1, Some(&room), 0);
+        let _allowed = asking_by(&mut hosted, 2, Some(&room), 0);
+        hosted.guests[1].state = ShareGuestState::Allowed;
+        let _by_code = asking_by(&mut hosted, 3, None, 0);
+        assert!(hosted.stop_invite(0, None).is_some(), "the task that held the room is handed back");
+        assert!(hosted.peers.is_empty());
+        let states: Vec<_> = hosted.guests.iter().map(|g| g.state).collect();
+        assert_eq!(states, [ShareGuestState::Denied, ShareGuestState::Allowed, ShareGuestState::Requesting]);
+    }
+
+    #[test]
+    fn replacing_a_link_that_let_in_all_its_guests_still_drops_the_guests_that_ask() {
+        let (mut hosted, room, _rt) = linked(1, None);
+        let _asking = asking_by(&mut hosted, 1, Some(&room), 0);
+        hosted.link_guest_allowed(Some(&room));
+        assert_eq!(link_off(&hosted, 0), Some(ktrlr_ops::agent::share::ShareLinkOff::UsedUp));
+        hosted.stop_invite(0, None);
+        assert_eq!(hosted.guests[0].state, ShareGuestState::Denied);
+    }
+
+    #[test]
+    fn allow_is_refused_for_a_guest_of_a_link_that_is_off_denied_expired_or_replaced() {
+        let (mut off, room, _rt) = linked(4, None);
+        let _first = asking_by(&mut off, 1, Some(&room), 0);
+        assert!(!off.guest_link_dead(1, 0));
+        off.invite.as_mut().unwrap().denied();
+        assert!(!off.guest_link_dead(1, 0), "one failure leaves the link on");
+        for _ in 0..4 {
+            off.invite.as_mut().unwrap().denied();
+        }
+        assert_eq!(link_off(&off, 0), Some(ktrlr_ops::agent::share::ShareLinkOff::Denials));
+        assert!(off.guest_link_dead(1, 0), "five failures");
+
+        let (mut turned_off, room, _rt) = linked(4, None);
+        let _first = asking_by(&mut turned_off, 1, Some(&room), 0);
+        turned_off.invite.as_mut().unwrap().stop();
+        assert!(turned_off.guest_link_dead(1, 0), "off");
+
+        let (mut timed, room, _rt) = linked(4, Some(1_000));
+        let _second = asking_by(&mut timed, 1, Some(&room), 0);
+        assert!(!timed.guest_link_dead(1, 999));
+        assert!(timed.guest_link_dead(1, 1_000), "out of time, before any tick settled it");
+
+        let (mut replaced, _room, _rt) = linked(4, None);
+        let _third = asking_by(&mut replaced, 1, Some("an older room"), 0);
+        assert!(replaced.guest_link_dead(1, 0), "replaced");
+        let _by_code = asking_by(&mut replaced, 2, None, 0);
+        assert!(!replaced.guest_link_dead(2, 0), "a guest that came by a code is no business of the link");
+        replaced.guests[0].state = ShareGuestState::Allowed;
+        assert!(!replaced.guest_link_dead(1, 0), "a guest that is in already stays in");
+    }
+
+    #[test]
+    fn a_link_that_let_in_all_its_guests_keeps_its_asking_guests_and_its_peers() {
+        let (mut hosted, room, _rt) = linked(2, None);
+        hosted.peers.push(peer_of(&room));
+        let _asking = asking_by(&mut hosted, 1, Some(&room), 0);
+        hosted.link_guest_allowed(Some(&room));
+        hosted.link_guest_allowed(Some(&room));
+        assert!(!hosted.link_tick(0, None));
+        assert_eq!((hosted.peers.len(), hosted.guests[0].state), (1, ShareGuestState::Requesting));
+        assert!(!hosted.guest_link_dead(1, 0));
+        assert!(hosted.guest_link_used_up(1), "allow still refuses it, with the used-up message");
+    }
+
+    fn shares_with_a_peer_of(host: &Loop, clock: &Arc<AtomicU64>, expires_at: Option<u64>) -> (Shares, ShareRuntime) {
+        let mut shares = shares_at(clock);
+        shares.engine = Some(host.engine.clone());
+        let (mut hosted, room, rt) = linked(4, expires_at);
+        hosted.link_knock(&room, 0);
+        shares.hosted.insert("sh-1".into(), hosted);
+        shares.apply(Report::PairedByLink { share: "sh-1".into(), link: room.clone(), endpoint: host.guest.id(), name: "Pia".into(), words: ["a".into(), "b".into()] });
+        assert_eq!(shares.hosted["sh-1"].peers.len(), 1);
+        (shares, rt)
+    }
+
+    #[test]
+    fn a_peer_that_paired_before_uninvite_does_not_reach_requesting() {
+        let host = Loop::start();
+        let clock = Arc::new(AtomicU64::new(0));
+        let (mut shares, _rt) = shares_with_a_peer_of(&host, &clock, None);
+        let engine = shares.engine.clone();
+        assert!(shares.hosted.get_mut("sh-1").unwrap().uninvite(0, engine.as_deref()));
+        let (link, _dialed) = host.link();
+        assert!(shares.hello(host.guest.id(), None, link, None).is_empty());
+        assert!(shares.hosted["sh-1"].guests.is_empty(), "a guest of a link that is off must not wait for Allow");
+    }
+
+    #[test]
+    fn a_peer_of_a_link_that_ran_out_between_two_ticks_is_turned_away_at_hello() {
+        let host = Loop::start();
+        let clock = Arc::new(AtomicU64::new(0));
+        let (mut shares, _rt) = shares_with_a_peer_of(&host, &clock, Some(1_000));
+        clock.store(1_000, Ordering::SeqCst);
+        let (link, _dialed) = host.link();
+        assert!(shares.hello(host.guest.id(), None, link, None).is_empty());
+        assert!(shares.hosted["sh-1"].guests.is_empty());
+        assert!(shares.hosted["sh-1"].peers.is_empty(), "the peer's place is gone");
+    }
+
     #[test]
     fn a_guest_from_a_replaced_link_does_not_count_on_the_new_one() {
         let (mut hosted, room, _rt) = linked(4, None);
@@ -2879,7 +3040,7 @@ mod tests {
 
         shares.hosted.get_mut("sh-1").unwrap().uninvite(0, None);
         shares.apply(paired(&room));
-        assert_eq!(shares.hosted["sh-1"].peers.len(), 1, "a pairing that ends after the link was turned off lets no one in");
+        assert!(shares.hosted["sh-1"].peers.is_empty(), "turning the link off dropped the first peer, and a pairing that ends after it lets no one in");
     }
 
     #[test]
