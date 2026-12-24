@@ -230,8 +230,12 @@ struct Entry {
     rows_revision: Option<u64>,
     /// Rows that came while the read was on its way: they apply on top of its answer.
     pending: Vec<Value>,
-    /// Which entry this is by order of arrival (`Joined::births` when it came). A list only removes entries that came before it was asked for.
+    /// `Joined::moves` when this came. A list only removes entries that came before it was asked for.
     born: u64,
+    /// `Joined::moves` when an event or a list last moved this. A list only changes entries that did not move since it was asked for.
+    moved: u64,
+    /// The stamp of the last gap in the machine's events: rows may be missing until a read that started after it.
+    missed: Option<u64>,
     /// Counts the events and lists that moved the view. A read that started before the latest one is stale.
     stamp: u64,
 }
@@ -264,7 +268,8 @@ pub struct Joined {
     pub changes: u64,
     /// `share.list` answered at least once. Until then a missing share may only not have been listed yet.
     pub listed: bool,
-    births: u64,
+    /// How many views came, from events and lists.
+    moves: u64,
 }
 
 /// The agent name a joined share's rows are held under. It is fixed: the host's agent name arrives later (at Welcome) and a key that
@@ -291,13 +296,22 @@ impl Joined {
             view.machine = machine.to_owned();
         }
         let id = view.qualified_id();
-        let entry = self.items.entry(id.clone()).or_insert_with(|| Entry { view: view.clone().with_note_timed(None, Instant::now()), rows_revision: None, pending: Vec::new(), born: 0, stamp: 0 });
+        let entry = self.items.entry(id.clone()).or_insert_with(|| Entry {
+            view: view.clone().with_note_timed(None, Instant::now()),
+            rows_revision: None,
+            pending: Vec::new(),
+            born: 0,
+            moved: 0,
+            missed: None,
+            stamp: 0,
+        });
+        self.moves += 1;
+        entry.moved = self.moves;
         if entry.born == 0 {
-            entry.born = self.births + 1;
-            self.births += 1;
+            entry.born = self.moves;
         }
         entry.stamp += 1;
-        let wanted = view.revision > 0 && entry.rows_revision != Some(view.revision) && view.state != JoinedState::Failed;
+        let wanted = view.revision > 0 && (entry.rows_revision != Some(view.revision) || entry.missed.is_some()) && view.state != JoinedState::Failed;
         entry.take(view);
         self.changes += 1;
         wanted.then_some(id)
@@ -309,9 +323,17 @@ impl Joined {
         self.replace(listed, seen)
     }
 
-    /// What to pass `replace` for a list asked for now: the list can only have seen the shares that exist at this point.
+    /// What to pass `replace` for a list asked for now: what came later is newer than the list.
     pub fn mark(&self) -> u64 {
-        self.births
+        self.moves
+    }
+
+    /// Events of `machine` were lost. A lost row does not move the revision, so the next view of each share reads its rows again.
+    pub fn missed(&mut self, machine: &str) {
+        for entry in self.items.values_mut().filter(|entry| entry.view.machine == machine) {
+            entry.stamp += 1;
+            entry.missed = Some(entry.stamp);
+        }
     }
 
     /// The stamp a read of `id` starts with.
@@ -323,6 +345,9 @@ impl Joined {
     /// answer, so the answer's view is dropped.
     pub fn apply_read(&mut self, id: &str, stamp: Option<u64>, view: &Value) {
         let Some(entry) = self.items.get_mut(id) else { return };
+        if entry.missed.is_some_and(|gap| stamp.is_none_or(|stamp| stamp >= gap)) {
+            entry.missed = None;
+        }
         if stamp.is_some_and(|stamp| stamp != entry.stamp) {
             return;
         }
@@ -344,12 +369,12 @@ impl Joined {
         let mut read = Vec::new();
         for view in &views {
             let machine = view["machine"].as_str().unwrap_or("local");
-            if let Some(id) = self.apply(machine, view) {
-                read.push(id);
+            let Ok(parsed) = serde_json::from_value::<JoinedView>(view.clone()) else { continue };
+            let id = qualify(if parsed.machine.is_empty() { machine } else { &parsed.machine }, &parsed.id);
+            if self.items.get(&id).is_none_or(|entry| entry.moved <= seen) {
+                read.extend(self.apply(machine, view));
             }
-            if let Ok(parsed) = serde_json::from_value::<JoinedView>(view.clone()) {
-                kept.push(qualify(if parsed.machine.is_empty() { machine } else { &parsed.machine }, &parsed.id));
-            }
+            kept.push(id);
         }
         self.items.retain(|id, entry| kept.contains(id) || entry.born > seen || !answered.contains(&entry.view.machine));
         self.listed = true;
@@ -389,13 +414,12 @@ impl Joined {
     pub fn row(&mut self, id: &str, row: &Value) -> RowAction {
         let Some(entry) = self.items.get_mut(id) else { return RowAction::Unknown };
         self.changes += 1;
-        if entry.rows_revision.is_some() {
-            return RowAction::Apply;
-        }
-        if entry.pending.len() < PENDING_LIMIT {
+        let held = entry.rows_revision.is_some();
+        // After a gap a row shows at once and also goes on top of the read that follows, whose answer may be older.
+        if (!held || entry.missed.is_some()) && entry.pending.len() < PENDING_LIMIT {
             entry.pending.push(row.clone());
         }
-        RowAction::Held
+        if held { RowAction::Apply } else { RowAction::Held }
     }
 
     /// The read of `share.joined` answered: its rows are held for `revision`. Answers the rows that came meanwhile.
@@ -412,6 +436,36 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_list_from_before_an_event_does_not_undo_it() {
+        let mut joined = Joined::default();
+        joined.apply("local", &view("sj-1", "live", 1));
+        joined.rows_held("local/sj-1", 1);
+        let seen = joined.mark();
+        // share.joined.changed, applied while share.list was on its way.
+        joined.apply("local", &view("sj-1", "offline", 1));
+        joined.replace(&json!({ "joined": [view("sj-1", "live", 1)], "machines": [] }), seen);
+        assert_eq!(joined.get("local/sj-1").unwrap().state, JoinedState::Offline, "the older list undid the event");
+    }
+
+    #[test]
+    fn a_read_from_before_a_gap_does_not_end_the_wait_for_the_lost_rows() {
+        let mut joined = Joined::default();
+        joined.apply("local", &view("sj-1", "live", 1));
+        joined.rows_held("local/sj-1", 1);
+        let before = joined.stamp("local/sj-1");
+        joined.missed("local");
+        assert_eq!(joined.row("local/sj-1", &json!({ "id": "r2" })), RowAction::Apply, "the rows stay live");
+        joined.apply_read("local/sj-1", before, &view("sj-1", "live", 1));
+        assert_eq!(joined.replace_now(&json!({ "joined": [view("sj-1", "live", 1)], "machines": [] })), ["local/sj-1"], "the older read may lack the lost rows");
+        let after = joined.stamp("local/sj-1");
+        assert_eq!(joined.rows_held("local/sj-1", 1), [json!({ "id": "r2" })], "a row that came since goes on top of the read");
+        joined.apply_read("local/sj-1", after, &view("sj-1", "live", 1));
+        assert!(joined.replace_now(&json!({ "joined": [view("sj-1", "live", 1)], "machines": [] })).is_empty(), "nothing is missing any more");
+        joined.missed("box");
+        assert!(joined.replace_now(&json!({ "joined": [view("sj-1", "live", 1)], "machines": [] })).is_empty(), "another machine's gap is not ours");
+    }
 
     fn view(id: &str, state: &str, revision: u64) -> Value {
         json!({ "id": id, "machine": "local", "state": state, "name": "Alex", "host": "Priya", "agent": "claude", "working": false, "revision": revision, "created_at": 5 })

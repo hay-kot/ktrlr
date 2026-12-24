@@ -1131,6 +1131,7 @@ impl Shared {
     /// Events of the machine this snapshot names were lost before it.
     fn apply_gap(&mut self, seq: u64, snapshot: Snapshot) {
         *self.gaps.entry(snapshot.machine.clone()).or_default() += 1;
+        self.joined.missed(&snapshot.machine);
         self.apply_snapshot(seq, snapshot);
     }
 
@@ -2523,7 +2524,7 @@ fn request_shares() {
     let _ = SHARE_REFRESH.0.try_send(());
 }
 
-/// The topic sends a share only when it changes, so the shares of every machine are listed when the stream starts. Its own connection
+/// The topic sends a share only when it changes, so the shares of every machine are listed when the stream starts and after a gap. Its own connection
 /// keeps a slow machine from holding up `call`.
 fn share_loop() {
     while SHARE_REFRESH.1.recv_blocking().is_ok() {
@@ -2580,7 +2581,7 @@ fn request_joined_read(id: String) {
     let _ = JOINED_READ.0.try_send(id);
 }
 
-/// Reads the rows of a joined share with `share.joined` when its revision moved. Its own connection keeps a slow read from holding up `call`.
+/// Reads the rows of a joined share with `share.joined` when its revision moved or events were lost. Its own connection keeps a slow read from holding up `call`.
 fn joined_loop() {
     while let Ok(id) = JOINED_READ.1.recv_blocking() {
         let stamp = shared().joined.stamp(&id);
@@ -2897,7 +2898,7 @@ fn request_task_groups() {
     let _ = TASK_GROUPS_REFRESH.0.try_send(());
 }
 
-/// The snapshot carries no declared namespaces, so the hub's merged `task_group.list` is read when the stream starts, when a
+/// The snapshot carries no declared namespaces, so the hub's merged `task_group.list` is read when the stream starts, after a gap, when a
 /// `task_group.changed` comes from any machine and when a link changes. Its own connection keeps a slow machine from holding up `call`.
 /// A list that fails keeps what the app already has.
 fn task_groups_loop() {
@@ -2922,8 +2923,8 @@ fn request_group_kv() {
     let _ = GROUP_KV_REFRESH.0.try_send(());
 }
 
-/// The snapshot does not carry `kv` records, so each connected machine's session orders are listed when the stream starts and
-/// when a link changes. Its own connection keeps a slow machine from holding up `call`. A machine that cannot be read keeps what the app already has.
+/// The snapshot does not carry `kv` records, so each connected machine's session orders are listed when the stream starts,
+/// after a gap and when a link changes. Its own connection keeps a slow machine from holding up `call`. A machine that cannot be read keeps what the app already has.
 fn group_kv_loop() {
     while GROUP_KV_REFRESH.1.recv_blocking().is_ok() {
         let Ok(mut client) = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()) else { continue };
@@ -3493,6 +3494,46 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn the_rows_of_a_joined_share_are_read_again_after_a_gap() {
+        run_alone("joined_rows_gap");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn joined_rows_gap() {
+        use std::io::Write as _;
+        if std::env::var_os(OWN_PROCESS).is_none() {
+            return;
+        }
+        let view = json!({ "id": "sj-1", "machine": "local", "state": "live", "name": "Alex", "host": "Priya", "agent": "claude", "working": false, "revision": 1, "created_at": 5 });
+        let (read_tx, read) = std::sync::mpsc::channel();
+        let streams = fake_daemon(move |request| match request["method"].as_str().unwrap() {
+            "share.list" => Some(json!({ "shares": [], "joined": [view.clone()], "machines": [] })),
+            "share.joined" => {
+                read_tx.send(()).unwrap();
+                let mut reply = view.clone();
+                reply["rows"] = json!([]);
+                Some(reply)
+            }
+            _ => Some(json!({})),
+        });
+        std::thread::spawn(share_loop);
+        std::thread::spawn(joined_loop);
+        std::thread::spawn(|| follow(&crate::mods::daemon_paths(), None));
+        let mut stream = streams.recv_timeout(PATIENCE).unwrap();
+        read.recv_timeout(PATIENCE).expect("the first read of the rows");
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while !shared().conversations.contains_key(&joined_key("local/sj-1")) {
+            assert!(std::time::Instant::now() < deadline, "the rows were never held");
+            std::thread::yield_now();
+        }
+        // The gap dropped a share.row event. The revision does not move for it.
+        writeln!(stream, "{}", json!({ "jsonrpc": "2.0", "method": "missed", "params": { "seq": 10, "snapshot": { "machine": "local" } } })).unwrap();
+        read.recv_timeout(PATIENCE).expect("the rows were not read again after the gap");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn asks_that_came_and_ended_in_a_gap_show_and_leave_their_cards() {
         run_alone("asks_gap");
     }
@@ -3718,6 +3759,7 @@ mod tests {
         let same = |before: [(&'static str, u64); 7], now: [(&'static str, u64); 7]| assert_eq!(before, now, "a gap of one machine counted for another");
 
         caught_up(1, "local", "after the start");
+        assert!(plugin_changes() > 0, "the connect did not count as a gap: the plugins page would not read again");
 
         let (own, linked, all, config) = (counts("local"), counts("box"), shared_counts(), daemon_config_changes());
         *version.lock().unwrap() = 2;
@@ -3750,6 +3792,15 @@ mod tests {
         held.1.notify_all();
         caught_up(4, "local", "after a second gap");
         assert_eq!((created("local/sh-moved"), order(None, "moved")), (99, vec!["v99".to_owned()]), "a list from before an event undid it");
+
+        let (own, linked, all) = (counts("local"), counts("box"), shared_counts());
+        send("snapshot", gap(30, "box"));
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while !still(linked, counts("box")).is_empty() || !still(all, shared_counts()).is_empty() {
+            assert!(std::time::Instant::now() < deadline, "a link did not count as a gap");
+            std::thread::yield_now();
+        }
+        same(own, counts("local"));
     }
 
     /// What the log writer puts down for the events `log` sends, at debug.
