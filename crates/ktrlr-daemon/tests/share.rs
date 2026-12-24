@@ -252,11 +252,13 @@ impl Host {
         let hold = paths.data_home.join("hold-replay");
         options.replay_hook = Some(Arc::new(move |_| wait_for("the test lets the replay go on", || !hold.exists())));
         // The host switches the agent's mode in the gap between an Editor's decision and the write (the marker holds the session).
-        let (gap, socket) = (paths.data_home.join("role-gap"), paths.socket.clone());
+        // While "role-gap-hold" exists the write waits after the switch, so a test can look at the share between the decision and the failed send.
+        let (gap, held, socket) = (paths.data_home.join("role-gap"), paths.data_home.join("role-gap-hold"), paths.socket.clone());
         options.before_role_write = Some(Arc::new(move || {
             let Ok(session) = std::fs::read_to_string(&gap) else { return };
             std::fs::remove_file(&gap).unwrap();
             common::Conn::greeted(&socket).call("conversation.mode", json!({"session": session, "mode": "auto"})).unwrap();
+            wait_for("the test lets the role write go on", || !held.exists());
         }));
         // The host approves in the gap between the worker finding an Editor's proposal waiting and deciding it (the marker holds "share proposal").
         let (decide_gap, socket) = (paths.data_home.join("role-decide-gap"), paths.socket.clone());
@@ -3967,6 +3969,19 @@ impl EditorShare {
         assert!(reason.is_null(), "an Editor's messages go straight to codex in Read only: {reason}");
     }
 
+    /// What codex read, for a failure message: a brake that did not hold shows as a read of `text`, a check that came too early as none.
+    fn codex_state(&self, text: &str) -> String {
+        format!("codex read {text:?} {} times; its whole input: {}", self.reads_of(text), self.codex_input())
+    }
+
+    /// Runs `step`, and if it panics (a wait that timed out), panics again with what codex read.
+    fn telling_codex<T>(&mut self, text: &str, step: impl FnOnce(&mut Self) -> T) -> T {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(self))) {
+            Ok(value) => value,
+            Err(_) => panic!("the step above failed; {}", self.codex_state(text)),
+        }
+    }
+
     fn codex_input(&self) -> String {
         std::fs::read_to_string(self.codex.with_extension("in")).unwrap_or_default()
     }
@@ -4035,23 +4050,31 @@ fn an_editors_message_goes_without_approval_while_the_agent_asks() {
 
 #[test]
 fn a_mode_switch_between_the_role_decision_and_the_write_leaves_the_message_unsent_and_visible_to_the_host() {
+    const WORDS: &str = "slipped past the brake";
     let mut s = EditorShare::start(false);
     s.raise_to_editor();
+    let hold = s.host.paths.data_home.join("role-gap-hold");
     std::fs::write(s.host.paths.data_home.join("role-gap"), &s.session).unwrap();
-    s.guest.send(GuestMsg::Propose { id: "p1".into(), text: "slipped past the brake".into() });
-    let seen = s.proposal("p1", "approved");
-    let reason = seen["not_sent"].as_str().unwrap_or_default();
-    assert!(reason.contains("so the message was not sent"), "the host sees why: {seen}");
-    let heard = s.guest.heard_until(|m| matches!(m, HostMsg::Proposal { proposal } if proposal.not_sent.is_some()));
+    std::fs::write(&hold, "").unwrap();
+    s.guest.send(GuestMsg::Propose { id: "p1".into(), text: WORDS.into() });
+    // The proposal turns approved under the lock and the failed send sets not_sent after it, off the lock: the hold keeps that gap open, so
+    // a check that reads the approval alone would fail here every time.
+    s.telling_codex(WORDS, |s| s.proposal("p1", "approved"));
+    std::fs::remove_file(&hold).unwrap();
+    let seen = s.telling_codex(WORDS, |s| share_until(&mut s.conn, &s.share, |v| proposal_in(v, "p1")["not_sent"].is_string()));
+    let reason = proposal_in(&seen, "p1")["not_sent"].as_str().unwrap_or_default().to_owned();
+    assert!(reason.contains("so the message was not sent"), "the host sees why: {seen}; {}", s.codex_state(WORDS));
+    let heard = s.telling_codex(WORDS, |s| s.guest.heard_until(|m| matches!(m, HostMsg::Proposal { proposal } if proposal.not_sent.is_some())));
     let Some(HostMsg::Proposal { proposal }) = heard.last() else { unreachable!() };
     assert_eq!(
         (proposal.id.as_str(), proposal.state, proposal.not_sent.as_deref()),
         ("p1", share::wire::ProposalState::Approved, Some("The agent did not get it")),
-        "the author hears it, without the host's reason"
+        "the author hears it, without the host's reason; {}",
+        s.codex_state(WORDS)
     );
-    s.host_says("host marker");
-    assert_eq!(s.reads_of("slipped past the brake"), 0, "codex never got the Editor's words: {}", s.codex_input());
-    assert!(!s.host.paths.data_home.join("role-gap").exists(), "the switch ran in the gap");
+    s.telling_codex(WORDS, |s| s.host_says("host marker"));
+    assert_eq!(s.reads_of(WORDS), 0, "codex never got the Editor's words; {}", s.codex_state(WORDS));
+    assert!(!s.host.paths.data_home.join("role-gap").exists(), "the switch ran in the gap; {}", s.codex_state(WORDS));
 }
 
 #[test]
