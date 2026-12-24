@@ -12593,7 +12593,7 @@ fn what_pi_extensions_show_is_in_the_view_and_stays_across_a_daemon_restart() {
 #[cfg(unix)]
 #[test]
 fn two_pi_dialogs_at_once_are_both_answered_and_an_editor_takes_several_lines() {
-    let h = Harness::start();
+    let mut h = Harness::start();
     let mut conn = h.conn();
     let (id, pi) = ui_pi(&h, &mut conn, "pi-two");
     conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
@@ -12603,7 +12603,12 @@ fn two_pi_dialogs_at_once_are_both_answered_and_an_editor_takes_several_lines() 
     let one = conversation_until(&mut conn, &id, |v| asking(v) == 1);
     assert_eq!(one["status"], "blocked", "the editor still waits: {one}");
     conn.call("conversation.answer", json!({"session": id, "request": "e1", "answers": {"answer": ["one\n\n  two\n"]}})).unwrap();
-    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    // No record of pi ends an answered dialog, so the answer does, also in a replay.
+    let ended = |v: &Value| v["status"] == "idle" && v["items"].as_array().unwrap().iter().filter(|i| i["tool"]["status"] == "done").count() == 2;
+    conversation_until(&mut conn, &id, ended);
+    h.restart();
+    conn = h.conn();
+    conversation_until(&mut conn, &id, ended);
     assert_eq!(ui_answers(&pi), [json!({"type": "extension_ui_response", "id": "c1", "value": "B"}), json!({"type": "extension_ui_response", "id": "e1", "value": "one\n\n  two\n"})]);
 }
 

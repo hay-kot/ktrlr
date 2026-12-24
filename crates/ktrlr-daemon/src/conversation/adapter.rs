@@ -258,8 +258,8 @@ pub(crate) trait Fold: Send {
         None
     }
 
-    /// Nobody answered `request` in that time, so the agent no longer takes an answer.
-    fn expired(&mut self, _request: &str) {}
+    /// `request` no longer waits: it was answered, or its time passed.
+    fn closed(&mut self, _request: &str) {}
 
     /// The records that ask the running agent to switch to permission `mode`, for the agents that take it at once.
     fn set_mode(&mut self, _mode: &str) -> Vec<Value> {

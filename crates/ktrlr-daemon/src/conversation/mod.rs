@@ -709,7 +709,7 @@ impl Conversation {
             self.expiries.remove(&request);
             self.asking.remove(&request);
             if let Some(driver) = self.driver.as_mut() {
-                driver.expired(&request);
+                driver.closed(&request);
             }
             let Some(item) = self.transcript.items.iter_mut().find(|i| i.tool.as_ref().is_some_and(|t| t.request.as_deref() == Some(request.as_str()))) else { continue };
             let tool = item.tool.as_mut().expect("found by its tool");
@@ -2925,15 +2925,16 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
         let Some(held) = conversation.asking.remove(&input.request) else {
             return Err(RpcError::new(ErrorKind::NotFound, format!("no tool of session {} waits on request {}", session.id, input.request)));
         };
-        let (Some(stdin), Some(driver)) = (conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)), conversation.driver.as_ref()) else {
+        let (Some(stdin), Some(driver)) = (conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)), conversation.driver.as_mut()) else {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is not running", session.id)));
         };
         let allow = input.allow || input.answers.is_some();
         let record = driver.answer(&input.request, &held, allow, input.message.as_deref(), input.answers.as_ref(), input.mode.as_deref());
+        driver.closed(&input.request);
         let changed = conversation.transcript.items.iter_mut().find(|i| i.tool.as_ref().is_some_and(|t| t.request.as_deref() == Some(input.request.as_str()))).map(|item| {
             let tool = item.tool.as_mut().expect("found by its tool");
             tool.request = None;
-            tool.status = if allow { ToolStatus::Running } else { ToolStatus::Denied };
+            tool.status = if allow { allowed(tool) } else { ToolStatus::Denied };
             stamp(item, now_ms());
             item.clone()
         });
@@ -2957,6 +2958,11 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
         return view_of(&state, &slot.key, agent.as_str(), false);
     }
     view_of(&inner.state(), &slot.key, agent.as_str(), false)
+}
+
+/// The status of a call once it is allowed. The answer ends a question ktrlr made of an agent's dialog: no tool runs behind it, so no record will.
+fn allowed(tool: &ktrlr_ops::agent::conversation::ToolCall) -> ToolStatus {
+    if tool.name == ktrlr_ops::agent::conversation::QUESTION_TOOL { ToolStatus::Done } else { ToolStatus::Running }
 }
 
 /// Sends out the questions that closed because their time passed. Answers whether the conversation is idle now, so its queue can go on.
@@ -3646,7 +3652,7 @@ fn replay_sent(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Valu
     if let Some(tool) = conversation.transcript.items.iter_mut().filter_map(|i| i.tool.as_mut()).find(|t| t.request.as_deref() == Some(answered.as_str())) {
         tool.request = None;
         if tool.status == ToolStatus::Asking {
-            tool.status = ToolStatus::Running;
+            tool.status = if record["cancelled"] == true { ToolStatus::Denied } else { allowed(tool) };
         }
     }
     if conversation.asking.is_empty() && conversation.status == ConversationStatus::Blocked {

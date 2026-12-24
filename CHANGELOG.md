@@ -26,6 +26,7 @@
 - Tool calls in a pi or codex conversation keep how long they ran when Ktrlr restarts, for example after an update. Before, each of them read as if it had taken no time.
 - A pick in the subagents list goes to the subagent's card also while the conversation follows its end. Before, it opened the card but stayed at the end.
 - A question from a pi extension that waits only for a while closes when its time is over, and the session stops asking for you. Before, the card stayed, and your answer went nowhere.
+- A question from a pi extension or an ACP agent's form is done once you answer it. Before, its row stayed as running.
 - **Stop** also closes the open question of a pi extension. Before, its card stayed.
 - A pi turn no longer ends with an error when a retry or a compaction got past it.
 - A tool call that pi dropped because its message failed no longer shows as running.

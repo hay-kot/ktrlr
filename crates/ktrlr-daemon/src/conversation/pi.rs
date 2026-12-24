@@ -852,7 +852,7 @@ impl FoldApi for Fold {
         held["timeoutMs"].as_u64().filter(|ms| *ms > 0)
     }
 
-    fn expired(&mut self, request: &str) {
+    fn closed(&mut self, request: &str) {
         self.dialogs.remove(request);
     }
 
@@ -869,7 +869,9 @@ impl FoldApi for Fold {
         if let Some(n) = record["id"].as_str().and_then(|id| id.strip_prefix("prompt-")?.parse().ok()) {
             self.requests = self.requests.max(n);
         }
-        record["id"].as_str().filter(|_| record["type"] == "extension_ui_response").map(str::to_owned)
+        let answered = record["id"].as_str().filter(|_| record["type"] == "extension_ui_response")?;
+        self.dialogs.remove(answered);
+        Some(answered.to_owned())
     }
 }
 
@@ -1602,7 +1604,7 @@ mod tests {
         };
         assert_eq!((wait(json!(250)), wait(json!(0)), wait(Value::Null)), (Some(250), None, None));
         assert!(!fold.at_rest());
-        fold.expired("d1");
+        fold.closed("d1");
         assert!(fold.at_rest());
         assert_eq!(fold.interrupt().len(), 1, "the abort only");
     }
