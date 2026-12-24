@@ -946,7 +946,7 @@ fn a_new_conversation_in_the_shared_slot_ends_the_share_and_the_guest_never_gets
 /// a cleared context does. Turn n on a "hold" says "holding n" and lasts until the file `$0.go<n>` exists; one that also says "merge"
 /// takes the next message into the turn, as claude does with a follow-up. A hold "in plan mode" runs in plan mode, and one that also says
 /// "leaves by itself" leaves the conversation when it goes on, as an approved plan with a cleared context does, and runs the message it
-/// took in the new one. A "slow" turn begins only once `$0.go-start` exists, and a
+/// took in the new one. A "stoppable" hold ends at the next line it reads, the host's interrupt, and not at its file. A "slow" turn begins only once `$0.go-start` exists, and a
 /// "/clear linger" says nothing until `$0.go-clear` exists, as behind a slow `SessionEnd` hook.
 ///
 /// Its command list is `$0.commands` (`own_new`). During a hold it takes a new one from `$0.changed` and says so. `/new` is a turn while the
@@ -993,6 +993,14 @@ while IFS= read -r line; do
         case "$line" in *'in plan mode'*) printf '%s\n' '{"type":"system","subtype":"status","permissionMode":"plan"}' ;; esac
         say "holding $t" a
         case "$line" in *merge*) IFS= read -r more; printf '%s\n' "$more" >> "$0.in" ;; esac
+        case "$line" in *stoppable*)
+          IFS= read -r stop
+          printf '%s\n' "$stop" >> "$0.in"
+          id=$(printf '%s' "$stop" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$id"
+          result
+          continue ;;
+        esac
         await "$t"
         case "$line" in *'leaves by itself'*) reset plan_mode_exit; say "a reply" b; result; continue ;; esac ;;
       esac
@@ -1568,6 +1576,41 @@ fn a_proposal_of_the_largest_honest_frame_still_reaches_the_host() {
     let seen = share_until(&mut conn, &share, |v| v["proposals"].as_array().is_some_and(|p| !p.is_empty()));
     assert_eq!(seen["proposals"][0]["text"], text);
     assert_eq!(guest_of(&seen, gid)["state"], "allowed");
+}
+
+#[test]
+fn a_follow_up_held_in_a_plan_mode_turn_the_host_stops_reaches_the_guest_when_the_turn_ends() {
+    let host = Host::start_stub(true, &clearing_stub(false));
+    let mut hconn = host.conn();
+    let shared = answered_chat(&mut hconn);
+    let mut p = pair_on(host, hconn, shared, "Alex Kim");
+    p.live("Alex Kim");
+
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "hold, merge in plan mode, stoppable"})).unwrap();
+    conversation_until(&mut p.hconn, &p.shared, |v| says(v, "holding 2"));
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "a follow-up"})).unwrap();
+    p.hconn.call("conversation.interrupt", json!({"session": p.shared})).unwrap();
+    conversation_until(&mut p.hconn, &p.shared, |v| v["status"] == "idle");
+    joined_until(&mut p.gconn, &p.joined, |v| rows_say(v, "a follow-up"));
+    assert_eq!(share_until(&mut p.hconn, &p.share, |_| true)["state"], "live");
+}
+
+#[test]
+fn a_guests_approved_message_in_a_plan_mode_turn_that_leaves_by_itself_never_reaches_the_guests() {
+    let host = Host::start_stub(true, &clearing_stub(false));
+    let mut hconn = host.conn();
+    let shared = answered_chat(&mut hconn);
+    let mut p = pair_on(host, hconn, shared, "Alex Kim");
+    p.live("Alex Kim");
+
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "hold, merge in plan mode, leaves by itself"})).unwrap();
+    conversation_until(&mut p.hconn, &p.shared, |v| says(v, "holding 2"));
+    let id = p.propose("words from the guest");
+    p.approve(&id).unwrap();
+    conversation_until(&mut p.hconn, &p.shared, |v| v["items"].as_array().is_some_and(|items| items.iter().any(|i| i["text"].as_str().is_some_and(|t| t.contains("words from the guest")))));
+    go(&p.host, 2);
+    let seen = joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "ended");
+    assert!(seen["rows"].as_array().unwrap().iter().all(|row| !row["text"].as_str().unwrap_or_default().contains("words from the guest")), "{seen}");
 }
 
 fn rows_say(joined: &Value, text: &str) -> bool {
