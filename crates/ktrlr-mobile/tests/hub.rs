@@ -1098,6 +1098,90 @@ async fn a_refresh_in_flight_does_not_bring_back_the_old_question_of_a_terminal(
     assert_eq!((item.question.as_str(), item.options.iter().filter(|o| o.answer.is_some()).count()), ("Second?", 2));
 }
 
+/// Sends the three list reads of a refresh, answers two, and returns the id of session.list.
+async fn hold_sessions(daemon: &mut Daemon, first: &Replies) -> Value {
+    let mut held = None;
+    for _ in 0..3 {
+        let request = daemon.request().await;
+        let result = match request["method"].as_str().unwrap() {
+            "session.list" => {
+                held = Some(request["id"].clone());
+                continue;
+            }
+            "machine.list" => first.machines.clone(),
+            "terminal.list" => first.terminals.clone(),
+            other => panic!("unexpected call {other}"),
+        };
+        daemon.send(reply(request["id"].clone(), Ok(result))).await;
+    }
+    held.unwrap()
+}
+
+/// Answers what follows the lists of that refresh: the three other reads, then the conversation of s-1.
+async fn finish_refresh(daemon: &mut Daemon, first: &Replies) {
+    for _ in 0..3 {
+        let request = daemon.request().await;
+        let result = match request["method"].as_str().unwrap() {
+            "workspace.list" => first.workspaces.clone().unwrap(),
+            "ask.list" => first.asks.clone(),
+            "notification.list" => first.notifications.clone(),
+            other => panic!("unexpected call {other}"),
+        };
+        daemon.send(reply(request["id"].clone(), Ok(result))).await;
+    }
+    let read = daemon.answer("conversation.show", permission("r1")).await;
+    assert_eq!(read["session"], "local/s-1");
+}
+
+async fn connected() -> (Rig, Pipes, Replies) {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    let first = replies(vec![conversation("local/s-1", "blocked", BEFORE)]);
+    daemon.handshake(&first).await;
+    daemon.calls.answer("conversation.show", permission("r1")).await;
+    rig.heard.snapshot(|s| waiting(s) == ["request:local/s-1:claude:r1"]).await;
+    rig.heard.connected().await;
+    (rig, daemon, first)
+}
+
+#[tokio::test]
+async fn request_read_while_the_lists_were_in_flight_is_kept() {
+    let (mut rig, mut daemon, first) = connected().await;
+    let hub = rig.hub.clone();
+    let refreshing = tokio::spawn(async move { hub.refresh().await });
+    let held = hold_sessions(&mut daemon.calls, &first).await;
+
+    daemon.events.event("session.created", conversation("local/s-2", "blocked", AFTER)).await;
+    daemon.calls.answer("conversation.show", permission("r2")).await;
+    rig.heard.snapshot(|s| s.needs_you.len() == 2).await;
+
+    daemon.calls.send(reply(held, Ok(first.sessions.clone()))).await;
+    finish_refresh(&mut daemon.calls, &first).await;
+    refreshing.await.unwrap().unwrap();
+    assert_eq!(waiting(&rig.hub.snapshot()), ["request:local/s-2:claude:r2", "request:local/s-1:claude:r1"]);
+}
+
+#[tokio::test]
+async fn request_read_that_ends_after_the_refresh_is_kept() {
+    let (mut rig, mut daemon, first) = connected().await;
+    let hub = rig.hub.clone();
+    let refreshing = tokio::spawn(async move { hub.refresh().await });
+    let held = hold_sessions(&mut daemon.calls, &first).await;
+
+    daemon.events.event("session.created", conversation("local/s-2", "blocked", AFTER)).await;
+    let slow = daemon.calls.request().await;
+    assert_eq!((slow["method"].as_str(), slow["params"]["session"].as_str()), (Some("conversation.show"), Some("local/s-2")));
+
+    daemon.calls.send(reply(held, Ok(first.sessions.clone()))).await;
+    finish_refresh(&mut daemon.calls, &first).await;
+    refreshing.await.unwrap().unwrap();
+
+    daemon.calls.send(reply(slow["id"].clone(), Ok(permission("r2")))).await;
+    rig.heard.snapshot(|s| s.sessions.len() == 2).await;
+    assert_eq!(waiting(&rig.hub.snapshot()), ["request:local/s-2:claude:r2", "request:local/s-1:claude:r1"]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_ask_retry_doubles_to_two_minutes_and_skips_offline_machines_and_old_daemons() {
     let listed = |state: &str| json!({"asks": [], "machines": [{"name": "box", "state": state, "error": "box did not answer in time"}]});

@@ -150,7 +150,8 @@ pub struct ConversationRequest {
 #[derive(Clone, Debug, Default)]
 pub struct Evidence {
     pub asks: Vec<Ask>,
-    /// Turns given out: one to each read of the lists when it starts, one to each `ask.changed`.
+    /// Turns given out, each later than the one before: to a read of the session lists when it starts, to the read of the evidence that
+    /// follows it or an event, to each session event, and to each `ask.changed`.
     pub turns: u64,
     /// The turn of what `asks` holds. A list with an earlier turn is older and changes nothing.
     pub asks_turn: u64,
@@ -161,7 +162,7 @@ pub struct Evidence {
     pub screens: HashMap<String, Reading<Option<String>>>,
     /// A blocked conversation agent's pending requests by session id and agent name.
     pub requests: HashMap<(String, String), Reading<Vec<ConversationRequest>>>,
-    /// The turn of the last read of every conversation. A reading with an earlier turn is older and changes nothing.
+    /// The turn of the last read of every conversation, counted as in `Reading::turn`. A reading with an earlier turn is older and changes nothing.
     pub requests_turn: u64,
 }
 
@@ -169,7 +170,7 @@ pub struct Evidence {
 pub struct Reading<T> {
     /// What the reading was taken under: when it changes, read again.
     pub key: String,
-    /// The turn of the read. It does not replace a reading with a later one.
+    /// The turn of the read. A read of requests that went by newly read session lists has the turn of those lists. It does not replace a reading with a later one.
     pub turn: u64,
     pub value: T,
 }

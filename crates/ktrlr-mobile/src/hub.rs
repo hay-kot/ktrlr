@@ -582,6 +582,8 @@ impl Inner {
             held.clone()
         };
         let turn = evidence.turns;
+        // The rows say which conversations to read, so a reading of requests is no newer than the lists the rows came from.
+        let seen = rows.unwrap_or(turn);
         let mut listed = None;
         if dirty.requests {
             evidence.requests.clear();
@@ -615,9 +617,9 @@ impl Inner {
         }
         for (session, agent, key) in needs_you::conversations_to_read(snapshot, &evidence) {
             match call("conversation.show", json!({"session": session, "agent": agent})).await {
-                Some(Ok(reply)) => requests.push(((session, agent), Reading { key, turn, value: needs_you::decode_requests(&reply) })),
+                Some(Ok(reply)) => requests.push(((session, agent), Reading { key, turn: seen, value: needs_you::decode_requests(&reply) })),
                 // An agent that moved to its terminal has no conversation to read: that answer is final until the session changes.
-                Some(Err(error)) if error.kind() != ktrlr_proto::ErrorKind::Unavailable => requests.push(((session, agent), Reading { key, turn, value: Vec::new() })),
+                Some(Err(error)) if error.kind() != ktrlr_proto::ErrorKind::Unavailable => requests.push(((session, agent), Reading { key, turn: seen, value: Vec::new() })),
                 _ => {}
             }
         }
@@ -637,10 +639,10 @@ impl Inner {
             held.approvals_turn = turn;
         }
         needs_you::keep_newer(&mut held.screens, screens);
-        if held.requests_turn < turn {
+        if held.requests_turn < seen {
             if dirty.requests {
-                held.requests.retain(|_, reading| reading.turn > turn);
-                held.requests_turn = turn;
+                held.requests.retain(|_, reading| reading.turn > seen);
+                held.requests_turn = seen;
             }
             needs_you::keep_newer(&mut held.requests, requests);
         }
