@@ -16,15 +16,8 @@
 
 ### Sessions
 
-#### Features
-
-- A shared conversation gives each guest a role. A Viewer reads along. A Participant also suggests messages, which wait for you to approve them. Pick the role when you share or make a new code, and change it on the guest's row in the share menu. A guest you make a Viewer loses the messages that still wait, and their message box fades. `ktrl share create` and `ktrl share invite` take `--role`, and `ktrl share role <share> <guest> <role>` changes it. Session sharing is off by default and not usable yet.
-
 #### Fixes
 
-- Clearing a shared conversation with `/clear` stops the share at once. Before, guests could still read the first message after it. You can share the new conversation once the agent has started it.
-- Starting a share while the agent moves to a new conversation no longer shares the new one. ktrlr asks you to share again.
-- Every guest message you approve is in the share's decision log. A guest who took back many messages could keep one out.
 - `/new` and `/reset` clear a claude chat also right after a `!command`. Before, claude got them as plain words behind the command's output.
 - The `/` list of a claude chat follows the commands and skills you add or remove while claude runs.
 
