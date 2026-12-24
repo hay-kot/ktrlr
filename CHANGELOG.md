@@ -83,6 +83,7 @@
 - `ktrl machine add` refuses a target that starts with `-`, which `hc` would read as an option.
 - A link to a port of a linked machine opens that port in every spelling of the address. Before, `127.1`, `localhost.` and `user@localhost` opened a port of this computer.
 - A linked machine can name only its own terminals. An address of another machine, or of this computer, in its answers no longer leads to a terminal there.
+- A linked machine that sends changes faster than this computer takes them in waits, so the memory ktrl uses for it stays limited.
 
 ### Platforms
 

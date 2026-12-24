@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use common::{Machines, REMOTE, Scratch};
+use common::{Hostile, Machines, REMOTE, Scratch};
 use ktrlr_tasks::Status;
 use serde_json::{Value, json};
 use sessions::State;
@@ -168,6 +168,32 @@ fn the_same_title_on_two_machines_stays_two_records() {
         let output = scratch.run(&["task", "show", other]);
         assert_ne!(output.status.code(), Some(0), "{machine} must not resolve the other machine's id {other}");
     }
+}
+
+#[test]
+fn a_machine_that_sends_faster_than_the_hub_applies_waits_on_its_own_side() {
+    const SENT: u64 = 96;
+    // The hub may hold 32 MiB unapplied; the reader and the link thread have a line each in hand.
+    const AHEAD: u64 = 34;
+    let machines = Machines::new();
+    machines.remote.seed_tasks("Seeded", Status::Open);
+    let hostile = Hostile::new(&machines.local, &machines.remote.stdio_argv());
+    hostile.set(json!({"flood": SENT}));
+    machines.local.link_to(REMOTE, &hostile.argv, json!({"read_ms": 60_000}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let store = sessions::SessionStore::open(&machines.local.path("data/sessions.db")).unwrap();
+    let applied = || {
+        let rows: Vec<Value> = store.snapshot(REMOTE, "tasks").unwrap().map(|(_, rows)| serde_json::from_str(&rows).unwrap()).unwrap_or_default();
+        rows.iter().find(|row| row["id"] == "t-flood").map_or(0, |row| row["title"].as_str().unwrap().parse::<u64>().unwrap())
+    };
+    hostile.wait_flooded();
+    let applied_by_then = applied();
+    assert!(applied_by_then + AHEAD >= SENT, "the machine had sent all {SENT} MiB when the hub had applied {applied_by_then}");
+
+    assert_eq!(machines.local.json(&["task", "show", "box/t-same0001"])["task"]["id"], "box/t-same0001", "a reply comes through behind the events");
+    wait_for("the hub to apply every event", || applied() == SENT);
+    assert_eq!(machines.local.link_state(REMOTE), "connected");
 }
 
 // ---- session ops through the hub --------------------------------------------

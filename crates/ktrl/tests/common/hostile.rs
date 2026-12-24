@@ -12,6 +12,7 @@
 //! - `freeze_on`: a method name. From the first request with that method, this relay forwards nothing in either direction (frozen).
 //! - `drop_reply_to`: a method name. The first reply to a request with that method is not forwarded, once per relay process.
 //! - `close_on`: a method name. The reply to a request with that method is cut in half and the relay exits (closed mid-reply).
+//! - `flood`: a count. After the reply to `events.subscribe`, sends that many task events of 1 MiB, titled 1, 2, ... (sends faster than the hub applies).
 //! - `generation`: replaces the protocol generation in the reply to `hello`.
 
 use std::path::PathBuf;
@@ -46,6 +47,12 @@ impl Hostile {
     pub fn wait_frozen(&self) {
         let marker = PathBuf::from(format!("{}.frozen", self.control.display()));
         test_support::wait_for("the relay to freeze", || marker.exists());
+    }
+
+    /// Waits until a relay has handed its whole `flood` to the hub.
+    pub fn wait_flooded(&self) {
+        let marker = PathBuf::from(format!("{}.flooded", self.control.display()));
+        test_support::wait_for("the relay to send its flood", || marker.exists());
     }
 
     pub fn behave(&self) {

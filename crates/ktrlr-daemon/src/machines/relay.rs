@@ -3,12 +3,14 @@
 
 use std::io::{self, BufReader, Write};
 use std::process::{Child, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ktrlr_proto::{ErrorKind, HelloParams, HelloResult, Message, RpcError, read_line, request};
 use serde_json::{Value, json};
+
+use super::queue::{Inbox, Sink};
 
 /// How much a login shell may print before hello. More than this is a broken transport, not a banner.
 pub(super) const NOISE_LIMIT: usize = 64 << 10;
@@ -41,8 +43,8 @@ pub(super) struct Relay {
 }
 
 impl Relay {
-    /// Starts `argv`. Its stdout lines arrive on `sink` as `Input`, then one `Eof`.
-    pub(super) fn spawn(argv: &[String], stream: Stream, sink: Sender<Input>) -> io::Result<Relay> {
+    /// Starts `argv`. Its stdout lines arrive on `sink` as `Input`, then one `Eof`. A full `sink` stops the reading, so the transport waits.
+    pub(super) fn spawn(argv: &[String], stream: Stream, sink: Sink) -> io::Result<Relay> {
         let program = argv.first().ok_or_else(|| io::Error::other("the transport argv is empty"))?;
         let mut command = super::catalog::transport_command(argv).ok_or_else(|| io::Error::other("the transport argv is empty"))?;
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -134,7 +136,7 @@ pub(super) struct Hello {
 }
 
 /// The next line of `stream` on `inbox`, until `until`. `stop` is polled every 100 ms so a stopping daemon does not wait out the deadline.
-pub(super) fn next_line(inbox: &Receiver<Input>, stream: Stream, until: Instant, stop: &dyn Fn() -> bool) -> Result<String, String> {
+pub(super) fn next_line(inbox: &Inbox, stream: Stream, until: Instant, stop: &dyn Fn() -> bool) -> Result<String, String> {
     loop {
         if stop() {
             return Err("the daemon is stopping".to_owned());
@@ -157,7 +159,7 @@ pub(super) fn next_line(inbox: &Receiver<Input>, stream: Stream, until: Instant,
 
 /// Reads lines until the reply to request `id`, skipping anything that is not that reply, up to [`NOISE_LIMIT`] bytes.
 /// Returns the reply and the noise it skipped.
-pub(super) fn reply_to(inbox: &Receiver<Input>, stream: Stream, id: u64, deadline: Duration, stop: &dyn Fn() -> bool) -> Result<(Result<Value, RpcError>, Option<String>), String> {
+pub(super) fn reply_to(inbox: &Inbox, stream: Stream, id: u64, deadline: Duration, stop: &dyn Fn() -> bool) -> Result<(Result<Value, RpcError>, Option<String>), String> {
     let until = Instant::now() + deadline;
     let mut skipped = 0usize;
     let mut first_noise: Option<String> = None;
@@ -179,7 +181,7 @@ pub(super) fn reply_to(inbox: &Receiver<Input>, stream: Stream, id: u64, deadlin
 
 /// `hello` in each generation this daemon speaks, newest first, with ids 1, 2, ...: a machine on an older generation
 /// that this one still bridges refuses the newer ones and links in its own.
-pub(super) fn hello(relay: &Relay, inbox: &Receiver<Input>, connect: Duration, write: Duration, stop: &dyn Fn() -> bool) -> Result<Hello, HandshakeError> {
+pub(super) fn hello(relay: &Relay, inbox: &Inbox, connect: Duration, write: Duration, stop: &dyn Fn() -> bool) -> Result<Hello, HandshakeError> {
     let generations = crate::surface::generations();
     let mut refused = None;
     for (id, generation) in (1u64..).zip(generations) {

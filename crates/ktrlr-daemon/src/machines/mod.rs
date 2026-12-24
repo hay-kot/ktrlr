@@ -21,6 +21,7 @@ mod older_agents;
 pub(crate) mod owner;
 mod plugin_route;
 pub(crate) mod qualify;
+mod queue;
 mod relay;
 mod remote;
 mod route;

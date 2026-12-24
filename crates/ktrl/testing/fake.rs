@@ -378,7 +378,27 @@ fn down(control: &Path, child_out: impl BufRead, out: &mut io::Stdout, frozen: &
         if out.write_all(&line).and_then(|()| out.flush()).is_err() {
             return;
         }
+        if method.as_deref() == Some("events.subscribe")
+            && let Some(count) = m.get("flood").and_then(Value::as_u64)
+        {
+            flood(control, count, out);
+        }
     }
+}
+
+/// Sends `count` events of 1 MiB as fast as the hub takes them, then leaves the `.flooded` marker.
+fn flood(control: &Path, count: u64, out: &mut io::Stdout) {
+    let padding = "x".repeat(1 << 20);
+    for n in 1..=count {
+        let task = json!({"id": "t-flood", "machine": "local", "type": "task", "status": "open", "title": n.to_string(), "desc": padding, "epic_id": "", "blocker_ids": []});
+        let event = json!({"jsonrpc": "2.0", "method": "event", "params": {"seq": n, "machine": "local", "type": "task.updated", "data": task}});
+        if writeln!(out, "{event}").and_then(|()| out.flush()).is_err() {
+            return;
+        }
+    }
+    let mut marker = control.as_os_str().to_owned();
+    marker.push(".flooded");
+    std::fs::File::create(marker).unwrap();
 }
 
 // fake-daemon

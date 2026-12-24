@@ -4,7 +4,7 @@
 //! error, never a reason to mark the machine offline.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,7 @@ use serde_json::json;
 
 use super::conn::Conn;
 use super::install::KtrlVersion;
+use super::queue::{Inbox, queue};
 use super::relay::{HandshakeError, Input, Line, Relay, Stream, hello, reply_to};
 use super::{Entry, remote, update};
 use crate::config::LinkConfig;
@@ -122,7 +123,7 @@ fn settings(inner: &Inner, name: &str) -> Settings {
 struct Established {
     call: Arc<Conn>,
     _events: Relay,
-    inbox: Receiver<Input>,
+    inbox: Inbox,
     /// The remote's seq and snapshot from its `events.subscribe` reply.
     initial: (u64, Snapshot),
     version: String,
@@ -179,7 +180,7 @@ fn attempt(weak: &Weak<Inner>, name: &str, settings: &Settings, accept: bool, wa
     };
     let stop = || wake.stopped();
     let link = &settings.link;
-    let (tx, inbox) = channel();
+    let (tx, inbox) = queue();
 
     let call = Relay::spawn(argv, Stream::Call, tx.clone()).map_err(|e| offline(e.to_string()))?;
     let greeting = hello(&call, &inbox, link.connect(), link.write(), &stop).map_err(|e| failure_of(e, &call))?;
@@ -250,7 +251,7 @@ fn attempt(weak: &Weak<Inner>, name: &str, settings: &Settings, accept: bool, wa
 }
 
 /// The remote's surface by `daemon.surface`, for a hash the hub has not cached.
-fn fetch_surface(weak: &Weak<Inner>, call: &Relay, inbox: &Receiver<Input>, hash: &str, link: &LinkConfig, stop: &dyn Fn() -> bool) -> Result<(String, Arc<Surface>), Failed> {
+fn fetch_surface(weak: &Weak<Inner>, call: &Relay, inbox: &Inbox, hash: &str, link: &LinkConfig, stop: &dyn Fn() -> bool) -> Result<(String, Arc<Surface>), Failed> {
     call.send(&request(json!(3), "daemon.surface", json!({})), link.write()).map_err(offline)?;
     let reply = match reply_to(inbox, Stream::Call, 3, link.read(), stop) {
         Ok((Ok(reply), _)) => reply,
