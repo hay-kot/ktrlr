@@ -11,7 +11,10 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use ::share::wire::{GuestMsg, HostMsg, Row, RowEvent, RowImage, RowKind, RowTool, RowToolStatus, Status};
-use ::share::{Code, EndpointId, Link, LinkError, LinkHandle, LinkReader, LinkWriter, PairError, PeerAddr, ShareEndpoint, ShareRuntime, pairing};
+use ::share::{
+    Code, EndpointId, Invite, Link, LinkError, LinkHandle, LinkReader, LinkWriter, Listener, Mailbox, MailboxChannel, MailboxError, Nameplate, PairError, Password, PeerAddr, RefuseWhy, RoomHost,
+    ShareEndpoint, ShareRuntime, pairing,
+};
 use ktrlr_ops::agent::conversation::{ImageRef, Item, ItemKind, ToolCall, ToolStatus};
 use ktrlr_ops::agent::share::{JoinedPath, ShareCodeOff};
 use serde::Serialize;
@@ -72,6 +75,13 @@ pub(crate) enum Report {
     Paired { share: String, code: Code, endpoint: EndpointId, name: String, words: [String; 2] },
     /// The pairing of `code` ended without a guest. `off` says why the code is off; a report for a code the share no longer holds is ignored.
     PairFailed { share: String, code: Code, off: ShareCodeOff, why: String },
+    /// A guest paired on the invite link `link` (its room). A report for a link the share no longer holds, or that turned off meanwhile, is ignored.
+    PairedByLink { share: String, link: String, endpoint: EndpointId, name: String, words: [String; 2] },
+    /// A pairing on the invite link `link` ended without a guest. `guest_fault`: it ended on what the guest or whoever knocked did, which counts
+    /// toward turning the link off.
+    LinkPairFailed { share: String, link: String, why: String, guest_fault: bool },
+    /// Someone knocked on the room of the invite link `room`: the daemon thread answers on `reply`, under the state lock, whether to let the guest pair.
+    Knock { share: String, room: String, reply: oneshot::Sender<Result<(), RefuseWhy>> },
     /// A paired guest connected and sent its hello. `share` is the one a guest that was welcomed before says it belongs to.
     Hello { endpoint: EndpointId, share: Option<String>, link: GuestLink },
     /// The guest said it leaves.
@@ -558,6 +568,129 @@ pub(crate) async fn pair_host<C: ::share::MailboxChannel>(endpoint: Arc<ShareEnd
             Report::Paired { share, code, endpoint: paired.peer.id(), name: paired.peer_name.unwrap_or_default(), words: paired.check_words }
         }
         Err((why, off)) => Report::PairFailed { share, code, off, why },
+    };
+    report(&reports, out);
+}
+
+/// How long a guest has to pair once the host answered its knock with a nameplate.
+const INVITE_PAIR_WAIT: Duration = Duration::from_secs(30);
+
+/// How long the host waits before it takes its room back after the code server dropped the listener.
+const RELISTEN_WAIT: Duration = Duration::from_secs(2);
+
+/// What the task that serves one invite link needs.
+pub(crate) struct InviteHost<M> {
+    pub endpoint: Arc<ShareEndpoint>,
+    pub allowed: Arc<Allowlist>,
+    pub mailbox: M,
+    pub invite: Invite,
+    pub share: String,
+    pub reports: Reports,
+    pub guard: Guard,
+}
+
+/// Serves the room of an invite link until the task is aborted, which happens when the share ends or the link is replaced. `listener` is the
+/// room as the caller took it, so a code server that does not know rooms fails the op and not this task. A dropped connection is retaken with
+/// the room's token. The task goes on after the link turned off: each later knock hears why, until the room's time runs out.
+pub(crate) async fn invite_host<M>(host: InviteHost<M>, mut listener: M::Listener, ttl: Duration)
+where
+    M: RoomHost + Mailbox + Clone,
+{
+    let room = host.invite.room();
+    let mut token = Some(listener.token().to_owned());
+    loop {
+        knocks(&host, &room, &mut listener).await;
+        listener = loop {
+            tokio::time::sleep(RELISTEN_WAIT).await;
+            match host.mailbox.listen(&room, token.as_deref(), ttl).await {
+                Ok(taken) => {
+                    token = Some(taken.token().to_owned());
+                    break taken;
+                }
+                // The room ran out its time and the server forgot it, token with it.
+                Err(MailboxError::Unknown) => token = None,
+                Err(_) => {}
+            }
+        };
+    }
+}
+
+/// Handles the knocks of one listener in order, until its connection ends.
+async fn knocks<M>(host: &InviteHost<M>, room: &str, listener: &mut M::Listener)
+where
+    M: RoomHost + Mailbox + Clone,
+{
+    while let Ok(visit) = listener.next_knock().await {
+        let (reply, verdict) = oneshot::channel();
+        report(&host.reports, Report::Knock { share: host.share.clone(), room: room.to_owned(), reply });
+        let answered = match verdict.await.unwrap_or(Err(RefuseWhy::Off)) {
+            Ok(()) => meet(host, room, listener, visit).await,
+            Err(why) => listener.refuse(visit, why).await,
+        };
+        if answered.is_err() {
+            return;
+        }
+    }
+}
+
+/// Gives the knocker of `visit` a nameplate of its own on a fresh connection and pairs with it there, in a task, so the next knock is not held up.
+async fn meet<M>(host: &InviteHost<M>, room: &str, listener: &mut M::Listener, visit: u32) -> Result<(), MailboxError>
+where
+    M: RoomHost + Mailbox + Clone,
+{
+    let (nameplate, channel) = match host.mailbox.allocate().await {
+        Ok(taken) => taken,
+        Err(e) => {
+            report(&host.reports, Report::LinkPairFailed { share: host.share.clone(), link: room.to_owned(), why: e.to_string(), guest_fault: false });
+            return listener.refuse(visit, RefuseWhy::Busy).await;
+        }
+    };
+    if let Err(e) = listener.meet(visit, nameplate).await {
+        let _ = channel.close(::share::mailbox::Mood::Lonely).await;
+        report(&host.reports, Report::LinkPairFailed { share: host.share.clone(), link: room.to_owned(), why: e.to_string(), guest_fault: false });
+        return Err(e);
+    }
+    let pairing = PairByLink {
+        endpoint: host.endpoint.clone(),
+        allowed: host.allowed.clone(),
+        secret: host.invite.secret,
+        nameplate,
+        share: host.share.clone(),
+        room: room.to_owned(),
+        reports: host.reports.clone(),
+        _guard: host.guard.clone(),
+    };
+    tokio::spawn(pair_by_invite(pairing, channel));
+    Ok(())
+}
+
+struct PairByLink {
+    endpoint: Arc<ShareEndpoint>,
+    allowed: Arc<Allowlist>,
+    secret: [u8; 16],
+    nameplate: Nameplate,
+    share: String,
+    room: String,
+    reports: Reports,
+    _guard: Guard,
+}
+
+/// Pairs with the guest that got `nameplate`. Its endpoint id is let in before the report, as for a code, so a guest that dials at once is not
+/// turned away.
+async fn pair_by_invite<C: MailboxChannel>(job: PairByLink, channel: C) {
+    let PairByLink { endpoint, allowed, secret, nameplate, share, room, reports, _guard } = job;
+    let paired = async {
+        let me: PeerAddr = endpoint.addr().await.map_err(|e| (e.to_string(), false))?;
+        pairing::host(channel, Password::Invite { secret, nameplate }, &me, INVITE_PAIR_WAIT).await.map_err(|e: PairError| (e.to_string(), !matches!(e, PairError::Mailbox(_))))
+    }
+    .await;
+    drop(endpoint);
+    let out = match paired {
+        Ok(paired) => {
+            allowed.allow(paired.peer.id());
+            Report::PairedByLink { share, link: room, endpoint: paired.peer.id(), name: paired.peer_name.unwrap_or_default(), words: paired.check_words }
+        }
+        Err((why, guest_fault)) => Report::LinkPairFailed { share, link: room, why, guest_fault },
     };
     report(&reports, out);
 }

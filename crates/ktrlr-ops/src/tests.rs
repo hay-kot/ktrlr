@@ -336,3 +336,18 @@ fn the_default_set_names_real_ops_and_selects_by_name() {
     assert_eq!(default.len(), mcp::DEFAULT_OPS.len());
     assert_eq!(catalog.select(&["all".to_owned()]).unwrap().iter().count(), catalog.iter().count());
 }
+
+#[test]
+fn an_invite_link_is_made_only_when_a_link_flag_is_given() {
+    let none = input(&["share", "create", "s-1"]).unwrap();
+    assert!(none.get("link").is_none(), "{none}");
+
+    let uses = input(&["share", "invite", "sh-1", "--link-uses", "2"]).unwrap();
+    assert_eq!(uses["link"], json!({"uses": 2, "expires": "one_hour"}));
+
+    let expires = input(&["share", "create", "s-1", "--link-expires", "with_share"]).unwrap();
+    assert_eq!(expires["link"], json!({"uses": 4, "expires": "with_share"}));
+
+    assert!(input(&["share", "invite", "sh-1", "--link-uses", "5"]).is_err(), "a link lets in four guests at most");
+    assert!(input(&["share", "invite", "sh-1", "--link-uses", "0"]).is_err());
+}

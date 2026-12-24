@@ -189,6 +189,101 @@ fn yes() -> bool {
     true
 }
 
+/// How long an invite link works. `with_share` has no end of its own: the link lasts as long as the share.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
+pub enum ShareLinkExpires {
+    /// Ten minutes after the link is made.
+    TenMinutes,
+    /// One hour after the link is made.
+    #[default]
+    OneHour,
+    /// Four hours after the link is made.
+    FourHours,
+    /// Until the share ends or the host turns the link off.
+    WithShare,
+}
+
+impl ShareLinkExpires {
+    /// Milliseconds the link works from the moment it is made; none for a link that lasts as long as the share.
+    pub fn duration_ms(self) -> Option<u64> {
+        match self {
+            ShareLinkExpires::TenMinutes => Some(10 * 60 * 1000),
+            ShareLinkExpires::OneHour => Some(60 * 60 * 1000),
+            ShareLinkExpires::FourHours => Some(4 * 60 * 60 * 1000),
+            ShareLinkExpires::WithShare => None,
+        }
+    }
+}
+
+/// The most guests one invite link lets in.
+pub const MAX_LINK_USES: u8 = 4;
+
+fn link_uses() -> u8 {
+    MAX_LINK_USES
+}
+
+/// An invite link for several guests: where a code lets in one, a link lets in up to `uses`. Each guest still waits for the host's allow.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ShareLinkIn {
+    /// How many guests the link lets in, 1 to 4. A guest counts when the host allows it. Default: 4.
+    #[serde(default = "link_uses")]
+    #[arg(long = "link-uses", default_value_t = MAX_LINK_USES)]
+    pub uses: u8,
+    /// When the link stops working: `ten_minutes`, `one_hour`, `four_hours` or `with_share`. Default: one_hour.
+    #[serde(default)]
+    #[arg(long = "link-expires", value_enum, default_value_t = ShareLinkExpires::OneHour)]
+    pub expires: ShareLinkExpires,
+}
+
+impl ShareLinkIn {
+    pub fn check(&self) -> Result<(), RpcError> {
+        if !(1..=MAX_LINK_USES).contains(&self.uses) {
+            return Err(invalid(format!("a link lets in 1 to {MAX_LINK_USES} guests")));
+        }
+        Ok(())
+    }
+}
+
+/// Why an invite link lets nobody in now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareLinkOff {
+    /// Its time ran out.
+    Expired,
+    /// It let in as many guests as it was made for.
+    UsedUp,
+    /// The host turned it off (`share.uninvite`).
+    Off,
+    /// Five guests were denied or failed to pair on it, so the daemon turned it off. Someone who has the link may be guessing.
+    Denials,
+}
+
+/// The invite link of a share, while it has one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShareLinkView {
+    /// The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.
+    pub link: String,
+    /// What a guest who joins with it may do.
+    pub role: ShareRole,
+    /// How many guests it lets in.
+    pub uses: u8,
+    /// How many it let in so far: counted when the host allows a guest.
+    pub used: u8,
+    /// When it stops working, in milliseconds since the Unix epoch. Absent for `with_share`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    /// Milliseconds it still works, by the clock of the machine that hosts the share when the view was made. Absent for `with_share`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_ms: Option<u64>,
+    /// Guests denied and pairings that failed on this link. At five the link turns off.
+    pub denials: u8,
+    /// Why the link lets nobody in now. Absent while it works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off: Option<ShareLinkOff>,
+}
+
 /// What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -242,12 +337,19 @@ pub struct ShareCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_enum)]
     pub role: Option<ShareRole>,
+    /// Make an invite link for several guests in place of a one-time code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[command(flatten)]
+    pub link: Option<ShareLinkIn>,
 }
 
 impl Validate for ShareCreateIn {
     fn validate(&self) -> Result<(), RpcError> {
         if let Some(role) = self.role {
             role.check_available()?;
+        }
+        if let Some(link) = &self.link {
+            link.check()?;
         }
         if self.session.trim().is_empty() {
             return Err(invalid("give the session to share"));
@@ -529,6 +631,9 @@ pub struct ShareView {
     /// The host is typing a message: its own `share.typing` ping is less than five seconds old.
     #[serde(default)]
     pub typing_host: bool,
+    /// The invite link, while the share has one (also after it turned off: `off` says why). `link` above is the code's join link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<ShareLinkView>,
 }
 
 pub struct ShareCreate;
@@ -546,6 +651,7 @@ impl Op for ShareCreate {
                    One code at a time: it works for one guest, and it stops working ten minutes after it is made. A share that no guest ever paired with ends as expired then; a share that had a guest keeps going and shows code_off expired. share.invite makes a new code. \
                    history false hides the messages from before a guest is allowed in. ends is 1h (default), 4h or manual. \
                    A guest who pairs shows in the share as requesting until share.allow or share.deny answers. A daemon restart ends every share; shares are not stored. \
+                   link {uses, expires} makes an invite link for several guests in place of the code: the share answers with invite (the link, its role, uses, used and expiry) and no code. See share.invite. \
                    Events: share.changed carries the share each time it changes.",
     };
     type In = ShareCreateIn;
@@ -600,6 +706,10 @@ pub struct ShareInviteIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_enum)]
     pub role: Option<ShareRole>,
+    /// Make an invite link for several guests in place of a one-time code. It replaces the share's current link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[command(flatten)]
+    pub link: Option<ShareLinkIn>,
 }
 
 impl Validate for ShareInviteIn {
@@ -609,6 +719,9 @@ impl Validate for ShareInviteIn {
         }
         if let Some(role) = self.role {
             role.check_available()?;
+        }
+        if let Some(link) = &self.link {
+            link.check()?;
         }
         Ok(())
     }
@@ -826,7 +939,10 @@ impl Op for ShareInvite {
         guidance: "Answers the share with the new code and join link, as share.create does for a new share, and the code works for ten minutes. The share id carries its machine (box/sh-1a2b3c4d), and the share runs there. \
                    A share has one code at a time and at most four guests (requesting, allowed or lost) counting those who paired and have not connected yet: it is a conflict while a code is out, \
                    at four guests, when the share used every guest id it has (ids are never reused), and when the share ended. Turning a code off because someone tried it with the wrong words (code_off wrong_code in the share) leaves the share as it was: call this to make a new one. \
-                   Counts toward the eight shares a machine keeps waiting for a guest. Sharing is off by default and not usable yet.",
+                   Counts toward the eight shares a machine keeps waiting for a guest. \
+                   link {uses, expires} makes an invite link in place of a code, and the answer's invite shows it. A link lets in 1 to 4 guests (uses, default 4) until it expires (ten_minutes, one_hour (default), four_hours or with_share) and each guest still waits for share.allow. \
+                   It carries viewer or participant. A new link replaces the old one, which stops working at once. The link turns off by itself when it expires, when it let in all its guests (used counts at allow) and after five denied or failed pairings on it (off says which); share.uninvite turns it off. \
+                   A link works beside a code. A guest who joins by link and is not allowed within two minutes is denied. Sharing is off by default and not usable yet.",
     };
     type In = ShareInviteIn;
     type Out = ShareView;
@@ -882,6 +998,23 @@ impl Op for ShareRemove {
                    Sharing is off by default and not usable yet.",
     };
     type In = ShareGuestIn;
+    type Out = ShareView;
+}
+
+pub struct ShareUninvite;
+
+impl Op for ShareUninvite {
+    const SPEC: Spec = Spec {
+        name: "share.uninvite",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Turn a share's invite link off",
+        guidance: "The link stops letting guests in: a guest who knocks with it hears that it is off, and the invite in the share shows off `off`. Guests that already joined stay. \
+                   A share without an invite link, and one whose link is off already, answer the share unchanged. share.invite with a link makes a new one. \
+                   The share id carries its machine (box/sh-1a2b3c4d). Sharing is off by default and not usable yet.",
+    };
+    type In = ShareRef;
     type Out = ShareView;
 }
 
@@ -1125,7 +1258,7 @@ pub struct JoinedView {
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct ShareJoinIn {
-    /// The code the host gave, `7-amber-kelp-lemon`, or its join link, `ktrlr://join#7-amber-kelp-lemon`.
+    /// The code the host gave, `7-amber-kelp-lemon`, or its join link, `ktrlr://join#7-amber-kelp-lemon`. An invite link, `ktrlr://join#invite-...`, works too.
     #[arg(index = 1)]
     pub code: String,
     /// The name the host sees: one to 64 characters. Absent: `share.name` of this machine's settings.

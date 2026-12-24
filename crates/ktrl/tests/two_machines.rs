@@ -5374,6 +5374,18 @@ fn two_machines_share_role() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_share_uninvite() {
+    let (c, _server, made) = shared_on_the_remote();
+    let id = made["id"].as_str().unwrap();
+    let answered = c.f.machines.local.json(&["share", "uninvite", id]);
+    assert_eq!(answered["id"], id, "the remote answered its share with the id qualified: {answered}");
+    assert!(answered.get("invite").is_none(), "a share with no link has none to turn off: {answered}");
+    let nobody = c.f.machines.local.run(&["share", "uninvite", "box/sh-none"]);
+    assert!(!nobody.status.success() && stderr(&nobody).contains("no share sh-none"), "the remote answered that it has no such share: {}", stderr(&nobody));
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_share_typing() {
     let (c, _server, made) = shared_on_the_remote();
     let id = made["id"].as_str().unwrap();

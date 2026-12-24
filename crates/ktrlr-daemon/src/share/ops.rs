@@ -5,19 +5,20 @@
 
 use ::share::mailbox::Mood;
 use ::share::wire::{EndReason, GuestId, HostMsg, PROTOCOL_VERSION, Status};
-use ::share::{Code, EndpointConfig, Mailbox, MailboxChannel, Nameplate, RelayUrl, ShareEndpoint, Task, WsChannel, WsMailbox};
+use ::share::{Code, EndpointConfig, Invite, Mailbox, MailboxChannel, Nameplate, RelayUrl, RoomHost, ShareEndpoint, Task, WsChannel, WsListener, WsMailbox};
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::share::{
     ProposalState, ShareAllow, ShareApprove, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDecision, ShareDecisions, ShareDecisionsIn, ShareDecisionsOut, ShareDeny, ShareExtend,
-    ShareGuestIn, ShareGuestState, ShareInvite, ShareInviteIn, ShareJoin, ShareJoined, ShareJoinedImage, ShareJoinedTyping, ShareLeave, ShareList, ShareListOut, ShareProposalRef, SharePropose,
-    ShareRef, ShareReject, ShareRemove, ShareRole, ShareRoleIn, ShareSetRole, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareTyping, ShareTypingIn,
-    ShareTypingOut, ShareView, ShareWithdraw,
+    ShareGuestIn, ShareGuestState, ShareInvite, ShareInviteIn, ShareJoin, ShareJoined, ShareJoinedImage, ShareJoinedTyping, ShareLeave, ShareLinkIn, ShareList, ShareListOut, ShareProposalRef,
+    SharePropose, ShareRef, ShareReject, ShareRemove, ShareRole, ShareRoleIn, ShareSetRole, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareTyping,
+    ShareTypingIn, ShareTypingOut, ShareUninvite, ShareView, ShareWithdraw,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Map, json};
 use std::sync::Arc;
 
+use super::invites::InviteLink;
 use super::{CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, gateway, guest, publish_all, roles, working};
 use crate::config::{self, ShareConfig};
 use crate::conversation::ConvKey;
@@ -71,6 +72,7 @@ pub fn share_handlers(router: &mut Router) {
     router.bind::<ShareDeny>(|ctx, input| deny(ctx.state, &input));
     router.bind_free::<ShareInvite>(|inner, _, input| invite(inner, &input));
     router.bind::<ShareRemove>(|ctx, input| remove(ctx.state, &input));
+    router.bind::<ShareUninvite>(|ctx, input| uninvite(ctx.state, &input));
     router.bind_free::<ShareSetRole>(|inner, caller, input| set_role(inner, caller, &input));
     router.bind::<ShareTyping>(|ctx, input| typing(ctx.state, &input));
     router.bind::<ShareExtend>(|ctx, input| extend(ctx.state, &input));
@@ -124,6 +126,57 @@ fn allocate(engine: &Engine, config: &EndpointConfig, code_server: &str) -> Resu
     })
 }
 
+/// What a create offers its first guests: a one-time code, or the room of an invite link.
+enum Offer {
+    Code { allocated: Allocated, code: Code },
+    Link(Room),
+}
+
+impl Offer {
+    /// An offer that made nothing: a code is freed on the code server at once, and a room goes when its listener drops.
+    fn discard(self, engine: &Engine) {
+        if let Offer::Code { allocated, .. } = self {
+            free_code(engine, allocated.channel);
+        }
+    }
+}
+
+/// The room of an invite link, held by this host on the code server.
+struct Room {
+    endpoint: Arc<ShareEndpoint>,
+    allowlist: Arc<gateway::Allowlist>,
+    mailbox: WsMailbox,
+    listener: WsListener,
+    invite: Invite,
+    ttl: std::time::Duration,
+}
+
+/// The longest the code server holds a room. The host takes the room back with its token when the listener drops, and asks for a new one after that.
+const MAX_ROOM_TTL: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
+
+/// Binds the endpoint if needed and listens on a fresh room. A code server that does not know rooms answers here, so the op fails and no
+/// share is made. Waits on the network, so the state lock is never held.
+fn open_room(engine: &Engine, config: &EndpointConfig, code_server: &str, link: &ShareLinkIn) -> Result<Room, RpcError> {
+    engine.runtime.block_on(async {
+        let (endpoint, allowlist) = engine.endpoint(config).await.map_err(|e| unavailable(format!("cannot open the sharing endpoint: {e}")))?;
+        let invite = Invite::generate(endpoint.id());
+        let ttl = link.expires.duration_ms().map_or(MAX_ROOM_TTL, |ms| std::time::Duration::from_millis(ms).min(MAX_ROOM_TTL));
+        let mailbox = WsMailbox::new(code_server.to_owned());
+        let listener = mailbox.listen(&invite.room(), None, ttl).await.map_err(|e| unavailable(e.to_string()).hint("check share.code_server: ktrl share settings"))?;
+        Ok::<_, RpcError>(Room { endpoint, allowlist, mailbox, listener, invite, ttl })
+    })
+}
+
+/// Starts the task that answers the knocks on `room`.
+fn start_invite_host(state: &State, engine: &Engine, room: Room, role: ShareRole, link: &ShareLinkIn, share: &str, now: u64) -> Result<InviteLink, RpcError> {
+    let reports = state.shares.reports.clone().ok_or_else(|| unavailable("the daemon is stopping".into()))?;
+    let guard = engine.guard_for_task().ok_or_else(|| unavailable("sharing is closing".into()))?;
+    let Room { endpoint, allowlist, mailbox, listener, invite, ttl } = room;
+    let host = gateway::InviteHost { endpoint, allowed: allowlist, mailbox, invite: invite.clone(), share: share.to_owned(), reports, guard };
+    let task = engine.runtime.spawn(gateway::invite_host(host, listener, ttl));
+    Ok(InviteLink::new(invite, role, link.uses, link.expires.duration_ms().map(|ms| now + ms), task))
+}
+
 /// A code that was asked for and is not used: the code server frees it at once.
 fn free_code(engine: &Engine, channel: WsChannel) {
     engine.runtime.spawn(async move {
@@ -164,7 +217,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
     };
     let (engine, _creating, turned_off, asked_for) = {
         let mut state = inner.state();
-        if let Some(answer) = existing_share(&state, &key, input.role) {
+        if let Some(answer) = existing_share(&state, &key, input.role, input.link.is_some()) {
             return answer;
         }
         refuse_unsettled(&state)?;
@@ -174,15 +227,20 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
         (engine, creating, turned_off, held_by(&state))
     };
 
-    let allocated = allocate(&engine, &config, &settings.code_server)?;
-
-    let code = Code::generate(allocated.nameplate);
+    let offer = match &input.link {
+        None => {
+            let allocated = allocate(&engine, &config, &settings.code_server)?;
+            let code = Code::generate(allocated.nameplate);
+            Offer::Code { allocated, code }
+        }
+        Some(link) => Offer::Link(open_room(&engine, &config, &settings.code_server, link)?),
+    };
     let mut state = inner.state();
     let held = held_by(&state);
     // The code server took its time, and the world moved: another create may have made this conversation's share, sharing may have been
     // turned off, the conversation may be gone, or other creates may have filled the room. A create that makes nothing frees its code at once.
-    if let Some(answer) = existing_share(&state, &key, input.role) {
-        free_code(&engine, allocated.channel);
+    if let Some(answer) = existing_share(&state, &key, input.role, input.link.is_some()) {
+        offer.discard(&engine);
         return answer;
     }
     let refusal = if state.shares.turned_off != turned_off || !lock(&inner.config).share.enabled {
@@ -196,12 +254,18 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
         refuse_unsettled(&state).and_then(|()| refuse_too_many_pending_among(&state, 1)).err()
     };
     if let Some(refusal) = refusal {
-        free_code(&engine, allocated.channel);
+        offer.discard(&engine);
         return Err(refusal);
     }
     let now = state.shares.now();
     let id = ktrlr_kernel::random_id("sh-");
-    let pairing = start_pairing(&state, &engine, allocated, code, &id)?;
+    let (code, unpaired_until, pairing, invite) = match offer {
+        Offer::Code { allocated, code } => (Some(code), Some(now + CODE_TTL_MS), Some(start_pairing(&state, &engine, allocated, code, &id)?), None),
+        Offer::Link(room) => {
+            let link = input.link.as_ref().expect("a link offer comes from a link input");
+            (None, None, None, Some(start_invite_host(&state, &engine, room, input.role.unwrap_or_default(), link, &id, now)?))
+        }
+    };
     state.shares.hosted.insert(
         id.clone(),
         Hosted {
@@ -213,11 +277,12 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             created_at: now,
             ends_at: input.ends.duration_ms().map(|ms| now + ms),
             history: input.history,
-            code: Some(code),
+            code,
             code_role: input.role.unwrap_or_default(),
             code_off: None,
-            unpaired_until: Some(now + CODE_TTL_MS),
-            pairing: Some(pairing),
+            invite,
+            unpaired_until,
+            pairing,
             peers: Vec::new(),
             guests: Vec::new(),
             images: Arc::default(),
@@ -241,13 +306,16 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
 /// `share.invite`: a new code for a share that has none out. The code is made the way `share.create` makes one, and the checks that
 /// decide whether the share can take another guest run again after the wait on the code server, since the share may have changed.
 fn invite(inner: &Arc<Inner>, input: &ShareInviteIn) -> Result<ShareView, RpcError> {
+    if let Some(link) = &input.link {
+        return invite_link(inner, input, link);
+    }
     let id = own_id(&input.share).to_owned();
     let settings = lock(&inner.config).share.clone();
     let config = endpoint_config(inner, &settings)?;
     let (engine, _creating, turned_off) = {
         let mut state = inner.state();
         let hosted = state.shares.hosted.get(&id).ok_or_else(|| not_found(&id))?;
-        if let Some(why) = hosted.refuse_invite(&id) {
+        if let Some(why) = hosted.refuse_invite(&id, true) {
             return Err(conflict(why).hint("ktrl share show says where each guest stands"));
         }
         let waiting_already = usize::from(hosted.state() == ShareState::Pending);
@@ -265,7 +333,7 @@ fn invite(inner: &Arc<Inner>, input: &ShareInviteIn) -> Result<ShareView, RpcErr
     let refusal = match state.shares.hosted.get(&id) {
         _ if state.shares.turned_off != turned_off => Some(sharing_off_meanwhile()),
         None => Some(not_found(&id)),
-        Some(hosted) => hosted.refuse_invite(&id).map(conflict).or_else(|| {
+        Some(hosted) => hosted.refuse_invite(&id, true).map(conflict).or_else(|| {
             let waiting_already = usize::from(hosted.state() == ShareState::Pending);
             refuse_too_many_pending_among(&state, 1 + waiting_already).err()
         }),
@@ -282,6 +350,59 @@ fn invite(inner: &Arc<Inner>, input: &ShareInviteIn) -> Result<ShareView, RpcErr
     hosted.unpaired_until = Some(now + CODE_TTL_MS);
     hosted.pairing = Some(pairing);
     publish_all(&mut state, [id.clone()]);
+    state.shares.view(&id).ok_or_else(|| not_found(&id))
+}
+
+/// `share.invite` with a link: a new link for several guests, in place of the share's current one. The room is taken from the code server the
+/// way `share.create` takes a code, with no lock held, and the checks run again after the wait.
+fn invite_link(inner: &Arc<Inner>, input: &ShareInviteIn, link: &ShareLinkIn) -> Result<ShareView, RpcError> {
+    let id = own_id(&input.share).to_owned();
+    let settings = lock(&inner.config).share.clone();
+    let config = endpoint_config(inner, &settings)?;
+    let (engine, _creating, turned_off) = {
+        let mut state = inner.state();
+        let hosted = state.shares.hosted.get(&id).ok_or_else(|| not_found(&id))?;
+        if let Some(why) = hosted.refuse_invite(&id, false) {
+            return Err(conflict(why).hint("ktrl share show says where each guest stands"));
+        }
+        let turned_off = state.shares.turned_off;
+        let (engine, creating) = state.shares.engine_for_create()?;
+        (engine, creating, turned_off)
+    };
+
+    let room = open_room(&engine, &config, &settings.code_server, link)?;
+
+    let mut state = inner.state();
+    let now = state.shares.now();
+    let refusal = match state.shares.hosted.get(&id) {
+        _ if state.shares.turned_off != turned_off => Some(sharing_off_meanwhile()),
+        None => Some(not_found(&id)),
+        Some(hosted) => hosted.refuse_invite(&id, false).map(conflict),
+    };
+    if let Some(refusal) = refusal {
+        return Err(refusal);
+    }
+    let invite = start_invite_host(&state, &engine, room, input.role.unwrap_or_default(), link, &id, now)?;
+    let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    if let Some(old) = hosted.invite.as_mut() {
+        old.stop();
+    }
+    hosted.invite = Some(invite);
+    publish_all(&mut state, [id.clone()]);
+    state.shares.view(&id).ok_or_else(|| not_found(&id))
+}
+
+/// `share.uninvite`: the link stops letting guests in. The task keeps the room, so a guest that knocks later hears that the link is off.
+fn uninvite(state: &mut State, input: &ShareRef) -> Result<ShareView, RpcError> {
+    let id = own_id(&input.share).to_owned();
+    let now = state.shares.now();
+    let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    if hosted.ended.is_some() {
+        return Err(conflict(format!("share {id} has ended")));
+    }
+    if hosted.uninvite(now) {
+        changed(state, vec![id.clone()]);
+    }
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }
 
@@ -368,8 +489,13 @@ fn log_decision(state: &mut State, id: &str, proposal: &str, on_behalf_of: Optio
 
 /// `share.create` on a conversation that has a share answers that share, unless the call names a role the share's code does not give:
 /// only a new code can, and answering would hand out the old one as if it gave that role.
-fn existing_share(state: &State, key: &ConvKey, role: Option<ShareRole>) -> Option<Result<ShareView, RpcError>> {
+fn existing_share(state: &State, key: &ConvKey, role: Option<ShareRole>, link: bool) -> Option<Result<ShareView, RpcError>> {
     let hosted = state.shares.active().find(|hosted| hosted.is_for(key))?;
+    if link {
+        return Some(Err(
+            conflict(format!("this conversation is already shared as {}, and a link needs a new invite", hosted.id)).hint(format!("ktrl share invite {} --link-uses 4 makes the link", hosted.id))
+        ));
+    }
     let Some(role) = role.filter(|role| hosted.code.is_none() || hosted.code_role != *role) else { return Some(Ok(hosted.view(state.shares.now()))) };
     Some(Err(conflict(format!("this conversation is already shared as {}, and its code does not make a {}", hosted.id, role.word())).hint(format!(
         "ktrl share invite {} --role {} gives a new code once the current one is used or off",
@@ -415,8 +541,10 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
         super::queue_images(out, item, &sources);
     }
     guest.state = ShareGuestState::Allowed;
+    let room = guest.from_link.clone();
     guest.proposals_from = if history { 0 } else { hosted.next_proposal };
     hosted.working = working(status);
+    hosted.link_guest_allowed(room.as_deref());
     hosted.tell_all_to(input.guest);
     changed(state, vec![id.clone()]);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
@@ -436,18 +564,10 @@ fn deny(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError> 
         .iter_mut()
         .find(|g| g.id == input.guest)
         .ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("share {id} has no guest {}", input.guest)).hint("ktrl share show lists the guests"))?;
-    let Some(out) = guest.out.as_mut().filter(|_| guest.state == ShareGuestState::Requesting) else {
+    if guest.out.is_none() || guest.state != ShareGuestState::Requesting {
         return Err(conflict(format!("guest {} of share {id} is not asking to join", input.guest)).hint("ktrl share show says where each guest stands"));
-    };
-    out.finish(Some(HostMsg::Denied));
-    guest.out = None;
-    guest.state = ShareGuestState::Denied;
-    if std::mem::take(&mut guest.held)
-        && let Some(engine) = engine
-    {
-        engine.forget(guest.endpoint);
     }
-    hosted.settle_waiting(now, |p| p.guest == input.guest, ProposalState::Dropped, true);
+    hosted.deny_requesting(input.guest, now, engine.as_deref());
     changed(state, vec![id.clone()]);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }

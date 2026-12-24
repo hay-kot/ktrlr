@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ::share::wire::{Can, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus, Typist};
-use ::share::{Code, EndpointConfig, Link, LinkError, MailboxError, PairError, PeerAddr, ShareEndpoint, Task, WsMailbox, pairing};
+use ::share::{EndpointConfig, KnockError, Link, LinkError, MailboxError, PairError, Password, PeerAddr, RoomGuest, ShareEndpoint, Task, Ticket, WsMailbox, pairing};
 use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, ToolCall, ToolKind, ToolStatus};
 use ktrlr_ops::agent::share::{
     JoinedEndReason, JoinedEnded, JoinedImage, JoinedImageIn, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedTypingIn, JoinedView, MAX_PROPOSAL_BYTES,
@@ -966,7 +966,7 @@ fn not_found(id: &str) -> RpcError {
 /// `share.join`: answers at once with the share in state pairing. The pairing and the link run on the share runtime.
 pub(super) fn join(inner: &Arc<Inner>, input: ShareJoinIn) -> Result<JoinedView, RpcError> {
     let settings = lock(&inner.config).share.clone();
-    let code = Code::parse(&input.code).map_err(|e| invalid(format!("{e}")).hint("copy the code the host gave you, or its ktrlr://join link"))?;
+    let ticket = Ticket::parse(&input.code).map_err(|e| invalid(format!("{e}")).hint("copy the code or invite link the host gave you, or its ktrlr://join link"))?;
     let name = input.name.unwrap_or_else(|| settings.name.clone());
     let name =
         ::share::wire::clean_name(&name).ok_or_else(|| invalid("give the name the host will see: ktrl share join <code> --name <name>").hint("or set a default: ktrl share settings --name <name>"))?;
@@ -982,7 +982,7 @@ pub(super) fn join(inner: &Arc<Inner>, input: ShareJoinIn) -> Result<JoinedView,
     let (commands_tx, commands) = mpsc::unbounded_channel();
     let session = Session::new(id.clone(), engine.reports.clone(), state.shares.clock(), engine.guest_timing, commands, guard);
     let finale = session.finale.clone();
-    let task = engine.runtime.spawn(run(Run { session, engine: engine.clone(), code, name: name.clone(), code_server: settings.code_server, config }));
+    let task = engine.runtime.spawn(run(Run { session, engine: engine.clone(), ticket, name: name.clone(), code_server: settings.code_server, config }));
     let created_at = state.shares.now();
     state.shares.joined.insert(id.clone(), Joined::new(id.clone(), name, created_at, Some(task), commands_tx, finale));
     publish_changed(&mut state, &id);
@@ -1220,7 +1220,7 @@ async fn room_in_flight(in_flight: &AtomicUsize) {
 struct Run {
     session: Session,
     engine: Arc<Engine>,
-    code: Code,
+    ticket: Ticket,
     name: String,
     code_server: String,
     config: EndpointConfig,
@@ -1246,8 +1246,8 @@ impl Drop for Allowance {
 }
 
 async fn run(run: Run) {
-    let Run { mut session, engine, code, name, code_server, config } = run;
-    let paired = match pair(&session, &engine, &config, &code, &name, &code_server).await {
+    let Run { mut session, engine, ticket, name, code_server, config } = run;
+    let paired = match pair(&session, &engine, &config, &ticket, &name, &code_server).await {
         Ok(paired) => paired,
         Err(failed) => {
             session.conclude(failed).await;
@@ -1289,19 +1289,40 @@ fn pair_failure(error: &PairError) -> String {
     }
 }
 
-async fn pair(session: &Session, engine: &Engine, config: &EndpointConfig, code: &Code, name: &str, code_server: &str) -> Result<Paired, Event> {
+/// What a guest reads when a knock got no nameplate.
+fn knock_failure(error: &KnockError) -> String {
+    match error {
+        KnockError::Mailbox(error) => mailbox_failure(error),
+        other => other.to_string(),
+    }
+}
+
+/// What a guest reads when the endpoint it paired with is not the one the link was made for: someone else answered on the link's room.
+const WRONG_HOST: &str = "This link does not match the host";
+
+async fn pair(session: &Session, engine: &Engine, config: &EndpointConfig, ticket: &Ticket, name: &str, code_server: &str) -> Result<Paired, Event> {
     let failed = |text: String| Event::Failed(text);
     let (endpoint, allowlist) = match timeout(BIND_WAIT, engine.endpoint(config)).await {
         Ok(Ok(open)) => open,
         Ok(Err(e)) => return Err(failed(format!("Couldn't open the sharing endpoint: {e}"))),
         Err(_) => return Err(failed("Couldn't open the sharing endpoint in time.".to_owned())),
     };
-    let channel = {
-        use ::share::Mailbox;
-        WsMailbox::new(code_server).open(code.nameplate).await.map_err(|e| failed(mailbox_failure(&e)))?
+    use ::share::Mailbox;
+    let mailbox = WsMailbox::new(code_server);
+    let (channel, password) = match ticket {
+        Ticket::Code(code) => (mailbox.open(code.nameplate).await.map_err(|e| failed(mailbox_failure(&e)))?, Password::Code(code)),
+        Ticket::Invite(invite) => {
+            let nameplate = mailbox.knock(&invite.room()).await.map_err(|e| failed(knock_failure(&e)))?;
+            (mailbox.open(nameplate).await.map_err(|e| failed(mailbox_failure(&e)))?, Password::Invite { secret: invite.secret, nameplate })
+        }
     };
     let me = endpoint.addr().await.map_err(|e| failed(format!("Couldn't find an address to share: {e}")))?;
-    let paired = pairing::guest(channel, code, &me, name, session.timing.pair_wait).await.map_err(|e| failed(pair_failure(&e)))?;
+    let paired = pairing::guest(channel, password, &me, name, session.timing.pair_wait).await.map_err(|e| failed(pair_failure(&e)))?;
+    if let Ticket::Invite(invite) = ticket
+        && !invite.matches(&paired.peer.id())
+    {
+        return Err(failed(WRONG_HOST.to_owned()));
+    }
     Ok(Paired { endpoint, allowlist, host: paired.peer, words: paired.check_words })
 }
 
