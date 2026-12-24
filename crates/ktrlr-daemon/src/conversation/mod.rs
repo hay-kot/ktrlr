@@ -1408,26 +1408,49 @@ pub(crate) fn start_host_probe(inner: &Arc<Inner>, key: &ConvKey) {
 /// How long the shell that starts codex gets to say where codex's home is. A profile that waits for input must not stall the launch.
 const HOME_PROBE_DEADLINE: Duration = Duration::from_secs(10);
 
+/// How long the stdout reader gets to end after a timed-out probe's process group is killed.
+const HOME_PROBE_READER_GRACE: Duration = Duration::from_secs(10);
+
 /// Runs `argv` (a login shell running `codex_host::HOME_PROBE`) with the environment codex will get, in codex's folder.
 fn probe_codex_home(argv: &[String], cwd: &Path, prepare: impl FnOnce(&mut Command)) -> Result<PathBuf, String> {
+    probe_codex_home_within(argv, cwd, HOME_PROBE_DEADLINE, prepare).0
+}
+
+/// [`probe_codex_home`] with its deadline, and whether the stdout reader thread ended. The shell leads a process group of its own and a
+/// timeout kills the group: a process the profile left in the background can hold stdout open, and killing only the shell would leave
+/// the reader blocked for as long as that process lives.
+fn probe_codex_home_within(argv: &[String], cwd: &Path, deadline: Duration, prepare: impl FnOnce(&mut Command)) -> (Result<PathBuf, String>, bool) {
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).current_dir(cwd);
     prepare(&mut cmd);
-    let mut child = spawn::spawn(&mut cmd).map_err(|e| format!("cannot ask the shell that starts codex where codex's home is: {e}"))?;
+    group::own_group(&mut cmd);
+    let mut child = match spawn::spawn(&mut cmd) {
+        Ok(child) => child,
+        Err(e) => return (Err(format!("cannot ask the shell that starts codex where codex's home is: {e}")), true),
+    };
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let reader = std::thread::Builder::new().name("codex-home-probe-read".into()).spawn(move || {
         let mut text = String::new();
         let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
         let _ = tx.send(text);
     });
-    let Ok(output) = rx.recv_timeout(HOME_PROBE_DEADLINE) else {
-        let _ = child.kill();
+    if let Err(e) = reader {
+        group::kill(child.id());
         let _ = child.wait();
-        return Err("the shell that starts codex did not say where codex's home is in time".to_owned());
+        return (Err(format!("cannot read what the shell that starts codex says: {e}")), true);
+    }
+    let Ok(output) = rx.recv_timeout(deadline) else {
+        group::kill(child.id());
+        let _ = child.wait();
+        let reader_ended = rx.recv_timeout(HOME_PROBE_READER_GRACE).is_ok();
+        if !reader_ended {
+            tracing::warn!("the check of codex's home left a process that holds its output open");
+        }
+        return (Err("the shell that starts codex did not say where codex's home is in time".to_owned()), reader_ended);
     };
     let _ = child.wait();
-    codex_host::home_from_probe(&output)
+    (codex_host::home_from_probe(&output), true)
 }
 
 /// Checks the host's codex settings again for the process of `generation`, when a turn begins: a settings file can change between turns.
@@ -4294,6 +4317,25 @@ mod tests {
         let silent = vec!["/bin/sh".to_owned(), "-c".to_owned(), "exit 0".to_owned()];
         assert!(probe_codex_home(&silent, &cwd, plain).is_err(), "a shell that says nothing is not a known home");
         assert!(probe_codex_home(&["/no/such/shell".to_owned()], &cwd, plain).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_home_probe_kills_what_the_profile_left_holding_its_output_and_its_reader_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("background.pid");
+        let shell = vec!["/bin/sh".to_owned(), "-c".to_owned(), format!("sleep 300 & echo $! > '{}'; exit 0", pid_file.display())];
+        // timing: the deadline is what times out; the background sleep outlives it on purpose.
+        let (home, reader_ended) = probe_codex_home_within(&shell, dir.path(), Duration::from_secs(1), |_| {});
+        assert!(home.is_err(), "no home was said");
+        assert!(reader_ended, "the reader thread ends once the group is killed");
+        let pid: libc::pid_t = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let gone = Instant::now() + Duration::from_secs(30);
+        // SAFETY: signal 0 only checks that the process exists.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(Instant::now() < gone, "the background process still runs");
+            std::thread::yield_now();
+        }
     }
 
     fn scratch_session(root: &Path) -> Session {
