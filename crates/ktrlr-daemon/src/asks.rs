@@ -101,7 +101,7 @@ impl Asks {
             return Ok(());
         }
         Err(RpcError::new(ErrorKind::Conflict, format!("no room for this ask: {count} asks wait already, and together they may take {} MiB", MAX_WAITING_BYTES >> 20))
-            .hint("ask again when some are answered, or cancel old ones: `ktrl ask list`, then `ktrl ask cancel <id>`"))
+            .hint("the person has to answer some first: ask again later, or put the question in your message. Asks of other agents are not yours to cancel"))
     }
 }
 
@@ -534,6 +534,21 @@ mod tests {
     use ktrlr_ops::Validate;
     use ktrlr_ops::agent::asks::{AskAnswerTo, AskOption};
     use serde_json::json;
+
+    /// An agent that cancels another agent's ask makes it read as one that the person skipped.
+    #[test]
+    fn a_full_queue_does_not_tell_an_agent_to_cancel_the_asks_of_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let options: Vec<serde_json::Value> = (0..8).map(|n| json!({"label": n.to_string(), "description": "d".repeat(4000)})).collect();
+        let put = || create(&daemon.inner, None, serde_json::from_value(json!({"question": "Go?", "options": options, "wait": 0})).unwrap());
+        let refused = loop {
+            if let Err(error) = put() {
+                break error;
+            }
+        };
+        assert!(!refused.data.hint.contains("ask cancel"), "{}", refused.data.hint);
+    }
 
     fn question(id: &str, text: &str, labels: &[&str], multi: bool, other: bool) -> AskQuestion {
         AskQuestion { id: id.into(), question: text.into(), header: None, options: labels.iter().map(|label| AskOption { label: (*label).into(), description: None }).collect(), multi, other }

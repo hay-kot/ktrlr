@@ -16898,6 +16898,28 @@ fn an_ask_too_large_for_the_line_that_carries_it_is_refused() {
 }
 
 #[test]
+fn the_oldest_settled_asks_go_first_once_all_of_them_pass_the_limit() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let waiting = ask_id(&conn.call("ask.create", largest_ask()).unwrap());
+    let settled: Vec<String> = (0..40)
+        .map(|_| {
+            let id = ask_id(&conn.call("ask.create", largest_ask()).unwrap());
+            conn.call("ask.cancel", json!({"id": id})).unwrap();
+            id
+        })
+        .collect();
+    let listed = conn.call("ask.list", json!({"all": true})).unwrap();
+    let size = listed.to_string().len();
+    assert!(size < (8 << 20) - (64 << 10) + 1024, "{size} bytes kept");
+    let ids: Vec<String> = listed["asks"].as_array().unwrap().iter().map(ask_id).collect();
+    assert!(ids.contains(&waiting), "a waiting ask was dropped");
+    assert!(!ids.contains(&settled[0]), "the oldest settled ask stayed");
+    assert!(ids.contains(&settled[39]), "the newest settled ask went");
+    assert_eq!(ids[1..], settled[settled.len() - (ids.len() - 1)..], "not the oldest went first");
+}
+
+#[test]
 fn asks_that_wait_or_settled_never_outgrow_the_line_of_a_list() {
     let h = Harness::start();
     let mut conn = h.conn();
