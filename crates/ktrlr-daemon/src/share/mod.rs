@@ -3417,7 +3417,7 @@ mod tests {
                 "gateway.rs" | "guest.rs" | "roles.rs" | "typing.rs" => &[],
                 "proposals.rs" => &["plain_for_agent"],
                 "mod.rs" => &["ConvKey", "items_and_status", "image_sources", "images"],
-                _ => &["ConvKey", "items_and_status", "image_sources", "show", "send_approved", "can_take_message", "still_holds", "brake", "send_would_wait", "interrupt"],
+                _ => &["ConvKey", "items_and_status", "image_sources", "show", "send_approved", "can_take_message", "still_holds", "brake", "send_would_wait", "interrupt", "refresh_codex_host"],
             };
             let uses = conversation_uses(source);
             let strangers: Vec<&String> = uses.iter().filter(|used| !allowed.contains(&used.as_str())).collect();

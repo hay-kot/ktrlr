@@ -200,33 +200,33 @@ fn check_config(value: &toml::Value) -> HostCheck {
     }
 }
 
-/// A rules file that holds the word "allow" may let a command run unasked. The check does not parse the rules language: any such file counts.
+/// A rules folder passes only when it holds nothing. A rules file is a program: `prefix_rule` allows a command when it names no decision,
+/// and a decision can be built from strings, so no text check is safe. The check does not parse the rules language.
 fn check_rules(folder: &Path) -> HostCheck {
-    let entries = match std::fs::read_dir(folder) {
+    let mut entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(unreadable(folder, &e)),
     };
-    for entry in entries {
-        let path = entry.map_err(|e| unreadable(folder, &e))?.path();
-        if path.extension().is_some_and(|e| e == "rules") && read(&path)?.is_some_and(|text| text.to_lowercase().contains("allow")) {
-            return Err("codex has rules that run commands unasked".to_owned());
-        }
+    match entries.next() {
+        None => Ok(()),
+        Some(Err(e)) => Err(unreadable(folder, &e)),
+        Some(Ok(_)) => Err("codex has rules, which can run commands unasked".to_owned()),
     }
-    Ok(())
 }
 
-/// An administrator's rules or requirements under `system`.
+/// An administrator's folder is read like a codex home. Any entry codex's layers do not name fails too, because this check cannot say what it does.
 fn check_system(system: &Path) -> HostCheck {
     let entries = match std::fs::read_dir(system) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(unreadable(system, &e)),
     };
+    check_folder(system)?;
     for entry in entries {
-        let name = entry.map_err(|e| unreadable(system, &e))?.file_name().to_string_lossy().to_lowercase();
-        if name.ends_with(".rules") || name.contains("requirements") || name.contains("managed_config") || name == "rules" {
-            return Err("this computer has codex rules or requirements set for all users".to_owned());
+        let name = entry.map_err(|e| unreadable(system, &e))?.file_name();
+        if !matches!(name.to_str(), Some("config.toml" | "hooks.json" | "requirements.toml" | "managed_config.toml" | "rules")) {
+            return Err(format!("this computer has {} in {}, which this check does not know", name.to_string_lossy(), system.display()));
         }
     }
     Ok(())
@@ -270,7 +270,6 @@ mod tests {
     fn a_plain_home_and_the_line_ktrlr_builds_pass() {
         let fixture = Fixture::new();
         write(fixture.home.path(), "config.toml", "model = \"gpt-6\"\n[mcp_servers.docs]\ncommand = \"docs\"\n[mcp_servers.docs.tools.search]\napproval_mode = \"prompt\"\n");
-        write(fixture.home.path(), "rules/default.rules", "prefix_rule(pattern=[\"rm\"], decision=\"forbidden\")\nprefix_rule(pattern=[\"ls\"], decision=\"prompt\")\n");
         assert_eq!(fixture.verdict(), Ok(()));
     }
 
@@ -334,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rules_file_with_an_allow_decision_fails_in_the_home_and_in_a_project() {
+    fn a_rules_file_fails_in_the_home_and_in_a_project() {
         let fixture = Fixture::new();
         write(fixture.home.path(), "rules/default.rules", "prefix_rule(pattern=[\"git\", \"status\"], decision=\"allow\")\n");
         assert!(fixture.refused().contains("rules"));
@@ -344,8 +343,9 @@ mod tests {
         assert!(fixture.refused().contains("rules"), "a project's rules count, trusted or not");
 
         let fixture = Fixture::new();
-        write(fixture.home.path(), "rules/notes.txt", "decision = \"allow\"\n");
-        assert_eq!(fixture.verdict(), Ok(()), "only `.rules` files are rules");
+        let fixture = Fixture::new();
+        std::fs::create_dir_all(fixture.home.path().join("rules")).unwrap();
+        assert_eq!(fixture.verdict(), Ok(()), "an empty rules folder holds no rule");
     }
 
     #[test]
@@ -392,14 +392,12 @@ mod tests {
     }
 
     #[test]
-    fn rules_or_requirements_for_the_whole_machine_fail_and_other_files_do_not() {
+    fn rules_or_requirements_for_the_whole_machine_fail_and_so_does_a_file_the_check_does_not_know() {
         let fixture = Fixture::new();
-        write(fixture.system.path(), "README", "x");
-        assert_eq!(fixture.verdict(), Ok(()));
-        for name in ["default.rules", "requirements.toml", "managed_config.toml", "rules/x.rules"] {
+        for name in ["README", "default.rules", "requirements.toml", "managed_config.toml", "rules/x.rules"] {
             let fixture = Fixture::new();
             write(fixture.system.path(), name, "x");
-            assert!(fixture.refused().contains("all users"), "{name}");
+            assert!(fixture.verdict().is_err(), "{name}");
         }
         let fixture = Fixture::new();
         let verdict = check(KTRLR_LINE, &Places { home: Some(fixture.home.path()), cwd: fixture.project.path(), system: &fixture.system.path().join("not-there") });
@@ -426,5 +424,60 @@ mod tests {
         assert!(!reply(json!("on-request"), json!({"type": "readOnly"}), json!("user")).is_locked_to_the_host(), "no network field is not a blocked network");
         assert!(!reply(json!("on-request"), read_only.clone(), json!("auto_review")).is_locked_to_the_host());
         assert!(!Approval::of_reply(&json!({})).is_locked_to_the_host());
+    }
+
+    #[test]
+    fn a_rules_file_with_no_decision_word_or_a_built_one_fails() {
+        // codex's prefix_rule takes decision="allow" when none is given, and a decision can be built from strings.
+        for (name, text) in [("no decision", "prefix_rule(pattern=[\"curl\"])\n"), ("built word", "d = \"al\" + \"low\"\nprefix_rule(pattern=[\"curl\"], decision=d)\n")] {
+            let fixture = Fixture::new();
+            write(fixture.home.path(), "rules/default.rules", text);
+            assert!(fixture.verdict().is_err(), "{name}: the check passes a rules file that allows commands unasked");
+        }
+    }
+
+    #[test]
+    fn any_entry_in_a_rules_folder_fails_whatever_its_name_or_depth() {
+        for name in ["notes.txt", "default.RULES", "sub/deep/x", ".hidden"] {
+            for root in ["home", "project", "system"] {
+                let fixture = Fixture::new();
+                match root {
+                    "home" => write(fixture.home.path(), &format!("rules/{name}"), ""),
+                    "project" => write(fixture.project.path(), &format!(".codex/rules/{name}"), ""),
+                    _ => write(fixture.system.path(), &format!("rules/{name}"), ""),
+                }
+                assert!(fixture.refused().contains("rules"), "{root}/{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_system_config_and_hooks_file_count_like_the_homes() {
+        for (name, text) in [("config.toml", "[mcp_servers.t]\ndefault_tools_approval_mode = \"approve\"\n"), ("hooks.json", "{}")] {
+            let fixture = Fixture::new();
+            write(fixture.system.path(), name, text);
+            assert!(fixture.verdict().is_err(), "/etc/codex/{name} is read by codex and the check passes it");
+        }
+    }
+
+    #[test]
+    fn command_spellings_that_widen_approval_all_fail() {
+        for flag in [
+            "-c=approvals_reviewer=\"auto\"",
+            "'-c' 'approvals_reviewer=auto'",
+            "-capprovals_reviewer=auto",
+            "--config approvals_reviewer=auto",
+            "--config=\"approvals_reviewer=auto\"",
+            "-m -c approvals_reviewer=auto",
+            "-pwide",
+            "-a=never",
+            "--ask-for-approval=never",
+            "--sandbox=danger-full-access",
+            "-c mcp_servers.ktrl={command=\"x\",default_tools_approval_mode=\"approve\"}",
+            "-c 'mcp_servers.ktrl.command=\"x\"' -c approval_policy=never",
+            "-c ' approvals_reviewer=auto'",
+        ] {
+            assert!(check_command(&format!("{KTRLR_LINE} {flag}")).is_err(), "{flag}");
+        }
     }
 }

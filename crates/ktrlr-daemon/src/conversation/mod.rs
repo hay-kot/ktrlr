@@ -1343,10 +1343,21 @@ fn codex_host_check(inner: &Inner, command: &str, cwd: &Path) -> codex_host::Hos
 
 /// Checks the host's codex settings again for the process of `generation`, when a turn begins: a settings file can change between turns.
 fn recheck_codex_host(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
-    let launch = {
+    recheck_codex_host_of(inner, key, Some(generation));
+}
+
+/// Checks the host's codex settings again for whatever process conversation `key` runs now. The share-role worker calls it right before it
+/// decides an Editor's message, so a settings change since the last turn start counts. A conversation with no codex launch is left alone.
+pub(crate) fn refresh_codex_host(inner: &Arc<Inner>, key: &ConvKey) {
+    recheck_codex_host_of(inner, key, None);
+}
+
+fn recheck_codex_host_of(inner: &Arc<Inner>, key: &ConvKey, generation: Option<u64>) {
+    let (launch, generation) = {
         let state = inner.state();
-        let live = state.conversations.by_key.get(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation));
-        live.and_then(|c| c.host_launch.clone())
+        let process = state.conversations.by_key.get(key).and_then(|c| c.process.as_ref().map(|p| p.generation));
+        let live = state.conversations.by_key.get(key).filter(|_| process.is_some() && generation.is_none_or(|g| process == Some(g)));
+        (live.and_then(|c| c.host_launch.clone()), process.unwrap_or_default())
     };
     let Some((command, cwd)) = launch else { return };
     let verdict = codex_host_check(inner, &command, &cwd);

@@ -3777,6 +3777,23 @@ fn an_editors_message_waits_as_a_card_once_the_mode_leaves_read_only() {
 }
 
 #[test]
+fn settings_widened_after_the_turn_started_make_the_editors_next_message_wait_as_a_card_with_the_reason() {
+    let mut s = EditorShare::start(false);
+    s.raise_to_editor();
+    let rules = s.host.paths.data_home.join("codex/rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(rules.join("default.rules"), "prefix_rule(pattern=[\"curl\"])\n").unwrap();
+    s.guest.send(GuestMsg::Propose { id: "p1".into(), text: "fetch it".into() });
+    let seen = share_until(&mut s.conn, &s.share, |v| listed(v).iter().any(|p| p["id"] == "p1" && p["state"] == "waiting" && p["by_role"] != true));
+    let card = proposal_in(&seen, "p1");
+    assert!(card["decided_by"].is_null(), "{card}");
+    let row = guest_row(&mut s.conn, &s.share, s.gid);
+    assert!(row["approval_on"].as_str().is_some_and(|why| why.contains("rules")), "the host sees why: {row}");
+    s.host_says("host marker");
+    assert_eq!(s.reads_of("fetch it"), 0, "it waits for the host's Approve: {}", s.codex_input());
+}
+
+#[test]
 fn a_host_approve_racing_the_worker_sends_once() {
     let mut s = EditorShare::start(false);
     s.raise_to_editor();

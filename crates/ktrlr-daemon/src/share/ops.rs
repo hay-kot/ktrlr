@@ -811,6 +811,13 @@ enum Decide<'a> {
 /// it behind). If any check fails the proposal stays waiting as an ordinary card, `by_role` is cleared and `declined` says why. A host
 /// that approved the proposal first wins: this finds it not waiting and sends nothing.
 pub(super) fn approve_by_role(inner: &Arc<Inner>, share: &str, proposal: &str) -> Result<ShareView, RpcError> {
+    let key = {
+        let state = inner.state();
+        state.shares.hosted.get(own_id(share)).map(|hosted| ConvKey::new(&hosted.session, &hosted.agent))
+    };
+    if let Some(key) = key {
+        crate::conversation::refresh_codex_host(inner, &key);
+    }
     let result = approve_core(inner, Decide::Role, share, proposal, None);
     if let Err(error) = &result {
         let id = own_id(share);
