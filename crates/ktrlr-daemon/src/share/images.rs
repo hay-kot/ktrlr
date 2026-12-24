@@ -99,9 +99,10 @@ fn version(source: &Source) -> Option<Version> {
 }
 
 impl Entries {
-    /// The cell of image `id` as `source` is now. A source of another version replaces the copy; no source takes what is there.
-    fn cell(&mut self, id: &str, source: Option<&Source>) -> Arc<OnceLock<Outcome>> {
-        let version = source.and_then(version);
+    /// The cell of image `id` at `version`, the version of the source the caller holds, if it holds one. Another version replaces the copy;
+    /// no source takes what is there.
+    fn cell(&mut self, id: &str, source: Option<Option<Version>>) -> Arc<OnceLock<Outcome>> {
+        let version = source.flatten();
         if let Some(entry) = self.by_id.get(id).filter(|entry| source.is_none() || entry.version == version) {
             return entry.cell.clone();
         }
@@ -124,7 +125,9 @@ impl ImageCache {
 
     /// The image ready to send. Reads and scales on the calling thread, so call it where blocking is fine.
     fn prepare(&self, id: &str, source: Option<Source>) -> Outcome {
-        let cell = crate::lock(&self.entries).cell(id, source.as_ref());
+        // Off the lock: a slow file system would hold up every image of the share.
+        let version = source.as_ref().map(version);
+        let cell = crate::lock(&self.entries).cell(id, version);
         let mut made = false;
         let outcome = cell
             .get_or_init(|| {
