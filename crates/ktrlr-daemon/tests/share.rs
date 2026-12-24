@@ -3191,6 +3191,22 @@ fn a_link_stops_at_its_time_and_a_knock_after_it_hears_it_has_expired() {
 }
 
 #[test]
+fn share_allow_refuses_a_guest_whose_link_ran_out_before_the_timers_ran() {
+    let (host, mut hconn, made) = linked_host(json!({"uses": 4, "expires": "ten_minutes"}));
+    let share = made["id"].as_str().unwrap().to_owned();
+    let (_guest, _gconn, _joined) = joins_by(&host, &link_of(&mut hconn, &made), "Alex");
+    let (gid, _) = host.asking(&mut hconn, &share, "Alex");
+    // The clock moves without tick_shares, so allow itself must see the dead link. The share thread's own tick may still win; it drops the
+    // guest, and allow then refuses a guest that no longer asks, which is a conflict too.
+    host.clock.store(T0 + 10 * MINUTE, Ordering::SeqCst);
+    let refused = hconn.call("share.allow", json!({"share": share, "guest": gid})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    let shown = hconn.call("share.show", json!({"share": share})).unwrap();
+    assert!(shown["guests"].as_array().unwrap().iter().all(|g| g["state"] != "allowed"), "a guest of a link that ran out must not get in: {shown}");
+    assert_eq!(shown["invite"]["used"], 0, "{shown}");
+}
+
+#[test]
 fn a_link_that_lasts_with_the_share_has_no_expiry() {
     let host = Host::start();
     let mut hconn = host.conn();
@@ -3255,6 +3271,19 @@ fn a_new_link_replaces_the_old_one_and_the_old_room_is_dead() {
     hconn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
     let live = joined_until(&mut gconn, &joined, |v| v["state"] == "live");
     assert_eq!(live["role"], "viewer", "{live}");
+}
+
+#[test]
+fn a_replacement_that_cannot_open_its_room_still_announces_the_old_link_off() {
+    let (host, mut hconn, made) = linked_host(json!({"uses": 4}));
+    let share = made["id"].as_str().unwrap().to_owned();
+    let mut events = host.conn();
+    events.call("events.subscribe", json!({"topics": ["shares"]})).unwrap();
+    // Nothing listens on port 1, so the new room cannot open once the daemon reads this config.
+    write_config(&host.paths, "ws://127.0.0.1:1", true);
+    test_support::wait_for_some("a replacement fails on the new code server", || hconn.call("share.invite", json!({"share": share, "link": {"uses": 4}})).err());
+    let announced = events.event_matching(|kind, data| kind == "share.changed" && data["share"]["id"] == share.as_str() && data["share"]["invite"]["off"] == "off");
+    assert_eq!(announced["share"]["invite"]["off"], "off", "{announced}");
 }
 
 #[test]

@@ -372,7 +372,12 @@ fn invite_link(inner: &Arc<Inner>, input: &ShareInviteIn, link: &ShareLinkIn) ->
         let now = state.shares.now();
         // The old room goes back to the code server before the new one is asked for: a key holds three rooms, and a dropped room stays two minutes.
         // Its guests that did not get in yet go with it: a host that replaces a leaked link must not see the stranger's card.
+        let had_link = state.shares.hosted.get(&id).is_some_and(|hosted| hosted.invite.is_some());
         let old_room = state.shares.hosted.get_mut(&id).and_then(|hosted| hosted.stop_invite(now, Some(&*engine)));
+        // Announced now, not with the new link: when the new room cannot be had, the host must still see the old link off.
+        if had_link {
+            changed(&mut state, vec![id.clone()]);
+        }
         (engine, creating, turned_off, old_room)
     };
     if let Some(old_room) = old_room {
