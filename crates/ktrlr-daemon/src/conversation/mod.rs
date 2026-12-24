@@ -171,7 +171,7 @@ pub(crate) struct ModelNews {
     pub(crate) handed_back: Vec<String>,
     /// The texts of the messages the agent took, so it cannot hand them back any more.
     pub(crate) taken: Vec<String>,
-    /// The turn that ended was one Ktrlr stopped.
+    /// The turn that ended was one Ktrlr stopped, or the one that begins is one the agent still owes a stop.
     pub(crate) stopped: bool,
 }
 
@@ -2547,7 +2547,8 @@ fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Res
     let (stdin, generation) = (Arc::clone(&process.stdin), process.generation);
     let records = conversation.driver.as_mut().map(|d| d.interrupt()).unwrap_or_default();
     let taken = records.iter().map(|record| stdin.push(record, None)).last();
-    if conversation.stopping.is_none() && (in_turn(conversation.status) || conversation.status == ConversationStatus::Starting) {
+    let stops = in_turn(conversation.status) || conversation.status == ConversationStatus::Starting;
+    if stops && conversation.stopping.is_none() {
         let stop = REQUESTS.fetch_add(1, Ordering::Relaxed);
         conversation.stopping = Some(stop);
         conversation.refresh_activity();
@@ -2556,8 +2557,11 @@ fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Res
             .name("conversation-stop".into())
             .spawn(move || end_unless_stopped(&inner, &key, generation, stop, taken))
             .map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
-        queue::set_stopped(&mut state, &slot.key, true);
         publish_changed(&mut state, &slot.key);
+    }
+    // Also at a second Stop: a message sent since the first one asked the queue to go on.
+    if stops {
+        queue::set_stopped(&mut state, &slot.key, true);
     }
     view_of(&state, &slot.key, agent.as_str(), false)
 }
@@ -3375,7 +3379,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         turn_changes::settle(inner, &mut state, key);
     }
     if began_unsent {
-        queue::set_stopped(&mut state, key, false);
+        // The abort of an earlier Stop ends this run too, and a daemon that restarts before that end must find the mark.
+        if !stopped {
+            queue::set_stopped(&mut state, key, false);
+        }
         turn_changes::begin_unsent(inner, &state, key, wall);
     }
     if stopped_late {

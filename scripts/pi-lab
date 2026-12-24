@@ -8,6 +8,7 @@
 #   scripts/pi-lab ktrl <args>...      this build's ktrl, on the lab's daemon
 #   scripts/pi-lab session [name]      a pi conversation in a new throwaway repo; prints its id
 #   scripts/pi-lab check [name]...     the checks of scripts/pi-lab-checks.ts, all by default
+#   scripts/pi-lab daemon stop|start   the daemon alone: the pis go on. Any ktrl call in between starts one too
 #   scripts/pi-lab down                stop it all and delete the lab
 #
 # By hand only: never part of mise run test or CI. It uses your login, so each prompt counts on your account.
@@ -111,15 +112,31 @@ up() {
   local extension
   for extension in "$@"; do add "$extension"; done
   printf '%s\n' "$@" >"$root/extensions"
-  lab nohup "$checkout/target/debug/ktrl" daemon run </dev/null >"$root/daemon.out" 2>&1 &
+  start_daemon || { down; fail "the daemon did not start"; }
+  say "up, with: ${*:-no extensions}"
+}
+
+start_daemon() {
+  lab nohup "$checkout/target/debug/ktrl" daemon run </dev/null >>"$root/daemon.out" 2>&1 &
+  echo $! >"$root/daemon.pid"
   local _
   for _ in $(seq 100); do
-    [[ ! -S $root/ktrlr/data/run/daemon.sock ]] || { say "up, with: ${*:-no extensions}"; return 0; }
+    [[ ! -S $root/ktrlr/data/run/daemon.sock ]] || return 0
     sleep 0.1
   done
   tail -5 "$root/daemon.out" >&2
-  down
-  fail "the daemon did not start"
+  return 1
+}
+
+stop_daemon() {
+  local pid _
+  pid=$(cat "$root/daemon.pid")
+  lab ktrl daemon stop >/dev/null
+  for _ in $(seq 100); do
+    kill -0 "$pid" 2>/dev/null || { rm -f "$root/ktrlr/data/run/daemon.sock"; return 0; }
+    sleep 0.1
+  done
+  return 1
 }
 
 session() {
@@ -157,6 +174,12 @@ case "${1:-}" in
   ktrl) shift; lab ktrl "$@" ;;
   session) shift; session "$@" ;;
   check) shift; KTRLR_PI_LAB=$root bun "$here/pi-lab-checks.ts" "$@" ;;
+  daemon)
+    case "${2:-}" in
+      stop) stop_daemon || fail "the daemon did not stop" ;;
+      start) start_daemon || fail "the daemon did not start" ;;
+      *) fail "daemon stop or daemon start" ;;
+    esac ;;
   down) down ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
 esac

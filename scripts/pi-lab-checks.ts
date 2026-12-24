@@ -65,12 +65,20 @@ class Session {
     if (view.error) throw new Error(view.error);
     return view.items.filter((i) => i.kind === "assistant").at(-1)?.text ?? "";
   }
-  /** Waits until a tool runs whose input holds `words`. */
+  /** Waits until a tool runs whose input holds `words`. A model can also decline and end its turn. */
   tool(words: string) {
-    return until(`running tool with "${words}"`, () => this.view().items.find((i) => i.tool?.status === "running" && JSON.stringify(i.tool.input).includes(words)));
+    return until(`running tool with "${words}"`, () => {
+      const view = this.view();
+      const running = view.items.find((i) => i.tool?.status === "running" && JSON.stringify(i.tool.input).includes(words));
+      if (!running && view.status === "idle") throw new NotRun(`the model did not run "${words}"`);
+      return running;
+    });
   }
-  /** What pi wrote to the daemon (`out`) or on stderr (`err`). */
-  log(name: "out" | "err"): string {
+  queue(text: string) {
+    ktrl("conversation", "queue", this.id, crypto.randomUUID(), text);
+  }
+  /** What pi wrote to the daemon (`out`) or on stderr (`err`), or what the daemon sent it (`noted`). Reads files only, so it works without a daemon. */
+  log(name: "out" | "err" | "noted"): string {
     const hosts = join(lab!, "ktrlr/data/conversation-hosts");
     return readdirSync(hosts).filter((host) => host.startsWith(this.id.replace("local/", ""))).map((host) => readFileSync(join(hosts, host, name), "utf8")).join("");
   }
@@ -94,6 +102,7 @@ function needs(extension: string) {
   if (!extensions.includes(extension) && !extensions.split("\n").includes("own")) throw new NotRun(`the lab is up without ${extension}`);
 }
 const users = (view: View) => view.items.filter((i) => i.kind === "user" && !i.not_sent).map((i) => i.text);
+const waiting = (view: View) => (view.queue ?? []).map((q) => q.text).join("|");
 const asks = (session: Session): Ask[] => ktrl("ask", "list", "--session", session.id).asks;
 
 const checks: Record<string, (s: Session) => Promise<string>> = {
@@ -178,6 +187,40 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     await s.turn("Reply with only the word next.");
     await until("notice", () => /"customType":"subagent-notify".*papaya/.test(s.model().split("sleep 90").at(-1) ?? ""), 60);
     return "the notice reached the model after the stop";
+  },
+
+  /** pi outlives the daemon. A queue the person stopped waits over a restart, and one they did not stop goes on. */
+  async restart(s) {
+    const settled = () => s.log("out").split('"type":"agent_settled"').length;
+    s.send(BASH("sleep 25"));
+    await s.tool("sleep 25");
+    s.queue("Reply with only the word mango.");
+    s.stop();
+    const stopped = await s.idle(20);
+    assert(waiting(stopped) === "Reply with only the word mango.", `the stop left the queue ${JSON.stringify(stopped.queue)}`);
+    const runs = settled();
+    run("daemon", "stop");
+    run("daemon", "start");
+    await s.idle(30);
+    // A daemon that starts the queue does so at once. The wait gives pi the time to answer it.
+    await Bun.sleep(5000);
+    const after = s.view();
+    assert(after.status === "idle" && waiting(after) === "Reply with only the word mango.", `after the restart: ${after.status}, queue ${JSON.stringify(after.queue)}`);
+    assert(!s.log("noted").includes("mango") && !s.model().includes("mango") && settled() === runs, "pi got something after the restart");
+    s.send("Reply with only the word done.");
+    await until("queued message after a new turn", () => s.model().includes("mango") && s.view().status === "idle" && !waiting(s.view()));
+    assert(s.model().indexOf("the word done") < s.model().indexOf("mango"), "the queued message went before the new one");
+
+    s.send(BASH("sleep 15"));
+    await s.tool("sleep 15");
+    s.queue("Reply with only the word papaya.");
+    const before = settled();
+    run("daemon", "stop");
+    await until("end of the turn without a daemon", () => settled() > before);
+    assert(!s.log("noted").includes("papaya"), "the message went out before the restart");
+    run("daemon", "start");
+    await until("queued message after the restart", () => s.model().includes("papaya") && s.view().status === "idle" && !waiting(s.view()));
+    return "a stopped queue waited until the next turn, and one that was not stopped went on";
   },
 
   /** Every extension the lab was started with loads, and none reports an error in a turn. */

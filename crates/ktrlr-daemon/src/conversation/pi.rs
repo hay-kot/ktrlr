@@ -562,6 +562,7 @@ impl FoldApi for Fold {
         }
         let (changed, signal) = match record["type"].as_str().unwrap_or_default() {
             "agent_start" => {
+                self.news.stopped = self.stop_waits || self.aborts > 0;
                 self.running = true;
                 (Vec::new(), Signal::TurnBegan)
             }

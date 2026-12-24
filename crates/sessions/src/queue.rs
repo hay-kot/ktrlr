@@ -76,16 +76,16 @@ fn row(row: &Row<'_>) -> rusqlite::Result<QueuedPrompt> {
 }
 
 impl SessionStore {
-    /// Adds a waiting prompt at the end of the conversation's queue. An id that is already there, in any state, answers the
-    /// row it has, unchanged. The same id for another conversation fails with Conflict. A new row also purges the sent rows
+    /// Adds a waiting prompt at the end of the conversation's queue, and answers its row and whether it is new. An id that is
+    /// already there, in any state, answers the row it has, unchanged. The same id for another conversation fails with Conflict. A new row also purges the sent rows
     /// older than `SENT_KEPT_MS`, counted from the new row's `created_at`.
-    pub fn queue_add(&mut self, new: &QueuedPrompt) -> Result<QueuedPrompt, SessionError> {
+    pub fn queue_add(&mut self, new: &QueuedPrompt) -> Result<(QueuedPrompt, bool), SessionError> {
         let tx = self.conn.transaction()?;
         if let Some(held) = tx.query_row(&format!("SELECT {COLUMNS} FROM conversation_inbox WHERE id = ?"), params![new.id], row).optional()? {
             if (held.machine.as_str(), held.session.as_str(), held.agent.as_str()) != (new.machine.as_str(), new.session.as_str(), new.agent.as_str()) {
                 return Err(SessionError::Conflict(format!("queue id {} belongs to another conversation", new.id)));
             }
-            return Ok(held);
+            return Ok((held, false));
         }
         purge_sent(&tx, new.created_at)?;
         let seq: i64 = tx.query_row("SELECT coalesce(max(seq), 0) + 1 FROM conversation_inbox WHERE session = ? AND agent = ?", params![new.session, new.agent], |r| r.get(0))?;
@@ -95,7 +95,7 @@ impl SessionStore {
             params![new.id, new.machine, new.session, new.agent, seq, new.text, attachments, new.created_at.0, QueueState::Waiting.as_str(), i64::from(new.verbatim)],
         )?;
         tx.commit()?;
-        Ok(QueuedPrompt { seq, state: QueueState::Waiting, ..new.clone() })
+        Ok((QueuedPrompt { seq, state: QueueState::Waiting, ..new.clone() }, true))
     }
 
     /// The conversation's rows, oldest first.
@@ -259,9 +259,9 @@ mod tests {
     #[test]
     fn rows_join_the_end_of_their_own_conversations_queue_and_keep_their_fields() {
         let mut store = SessionStore::open_in_memory().unwrap();
-        let first = store.queue_add(&prompt("q1", "s-a", "claude", "one")).unwrap();
-        let second = store.queue_add(&prompt("q2", "s-a", "claude", "two")).unwrap();
-        let other = store.queue_add(&prompt("q3", "s-a", "pi", "three")).unwrap();
+        let first = store.queue_add(&prompt("q1", "s-a", "claude", "one")).unwrap().0;
+        let second = store.queue_add(&prompt("q2", "s-a", "claude", "two")).unwrap().0;
+        let other = store.queue_add(&prompt("q3", "s-a", "pi", "three")).unwrap().0;
         assert_eq!((first.seq, second.seq, other.seq), (1, 2, 1), "each conversation counts for itself");
         assert_eq!(store.queue("s-a", "claude").unwrap(), [first, second]);
         assert_eq!((other.attachments, other.machine.as_str(), other.created_at, other.state), (vec!["/tmp/a.png".to_owned()], "local", Timestamp(7), QueueState::Waiting));
@@ -270,9 +270,10 @@ mod tests {
     #[test]
     fn an_id_added_twice_gives_the_first_row_and_an_id_of_another_conversation_fails() {
         let mut store = SessionStore::open_in_memory().unwrap();
-        let first = store.queue_add(&prompt("q1", "s-a", "claude", "one")).unwrap();
+        let (first, added) = store.queue_add(&prompt("q1", "s-a", "claude", "one")).unwrap();
+        assert!(added);
         let again = store.queue_add(&prompt("q1", "s-a", "claude", "changed")).unwrap();
-        assert_eq!(again, first, "the retry answers the stored row");
+        assert_eq!(again, (first, false), "the retry answers the stored row");
         assert_eq!(store.queue("s-a", "claude").unwrap().len(), 1);
         assert!(matches!(store.queue_add(&prompt("q1", "s-b", "claude", "one")), Err(SessionError::Conflict(_))));
         assert!(matches!(store.queue_add(&prompt("q1", "s-a", "pi", "one")), Err(SessionError::Conflict(_))));
@@ -303,7 +304,7 @@ mod tests {
         store.queue_take_head("s-a", "claude").unwrap();
         store.queue_mark_sent("q1", Timestamp(200)).unwrap();
 
-        let retry = store.queue_add(&QueuedPrompt { created_at: Timestamp(300), ..prompt("q1", "s-a", "claude", "one") }).unwrap();
+        let (retry, _) = store.queue_add(&QueuedPrompt { created_at: Timestamp(300), ..prompt("q1", "s-a", "claude", "one") }).unwrap();
         assert_eq!((retry.state, retry.text.as_str()), (QueueState::Sent, "one"), "the retry answers the row it made");
         assert_eq!(ids(&store, "s-a", "claude"), ["q1"], "and adds none");
         assert!(store.queue_take_head("s-a", "claude").unwrap().is_none(), "a sent row never goes again");

@@ -61,9 +61,10 @@ pub(super) fn queue(inner: &Arc<Inner>, input: ConversationQueueIn) -> Result<Co
     };
     {
         let mut state = inner.state();
-        state.sessions.queue_add(&new).map_err(store_error)?;
-        // A prompt the person adds after the stop asks the queue to go on. One added while a turn runs waits for that turn's end.
-        if !state.conversations.by_key.get(&key).is_some_and(|c| super::in_turn(c.status)) {
+        let (_, added) = state.sessions.queue_add(&new).map_err(store_error)?;
+        // A prompt the person adds after the stop asks the queue to go on. One added while a turn runs waits for that turn's end,
+        // and a repeated call asks for nothing new.
+        if added && !state.conversations.by_key.get(&key).is_some_and(|c| super::in_turn(c.status)) {
             set_stopped(&mut state, &key, false);
         }
         publish_changed(&mut state, &key);
