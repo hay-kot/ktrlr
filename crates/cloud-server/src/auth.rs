@@ -23,8 +23,11 @@ pub const CODE_TTL_MS: i64 = 10 * 60 * 1000;
 pub const CODE_MAX_ATTEMPTS: i64 = 5;
 /// Wrong tries every client together gets at one code before it is closed to them. 25 guesses at 8 digits stay well under
 /// a one in a million chance. A browser that signed in before has its own `CODE_MAX_ATTEMPTS` apart from these, so a few
-/// addresses cannot take each new code away from the person it is for (audit M13).
+/// addresses cannot take each new code away from the person it is for (audit M13). All such browsers together get this many
+/// too: a session makes any number of marks, and nothing takes one back.
 pub const CODE_MAX_TOTAL_ATTEMPTS: i64 = 25;
+/// Starts the `client` of a known browser's tries. No address does.
+const KNOWN_CLIENT: &str = "browser ";
 /// How long a session lives past its last use.
 pub const SESSION_TTL_MS: i64 = 30 * DAY_MS;
 /// How long a session lives at most, used or not: a stolen cookie in daily use still ends (audit L5).
@@ -252,7 +255,7 @@ impl Auth {
 
     /// `verify` for a browser that [`Auth::known_browser`] named. Its wrong tries count on their own.
     pub fn verify_known(&self, email: &str, code: &str, browser: &str) -> Result<String> {
-        self.trade_code(email, code, &format!("browser {browser}"), true)
+        self.trade_code(email, code, &format!("{KNOWN_CLIENT}{browser}"), true)
     }
 
     fn trade_code(&self, email: &str, code: &str, client: &str, known: bool) -> Result<String> {
@@ -269,6 +272,8 @@ impl Auth {
                 Ok(())
             };
             let mine: i64 = tx.query_row("SELECT attempts FROM sign_in_attempts WHERE email = ?1 AND client = ?2", params![email, client], |r| r.get(0)).optional()?.unwrap_or(0);
+            let by_known: i64 =
+                tx.query_row("SELECT COALESCE(SUM(attempts), 0) FROM sign_in_attempts WHERE email = ?1 AND client GLOB ?2", params![email, format!("{KNOWN_CLIENT}*")], |r| r.get(0))?;
             let matched = match row {
                 None => false,
                 Some((_, _, expires_at)) if now >= expires_at => {
@@ -276,7 +281,7 @@ impl Auth {
                     false
                 }
                 Some(_) if mine >= CODE_MAX_ATTEMPTS => false,
-                Some((_, attempts, _)) if !known && attempts >= CODE_MAX_TOTAL_ATTEMPTS => false,
+                Some((_, strangers, _)) if (if known { by_known } else { strangers }) >= CODE_MAX_TOTAL_ATTEMPTS => false,
                 Some((hash, _, _)) if constant_time_eq(hash.as_bytes(), self.code_hash(&email, &code).as_bytes()) => {
                     forget(&tx)?;
                     true

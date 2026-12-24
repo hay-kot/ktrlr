@@ -43,7 +43,7 @@
 
 #### Fixes
 
-- Strangers who keep asking for sign-in codes for your address, or guess at them, can no longer lock you out of Ktrlr Cloud in a browser you signed in with before. The server remembers that browser with a second cookie for 180 days.
+- Strangers who keep asking for sign-in codes for your address, or guess at them, can no longer lock you out of Ktrlr Cloud in a browser you signed in with before. The server remembers the last account of that browser with a second cookie for 180 days.
 - Share codes are harder to use up or turn off for someone who opens every number. When many codes are in use, or many wrong numbers were tried in the last ten minutes, a new code starts with four or five digits instead of up to three. Every version of Ktrlr that can join with a three-word code takes the longer ones. The Cloud server also logs a warning, once a minute at most, that holds only counts.
 
 ### Notifications

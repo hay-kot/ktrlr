@@ -162,6 +162,21 @@ fn strangers_who_spend_the_tries_at_a_code_leave_it_to_a_known_browser_with_trie
     env.auth.verify("ada@example.com", &code, "1.1.1.1").expect("a known browser's wrong tries are not everyone's");
 }
 
+/// Whoever holds a session for a moment can collect any number of marks, and nothing takes a mark back.
+#[test]
+fn a_pile_of_marks_gives_no_more_tries_at_a_code_than_strangers_get_together() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let code = env.code("ada@example.com");
+    for n in 0..CODE_MAX_TOTAL_ATTEMPTS {
+        unauthenticated(env.auth.verify_known("ada@example.com", "00000000", &format!("mark{n}")));
+    }
+    unauthenticated(env.auth.verify_known("ada@example.com", &code, "another"));
+    env.auth.verify("ada@example.com", &code, "1.1.1.1").expect("the marks' tries are not the strangers'");
+
+    let code = env.code("ada@example.com");
+    env.auth.verify_known("ada@example.com", &code, "another").expect("a new code starts the count again");
+}
+
 #[test]
 fn a_browsers_mark_counts_for_its_email_only_until_it_is_too_old_or_changed() {
     let env = env(vec![policy("team", &["*@example.com"], true)]);

@@ -464,7 +464,7 @@ async fn strangers_who_spend_an_emails_sign_in_budget_do_not_lock_out_a_browser_
         }
     }
     assert_eq!(spent, 9, "ten codes an hour for one email, the first sign-in's included");
-    eventually("the strangers' codes", async || mails_to(&server, "ada@example.com").len() >= 9).await;
+    eventually("the strangers' codes", async || mails_to(&server, "ada@example.com").len() >= 10).await;
 
     // Another address each time, as a phone has.
     assert_eq!(ask("ada@example.com", "9.9.9.3", "").await.status, 429, "a browser nobody knows waits");
