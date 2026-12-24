@@ -1588,7 +1588,8 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         HostMsg::Ended { reason, .. } => return Some(Event::Ended(ended_reason(reason))),
         HostMsg::Snapshot { rows, status, more } if progress.welcomed => {
             let backlog = Backlog::new(rows, status.working, more);
-            if more == 0 {
+            // The rest may never come, so a first frame that is over the cap already does not wait for it.
+            if more == 0 || backlog.weight() > MAX_BYTES {
                 session.emit(backlog.into_event()).await;
             } else {
                 *pending = Some(backlog);
@@ -1785,6 +1786,27 @@ mod tests {
         });
         let Ok(Report::Guest { event: Event::Snapshot { rows, .. }, .. }) = reports.try_recv() else { panic!("the whole conversation in one piece") };
         assert_eq!((rows.len(), rows[0].item.id.as_str(), rows.last().unwrap().item.id.as_str()), (MAX_ROWS, "r10", "last"));
+    }
+
+    #[test]
+    fn a_first_frame_over_the_weight_cap_is_reported_and_not_held_for_the_rows_that_follow() {
+        let rt = ShareRuntime::start().unwrap();
+        let (reports_tx, reports) = std::sync::mpsc::sync_channel(1024);
+        let (guard, _drained) = mpsc::channel(1);
+        let (_commands, commands_rx) = mpsc::unbounded_channel();
+        let session = Session::new("sj-1".into(), reports_tx, Arc::new(|| T0), fast(), commands_rx, guard);
+        let mut progress = Progress { paired_at: 0, heard: true, lost_at: None, offline_shown: false, backoff: ms(5), path: None, welcomed: true, share: None, link_welcomed_at: None };
+        // One-entry objects take about a hundred times their JSON, so 30 inputs a real host could send weigh over 100 MiB.
+        let chain = (0..100).fold(json!(0), |inner, _| json!({ "": inner }));
+        let input = Value::Array(vec![chain; 64]);
+        assert!(input.to_string().len() <= MAX_INPUT_JSON);
+        let rows = (0..30).map(|n| Row { id: format!("t{n}"), ..tool_row(input.clone()) }).collect();
+        let message = HostMsg::Snapshot { rows, status: Status { working: false }, more: 1 };
+        assert!(serde_json::to_vec(&message).unwrap().len() <= ::share::MAX_FRAME as usize, "one frame the link lets through");
+        let mut pending = None;
+        rt.block_on(on_message(&session, &mut progress, &mut pending, message));
+        assert_eq!(pending.as_ref().map(|backlog| backlog.weight() >> 20), None, "MiB held until the host sends a row");
+        assert!(matches!(reports.try_recv(), Ok(Report::Guest { event: Event::Snapshot { .. }, .. })));
     }
 
     fn image_row(id: &str, image: &str) -> Row {
