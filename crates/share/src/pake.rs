@@ -4,10 +4,11 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hkdf::Hkdf;
 use sha2::Sha256;
-use spake2::{Ed25519Group, Identity, Password, Spake2};
+use spake2::{Ed25519Group, Identity, Password as SpakePassword, Spake2};
 
 use crate::code::Code;
-use crate::mailbox::{Phase, Side};
+use crate::invite;
+use crate::mailbox::{Nameplate, Phase, Side};
 use crate::words;
 
 /// Changing it, or how keys are derived, makes this build unable to pair with older ones.
@@ -15,9 +16,32 @@ const IDENTITY: &[u8] = b"ktrlr-share/v1";
 
 pub(crate) struct Pake(Spake2<Ed25519Group>);
 
-/// The SPAKE2 password is the whole code, nameplate included, so a code cannot pair on another nameplate.
-pub(crate) fn start(code: &Code) -> (Pake, Vec<u8>) {
-    let (state, message) = Spake2::<Ed25519Group>::start_symmetric(&Password::new(code.to_string().as_bytes()), &Identity::new(IDENTITY));
+/// What the two sides share before they pair. Both kinds name the nameplate, so a pairing cannot be replayed on another
+/// one: a code is the whole code, and an invite is its secret with the nameplate this guest got. Each guest on an invite
+/// has a nameplate of its own, so each pairing has keys of its own.
+#[derive(Clone, Copy, Debug)]
+pub enum Password<'a> {
+    Code(&'a Code),
+    Invite { secret: [u8; 16], nameplate: Nameplate },
+}
+
+impl<'a> From<&'a Code> for Password<'a> {
+    fn from(code: &'a Code) -> Self {
+        Password::Code(code)
+    }
+}
+
+impl Password<'_> {
+    fn bytes(&self) -> Vec<u8> {
+        match self {
+            Password::Code(code) => code.to_string().into_bytes(),
+            Password::Invite { secret, nameplate } => invite::password_bytes(secret, *nameplate),
+        }
+    }
+}
+
+pub(crate) fn start(password: &Password<'_>) -> (Pake, Vec<u8>) {
+    let (state, message) = Spake2::<Ed25519Group>::start_symmetric(&SpakePassword::new(password.bytes()), &Identity::new(IDENTITY));
     (Pake(state), message)
 }
 
@@ -94,8 +118,8 @@ mod tests {
     use crate::mailbox::Nameplate;
 
     fn keys(host_code: &Code, guest_code: &Code) -> (SessionKeys, SessionKeys) {
-        let (host, host_msg) = start(host_code);
-        let (guest, guest_msg) = start(guest_code);
+        let (host, host_msg) = start(&Password::Code(host_code));
+        let (guest, guest_msg) = start(&Password::Code(guest_code));
         (host.finish(Side::Host, &guest_msg).unwrap(), guest.finish(Side::Guest, &host_msg).unwrap())
     }
 
@@ -121,6 +145,63 @@ mod tests {
 
         let (mut host, mut guest) = keys(&code, &Code::parse("8-amber-kelp-lemon").unwrap());
         assert_eq!(guest.open(Phase::Addr, &host.seal(Phase::Addr, b"x")), Err(WontOpen));
+    }
+
+    fn invite_keys(secret: [u8; 16], host_plate: u32, guest_plate: u32) -> (SessionKeys, SessionKeys) {
+        let (host, host_msg) = start(&Password::Invite { secret, nameplate: Nameplate(host_plate) });
+        let (guest, guest_msg) = start(&Password::Invite { secret, nameplate: Nameplate(guest_plate) });
+        (host.finish(Side::Host, &guest_msg).unwrap(), guest.finish(Side::Guest, &host_msg).unwrap())
+    }
+
+    #[test]
+    fn each_guest_on_one_invite_gets_its_own_keys() {
+        let secret = [9; 16];
+        let (mut host_one, mut guest_one) = invite_keys(secret, 1, 1);
+        let (mut host_two, mut guest_two) = invite_keys(secret, 2, 2);
+        assert_eq!(guest_one.open(Phase::Addr, &host_one.seal(Phase::Addr, b"one")), Ok(b"one".to_vec()));
+        assert_eq!(guest_two.open(Phase::Addr, &host_two.seal(Phase::Addr, b"two")), Ok(b"two".to_vec()));
+
+        let (mut host_one, _) = invite_keys(secret, 1, 1);
+        let (mut host_two, mut guest_two) = invite_keys(secret, 2, 2);
+        assert_ne!(host_one.seal(Phase::Addr, b"same"), host_two.seal(Phase::Addr, b"same"), "two guests never share a key");
+        let from_one = host_one.seal(Phase::Addr, b"replayed");
+        let _ = host_two.seal(Phase::Addr, b"skip a counter");
+        assert_eq!(guest_two.open(Phase::Addr, &from_one), Err(WontOpen));
+    }
+
+    #[test]
+    fn an_invite_pairing_needs_the_secret_and_the_nameplate_on_both_sides() {
+        let (mut host, mut guest) = invite_keys([9; 16], 1, 2);
+        assert_eq!(guest.open(Phase::Addr, &host.seal(Phase::Addr, b"x")), Err(WontOpen), "another nameplate");
+        let (host, host_msg) = start(&Password::Invite { secret: [9; 16], nameplate: Nameplate(1) });
+        let (guest, guest_msg) = start(&Password::Invite { secret: [8; 16], nameplate: Nameplate(1) });
+        let (mut host, mut guest) = (host.finish(Side::Host, &guest_msg).unwrap(), guest.finish(Side::Guest, &host_msg).unwrap());
+        assert_eq!(guest.open(Phase::Addr, &host.seal(Phase::Addr, b"x")), Err(WontOpen), "another secret");
+    }
+
+    #[test]
+    fn a_code_and_an_invite_never_make_the_same_password() {
+        let code = Code::parse("7-amber-kelp-lemon").unwrap();
+        let (mut host, mut guest) = {
+            let (host, host_msg) = start(&Password::Code(&code));
+            let (guest, guest_msg) = start(&Password::Invite { secret: [7; 16], nameplate: Nameplate(7) });
+            (host.finish(Side::Host, &guest_msg).unwrap(), guest.finish(Side::Guest, &host_msg).unwrap())
+        };
+        assert_eq!(guest.open(Phase::Addr, &host.seal(Phase::Addr, b"x")), Err(WontOpen));
+    }
+
+    #[test]
+    fn a_code_password_is_its_text_as_before() {
+        let code = Code::parse("7-amber-kelp-lemon").unwrap();
+        assert_eq!(Password::Code(&code).bytes(), b"7-amber-kelp-lemon".to_vec());
+    }
+
+    #[test]
+    fn an_invite_password_is_the_tag_the_nameplate_and_the_secret() {
+        let bytes = Password::Invite { secret: [0xab; 16], nameplate: Nameplate(0x0102) }.bytes();
+        assert_eq!(&bytes[..6], b"invite");
+        assert_eq!(&bytes[6..10], &[0, 0, 1, 2]);
+        assert_eq!(&bytes[10..], &[0xab; 16]);
     }
 
     #[test]

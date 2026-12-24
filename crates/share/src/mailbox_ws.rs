@@ -13,11 +13,13 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs};
 use tokio_websockets::{ClientBuilder, Connector, Limits, MaybeTlsStream, Message, WebSocketStream};
 
-use crate::mailbox::proto::{ClientMsg, MAX_CONTROL_FRAMES, MAX_FRAME, ServerMsg};
-use crate::mailbox::{Envelope, Mailbox, MailboxChannel, MailboxError, Mood, Nameplate, Phase};
+use crate::mailbox::proto::{ClientMsg, MAX_CONTROL_FRAMES, MAX_FRAME, MAX_ROOM_TTL_S, ServerMsg};
+use crate::mailbox::{Envelope, KnockError, Listener, Mailbox, MailboxChannel, MailboxError, Mood, Nameplate, Phase, RefuseWhy, RoomGuest, RoomHost};
 
 /// Connecting and the server's first answer, for `allocate` and `open`.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// A knock waits for the host, who answers within the server's own wait (30 seconds).
+const KNOCK_TIMEOUT: Duration = Duration::from_secs(45);
 /// The close handshake. The nameplate is gone on the server either way.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -106,6 +108,72 @@ impl Mailbox for WsMailbox {
             }
         })
         .await
+    }
+}
+
+/// A close with no answer to a room message is how a code server from before rooms reads a message it does not know.
+fn no_rooms(error: MailboxError) -> MailboxError {
+    if error == MailboxError::Closed { MailboxError::NoRooms } else { error }
+}
+
+pub struct WsListener {
+    channel: WsChannel,
+    token: String,
+}
+
+impl RoomHost for WsMailbox {
+    type Listener = WsListener;
+
+    async fn listen(&self, room: &str, token: Option<&str>, ttl: Duration) -> Result<WsListener, MailboxError> {
+        within(REQUEST_TIMEOUT, async {
+            let mut channel = self.connect().await?;
+            let ttl_s = u32::try_from(ttl.as_secs()).unwrap_or(u32::MAX).min(MAX_ROOM_TTL_S);
+            channel.write(&ClientMsg::Listen { room: room.to_owned(), token: token.map(str::to_owned), ttl_s }).await?;
+            match channel.read().await.map_err(no_rooms)? {
+                ServerMsg::Listening { token } => Ok(WsListener { channel, token }),
+                other => Err(unexpected(&other)),
+            }
+        })
+        .await
+    }
+}
+
+impl Listener for WsListener {
+    fn token(&self) -> &str {
+        &self.token
+    }
+
+    async fn next_knock(&mut self) -> Result<u32, MailboxError> {
+        match self.channel.read().await? {
+            ServerMsg::Knocked { visit } => Ok(visit),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    async fn meet(&mut self, visit: u32, nameplate: Nameplate) -> Result<(), MailboxError> {
+        self.channel.write(&ClientMsg::Meet { visit, nameplate }).await
+    }
+
+    async fn refuse(&mut self, visit: u32, why: RefuseWhy) -> Result<(), MailboxError> {
+        self.channel.write(&ClientMsg::Refuse { visit, why }).await
+    }
+}
+
+impl RoomGuest for WsMailbox {
+    async fn knock(&self, room: &str) -> Result<Nameplate, KnockError> {
+        let ask = async {
+            let mut channel = self.connect().await?;
+            channel.write(&ClientMsg::Knock { room: room.to_owned() }).await?;
+            channel.read().await.map_err(no_rooms)
+        };
+        let answer = timeout(KNOCK_TIMEOUT, ask).await.map_err(|_| MailboxError::Unreachable("the host did not answer".into()))?;
+        match answer {
+            Ok(ServerMsg::Met { nameplate }) => Ok(nameplate),
+            Ok(ServerMsg::Refused { why }) => Err(KnockError::Refused(why)),
+            Ok(other) => Err(unexpected(&other).into()),
+            Err(MailboxError::NoListener) => Err(KnockError::NoListener),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 

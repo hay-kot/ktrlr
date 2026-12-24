@@ -4,10 +4,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::code::Code;
 use crate::endpoint::PeerAddr;
 use crate::mailbox::{MailboxChannel, MailboxError, Mood, Phase, Side};
-use crate::pake::{self, SessionKeys};
+use crate::pake::{self, Password, SessionKeys};
 use crate::wire::clean_name;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,21 +41,21 @@ struct AddrMsg {
 
 /// The host side, on the channel `Mailbox::allocate` gave. The nameplate is freed whatever happens; a wrong code frees
 /// it as a failed pairing, so the code is dead.
-pub async fn host<C: MailboxChannel>(channel: C, code: &Code, me: &PeerAddr, deadline: Duration) -> Result<Paired, PairError> {
-    run(channel, code, Side::Host, AddrMsg { endpoint: me.clone(), name: None }, deadline).await
+pub async fn host<'a, C: MailboxChannel>(channel: C, password: impl Into<Password<'a>>, me: &PeerAddr, deadline: Duration) -> Result<Paired, PairError> {
+    run(channel, password.into(), Side::Host, AddrMsg { endpoint: me.clone(), name: None }, deadline).await
 }
 
 /// The guest side. `name` must pass `wire::clean_name`; the code server is not opened for a name the host would refuse.
-pub async fn guest<C: MailboxChannel>(channel: C, code: &Code, me: &PeerAddr, name: &str, deadline: Duration) -> Result<Paired, PairError> {
+pub async fn guest<'a, C: MailboxChannel>(channel: C, password: impl Into<Password<'a>>, me: &PeerAddr, name: &str, deadline: Duration) -> Result<Paired, PairError> {
     let Some(name) = clean_name(name) else {
         let _ = channel.close(Mood::Lonely).await;
         return Err(PairError::Name);
     };
-    run(channel, code, Side::Guest, AddrMsg { endpoint: me.clone(), name: Some(name) }, deadline).await
+    run(channel, password.into(), Side::Guest, AddrMsg { endpoint: me.clone(), name: Some(name) }, deadline).await
 }
 
-async fn run<C: MailboxChannel>(mut channel: C, code: &Code, side: Side, mine: AddrMsg, deadline: Duration) -> Result<Paired, PairError> {
-    let result = match tokio::time::timeout(deadline, exchange(&mut channel, code, side, &mine)).await {
+async fn run<C: MailboxChannel>(mut channel: C, password: Password<'_>, side: Side, mine: AddrMsg, deadline: Duration) -> Result<Paired, PairError> {
+    let result = match tokio::time::timeout(deadline, exchange(&mut channel, &password, side, &mine)).await {
         Ok(result) => result,
         Err(_) => Err(PairError::Timeout),
     };
@@ -70,8 +69,8 @@ async fn run<C: MailboxChannel>(mut channel: C, code: &Code, side: Side, mine: A
     result
 }
 
-async fn exchange<C: MailboxChannel>(channel: &mut C, code: &Code, side: Side, mine: &AddrMsg) -> Result<Paired, PairError> {
-    let (pake, message) = pake::start(code);
+async fn exchange<C: MailboxChannel>(channel: &mut C, password: &Password<'_>, side: Side, mine: &AddrMsg) -> Result<Paired, PairError> {
+    let (pake, message) = pake::start(password);
     channel.send(Phase::Pake, message).await?;
     let theirs = recv(channel, side, Phase::Pake).await?;
     let mut keys: SessionKeys = pake.finish(side, &theirs).map_err(|_| PairError::Protocol)?;

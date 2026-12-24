@@ -3,10 +3,11 @@
 
 use std::time::Duration;
 
+use crate::mailbox::{KnockError, Listener, RefuseWhy, RoomGuest, RoomHost};
 use crate::mailbox::{Mailbox, MailboxError, MemoryMailbox};
 use crate::mailbox::{Mood, Side};
 use crate::wire::{GuestId, GuestMsg, HostMsg, PROTOCOL_VERSION, Proposal, ProposalState, Row, RowKind, Status};
-use crate::{Code, EndpointConfig, LinkError, PairError, Paired, PathInfo, PeerAddr, ShareEndpoint, WsMailbox, pairing};
+use crate::{Code, EndpointConfig, Invite, LinkError, PairError, Paired, Password, PathInfo, PeerAddr, ShareEndpoint, WsMailbox, pairing};
 
 const DEADLINE: Duration = Duration::from_secs(30);
 
@@ -431,4 +432,134 @@ async fn a_429_from_the_code_server_is_a_limit_and_a_503_says_the_server_is_full
     let broken = refusing_with("500 Internal Server Error").await;
     let error = broken.allocate().await.err();
     assert!(matches!(&error, Some(MailboxError::Unreachable(why)) if why.contains("500")), "{error:?}");
+}
+
+fn fake_addr(seed: u8) -> PeerAddr {
+    PeerAddr(iroh::EndpointAddr::new(iroh::SecretKey::from_bytes(&[seed; 32]).public()))
+}
+
+/// One guest on an invite, the way two daemons do it: the guest knocks, the host hands out a fresh nameplate, and both
+/// pair on it. Returns the nameplate with the host's and the guest's result.
+async fn join_invite(
+    mailbox: &MemoryMailbox,
+    listener: &mut impl Listener,
+    invite: &Invite,
+    host: &PeerAddr,
+    guest: &PeerAddr,
+) -> (crate::Nameplate, Result<Paired, PairError>, Result<Paired, PairError>) {
+    let serve = async {
+        let visit = listener.next_knock().await.unwrap();
+        let (nameplate, channel) = mailbox.allocate().await.unwrap();
+        listener.meet(visit, nameplate).await.unwrap();
+        (nameplate, pairing::host(channel, Password::Invite { secret: invite.secret, nameplate }, host, DEADLINE).await)
+    };
+    let join = async {
+        let nameplate = mailbox.knock(&invite.room()).await.unwrap();
+        let channel = mailbox.open(nameplate).await.unwrap();
+        pairing::guest(channel, Password::Invite { secret: invite.secret, nameplate }, guest, "Alex Kim", DEADLINE).await
+    };
+    let ((nameplate, host_result), guest_result) = tokio::join!(serve, join);
+    (nameplate, host_result, guest_result)
+}
+
+#[tokio::test]
+async fn guests_pair_through_one_invite_each_on_its_own_nameplate() {
+    let mailbox = MemoryMailbox::default();
+    let host = fake_addr(1);
+    let invite = Invite::generate(host.id());
+    let mut listener = mailbox.listen(&invite.room(), None, DEADLINE).await.unwrap();
+    for seed in [2, 3] {
+        let (_nameplate, host_result, guest_result) = join_invite(&mailbox, &mut listener, &invite, &host, &fake_addr(seed)).await;
+        let (host_paired, guest_paired) = (host_result.unwrap(), guest_result.unwrap());
+        assert_eq!(host_paired.peer.id(), fake_addr(seed).id());
+        assert_eq!(host_paired.peer_name.as_deref(), Some("Alex Kim"));
+        assert_eq!(host_paired.check_words, guest_paired.check_words);
+        assert!(invite.matches(&guest_paired.peer.id()), "the guest checks the fingerprint after pairing");
+    }
+    assert!(!mailbox.is_open(crate::Nameplate(1)), "each pairing frees its nameplate");
+}
+
+#[tokio::test]
+async fn a_wrong_fingerprint_stops_the_guest() {
+    let mailbox = MemoryMailbox::default();
+    let real_host = fake_addr(1);
+    let invite = Invite::generate(fake_addr(9).id());
+    let mut listener = mailbox.listen(&invite.room(), None, DEADLINE).await.unwrap();
+    let (_, host_result, guest_result) = join_invite(&mailbox, &mut listener, &invite, &real_host, &fake_addr(2)).await;
+    host_result.unwrap();
+    let guest_paired = guest_result.unwrap();
+    assert!(!invite.matches(&guest_paired.peer.id()), "whoever knew the secret paired, and the guest sees it is not the host the link names");
+    assert!(Invite::generate(real_host.id()).matches(&guest_paired.peer.id()));
+}
+
+#[tokio::test]
+async fn a_guest_with_the_wrong_secret_fails_pairing_on_an_invite_nameplate() {
+    let mailbox = MemoryMailbox::default();
+    let invite = Invite::generate(fake_addr(1).id());
+    let mut listener = mailbox.listen(&invite.room(), None, DEADLINE).await.unwrap();
+    let wrong = Invite { secret: [0; 16], ..invite.clone() };
+    let serve = async {
+        let visit = listener.next_knock().await.unwrap();
+        let (nameplate, channel) = mailbox.allocate().await.unwrap();
+        listener.meet(visit, nameplate).await.unwrap();
+        pairing::host(channel, Password::Invite { secret: invite.secret, nameplate }, &fake_addr(1), DEADLINE).await
+    };
+    let join = async {
+        let nameplate = mailbox.knock(&invite.room()).await.unwrap();
+        let channel = mailbox.open(nameplate).await.unwrap();
+        pairing::guest(channel, Password::Invite { secret: wrong.secret, nameplate }, &fake_addr(2), "Alex Kim", DEADLINE).await
+    };
+    let (host, guest) = tokio::join!(serve, join);
+    assert_eq!((host, guest), (Err(PairError::WrongCode), Err(PairError::WrongCode)));
+}
+
+#[tokio::test]
+async fn the_memory_mailbox_keeps_the_rooms_rules() {
+    let mailbox = MemoryMailbox::default();
+    assert_eq!(mailbox.knock("room").await, Err(KnockError::NoListener));
+    let mut listener = mailbox.listen("room", None, DEADLINE).await.unwrap();
+    assert_eq!(mailbox.listen("room", None, DEADLINE).await.err(), Some(MailboxError::Unknown), "no token");
+    assert_eq!(mailbox.listen("room", Some("wrong"), DEADLINE).await.err(), Some(MailboxError::Unknown));
+
+    let knocking = mailbox.knock("room");
+    let answering = async {
+        let visit = listener.next_knock().await.unwrap();
+        assert_eq!(mailbox.knock("room").await, Err(KnockError::Refused(RefuseWhy::Busy)), "one knock in flight");
+        listener.refuse(visit, RefuseWhy::UsedUp).await.unwrap();
+    };
+    let (knocked, ()) = tokio::join!(knocking, answering);
+    assert_eq!(knocked, Err(KnockError::Refused(RefuseWhy::UsedUp)));
+
+    let token = listener.token().to_owned();
+    drop(listener);
+    assert_eq!(mailbox.knock("room").await, Err(KnockError::NoListener));
+    let again = mailbox.listen("room", Some(&token), DEADLINE).await.unwrap();
+    assert_eq!(again.token(), token);
+}
+
+#[test]
+fn a_refusal_reads_as_the_design_words_it() {
+    assert_eq!(KnockError::Refused(RefuseWhy::Expired).to_string(), "This invite has expired");
+    assert_eq!(KnockError::Refused(RefuseWhy::UsedUp).to_string(), "This invite is used up");
+    assert_eq!(KnockError::Refused(RefuseWhy::Off).to_string(), "This invite is off");
+    assert_eq!(MailboxError::NoRooms.to_string(), "The code server does not take invite links yet");
+}
+
+#[tokio::test]
+async fn a_silent_close_after_listen_reads_as_no_rooms() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    // An older code server hangs up on a message it cannot read, with no error frame.
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (_request, mut ws) = tokio_websockets::ServerBuilder::new().accept(stream).await.unwrap();
+            let _ = futures_util::StreamExt::next(&mut ws).await;
+            let _ = futures_util::SinkExt::close(&mut ws).await;
+        }
+    });
+    let mailbox = WsMailbox::new(url);
+    assert_eq!(mailbox.listen("0123456789abcdef0123456789abcdef", None, DEADLINE).await.err(), Some(MailboxError::NoRooms));
+    assert_eq!(mailbox.knock("0123456789abcdef0123456789abcdef").await, Err(KnockError::Mailbox(MailboxError::NoRooms)));
+    server.await.unwrap();
 }

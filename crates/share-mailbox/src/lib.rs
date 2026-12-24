@@ -1,5 +1,6 @@
 //! The code server (mailbox) for session sharing: nameplates in memory, two WebSocket connections per nameplate, a few
-//! small messages relayed between them. It sees the nameplate and opaque bodies, never the code's words.
+//! small messages relayed between them. Rooms hold a host's invite link: one listener, and guests that knock one at a
+//! time and are handed a nameplate. It sees the nameplate and opaque bodies, never the code's words.
 //!
 //! This is a library: Ktrlr Cloud mounts it at `/codes`. The host does the HTTP upgrade and tells the server which
 //! client it faces. For each upgrade request it calls [`MailboxServer::admit`] with the client's [`RateKey`], answers
@@ -11,6 +12,7 @@ mod connection;
 mod plates;
 pub mod proto;
 mod rate;
+mod rooms;
 mod types;
 
 use std::collections::HashMap;
@@ -22,6 +24,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_websockets::{Limits, ServerBuilder, WebSocketStream};
 
+pub use proto::RefuseWhy;
 pub use rate::{RateKey, RateLimit};
 
 /// Locks `mutex` even when a task panicked while it held it. The counts and nameplates behind these locks are updated
@@ -49,6 +52,10 @@ pub struct MailboxConfig {
     pub max_connections: usize,
     /// Admitted connections per key. Past it `admit` refuses.
     pub max_connections_per_key: usize,
+    /// Rooms alive at once; more listens get `rate_limited`.
+    pub max_rooms: usize,
+    /// Live rooms one key may hold; more listens from it get `rate_limited`.
+    pub max_rooms_per_key: usize,
 }
 
 impl Default for MailboxConfig {
@@ -61,6 +68,8 @@ impl Default for MailboxConfig {
             max_plates_per_key: 3,
             max_connections: 4096,
             max_connections_per_key: 16,
+            max_rooms: 999,
+            max_rooms_per_key: 3,
         }
     }
 }
@@ -78,6 +87,7 @@ pub(crate) struct Shared {
     pub(crate) config: MailboxConfig,
     pub(crate) plates: Mutex<plates::Plates>,
     pub(crate) limiter: Mutex<rate::Limiter>,
+    pub(crate) rooms: Mutex<rooms::Rooms>,
     connections: Mutex<Connections>,
     stop: watch::Sender<bool>,
 }
@@ -130,7 +140,7 @@ pub struct MailboxServer {
 impl MailboxServer {
     pub fn new(config: MailboxConfig) -> Self {
         let limiter = rate::Limiter::new(config.rate);
-        Self { shared: Arc::new(Shared { config, plates: Mutex::default(), limiter: Mutex::new(limiter), connections: Mutex::default(), stop: watch::channel(false).0 }) }
+        Self { shared: Arc::new(Shared { config, plates: Mutex::default(), limiter: Mutex::new(limiter), rooms: Mutex::default(), connections: Mutex::default(), stop: watch::channel(false).0 }) }
     }
 
     /// Counts a connection from `key` against the server's and the key's caps. Call it before the WebSocket upgrade,

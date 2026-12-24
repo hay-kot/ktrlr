@@ -37,5 +37,6 @@ webpki-roots = { version = "1", default-features = false }
 tracing = "0.1"
 
 [dev-dependencies]
+tokio-websockets = { version = "=0.13.4", features = ["server"] }
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs", "test-utils"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "test-util", "io-util"] }

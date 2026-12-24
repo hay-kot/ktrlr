@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use futures_util::SinkExt;
 use share::mailbox::{Mood, Phase, Side};
-use share::{Mailbox, MailboxChannel, MailboxError, Nameplate, WsMailbox};
-use share_mailbox::proto::MAX_CONTROL_FRAMES;
+use share::{KnockError, Listener, Mailbox, MailboxChannel, MailboxError, Nameplate, RefuseWhy, RoomGuest, RoomHost, WsMailbox};
+use share_mailbox::proto::{ClientMsg, ErrorKind, MAX_CONTROL_FRAMES, ServerMsg};
 use share_mailbox::{MailboxConfig, MailboxServer, RateKey, RateLimit, Refused, websocket_builder};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -391,4 +391,208 @@ async fn a_client_leaves_a_server_that_only_pings() {
     });
     let (_, mut channel) = WsMailbox::new(format!("ws://{addr}")).allocate().await.unwrap();
     assert!(matches!(channel.recv().await, Err(MailboxError::Unreachable(_))));
+}
+
+const ROOM: &str = "0123456789abcdef0123456789abcdef";
+const OTHER_ROOM: &str = "fedcba9876543210fedcba9876543210";
+const TTL: Duration = Duration::from_secs(3600);
+
+fn knock_in_background(mailbox: &WsMailbox, room: &'static str) -> JoinHandle<Result<Nameplate, KnockError>> {
+    let mailbox = mailbox.clone();
+    tokio::spawn(async move { mailbox.knock(room).await })
+}
+
+#[tokio::test]
+async fn a_room_hands_one_knocker_a_nameplate() {
+    let mailbox = start(roomy()).await;
+    let mut listener = mailbox.listen(ROOM, None, TTL).await.unwrap();
+    let knocker = knock_in_background(&mailbox, ROOM);
+    let visit = listener.next_knock().await.unwrap();
+    let (nameplate, mut host) = mailbox.allocate().await.unwrap();
+    listener.meet(visit, nameplate).await.unwrap();
+    assert_eq!(knocker.await.unwrap(), Ok(nameplate));
+
+    let mut guest = mailbox.open(nameplate).await.unwrap();
+    guest.send(Phase::Pake, b"hello".to_vec()).await.unwrap();
+    assert_eq!(host.recv().await.unwrap().body, b"hello".to_vec());
+}
+
+#[tokio::test]
+async fn a_refused_knock_tells_the_guest_why() {
+    let mailbox = start(roomy()).await;
+    let mut listener = mailbox.listen(ROOM, None, TTL).await.unwrap();
+    let _busy = hold_clock_still();
+    for why in [RefuseWhy::Expired, RefuseWhy::UsedUp, RefuseWhy::Off] {
+        let knocker = knock_in_background(&mailbox, ROOM);
+        let visit = listener.next_knock().await.unwrap();
+        listener.refuse(visit, why).await.unwrap();
+        assert_eq!(knocker.await.unwrap(), Err(KnockError::Refused(why)));
+        tokio::time::advance(Duration::from_secs(2)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_knock_on_a_room_nobody_holds_finds_no_listener() {
+    let mailbox = start(roomy()).await;
+    assert_eq!(mailbox.knock(OTHER_ROOM).await, Err(KnockError::NoListener));
+}
+
+#[tokio::test]
+async fn a_second_knock_within_two_seconds_is_busy() {
+    let mailbox = start(roomy()).await;
+    let mut listener = mailbox.listen(ROOM, None, TTL).await.unwrap();
+    let _busy = hold_clock_still();
+
+    let first = knock_in_background(&mailbox, ROOM);
+    let visit = listener.next_knock().await.unwrap();
+    assert_eq!(mailbox.knock(ROOM).await, Err(KnockError::Refused(RefuseWhy::Busy)), "one knock in flight");
+    listener.refuse(visit, RefuseWhy::Off).await.unwrap();
+    assert_eq!(first.await.unwrap(), Err(KnockError::Refused(RefuseWhy::Off)));
+
+    assert_eq!(mailbox.knock(ROOM).await, Err(KnockError::Refused(RefuseWhy::Busy)), "an answered knock still holds the gap");
+    tokio::time::advance(Duration::from_millis(1900)).await;
+    assert_eq!(mailbox.knock(ROOM).await, Err(KnockError::Refused(RefuseWhy::Busy)));
+
+    tokio::time::advance(Duration::from_millis(100)).await;
+    let later = knock_in_background(&mailbox, ROOM);
+    let visit = listener.next_knock().await.unwrap();
+    assert_eq!(visit, 2);
+    listener.meet(visit, Nameplate(5)).await.unwrap();
+    assert_eq!(later.await.unwrap(), Ok(Nameplate(5)));
+}
+
+#[tokio::test]
+async fn a_knock_the_host_never_answers_ends_and_frees_the_room() {
+    let mailbox = start(roomy()).await;
+    let mut listener = mailbox.listen(ROOM, None, TTL).await.unwrap();
+    let _busy = hold_clock_still();
+    let silent = knock_in_background(&mailbox, ROOM);
+    listener.next_knock().await.unwrap();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    assert_eq!(silent.await.unwrap(), Err(KnockError::NoListener));
+
+    let next = knock_in_background(&mailbox, ROOM);
+    let visit = listener.next_knock().await.unwrap();
+    listener.meet(visit, Nameplate(9)).await.unwrap();
+    assert_eq!(next.await.unwrap(), Ok(Nameplate(9)));
+}
+
+#[tokio::test]
+async fn a_dropped_listener_keeps_its_room_for_its_token() {
+    let mailbox = start(roomy()).await;
+    let first = mailbox.listen(ROOM, None, TTL).await.unwrap();
+    let token = first.token().to_owned();
+    let _busy = hold_clock_still();
+
+    drop(first);
+    // A knock gets its answer only after the server has seen the listener leave, whichever came first.
+    assert_eq!(mailbox.knock(ROOM).await, Err(KnockError::NoListener));
+    assert_eq!(mailbox.listen(ROOM, None, TTL).await.err(), Some(MailboxError::Unknown), "no token");
+    assert_eq!(mailbox.listen(ROOM, Some("not-the-token"), TTL).await.err(), Some(MailboxError::Unknown), "wrong token");
+
+    tokio::time::advance(Duration::from_secs(119)).await;
+    let second = mailbox.listen(ROOM, Some(&token), TTL).await.unwrap();
+    assert_eq!(second.token(), token, "the same room comes back");
+    drop(second);
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert_eq!(mailbox.knock(ROOM).await, Err(KnockError::NoListener));
+
+    tokio::time::advance(Duration::from_secs(121)).await;
+    let third = mailbox.listen(ROOM, Some(&token), TTL).await.unwrap();
+    assert_ne!(third.token(), token, "the server forgot the room, so this is a new one");
+}
+
+#[tokio::test]
+async fn a_listener_that_leaves_ends_the_knock_in_flight() {
+    let mailbox = start(roomy()).await;
+    let mut listener = mailbox.listen(ROOM, None, TTL).await.unwrap();
+    let knocker = knock_in_background(&mailbox, ROOM);
+    listener.next_knock().await.unwrap();
+    drop(listener);
+    assert_eq!(knocker.await.unwrap(), Err(KnockError::NoListener));
+}
+
+#[tokio::test]
+async fn the_holder_of_the_token_takes_a_held_room_and_the_old_listener_is_closed() {
+    let mailbox = start(roomy()).await;
+    let mut old = mailbox.listen(ROOM, None, TTL).await.unwrap();
+    assert_eq!(mailbox.listen(ROOM, None, TTL).await.err(), Some(MailboxError::Unknown), "a listener holds it");
+    let mut new = mailbox.listen(ROOM, Some(old.token()), TTL).await.unwrap();
+    assert_eq!(old.next_knock().await.err(), Some(MailboxError::Closed));
+
+    let knocker = knock_in_background(&mailbox, ROOM);
+    let visit = new.next_knock().await.unwrap();
+    new.meet(visit, Nameplate(3)).await.unwrap();
+    assert_eq!(knocker.await.unwrap(), Ok(Nameplate(3)));
+}
+
+#[tokio::test]
+async fn a_room_lasts_the_time_its_listener_asked_for() {
+    let mailbox = start(roomy()).await;
+    let mut listener = mailbox.listen(ROOM, None, Duration::from_secs(60)).await.unwrap();
+    let _busy = hold_clock_still();
+    tokio::time::advance(Duration::from_secs(59)).await;
+    let knocker = knock_in_background(&mailbox, ROOM);
+    let visit = listener.next_knock().await.unwrap();
+    listener.meet(visit, Nameplate(1)).await.unwrap();
+    assert_eq!(knocker.await.unwrap(), Ok(Nameplate(1)));
+
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert_eq!(listener.next_knock().await.err(), Some(MailboxError::Expired));
+    assert_eq!(mailbox.knock(ROOM).await, Err(KnockError::NoListener));
+}
+
+#[tokio::test]
+async fn a_key_holds_three_rooms_and_the_server_the_most_it_is_set_to() {
+    let mailbox = start(roomy()).await;
+    assert_eq!((MailboxConfig::default().max_rooms_per_key, MailboxConfig::default().max_rooms), (3, 999));
+    let room = |n: u32| format!("{n:032x}");
+    let mut held = Vec::new();
+    for n in 0..3 {
+        held.push(mailbox.listen(&room(n), None, TTL).await.unwrap());
+    }
+    assert_eq!(mailbox.listen(&room(3), None, TTL).await.err(), Some(MailboxError::RateLimited));
+
+    let small = start(MailboxConfig { max_rooms: 2, max_rooms_per_key: 10, ..roomy() }).await;
+    let _one = small.listen(&room(0), None, TTL).await.unwrap();
+    let _two = small.listen(&room(1), None, TTL).await.unwrap();
+    assert_eq!(small.listen(&room(2), None, TTL).await.err(), Some(MailboxError::RateLimited));
+}
+
+#[tokio::test]
+async fn room_messages_count_against_the_keys_bucket() {
+    let refill = Duration::from_secs(3600);
+    let mailbox = start(MailboxConfig { rate: RateLimit { burst: 2, refill_every: refill }, ..MailboxConfig::default() }).await;
+    let mut listener = mailbox.listen(ROOM, None, TTL).await.unwrap();
+    let knocker = knock_in_background(&mailbox, ROOM);
+    let visit = listener.next_knock().await.unwrap();
+    assert_eq!(mailbox.knock(OTHER_ROOM).await, Err(KnockError::Mailbox(MailboxError::RateLimited)), "listen and knock spent the burst");
+    listener.refuse(visit, RefuseWhy::Off).await.unwrap();
+    assert_eq!(listener.next_knock().await.err(), Some(MailboxError::RateLimited), "so did a refusal, which ends the listener");
+    assert_eq!(knocker.await.unwrap(), Err(KnockError::NoListener));
+}
+
+#[tokio::test]
+async fn an_old_client_message_set_still_works() {
+    let frame = |text: &str| serde_json::from_str::<ClientMsg>(text).unwrap();
+    assert_eq!(frame(r#"{"type":"allocate"}"#), ClientMsg::Allocate);
+    assert_eq!(frame(r#"{"type":"open","nameplate":7}"#), ClientMsg::Open { nameplate: Nameplate(7) });
+    assert_eq!(frame(r#"{"type":"add","phase":"pake","body":"aGk="}"#), ClientMsg::Add { phase: Phase::Pake, body: "aGk=".into() });
+    assert_eq!(frame(r#"{"type":"close","mood":"happy"}"#), ClientMsg::Close { mood: Mood::Happy });
+    let answer = |text: &str| serde_json::from_str::<ServerMsg>(text).unwrap();
+    assert_eq!(answer(r#"{"type":"allocated","nameplate":7}"#), ServerMsg::Allocated { nameplate: Nameplate(7) });
+    assert_eq!(answer(r#"{"type":"opened"}"#), ServerMsg::Opened);
+    assert_eq!(answer(r#"{"type":"error","error":"rate_limited"}"#), ServerMsg::Error { error: ErrorKind::RateLimited });
+
+    let mailbox = start(roomy()).await;
+    let mut listener = mailbox.listen(ROOM, None, TTL).await.unwrap();
+    let (nameplate, mut host, mut guest) = pair_of_channels(&mailbox).await;
+    host.send(Phase::Pake, b"first".to_vec()).await.unwrap();
+    assert_eq!(guest.recv().await.unwrap().body, b"first".to_vec());
+    host.close(Mood::Happy).await.unwrap();
+    assert_eq!(guest.recv().await.err(), Some(MailboxError::Closed));
+    assert_eq!(mailbox.open(nameplate).await.err(), Some(MailboxError::Unknown));
+    let knocker = knock_in_background(&mailbox, ROOM);
+    assert!(listener.next_knock().await.is_ok(), "a room beside nameplates still answers");
+    drop(knocker);
 }

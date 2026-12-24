@@ -37,6 +37,12 @@ pub enum Mood {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MailboxError {
+    #[error("nobody is listening for that invite")]
+    NoListener,
+    /// The code server closed the connection without an answer to a room message: an older server, which reads a
+    /// message it does not know as a reason to hang up.
+    #[error("The code server does not take invite links yet")]
+    NoRooms,
     #[error("no such code")]
     Unknown,
     #[error("the code expired")]

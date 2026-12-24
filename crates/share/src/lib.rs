@@ -5,6 +5,7 @@
 
 mod code;
 mod endpoint;
+mod invite;
 mod link;
 pub mod mailbox;
 mod mailbox_ws;
@@ -19,11 +20,13 @@ mod tests;
 
 pub use code::{Code, CodeError, LINK_PREFIX};
 pub use endpoint::{ALPN, EndpointConfig, PeerAddr, ShareEndpoint};
+pub use invite::{Invite, InviteError, Ticket, TicketError};
 pub use iroh::{EndpointId, RelayUrl};
 pub use link::{Link, LinkError, LinkHandle, LinkReader, LinkWriter, MAX_FRAME, PathInfo};
-pub use mailbox::{Mailbox, MailboxChannel, MailboxError, MemoryMailbox, Nameplate};
-pub use mailbox_ws::{WsChannel, WsMailbox};
+pub use mailbox::{KnockError, Listener, Mailbox, MailboxChannel, MailboxError, MemoryMailbox, Nameplate, RefuseWhy, RoomGuest, RoomHost};
+pub use mailbox_ws::{WsChannel, WsListener, WsMailbox};
 pub use pair::{PairError, Paired};
+pub use pake::Password;
 pub use runtime::{ShareRuntime, Task};
 
 /// A relay on this machine with a self-signed certificate, for the tests of other crates; pair it with

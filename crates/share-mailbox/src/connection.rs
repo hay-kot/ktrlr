@@ -10,8 +10,9 @@ use tokio::time::{Instant, sleep_until, timeout};
 use tokio_websockets::{Message, WebSocketStream};
 
 use crate::plates::{AllocateLimits, Claim};
-use crate::proto::{ClientMsg, ErrorKind, MAX_CONTROL_FRAMES, ServerMsg};
+use crate::proto::{ClientMsg, ErrorKind, MAX_CONTROL_FRAMES, RefuseWhy, ServerMsg};
 use crate::rate::RateKey;
+use crate::rooms::{self, KnockClaim, KnockRefusal, ListenClaim, RoomLimits};
 use crate::{Admission, Shared, locked};
 
 /// How long a closing connection waits for the other end's close frame.
@@ -20,7 +21,7 @@ const CLOSE_GRACE: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(ws: WebSocketStream<S>, shared: Arc<Shared>, admission: Admission) {
-    let connection = Connection { ws, key: admission.key(), handshake_deadline: admission.handshake_deadline(), shared, claim: None, control_frames: 0 };
+    let connection = Connection { ws, key: admission.key(), handshake_deadline: admission.handshake_deadline(), shared, claim: None, room: None, control_frames: 0 };
     connection.run().await;
     drop(admission);
 }
@@ -31,8 +32,16 @@ struct Connection<S> {
     handshake_deadline: Instant,
     shared: Arc<Shared>,
     claim: Option<Claim>,
+    room: Option<RoomRole>,
     /// Pings and pongs the client sent so far.
     control_frames: usize,
+}
+
+/// What a connection does in a room. A connection holds a nameplate or a room role, never both.
+#[derive(Clone)]
+enum RoomRole {
+    Listener(ListenClaim),
+    Knocker(KnockClaim),
 }
 
 enum Next {
@@ -53,6 +62,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         if let Some(claim) = self.claim {
             locked(&self.shared.plates).kill(&claim, ErrorKind::Closed, false);
         }
+        match &self.room {
+            Some(RoomRole::Listener(claim)) => locked(&self.shared.rooms).listener_gone(claim, Instant::now()),
+            Some(RoomRole::Knocker(claim)) => locked(&self.shared.rooms).knock_gone(claim),
+            None => {}
+        }
         // A close waits for the other end and reads on meanwhile; a client past the cap gets no such time.
         if self.control_frames <= MAX_CONTROL_FRAMES {
             let _ = timeout(CLOSE_GRACE, self.ws.close()).await;
@@ -62,7 +76,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     /// Reads and answers until the connection leaves. The error to tell the client on the way out, if any.
     async fn serve(&mut self, tx: &mpsc::UnboundedSender<ServerMsg>, rx: &mut mpsc::UnboundedReceiver<ServerMsg>, stop: &mut tokio::sync::watch::Receiver<bool>) -> Option<ErrorKind> {
         loop {
-            let wake_at = self.claim.map_or(self.handshake_deadline, |claim| claim.expires);
+            let wake_at = match (&self.room, self.claim) {
+                (Some(RoomRole::Listener(claim)), _) => claim.expires,
+                (Some(RoomRole::Knocker(claim)), _) => claim.deadline,
+                (None, Some(claim)) => claim.expires,
+                (None, None) => self.handshake_deadline,
+            };
             let next = tokio::select! {
                 frame = self.ws.next() => match frame {
                     Some(Ok(frame)) if frame.is_text() => match serde_json::from_str(frame.as_text().unwrap_or_default()) {
@@ -76,15 +95,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     _ => Next::Leave(None),
                 },
                 Some(msg) = rx.recv() => {
-                    let leaves = matches!(msg, ServerMsg::Error { .. });
+                    let leaves = matches!(msg, ServerMsg::Error { .. } | ServerMsg::Met { .. } | ServerMsg::Refused { .. });
                     if self.write(&msg).await.is_err() || leaves { Next::Leave(None) } else { Next::Continue }
                 }
-                () = sleep_until(wake_at) => match self.claim {
-                    Some(claim) => {
+                () = sleep_until(wake_at) => match (&self.room, self.claim) {
+                    (Some(RoomRole::Listener(claim)), _) => {
+                        locked(&self.shared.rooms).expire(claim);
+                        Next::Leave(Some(ErrorKind::Expired))
+                    }
+                    (Some(RoomRole::Knocker(_)), _) => Next::Leave(Some(ErrorKind::NoListener)),
+                    (None, Some(claim)) => {
                         locked(&self.shared.plates).kill(&claim, ErrorKind::Expired, false);
                         Next::Leave(Some(ErrorKind::Expired))
                     }
-                    None => Next::Leave(None),
+                    (None, None) => Next::Leave(None),
                 },
                 _ = stop.changed() => Next::Leave(None),
             };
@@ -100,8 +124,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         let reply = |msg: ServerMsg| {
             let _ = tx.send(msg);
         };
-        match (msg, self.claim) {
-            (ClientMsg::Allocate, None) => {
+        let role = self.room.clone();
+        match (msg, self.claim, role) {
+            (ClientMsg::Allocate, None, None) => {
                 if !locked(&shared.limiter).allow(self.key, Instant::now()) {
                     return Next::Leave(Some(ErrorKind::RateLimited));
                 }
@@ -114,23 +139,75 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 );
                 self.claimed(claimed, |claim| Some(ServerMsg::Allocated { nameplate: claim.nameplate }), reply)
             }
-            (ClientMsg::Open { nameplate }, None) => {
+            (ClientMsg::Open { nameplate }, None, None) => {
                 if !locked(&shared.limiter).allow(self.key, Instant::now()) {
                     return Next::Leave(Some(ErrorKind::RateLimited));
                 }
                 let claimed = locked(&shared.plates).open(nameplate, tx.clone());
                 self.claimed(claimed, |_| None, reply)
             }
-            (ClientMsg::Add { phase, body }, Some(claim)) => {
+            (ClientMsg::Add { phase, body }, Some(claim), None) => {
                 let Ok(bytes) = STANDARD.decode(&body) else { return Next::Leave(None) };
                 match locked(&shared.plates).add(&claim, phase, body, bytes.len()) {
                     Ok(()) => Next::Continue,
                     Err(error) => Next::Leave(Some(error)),
                 }
             }
-            (ClientMsg::Close { .. }, Some(claim)) => {
+            (ClientMsg::Close { .. }, Some(claim), None) => {
                 locked(&shared.plates).kill(&claim, ErrorKind::Closed, false);
                 Next::Leave(None)
+            }
+            (ClientMsg::Listen { room, token, ttl_s }, None, None) => {
+                if !rooms::is_room_id(&room) {
+                    return Next::Leave(None);
+                }
+                let now = Instant::now();
+                if !locked(&shared.limiter).allow(self.key, now) {
+                    return Next::Leave(Some(ErrorKind::RateLimited));
+                }
+                let limits = RoomLimits { max_rooms: shared.config.max_rooms, max_per_owner: shared.config.max_rooms_per_key };
+                match locked(&shared.rooms).listen(&room, token.as_deref(), ttl_s, tx.clone(), self.key, limits, now) {
+                    Ok((claim, token)) => {
+                        self.room = Some(RoomRole::Listener(claim));
+                        reply(ServerMsg::Listening { token });
+                        Next::Continue
+                    }
+                    Err(error) => Next::Leave(Some(error)),
+                }
+            }
+            (ClientMsg::Knock { room }, None, None) => {
+                if !rooms::is_room_id(&room) {
+                    return Next::Leave(None);
+                }
+                let now = Instant::now();
+                if !locked(&shared.limiter).allow(self.key, now) {
+                    return Next::Leave(Some(ErrorKind::RateLimited));
+                }
+                match locked(&shared.rooms).knock(&room, tx.clone(), now) {
+                    Ok(claim) => {
+                        self.room = Some(RoomRole::Knocker(claim));
+                        Next::Continue
+                    }
+                    Err(KnockRefusal::NoListener) => Next::Leave(Some(ErrorKind::NoListener)),
+                    Err(KnockRefusal::Busy) => {
+                        reply(ServerMsg::Refused { why: RefuseWhy::Busy });
+                        Next::Continue
+                    }
+                }
+            }
+            (ClientMsg::Meet { visit, nameplate }, None, Some(RoomRole::Listener(claim))) => {
+                if !locked(&shared.limiter).allow(self.key, Instant::now()) {
+                    return Next::Leave(Some(ErrorKind::RateLimited));
+                }
+                locked(&shared.rooms).meet(&claim, visit, nameplate);
+                Next::Continue
+            }
+            (ClientMsg::Refuse { visit, why }, None, Some(RoomRole::Listener(claim))) => {
+                if !locked(&shared.limiter).allow(self.key, Instant::now()) {
+                    return Next::Leave(Some(ErrorKind::RateLimited));
+                }
+                locked(&shared.rooms).refuse(&claim, visit, why);
+                Next::Continue
             }
             _ => Next::Leave(None),
         }

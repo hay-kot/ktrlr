@@ -1275,6 +1275,7 @@ fn mailbox_failure(error: &MailboxError) -> String {
         MailboxError::Closed => WRONG_CODE.to_owned(),
         MailboxError::RateLimited => "The code server is busy with too many tries. Wait a minute and try again.".to_owned(),
         MailboxError::Unreachable(why) => format!("Couldn't reach the code server ({why}). Check your connection and share.code_server."),
+        MailboxError::NoListener | MailboxError::NoRooms => error.to_string(),
     }
 }
 
