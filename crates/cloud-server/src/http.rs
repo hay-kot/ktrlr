@@ -1159,15 +1159,29 @@ mod tests {
     }
 
     #[test]
-    fn a_known_browser_that_is_refused_hears_the_shorter_of_its_two_waits() {
-        let codes = SignInLimits::codes();
-        let ask = |now| codes.allow("9.9.9.9", Some("laptop"), ADA, now);
-        for now in [0, 0, 0, 19 * MINUTE, 19 * MINUTE, 19 * MINUTE] {
-            assert_eq!(ask(now), Ok(()), "three codes of its own and three as a stranger");
+    fn one_address_gets_ten_codes_and_thirty_checks_whatever_the_emails() {
+        for (limits, per_ip) in [(SignInLimits::codes(), 10), (SignInLimits::checks(), 30)] {
+            let taken = (0..40).filter(|n| limits.allow("6.6.6.6", None, &format!("person{n}@example.com"), 0).is_ok()).count();
+            assert_eq!(taken, per_ip);
         }
-        let wait = ask(19 * MINUTE + MINUTE / 2).unwrap_err();
-        assert!(wait <= 31, "its own next code comes at minute 20, in 30 seconds: {wait}");
-        assert_eq!(ask(20 * MINUTE + 1000), Ok(()));
+    }
+
+    #[test]
+    fn a_known_browser_that_is_refused_hears_the_shorter_of_its_two_waits() {
+        const LAPTOP: Option<&str> = Some("laptop");
+        for (first, second) in [(LAPTOP, None), (None, LAPTOP)] {
+            let codes = std::iter::repeat_with(SignInLimits::codes)
+                .find(|codes| !codes.per_client_email.share_a_bucket(&format!("browser laptop {ADA}"), &format!("9.9.9.9 {ADA}")))
+                .expect("two keys seldom share a bucket");
+            for (known, now) in [(first, 0), (second, 19 * MINUTE)] {
+                for _ in 0..3 {
+                    assert_eq!(codes.allow("9.9.9.9", known, ADA, now), Ok(()));
+                }
+            }
+            let wait = codes.allow("9.9.9.9", LAPTOP, ADA, 19 * MINUTE + MINUTE / 2).unwrap_err();
+            assert!((30..=31).contains(&wait), "{first:?} spent its codes first and gets one at minute 20, in 30 seconds: {wait}");
+            assert_eq!(codes.allow("9.9.9.9", LAPTOP, ADA, 20 * MINUTE + 1000), Ok(()));
+        }
     }
 
     #[test]

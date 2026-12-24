@@ -120,6 +120,12 @@ impl Limiter {
         (self.hasher.hash_one(key) % slots as u64) as usize
     }
 
+    /// Whether two keys landed on the same bucket, which a test of both has to rule out.
+    #[cfg(test)]
+    pub(crate) fn share_a_bucket(&self, a: &str, b: &str) -> bool {
+        self.slot(a, SLOTS) == self.slot(b, SLOTS)
+    }
+
     /// Ok when `key` may go ahead at `now` (unix ms). Otherwise the whole seconds, at least one, until it may:
     /// the value for `Retry-After`. A refused call spends nothing.
     pub fn allow(&self, key: &str, now: i64) -> Result<(), u64> {
