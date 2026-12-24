@@ -859,7 +859,8 @@ impl FoldApi for Fold {
         !self.running && self.streaming.is_none() && self.dialogs.is_empty()
     }
 
-    /// An extension can ask without a run, and pi never says that it stopped waiting.
+    /// An extension can ask without a run, and pi never says that it stopped waiting. That includes an extension that drops its
+    /// own dialog with an AbortSignal: the card then stays, and holds the queue, until the person answers or stops.
     fn questions_outlive_turns(&self) -> bool {
         true
     }

@@ -18994,6 +18994,9 @@ done
     assert_eq!((queued_texts(&view), prompts()), (vec!["next".to_owned()], 1), "{view}");
     let row = conn.call("session.show", json!({"session": id})).unwrap();
     assert_eq!(row["agents"][0]["outside_turn"], true, "a hub reads it from the row: {row}");
+    let rows = conn.call("notification.list", json!({})).unwrap();
+    let events: Vec<_> = rows["notifications"].as_array().unwrap().iter().map(|r| r["event"].as_str().unwrap()).collect();
+    assert_eq!(events, ["needs_you"], "the run that settled raises no finished: {rows}");
     conn.call("conversation.answer", json!({"session": id, "request": "d1", "answers": {"answer": ["Yes"]}})).unwrap();
     conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty() && prompts() == 2);
     conn.call("session.stop", json!({"session": id})).unwrap();
@@ -19058,6 +19061,72 @@ done
     let id = open(&mut conn, "anew");
     conn.call("conversation.new", json!({"session": id})).expect("no turn runs that it could end");
     conn.call("session.stop", json!({"session": id})).unwrap();
+    let id = open(&mut conn, "to-terminal");
+    let view = conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).expect("no turn runs that it could end");
+    assert_eq!(view["view"], "terminal", "{view}");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_question_no_turn_asked_does_not_hold_back_a_swap_to_another_agent() {
+    const ASKING_PI: &str = r#"#!/bin/sh
+printf '{"type":"extension_ui_request","id":"d0","method":"confirm","title":"Trust?"}\n'
+while IFS= read -r line; do :; done
+"#;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("swap-asks");
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
+    let pi = executable(&bin.join("pi"), ASKING_PI);
+    let id = create_id(&mut conn, json!({"name": "swap-asks", "path": folder, "agent": claude.to_string_lossy()}));
+    let started = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let claude_id = started["agent_session_id"].as_str().unwrap();
+    std::fs::write(claude_project(&h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(claude_id, &folder)).unwrap();
+    conn.call("session.switch", json!({"session": id, "to": pi.to_string_lossy()})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["agent"] == "pi" && v["status"] == "blocked" && v["turn_started_at"].is_null());
+
+    let back = conn.call("session.switch", json!({"session": id, "to": claude.to_string_lossy()})).expect("no turn runs that it could end");
+    assert_eq!(first_agent(&back)["driver"], "claude", "{back}");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+}
+
+/// codex takes a mode and claude an effort only with a new process, which takes what the old one still asked with it.
+#[cfg(unix)]
+#[test]
+fn a_new_mode_or_effort_ends_a_question_no_turn_asked_with_its_process() {
+    const LATE_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
+  printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"ok"}]}}'
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+  printf '%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"a.txt"},"tool_use_id":"toolu_1"}}'
+done
+"#;
+    let asks = r#"      printf '%s\n' '{"method":"item/commandExecution/requestApproval""#;
+    let late_codex = STUB_CODEX.replace(asks, &format!("      printf '%s\\n' '{}'\n{asks}", r#"{"method":"turn/completed","params":{"turn":{"id":"tu-1","status":"completed"}}}"#));
+    assert_ne!(late_codex, STUB_CODEX);
+    let h = Harness::start();
+    let mut conn = h.conn();
+    for (agent, stub, op, key, value) in [("codex", late_codex.as_str(), "conversation.mode", "mode", "read-only"), ("claude", LATE_CLAUDE, "conversation.model", "effort", "high")] {
+        let program = executable(&h.dir.path().join("bin").join(agent), stub);
+        let id = create_id(&mut conn, json!({"name": agent, "path": h.folder(agent), "agent": program.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "blocked" && v["turn_started_at"].is_null());
+        let mut sub = h.conn();
+        sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+        let changed = conn.call(op, json!({"session": id, (key): value})).unwrap_or_else(|e| panic!("{agent}: no turn runs that it could end: {e}"));
+        assert_eq!((changed["status"].as_str(), changed[key].as_str()), (Some("stopped"), Some(value)), "{agent}: {changed}");
+        let view = sub.event_matching(|event, data| event == "conversation.changed" && data["items"].is_array());
+        let items = view["items"].as_array().unwrap();
+        let cards: Vec<_> = items.iter().filter(|i| i["kind"] == "tool").map(|i| (i["tool"]["status"].as_str(), i["tool"]["request"].as_str())).collect();
+        assert_eq!(cards, [(Some("lost"), None)], "{agent}: the card ended with its process: {view}");
+        assert!(items.iter().all(|i| i["event"]["kind"] != "interrupted"), "{agent}: the turn was over: {view}");
+        conn.call("session.stop", json!({"session": id})).unwrap();
+    }
 }
 
 #[cfg(unix)]

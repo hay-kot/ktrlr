@@ -679,6 +679,18 @@ impl Conversation {
         self.process.take()
     }
 
+    /// Takes the process away between turns, for a setting that only a new one takes. A question it still asked ends with it. Answers
+    /// whether the items changed too.
+    fn take_process_between_turns(&mut self) -> (Option<Process>, bool) {
+        let Some(process) = self.take_process() else { return (None, false) };
+        self.driver = None;
+        self.asking.clear();
+        self.status = ConversationStatus::Stopped;
+        let changed = self.end_cut_off_turn(ConversationStatus::Idle, now_ms());
+        self.end_turn();
+        (Some(process), changed)
+    }
+
     /// Takes in what the agent's extensions changed of what they show. Answers whether anything looks different now.
     fn show_extension_ui(&mut self, changes: Vec<ExtensionUi>) -> bool {
         let mut moved = false;
@@ -2662,6 +2674,10 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, brak
     view_of(&inner.state(), &slot.key, agent.as_str(), false).map(|view| (view, item_id))
 }
 
+/// Above every system's highest pid. `stop_process` kills the group of the pid it is given, and group 1 reads as "every process" on Linux.
+#[cfg(test)]
+const NO_SUCH_PID: u32 = i32::MAX as u32;
+
 /// A codex conversation under `key` whose brake holds (Read only chosen and confirmed, settings locked to the host, host check clean) and
 /// whose protocol cannot steer, so a message sent while `working` would wait for the turn to end. No codex steers that way today, which is
 /// why only a test can reach the refusal for it.
@@ -2679,7 +2695,7 @@ pub(crate) fn install_a_braked_conversation_that_cannot_steer(state: &mut State,
     let conversation = state.conversations.by_key.entry(key.clone()).or_default();
     conversation.agent = Some(Agent::Codex);
     conversation.status = if working { ConversationStatus::Working } else { ConversationStatus::Idle };
-    conversation.process = Some(Process { stdin, child: None, pid: 1, generation: 1, run: "r".into(), host: None });
+    conversation.process = Some(Process { stdin, child: None, pid: NO_SUCH_PID, generation: 1, run: "r".into(), host: None });
     conversation.driver = Some(Box::new(acp::Fold::new("gemini", None, "/w")));
     conversation.reported_mode = Some("read-only".into());
     conversation.approval = Some(codex_host::Approval::of_reply(&json!({"approvalPolicy": "on-request", "sandbox": {"type": "readOnly", "networkAccess": false}, "approvalsReviewer": "user"})));
@@ -3181,7 +3197,7 @@ fn keep_news(conversation: &mut Conversation, news: ModelNews) -> bool {
 fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<ConversationView, RpcError> {
     let (slot, agent) = conversation_session(inner, &input.session, input.terminal.as_deref())?;
     let session = &slot.session;
-    let (live, stopped) = {
+    let (live, (stopped, items_changed)) = {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
         check_mode(conversation, agent, &input.mode)?;
@@ -3189,19 +3205,13 @@ fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<Conversatio
         conversation.mode_before = slot.agent.mode.clone();
         if agent.adapter().sets_mode_live() {
             let stdin = conversation.process.as_ref().map(|p| Arc::clone(&p.stdin));
-            (stdin.zip(conversation.driver.as_mut().map(|d| d.set_mode(&input.mode))), None)
+            (stdin.zip(conversation.driver.as_mut().map(|d| d.set_mode(&input.mode))), (None, false))
         } else {
             // codex takes its approval policy and sandbox when the thread opens, so the mode needs a new process.
             if conversation.turn_runs() {
                 return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("change the mode when its turn ends"));
             }
-            let process = conversation.take_process();
-            if process.is_some() {
-                conversation.driver = None;
-                conversation.status = ConversationStatus::Stopped;
-                conversation.asking.clear();
-            }
-            (None, process)
+            (None, conversation.take_process_between_turns())
         }
     };
     stop_process(stopped);
@@ -3213,6 +3223,9 @@ fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<Conversatio
         }
     }
     let mut state = inner.state();
+    if items_changed {
+        publish_restarted(&mut state, &slot.key);
+    }
     publish_changed(&mut state, &slot.key);
     view_of(&state, &slot.key, agent.as_str(), false)
 }
@@ -3244,7 +3257,7 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
     let session = &slot.session;
     let (model, effort) = (input.model.as_deref(), input.effort.as_deref());
     let settings = settings_of(&slot.agent);
-    let (stdin, stopped, records, effort_prop) = {
+    let (stdin, stopped, items_changed, records, effort_prop) = {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
         let current = settings.model.or(conversation.seen_model.as_deref());
@@ -3259,13 +3272,7 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
         }
         conversation.error = None;
         conversation.model_before = settings.model.map(str::to_owned);
-        let stopped = restart.then(|| conversation.take_process()).flatten();
-        if stopped.is_some() {
-            conversation.driver = None;
-            conversation.status = ConversationStatus::Stopped;
-            conversation.asking.clear();
-            conversation.end_turn();
-        }
+        let (stopped, items_changed) = if restart { conversation.take_process_between_turns() } else { (None, false) };
         let stdin = conversation.process.as_ref().map(|p| Arc::clone(&p.stdin));
         let records = conversation.driver.as_mut().map(|d| d.choose(model, effort)).unwrap_or_default();
         // A new model may not take the effort the session had; the agent would refuse or clamp it.
@@ -3275,7 +3282,7 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
             (None, Some(old)) if !keeps(old) => Some(None),
             _ => None,
         };
-        (stdin, stopped, records, effort_prop)
+        (stdin, stopped, items_changed, records, effort_prop)
     };
     stop_process(stopped);
     let (model_value, effort_value) = (model.map(str::to_owned), effort_prop);
@@ -3293,6 +3300,9 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
         }
     }
     let mut state = inner.state();
+    if items_changed {
+        publish_restarted(&mut state, &slot.key);
+    }
     publish_changed(&mut state, &slot.key);
     view_of(&state, &slot.key, agent.as_str(), false)
 }
@@ -4954,6 +4964,44 @@ mod tests {
             let state = daemon.inner.state();
             let conversation = &state.conversations.by_key[&key];
             assert_eq!((conversation.status, conversation.turn_started_at), (ConversationStatus::Blocked, None), "gone: {gone}");
+        }
+    }
+
+    /// Only a turn that runs keeps an agent that stopped reading: a question left open has nothing to lose.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_that_stopped_reading_ends_under_a_question_no_turn_asked_and_stays_while_a_turn_runs() {
+        const SHORT: Limits = Limits { reads: Duration::from_millis(100), starts: Duration::from_millis(100) };
+        for (sends, turn_runs) in [(true, false), (true, true), (false, false), (false, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let daemon = crate::Daemon::open_for_test(dir.path());
+            let key = ConvKey::new("s-1", "pi");
+            let (ours, _agents) = std::os::unix::net::UnixStream::pair().unwrap();
+            let stdin = Arc::new(AgentInput::new(Pipe::new(ours).unwrap(), None, false, SHORT).unwrap());
+            stdin.has_read();
+            let stuck = stdin.push(&json!({ "image": "x".repeat(4 * 1024 * 1024) }), None);
+            {
+                let mut state = daemon.inner.state();
+                install_a_braked_conversation_that_cannot_steer(&mut state, &key, false);
+                let conversation = state.conversations.by_key.get_mut(&key).unwrap();
+                conversation.agent = Some(Agent::Pi);
+                conversation.driver = Some(Box::new(pi::Fold::default()));
+                (conversation.status, conversation.turn_started_at) = (ConversationStatus::Blocked, turn_runs.then_some(7));
+                conversation.asking.insert("d1".into(), json!({}));
+                conversation.process.as_mut().unwrap().stdin = Arc::clone(&stdin);
+                if sends {
+                    conversation.pending.push(Pending { id: "m1".into(), began: false, draft: Draft { text: "look".into(), ..Draft::default() }, runs: Vec::new(), way: Way::Sent(stuck.clone()) });
+                }
+            }
+            if sends {
+                deliver_message(&daemon.inner, &key, "m1", &stdin, &[stuck], || {}).unwrap_err();
+            } else {
+                end_if_deaf(&daemon.inner, &key, 1, &stuck, &stdin);
+            }
+            let state = daemon.inner.state();
+            let conversation = &state.conversations.by_key[&key];
+            assert_eq!(conversation.process.is_some(), turn_runs, "sends: {sends}");
+            assert_eq!(conversation.status, if turn_runs { ConversationStatus::Blocked } else { ConversationStatus::Stopped }, "sends: {sends}");
         }
     }
 
