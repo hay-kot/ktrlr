@@ -14,10 +14,11 @@ use sessions::pr::PullRequest;
 use sessions::ship::{PrChange, PrDraft, Reaction, ShipLayer, ShipSettings, ShipState, pr_changes, reaction};
 use sessions::view::{Role, SessionAgent};
 use sessions::{AgentState, Session};
-use sessions::{NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
+use sessions::{NewNotification, Notification, NotificationKind, NotificationLevel, NotificationTarget};
 
 use crate::agent_sessions::{forge_of, publish, resolve as resolve_session};
 use crate::config::Config;
+use crate::errors::store_error;
 use crate::forge::{Forge, github_branch};
 use crate::github::{ApiCall, api};
 use crate::{Inner, Router, State, lock};
@@ -29,6 +30,8 @@ const MAX_ANSWER: usize = 1 << 20;
 pub(crate) const OWN_NS: &str = "session.ship";
 
 /// The kv namespace of the agent each session's pull request messages go to, keyed by bare session id. A session with none sends them as `session.send` does.
+/// The source of the notifications of pull request reactions.
+pub(crate) const SOURCE: &str = "ship";
 const AGENT_NS: &str = "session.ship.agent";
 
 fn own_agent(state: &State, session: &str) -> Option<String> {
@@ -178,14 +181,23 @@ fn notify(inner: &Arc<Inner>, d: &Due, level: NotificationLevel, detail: Option<
     let what = format!("{}: {}", d.session.name, d.pr.title);
     let body = detail.map_or_else(|| what.clone(), |detail| format!("{what}\n{detail}"));
     let target = NotificationTarget::session(d.session.id.clone());
-    let new = NewNotification::raised(LOCAL, NotificationKind::Agent, level, title(d), Some(body.clone()), Some("ship".to_owned()), target).opening(Some(d.pr.url.clone()));
+    let new = NewNotification::raised(LOCAL, NotificationKind::Agent, level, title(d), Some(body), Some(SOURCE.to_owned()), target).opening(Some(d.pr.url.clone()));
     let mut state = inner.state();
-    if let Err(e) = crate::notifications::append(&mut state, &new) {
-        tracing::warn!(session = %d.session.id, error = %e.message, "cannot store a pull request notification");
+    match crate::notifications::append(&mut state, &new) {
+        // A hub that links to this machine appends its own row from this event, since only the hub's apps and phones are the person's.
+        Ok(row) => state.hub.publish(Topic::Sessions, "ship.notify", notify_data(&row)),
+        Err(e) => tracing::warn!(session = %d.session.id, error = %e.message, "cannot store a pull request notification"),
     }
-    // A hub that links to this machine appends its own row from this event, since only the hub's apps and phones are the person's.
-    let data = json!({ "machine": LOCAL, "session": d.session.id, "level": level.as_str(), "title": title(d), "body": body, "target_url": d.pr.url });
-    state.hub.publish(Topic::Sessions, "ship.notify", data);
+}
+
+fn notify_data(row: &Notification) -> Value {
+    json!({ "machine": LOCAL, "session": row.target.session, "level": row.level.as_str(), "title": row.title, "body": row.body, "target_url": row.target_url, "notification": row.id })
+}
+
+/// This machine's unread pull request notifications, oldest first, for a hub whose link was down when they were raised.
+pub(crate) fn unread(state: &State) -> Result<Vec<Value>, RpcError> {
+    let rows = state.sessions.notifications(None, 1000, true, Some(NotificationKind::Agent), Some(LOCAL)).map_err(store_error)?;
+    Ok(rows.iter().rev().filter(|row| row.source.as_deref() == Some(SOURCE)).map(notify_data).collect())
 }
 
 /// What the agent reads. It names the pull request and the gh command that shows the problem, and keeps the agent off GitHub's
@@ -361,7 +373,7 @@ mod tests {
     use ktrlr_kernel::Timestamp;
 
     fn agent(name: &str, state: AgentState, active: i64) -> SessionAgent {
-        SessionAgent { name: name.to_owned(), driver: None, view: "terminal".to_owned(), state, conversation: None, terminal: None, status: None, active_at: Some(Timestamp(active)) }
+        SessionAgent { question: None, name: name.to_owned(), driver: None, view: "terminal".to_owned(), state, conversation: None, terminal: None, status: None, active_at: Some(Timestamp(active)) }
     }
 
     #[test]

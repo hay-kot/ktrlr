@@ -1059,6 +1059,13 @@ impl Conversations {
         }
     }
 
+    /// What the agent `agent` waits for the person to answer, in words: its questions, or the tool it wants to run.
+    pub(crate) fn question(&self, session: &str, agent: &str) -> Option<String> {
+        let conversation = self.by_key.get(&ConvKey::new(session, agent)).filter(|c| c.status == ConversationStatus::Blocked)?;
+        let tool = conversation.transcript.items.iter().rev().filter_map(|i| i.tool.as_ref()).find(|t| t.status == ToolStatus::Asking)?;
+        question_of(tool)
+    }
+
     fn keys_of(&self, session: &str) -> Vec<ConvKey> {
         self.by_key.keys().filter(|k| k.session == session).cloned().collect()
     }
@@ -1087,6 +1094,24 @@ impl Conversations {
         }
         stopped
     }
+}
+
+/// The longest question a session row and a notification carry. The conversation has the whole of it.
+const QUESTION_CHARS: usize = 500;
+
+fn question_of(tool: &ktrlr_ops::agent::conversation::ToolCall) -> Option<String> {
+    let asked: Vec<&str> = tool.input["questions"].as_array().into_iter().flatten().filter_map(|q| q["question"].as_str()).filter(|q| !q.is_empty()).collect();
+    let text = if !asked.is_empty() {
+        asked.join("\n")
+    } else if tool.name.is_empty() {
+        return None;
+    } else {
+        match ["command", "file_path", "description", "path"].iter().find_map(|key| tool.input[key].as_str()) {
+            Some(subject) => format!("Allow {}: {subject}", tool.name),
+            None => format!("Allow {}?", tool.name),
+        }
+    };
+    Some(clip_words(&text, QUESTION_CHARS))
 }
 
 const ENDED_UNREAD: &str = "The agent ended before it read this message.";

@@ -219,8 +219,9 @@ fn append_notify_row(state: &mut State, machine: &str, data: &Value) {
 fn append_ship_row(state: &mut State, machine: &str, data: &Value) {
     let (Some(title), Some(session)) = (data["title"].as_str(), data["session"].as_str()) else { return };
     let level = data["level"].as_str().and_then(NotificationLevel::parse).unwrap_or(NotificationLevel::Info);
-    let new = NewNotification::raised(machine, NotificationKind::Agent, level, title, data["body"].as_str().map(str::to_owned), Some("ship".to_owned()), NotificationTarget::session(session))
-        .opening(data["target_url"].as_str().and_then(::inbox::notify::http_url));
+    let new =
+        NewNotification::raised(machine, NotificationKind::Agent, level, title, data["body"].as_str().map(str::to_owned), Some(crate::ship::SOURCE.to_owned()), NotificationTarget::session(session))
+            .opening(data["target_url"].as_str().and_then(::inbox::notify::http_url));
     if let Err(error) = crate::notifications::append(state, &new) {
         tracing::warn!(%machine, error = %error.message, "cannot keep a pull request notification of a machine");
     }
@@ -272,6 +273,8 @@ fn qualified(machine: &str, mut snapshot: Snapshot) -> Snapshot {
         reviews: snapshot.reviews,
         inbox: snapshot.inbox,
         memories: snapshot.memories,
+        // The hub's own rows stand for them.
+        ship: None,
     }
 }
 
@@ -282,14 +285,21 @@ pub(super) fn apply_snapshot(inner: &Inner, machine: &str, seq: u64, snapshot: S
     }
     let mut state = inner.state();
     state.links.seqs.insert(machine.to_owned(), seq);
-    // The first snapshot of a link is the state before the hub looked: not news. A later one replaces events that were dropped.
-    let first = method == "snapshot";
     if let Some(rows) = &snapshot.sessions {
         save_rows(&mut state, machine, SESSIONS, rows);
         let listed: Vec<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
-        state.linked_agents.retain(machine, |session| !first && listed.contains(&session));
+        let quiet = state.linked_agents.first_look(machine);
+        state.linked_agents.retain(machine, |session| listed.contains(&session));
+        if method == "snapshot" {
+            state.linked_agents.forget_starts(machine);
+        }
         for row in rows {
-            watch_agents(&mut state, machine, row, first);
+            watch_agents(&mut state, machine, row, quiet);
+        }
+    }
+    if let Some(rows) = &snapshot.ship {
+        for row in state.linked_agents.missed_ship_rows(machine, rows) {
+            append_ship_row(&mut state, machine, &row);
         }
     }
     if let Some(rows) = &snapshot.tasks {
@@ -383,7 +393,12 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
             watch_agents(&mut state, machine, &event.data, false);
         }
         Topic::Sessions if event.kind == "conversation.changed" => state.linked_agents.conversation(machine, &event.data),
-        Topic::Sessions if event.kind == "ship.notify" => append_ship_row(&mut state, machine, &event.data),
+        Topic::Sessions if event.kind == "ship.notify" => {
+            append_ship_row(&mut state, machine, &event.data);
+            if let Some(id) = event.data["notification"].as_i64() {
+                state.linked_agents.took_ship_row(machine, id);
+            }
+        }
         Topic::Sessions if event.kind == "ask.changed" => crate::asks::remote_event(&mut state, machine, &event.data),
         Topic::Tasks => apply_task_to_cache(&mut state, machine, &event.kind, &event.data),
         // The event carries the machine's whole list, so the cache is replaced, not patched.

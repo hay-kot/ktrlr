@@ -3,7 +3,7 @@
 //! the core forwards, so the history is complete for code sessions, chats, path sessions and
 //! plain terminals, whether or not an app pane shows them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -181,6 +181,11 @@ impl Tracker {
         std::mem::take(&mut self.answered)
     }
 
+    /// The terminals whose agent waits for the person now.
+    fn waiting(&self) -> BTreeSet<String> {
+        self.terminals.iter().filter(|(_, known)| waits(known.word.as_deref()) && !known.sub_agent).map(|(address, _)| address.clone()).collect()
+    }
+
     fn forget(&mut self, address: &str) {
         if self.terminals.remove(address).is_some_and(|known| waits(known.word.as_deref())) {
             self.answered.push(address.to_owned());
@@ -255,10 +260,28 @@ pub(crate) fn view_agent_moved(state: &mut State, session: &str, agent: &str) {
     }
     let Some(found) = word.and_then(|word| alert(prev, Some(word))) else { return };
     let Ok(record) = state.sessions.get(session) else { return };
-    let raised = Raised { alert: found, machine: LOCAL_MACHINE.to_owned(), terminal: None, session: Some(session.to_owned()), agent_name: Some(agent.to_owned()), agent: None, msg: None, title: None };
+    let raised = Raised {
+        alert: found,
+        machine: LOCAL_MACHINE.to_owned(),
+        terminal: None,
+        session: Some(session.to_owned()),
+        agent_name: Some(agent.to_owned()),
+        agent: None,
+        msg: state.conversations.question(session, agent),
+        title: None,
+    };
     if let Err(e) = crate::notifications::append(state, &notification(&raised, Some(&record.name))) {
         tracing::error!(error = %e.message, "cannot record an agent alert");
     }
+}
+
+/// Whether the agent in the conversation view waits for the person now, as far as this daemon knows.
+pub(crate) fn conversation_waits(state: &State, machine: &str, session: &str, agent: &str) -> bool {
+    let key = (session.to_owned(), agent.to_owned());
+    if machine == LOCAL_MACHINE {
+        return waits(state.live.view_agent_words.get(&key).copied());
+    }
+    state.linked_agents.agents.get(machine).and_then(|agents| agents.get(&key)).is_some_and(|known| waits(known.word.as_deref()))
 }
 
 #[derive(Default)]
@@ -271,14 +294,45 @@ struct LinkedAgent {
 /// The conversation agents of linked machines, by machine, then session and agent. A linked machine's terminals reach the watch
 /// above through core; its conversation agents show only in its session events.
 #[derive(Default)]
-pub(crate) struct Linked(BTreeMap<String, BTreeMap<(String, String), LinkedAgent>>);
+pub(crate) struct Linked {
+    agents: BTreeMap<String, BTreeMap<(String, String), LinkedAgent>>,
+    /// The machines this daemon run had a snapshot of. What changed on one of them while its link was down is news.
+    seen: BTreeSet<String>,
+    /// The newest pull request notification this hub took from each machine, by its id there.
+    ship_rows: BTreeMap<String, i64>,
+}
 
 impl Linked {
+    /// Whether this is the first snapshot of `machine` in this daemon run. It shows the state before the hub looked, which is not news.
+    pub(crate) fn first_look(&mut self, machine: &str) -> bool {
+        self.seen.insert(machine.to_owned())
+    }
+
     /// Keeps the agents of `machine`'s sessions that `keep` accepts.
     pub(crate) fn retain(&mut self, machine: &str, keep: impl Fn(&str) -> bool) {
-        if let Some(agents) = self.0.get_mut(machine) {
+        if let Some(agents) = self.agents.get_mut(machine) {
             agents.retain(|(session, _), _| keep(session));
         }
+    }
+
+    /// Forgets which conversations were starting: the event that ends a start may have come while the link was down.
+    pub(crate) fn forget_starts(&mut self, machine: &str) {
+        self.agents.get_mut(machine).into_iter().flat_map(|agents| agents.values_mut()).for_each(|known| known.starting = false);
+    }
+
+    /// The hub took the machine's pull request notification `id` from an event.
+    pub(crate) fn took_ship_row(&mut self, machine: &str, id: i64) {
+        self.ship_rows.insert(machine.to_owned(), id);
+    }
+
+    /// Of the unread pull request notifications a snapshot of the machine lists, the ones that came while the link was down. None
+    /// of them the first time: the hub cannot tell which are old.
+    pub(crate) fn missed_ship_rows(&mut self, machine: &str, rows: &[Value]) -> Vec<Value> {
+        let id = |row: &Value| row["notification"].as_i64().unwrap_or_default();
+        let last = self.ship_rows.get(machine).copied();
+        let newest = rows.iter().map(id).max().or(last).unwrap_or_default();
+        self.ship_rows.insert(machine.to_owned(), newest);
+        rows.iter().filter(|row| last.is_some_and(|last| id(row) > last)).cloned().collect()
     }
 
     /// A `conversation.changed` of the machine, which alone tells a start from work.
@@ -286,7 +340,7 @@ impl Linked {
         let agent = view["agent_name"].as_str().or_else(|| view["terminal"].as_str());
         let (Some(session), Some(agent)) = (view["session"].as_str(), agent) else { return };
         let key = (session.to_owned(), agent.to_owned());
-        self.0.entry(machine.to_owned()).or_default().entry(key).or_default().starting = view["status"] == "starting";
+        self.agents.entry(machine.to_owned()).or_default().entry(key).or_default().starting = view["status"] == "starting";
     }
 }
 
@@ -295,9 +349,12 @@ impl Linked {
 pub(crate) fn linked_session(state: &mut State, machine: &str, row: &Value, quiet: bool) {
     let Some(session) = row["id"].as_str() else { return };
     let Some(agents) = row["agents"].as_array() else { return };
+    if let Some(known) = state.linked_agents.agents.get_mut(machine) {
+        known.retain(|(of, name), _| of != session || agents.iter().any(|view| view["name"].as_str() == Some(name)));
+    }
     for view in agents {
         let Some(name) = view["name"].as_str() else { continue };
-        let known = state.linked_agents.0.entry(machine.to_owned()).or_default().entry((session.to_owned(), name.to_owned())).or_default();
+        let known = state.linked_agents.agents.entry(machine.to_owned()).or_default().entry((session.to_owned(), name.to_owned())).or_default();
         let in_view = view["view"] == AgentView::Conversation.as_str();
         let word = in_view.then(|| view["status"].as_str().map(|word| if known.starting { "idle" } else { word }.to_owned())).flatten();
         let prev = std::mem::replace(&mut known.word, word.clone());
@@ -306,7 +363,16 @@ pub(crate) fn linked_session(state: &mut State, machine: &str, row: &Value, quie
             crate::push::agent_answered(state, machine, session, name);
         }
         let Some(found) = word.as_deref().and_then(|word| alert(prev.as_deref(), Some(word))).filter(|_| !quiet) else { continue };
-        let raised = Raised { alert: found, machine: machine.to_owned(), terminal: None, session: Some(session.to_owned()), agent_name: Some(name.to_owned()), agent: None, msg: None, title: None };
+        let raised = Raised {
+            alert: found,
+            machine: machine.to_owned(),
+            terminal: None,
+            session: Some(session.to_owned()),
+            agent_name: Some(name.to_owned()),
+            agent: None,
+            msg: view["question"].as_str().map(str::to_owned),
+            title: None,
+        };
         if let Err(e) = crate::notifications::append(state, &notification(&raised, row["name"].as_str())) {
             tracing::error!(error = %e.message, "cannot record an agent alert of a linked machine");
         }
@@ -325,6 +391,7 @@ fn watch(inner: &Arc<Inner>) {
     let mut backoff = Duration::from_secs(1);
     // Kept across streams: a status change while core was unreachable shows in the next snapshot.
     let mut tracker = Tracker::default();
+    let mut waiting = BTreeSet::new();
     while !inner.stopping.load(Ordering::SeqCst) {
         match inner.terminals.watch() {
             Ok(mut stream) => {
@@ -334,6 +401,11 @@ fn watch(inner: &Arc<Inner>) {
                     // One change at a time: an agent answered and asking again in one batch keeps its new note.
                     for change in &changes {
                         let raised = tracker.apply(change);
+                        let now = tracker.waiting();
+                        if now != waiting {
+                            inner.state().push.waiting_terminals.clone_from(&now);
+                            waiting = now;
+                        }
                         answered(inner, &tracker.take_answered());
                         record(inner, &raised);
                     }

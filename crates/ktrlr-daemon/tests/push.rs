@@ -10,6 +10,8 @@ use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use common::{Conn, socket_tempdir};
 use ktrlr_daemon::{Daemon, DaemonOptions, HcOutput, MachineCatalog};
 use ktrlr_proto::Paths;
@@ -447,4 +449,72 @@ fn a_note_reaches_apple_through_the_real_relay_and_opens_on_the_phone() {
     let note = push_relay::open(payload["note"].as_str().unwrap());
     assert_eq!(note, json!({"v": 1, "title": "Fix login", "body": "Needs you", "machine": "local", "session": SESSION, "agent": "claude", "terminal": "t1", "notification": h.rows()[0]["id"]}));
     assert_eq!(payload["aps"]["badge"], 1);
+}
+
+#[test]
+fn two_asks_outside_a_session_each_send_their_note() {
+    let h = Harness::start();
+    h.register("d1", true);
+    let ask = |question: &str| h.call("ask.create", json!({"question": question, "options": [{"label": "A"}, {"label": "B"}], "wait": 0}));
+    ask("Which store?");
+    ask("Delete the old index?");
+    h.wait_rows(2);
+    h.settle();
+
+    let sends = h.relay.sends();
+    assert_eq!((sends.len(), sends[1]["badge"].as_u64()), (2, Some(2)));
+    assert_ne!(sends[0]["collapse_id"], sends[1]["collapse_id"], "the second question must not replace the first on the phone");
+}
+
+#[test]
+fn two_asks_outside_a_session_both_send_after_the_wait_for_the_desktop() {
+    let h = Harness::start();
+    h.register("d1", true);
+    h.input();
+    for question in ["Which store?", "Delete the old index?"] {
+        h.call("ask.create", json!({"question": question, "options": [{"label": "A"}, {"label": "B"}], "wait": 0}));
+    }
+    h.wait_rows(2);
+    h.settle();
+    assert_eq!(h.sent(), 0);
+    h.advance(121_000);
+    assert_eq!(h.sent(), 2);
+}
+
+#[test]
+fn the_badge_counts_each_agent_that_still_waits_once() {
+    let h = Harness::start();
+    h.register("d1", false);
+    let badge = || h.relay.sends().last().unwrap()["badge"].as_u64();
+    h.blocked("t1", 1);
+    h.blocked("t1", 2);
+    assert_eq!(badge(), Some(1), "two rows of one agent");
+
+    // The person answers it at the computer, where no app shows it, so its rows stay unread.
+    h.core.status("t1", "working");
+    h.blocked("box/t7", 3);
+    assert_eq!(badge(), Some(1), "only box/t7 waits");
+    h.blocked("t1", 4);
+    assert_eq!(badge(), Some(2));
+}
+
+#[test]
+fn a_collapse_id_differs_per_phone_and_is_no_plain_hash_of_the_title() {
+    let h = Harness::start();
+    h.register("d1", false);
+    h.call("push.register", json!({"device": "d2", "name": "Other", "handle": "other-handle", "relay": h.relay.url, "key": STANDARD.encode([9u8; 32]), "show_question": false}));
+    for _ in 0..2 {
+        h.call("notification.raise", json!({"title": "Disk almost full", "level": "needs", "source": "backup"}));
+        h.settle();
+    }
+
+    let sends = h.relay.sends();
+    let ids = |handle: &str| sends.iter().filter(|send| send["handle"] == handle).map(|send| send["collapse_id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let (one, other) = (ids(HANDLE), ids("other-handle"));
+    assert_eq!((one.len(), other.len()), (2, 2));
+    assert_eq!((&one[0], &other[0]), (&one[1], &other[1]), "a repeat replaces the note on each phone");
+    assert_ne!(one[0], other[0], "keyed with each phone's own key");
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, b"local\n\n\n\n\nbackup\nDisk almost full");
+    let guessed: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_ne!(one[0], guessed, "who sees the id cannot test a guessed title");
 }

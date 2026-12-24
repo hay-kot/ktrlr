@@ -116,8 +116,14 @@ struct Hub {
 impl Hub {
     /// A hub with one registered phone, linked to `box`. `watch` is added to both machines' `daemon.json`.
     fn new(hub_core: Core, remote_core: Core, watch: Value) -> Hub {
+        Hub::after(hub_core, remote_core, watch, |_| {})
+    }
+
+    /// `before` acts on box before the hub first looks at it.
+    fn after(hub_core: Core, remote_core: Core, watch: Value, before: impl FnOnce(&Machine)) -> Hub {
         let relay = Relay::start();
         let remote = Machine::start(Scratch::new(), remote_core, NO_MACHINES, watch.clone());
+        before(&remote);
         let mut config = watch;
         config["push"] = json!({"relay": relay.url});
         config["machines"] = json!({"box": {"argv": remote.scratch.stdio_argv()}});
@@ -231,7 +237,7 @@ fn an_ask_of_a_linked_machine_sends_one_note() {
     asks("box");
 }
 
-fn pull_request_reacts(at: &str) {
+fn pull_request_reacts(at: &str, while_down: bool) {
     let h = Hub::new(Core::default(), Core::default(), json!({"ship": {"watch": {"checks": "notify"}}}));
     let path = h.path();
     test_support::git(&path, &["init", "-q", "-b", "main"]);
@@ -248,7 +254,20 @@ fn pull_request_reacts(at: &str) {
     machine.scratch.write_executable("data/fake-gh", FAKE_GH);
     let session = h.session(at, &path);
     wait_until("the pull request", || h.hub.call("session.show", json!({"session": session}))["pr"]["checks"] == "passing");
-    put("FAILURE");
+    if while_down {
+        let cable = Cable::new(&h, json!({"ship": {"watch": {"checks": "notify"}}}));
+        cable.cut();
+        put("FAILURE");
+        wait_until("box to record the reaction", || h.remote.call("notification.list", json!({}))["notifications"].as_array().unwrap().iter().any(|row| row["source"] == "ship"));
+        assert!(h.needs().is_empty(), "the hub cannot know yet");
+        cable.restore();
+        h.one();
+        // The row is still unread on box, and the hub has it.
+        cable.cut();
+        cable.restore();
+    } else {
+        put("FAILURE");
+    }
 
     let (row, note) = h.one();
     let name = if at == "box" { "box" } else { "local" };
@@ -263,10 +282,132 @@ fn pull_request_reacts(at: &str) {
 
 #[test]
 fn a_pull_request_reaction_of_this_machine_sends_one_note() {
-    pull_request_reacts("local");
+    pull_request_reacts("local", false);
 }
 
 #[test]
 fn a_pull_request_reaction_of_a_linked_machine_sends_one_note() {
-    pull_request_reacts("box");
+    pull_request_reacts("box", false);
+}
+
+#[test]
+fn a_pull_request_reaction_of_a_linked_machine_while_the_link_is_down_sends_one_note_when_it_is_back() {
+    pull_request_reacts("box", true);
+}
+
+/// Asks the person a question through the question tool on the first message.
+const ASKING_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_1","name":"AskUserQuestion","input":{"questions":[{"question":"Which store?","header":"Store","multiSelect":false,"options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]}]}}]}}'
+      printf '%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which store?","header":"Store","multiSelect":false,"options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]}]},"tool_use_id":"toolu_1"}}' ;;
+  esac
+done
+"#;
+
+fn shows_the_question_of_a_conversation(at: &str) {
+    let h = Hub::new(Core::default(), Core::default(), json!({}));
+    let session = h.session(at, &h.path());
+    let machine = if at == "box" { &h.remote } else { &h.hub };
+    machine.scratch.write_executable("claude", ASKING_CLAUDE);
+    h.hub.call("conversation.switch", json!({"session": session, "view": "conversation"}));
+    h.hub.call("conversation.send", json!({"session": session, "text": "ask me"}));
+
+    let (_, note) = h.one();
+    assert_eq!(note["body"], "Which store?", "{note}");
+}
+
+#[test]
+fn a_phone_that_shows_questions_gets_the_one_of_a_conversation_of_this_machine() {
+    shows_the_question_of_a_conversation("local");
+}
+
+#[test]
+fn a_phone_that_shows_questions_gets_the_one_of_a_conversation_of_a_linked_machine() {
+    shows_the_question_of_a_conversation("box");
+}
+
+/// The link of a hub to `box` through a script that a test can hold shut, as a network that drops and comes back.
+struct Cable<'a> {
+    h: &'a Hub,
+}
+
+impl Cable<'_> {
+    fn new<'a>(h: &'a Hub, watch: Value) -> Cable<'a> {
+        h.hub.scratch.write_executable("link", "#!/bin/sh\nd=$(dirname \"$0\")\nwhile [ -e \"$d/link-down\" ]; do sleep 0.05; done\necho $$ >> \"$d/link-pids\"\nexec \"$@\"\n");
+        let mut argv = vec![h.hub.scratch.path("link").display().to_string()];
+        argv.extend(h.remote.scratch.stdio_argv());
+        let mut config = watch;
+        config["push"] = json!({"relay": h.relay.url});
+        config["machines"] = json!({"box": {"argv": argv}});
+        config["link"] = json!({"list_ms": 15_000, "backoff_ms": [200]});
+        h.hub.scratch.write_daemon_json(&config);
+        let cable = Cable { h };
+        wait_until("the link through the script", || cable.pids().len() >= 2 && cable.up());
+        cable
+    }
+
+    fn pids(&self) -> Vec<String> {
+        std::fs::read_to_string(self.h.hub.scratch.path("link-pids")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    fn up(&self) -> bool {
+        self.h.hub.call("machine.list", json!({}))["machines"].as_array().unwrap().iter().any(|m| m["name"] == "box" && m["link"] == "connected")
+    }
+
+    fn cut(&self) {
+        self.h.hub.scratch.write_file("link-down", "");
+        for pid in self.pids() {
+            let _ = std::process::Command::new("kill").arg(pid).status();
+        }
+        wait_until("the link to drop", || !self.up());
+    }
+
+    fn restore(&self) {
+        std::fs::remove_file(self.h.hub.scratch.path("link-down")).unwrap();
+        wait_until("the link to come back", || self.up());
+    }
+}
+
+#[test]
+fn an_agent_of_a_linked_machine_that_blocks_while_the_link_is_down_sends_one_note_when_it_is_back() {
+    let h = Hub::new(Core::default(), Core::default(), json!({}));
+    let session = h.session("box", &h.path());
+    h.hub.call("conversation.switch", json!({"session": session, "view": "conversation"}));
+    wait_until("the hub to hear that box's agent is in the conversation view", || h.hub.call("session.show", json!({"session": session})).to_string().contains("\"view\":\"conversation\""));
+    let cable = Cable::new(&h, json!({}));
+
+    cable.cut();
+    h.remote.call("conversation.send", json!({"session": session.trim_start_matches("box/"), "text": "make a file"}));
+    wait_until("box to record that its agent is blocked", || h.remote.call("notification.list", json!({}))["notifications"].as_array().unwrap().iter().any(|row| row["level"] == "needs"));
+    assert!(h.needs().is_empty(), "the hub cannot know yet");
+    cable.restore();
+    h.one();
+
+    // It still waits, which a second reconnect must not tell again. The answer's row shows that the hub is past the snapshot.
+    cable.cut();
+    cable.restore();
+    h.hub.call("conversation.answer", json!({"session": session, "request": "r1", "allow": true}));
+    wait_until("the finished row", || h.rows().len() > 1);
+    h.one();
+}
+
+#[test]
+fn an_agent_that_was_blocked_before_the_hub_first_looked_is_not_news() {
+    let folder = common::folder("ktrl-push-");
+    let mut session = String::new();
+    let h = Hub::after(Core::default(), Core::default(), json!({}), |remote| {
+        remote.scratch.write_executable("claude", STUB_CLAUDE);
+        let made = remote.call("session.create", json!({"name": "Fix login", "path": common::canonical(folder.path()), "agent": remote.scratch.path("claude"), "wait": true}));
+        session = made["id"].as_str().unwrap().trim_start_matches("local/").to_owned();
+        remote.call("conversation.switch", json!({"session": session, "view": "conversation"}));
+        remote.call("conversation.send", json!({"session": session, "text": "make a file"}));
+        wait_until("box to record that its agent is blocked", || remote.call("notification.list", json!({}))["notifications"].as_array().unwrap().iter().any(|row| row["level"] == "needs"));
+    });
+
+    h.hub.call("conversation.answer", json!({"session": format!("box/{session}"), "request": "r1", "allow": true}));
+    wait_until("the finished row", || !h.rows().is_empty());
+    assert!(h.needs().is_empty(), "{:?}", h.needs());
 }

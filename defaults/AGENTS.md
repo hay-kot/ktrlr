@@ -2171,6 +2171,7 @@ conversation while it runs in the Conversation View, and the session's own `stat
 the person most over all of its agents. A blocked agent in a view shows on the session that holds it.
 An agent in either view raises a notification when it needs the person (`needs_you`) and when its turn ends
 (`finished`), and the row names it: `session` and `agent`, plus `terminal` for an agent in a terminal.
+While an agent in the conversation view waits for the person, its entry has `question`: what it asks, or the tool it wants to run.
 
 The conversation runs the agent's own official CLI under the person's own
 login, as the terminal does, and reads only that CLI's output: claude's

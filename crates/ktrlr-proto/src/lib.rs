@@ -435,6 +435,9 @@ pub struct Snapshot {
     /// Every memory as a `memory.list` row, whatever its status or owner. Only for a subscriber that names the `memories` topic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memories: Option<Vec<Value>>,
+    /// The unread pull request notifications of this machine, each as a `ship.notify` event carries it. A hub takes the ones that came while its link was down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

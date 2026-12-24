@@ -39,6 +39,11 @@
 
 - The iPhone app can tell you when an agent, a question or a pull request needs you, on this computer or a linked one, also while the app is closed. Tap **Turn on** in **Needs you**, or use **Settings > Notifications** in the app. A tap on the notification opens the session. Your computer waits while you use a desktop app, and only your iPhone can read what a notification says. **Show the question** puts the question's text on the lock screen. On the computer, `ktrl push list`, `test` and `unregister` manage the phones, and `push.relay` in `daemon.json` sets the relay or turns it off.
 
+#### Improvements
+
+- The notification of an agent in the conversation view shows what it asks, or the tool it wants to run, as an agent in a terminal does.
+- An agent on a linked machine that starts to wait while the connection is down raises its notification when the connection is back.
+
 ## [0.1.339] - 2026-12-24
 
 ### Plugins

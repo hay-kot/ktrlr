@@ -4,10 +4,12 @@
 //! The queue is in memory on purpose: after a restart, old news must not arrive. Nothing here logs, stores in a reply or derives
 //! `Debug` for a key or a handle. The network is never used under the state lock.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use aws_lc_rs::hmac;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ktrlr_cloud_proto::{ApiError, PushSend};
@@ -17,7 +19,6 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use serde::Serialize;
 use sessions::notifications::NEEDS_YOU;
 use sessions::{LOCAL_MACHINE, Notification, NotificationEvent, NotificationLevel, PushPhone, Timestamp};
-use sha2::{Digest, Sha256};
 
 use crate::errors::store_error;
 use crate::{Ctx, Inner, Router, State, lock};
@@ -71,7 +72,6 @@ struct Subject {
     agent: Option<String>,
     terminal: Option<String>,
     notification: Option<i64>,
-    collapse_id: String,
 }
 
 impl Subject {
@@ -149,14 +149,22 @@ fn sealed_note(phone: &PushPhone, subject: &Subject) -> Option<String> {
 }
 
 /// The same for every row about one thing, so a repeat replaces the last note on the phone. A row that targets nothing is
-/// about itself, told apart by who raised it and what it says.
-fn collapse_id(row: &Notification) -> String {
+/// told apart by who raised it and what it says, and an ask by its row: two asks can have one title while both wait.
+fn about(row: &Notification) -> String {
     let target = &row.target;
     let mut about = vec![row.machine.as_str(), target.session.as_deref().unwrap_or(""), target.agent.as_deref().unwrap_or(""), target.terminal.as_deref().unwrap_or("")];
+    let id = row.id.to_string();
     if target.session.is_none() && target.terminal.is_none() {
-        about.extend([target.task.as_deref().unwrap_or(""), row.source.as_deref().unwrap_or(""), &row.title]);
+        let is_ask = row.source.as_deref() == Some(crate::asks::SOURCE);
+        about.extend([target.task.as_deref().unwrap_or(""), row.source.as_deref().unwrap_or(""), if is_ask { &id } else { &row.title }]);
     }
-    Sha256::digest(about.join("\n").as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+    about.join("\n")
+}
+
+/// Keyed with the phone's note key: the relay and Apple see the id, and a plain hash would let them test a guessed title.
+fn collapse_id(key: &[u8], about: &str) -> String {
+    let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), format!("ktrlr-collapse-1\n{about}").as_bytes());
+    tag.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The session's name, else the program's. A row about neither is named by who raised it, never by its own text: a phone
@@ -189,7 +197,6 @@ fn subject(state: &State, row: &Notification) -> Subject {
         agent: row.target.agent.clone(),
         terminal: row.target.terminal.clone(),
         notification: Some(row.id),
-        collapse_id: collapse_id(row),
     }
 }
 
@@ -230,7 +237,7 @@ impl Signal {
 
 struct Pending {
     row: Notification,
-    collapse_id: String,
+    about: String,
     first_try: Option<i64>,
     next_try: i64,
     backoff: i64,
@@ -241,6 +248,8 @@ struct Pending {
 #[derive(Default)]
 pub(crate) struct Outbox {
     queue: Vec<Pending>,
+    /// The addresses of the terminals whose agent waits for the person now, for the badge.
+    pub(crate) waiting_terminals: BTreeSet<String>,
     pub(crate) signal: Arc<Signal>,
 }
 
@@ -249,9 +258,9 @@ pub(crate) fn queue(state: &mut State, row: &Notification) {
     if row.level != NotificationLevel::Needs || state.sessions.push_phones(LOCAL).is_ok_and(|phones| phones.is_empty()) {
         return;
     }
-    let collapse_id = collapse_id(row);
-    state.push.queue.retain(|pending| pending.collapse_id != collapse_id);
-    state.push.queue.push(Pending { row: row.clone(), collapse_id, first_try: None, next_try: 0, backoff: FIRST_RETRY_MS, devices: None });
+    let about = about(row);
+    state.push.queue.retain(|pending| pending.about != about);
+    state.push.queue.push(Pending { row: row.clone(), about, first_try: None, next_try: 0, backoff: FIRST_RETRY_MS, devices: None });
     state.push.signal.notify();
 }
 
@@ -326,8 +335,25 @@ fn stale(phone: &PushPhone, relay: &str) -> bool {
     phone.stale || phone.relay != relay
 }
 
+/// Whether an unread row is about something that still waits. The history keeps the row of an answered agent unread, so only
+/// the agent itself can tell.
+fn still_waits(state: &State, row: &Notification) -> bool {
+    if row.event != NotificationEvent::NeedsYou {
+        return true;
+    }
+    match (&row.target.terminal, &row.target.session, &row.target.agent) {
+        (Some(terminal), ..) if row.machine == LOCAL_MACHINE => state.push.waiting_terminals.contains(terminal),
+        (Some(terminal), ..) => state.push.waiting_terminals.contains(&format!("{}/{terminal}", row.machine)),
+        (None, Some(session), Some(agent)) => crate::agent_alerts::conversation_waits(state, &row.machine, session, agent),
+        _ => true,
+    }
+}
+
+/// How many things wait for the person, each counted once however many rows it has.
 fn badge(state: &State) -> Option<u32> {
-    state.sessions.waiting_on_person().ok().map(|count| u32::try_from(count).unwrap_or(u32::MAX))
+    let rows = state.sessions.unread_needs().ok()?;
+    let things: BTreeSet<String> = rows.iter().filter(|row| still_waits(state, row)).map(about).collect();
+    Some(u32::try_from(things.len()).unwrap_or(u32::MAX))
 }
 
 // ---- the thread --------------------------------------------------------------
@@ -379,7 +405,7 @@ fn next_step(state: &mut State, relay: &str, now: i64) -> Step {
             .iter()
             .filter_map(|phone| {
                 let note = sealed_note(phone, &subject)?;
-                Some((phone.device.clone(), PushSend { handle: phone.handle.clone(), note, collapse_id: subject.collapse_id.clone(), badge }))
+                Some((phone.device.clone(), PushSend { handle: phone.handle.clone(), note, collapse_id: collapse_id(&phone.key, &pending.about), badge }))
             })
             .collect();
         if sends.is_empty() {
@@ -511,19 +537,10 @@ fn test(inner: &Inner, input: PushDeviceIn) -> Result<PushTestOut, RpcError> {
     if phone.relay != relay {
         return unsent("the phone registered at another relay: it registers again when it next connects");
     }
-    let subject = Subject {
-        title: "Ktrlr".to_owned(),
-        question: "Test notification".to_owned(),
-        machine: LOCAL.to_owned(),
-        session: None,
-        agent: None,
-        terminal: None,
-        notification: None,
-        collapse_id: "ktrlr-test".to_owned(),
-    };
+    let subject = Subject { title: "Ktrlr".to_owned(), question: "Test notification".to_owned(), machine: LOCAL.to_owned(), session: None, agent: None, terminal: None, notification: None };
     // A test note holds nothing to hide, so it shows its text whatever the phone chose.
     let note = sealed_note(&PushPhone { show_question: true, ..phone.clone() }, &subject).ok_or_else(|| RpcError::new(ErrorKind::Internal, "cannot seal a note"))?;
-    let answer = post(&relay, &PushSend { handle: phone.handle.clone(), note, collapse_id: subject.collapse_id, badge });
+    let answer = post(&relay, &PushSend { handle: phone.handle.clone(), note, collapse_id: "ktrlr-test".to_owned(), badge });
     learn(&mut inner.state(), &phone.device, &phone.handle, answer.outcome);
     Ok(PushTestOut { machine: LOCAL.to_owned(), device: input.device, sent: answer.outcome == Outcome::Sent, status: answer.status, message: answer.message })
 }

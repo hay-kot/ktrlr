@@ -591,9 +591,19 @@ fn strip_own(field: &mut Value) {
 
 /// A linked machine's snapshot in the form the hub keeps, as `from_remote`.
 pub(crate) fn snapshot_from_remote(snapshot: &mut ktrlr_proto::Snapshot) {
-    for rows in [&mut snapshot.sessions, &mut snapshot.tasks, &mut snapshot.runs, &mut snapshot.workspaces, &mut snapshot.tags, &mut snapshot.reviews, &mut snapshot.inbox, &mut snapshot.memories]
-        .into_iter()
-        .flatten()
+    for rows in [
+        &mut snapshot.sessions,
+        &mut snapshot.tasks,
+        &mut snapshot.runs,
+        &mut snapshot.workspaces,
+        &mut snapshot.tags,
+        &mut snapshot.reviews,
+        &mut snapshot.inbox,
+        &mut snapshot.memories,
+        &mut snapshot.ship,
+    ]
+    .into_iter()
+    .flatten()
     {
         rows.iter_mut().for_each(from_remote);
     }
@@ -609,6 +619,7 @@ pub(crate) fn own_snapshot(snapshot: &mut ktrlr_proto::Snapshot) {
     snapshot.tags.iter_mut().flatten().for_each(|row| tag_item(LOCAL, row));
     snapshot.inbox.iter_mut().flatten().for_each(|row| inbox_summary(LOCAL, row));
     snapshot.memories.iter_mut().flatten().for_each(|row| memory_row(LOCAL, row));
+    snapshot.ship.iter_mut().flatten().for_each(|row| event_data(LOCAL, "ship.notify", row));
 }
 
 /// An event line on its way to a client. Events of another machine were qualified when the hub took them in.

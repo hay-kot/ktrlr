@@ -63362,6 +63362,13 @@
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
               },
+              "question": {
+                "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
@@ -64713,6 +64720,13 @@
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
               },
+              "question": {
+                "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
@@ -65707,6 +65721,13 @@
               "name": {
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
+              },
+              "question": {
+                "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/AgentState"
@@ -66827,6 +66848,13 @@
               "name": {
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
+              },
+              "question": {
+                "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/AgentState"
@@ -68178,6 +68206,13 @@
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
               },
+              "question": {
+                "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
@@ -69050,6 +69085,13 @@
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
               },
+              "question": {
+                "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
@@ -69921,6 +69963,13 @@
               "name": {
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
+              },
+              "question": {
+                "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/AgentState"
@@ -70837,6 +70886,13 @@
               "name": {
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
+              },
+              "question": {
+                "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/AgentState"
@@ -71799,6 +71855,13 @@
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
               },
+              "question": {
+                "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
@@ -72688,6 +72751,13 @@
               "name": {
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
+              },
+              "question": {
+                "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/AgentState"

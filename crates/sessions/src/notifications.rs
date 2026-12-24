@@ -151,16 +151,11 @@ impl SessionStore {
         Ok(self.conn.query_row(&format!("SELECT {COLUMNS} FROM notifications WHERE id = ?"), [id], row).optional()?)
     }
 
-    /// How many things wait for the person: unread `needs` rows, with rows about the same session, agent and terminal counted once.
-    pub fn waiting_on_person(&self) -> Result<u64, SessionError> {
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(DISTINCT CASE WHEN target_session IS NULL AND target_terminal IS NULL THEN 'row:' || id \
-             ELSE machine || '/' || ifnull(target_session, '') || '/' || ifnull(target_agent, '') || '/' || ifnull(target_terminal, '') END) \
-             FROM notifications WHERE read_at IS NULL AND level = 'needs'",
-            [],
-            |r| r.get(0),
-        )?;
-        Ok(count as u64)
+    /// The rows of level `needs` that nobody has read, oldest first.
+    pub fn unread_needs(&self) -> Result<Vec<Notification>, SessionError> {
+        let mut stmt = self.conn.prepare(&format!("SELECT {COLUMNS} FROM notifications WHERE read_at IS NULL AND level = 'needs' ORDER BY id ASC"))?;
+        let rows = stmt.query_map([], row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// How many rows nobody has read.
