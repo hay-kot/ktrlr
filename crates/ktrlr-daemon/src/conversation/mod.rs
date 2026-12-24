@@ -693,7 +693,7 @@ impl Conversation {
     }
 
     /// The transcript with the messages that were not sent where the person wrote them. What was read back from the agent's own
-    /// history is older than any of them, and its messages carry no time.
+    /// history is older than any of them, and its messages carry no time. Only codex's history has one: that of its replay.
     fn items(&self) -> Vec<Item> {
         let mut items = self.transcript.items.clone();
         let history = items.iter().rposition(|item| item.started_at.is_none()).map_or(0, |last| last + 1);

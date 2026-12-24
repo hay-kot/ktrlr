@@ -17888,28 +17888,84 @@ while IFS= read -r line; do
 done
 "#;
 
-/// The daemon stops before pi does anything, so it kept no time at all.
+/// The daemon stops before pi does anything, so it kept no time at all, and `change` edits the host's folder before the next one
+/// starts. Answers the tool's times, when the message went out and when pi last wrote.
 #[cfg(unix)]
-#[test]
-fn a_pi_tool_no_daemon_saw_start_ran_when_pi_last_wrote() {
+fn times_of_a_tool_no_daemon_saw(change: impl FnOnce(&Path)) -> (Vec<(String, Option<u64>, Option<u64>)>, Option<u64>, Option<u64>) {
     let mut h = Harness::start();
     let mut conn = h.conn();
     let pi = executable(&h.dir.path().join("bin/pi"), LATE_PI);
     let id = create_id(&mut conn, json!({"name": "pi-late", "path": h.folder("pi-late"), "agent": pi.to_string_lossy()}));
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     conn.call("conversation.send", json!({"session": id, "text": "look into it"})).unwrap();
-    let log = conversation_hosts(&h, bare(&id))[0].0.join("out");
+    let host = conversation_hosts(&h, bare(&id))[0].0.clone();
+    let log = host.join("out");
     wait_until("the run to start", || std::fs::read_to_string(&log).unwrap().contains("agent_start"));
     let sent = conversation_until(&mut conn, &id, |v| v["status"] == "working")["items"][0]["started_at"].as_u64().unwrap();
     h.restart_after(|_| {
         clock_past(sent);
         std::fs::write(format!("{}.go", pi.display()), "").unwrap();
         wait_until("the end of the run", || std::fs::read_to_string(&log).unwrap().contains("agent_settled"));
+        change(&host);
     });
     let ended = run_times(&conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && !run_times(v).is_empty()));
     let wrote = std::fs::metadata(&log).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
-    let wrote = u64::try_from(wrote.as_millis()).ok();
-    assert_eq!(ended, [("call_1".to_owned(), wrote, wrote)], "sent at {sent}");
+    (ended, Some(sent), u64::try_from(wrote.as_millis()).ok())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pi_tool_no_daemon_saw_start_ran_when_pi_last_wrote() {
+    let (ended, sent, wrote) = times_of_a_tool_no_daemon_saw(|_| {});
+    assert_eq!(ended, [("call_1".to_owned(), wrote, wrote)], "sent at {sent:?}");
+}
+
+/// A daemon from before the time notes left none either, and pi's last write can be many turns after the tool.
+#[cfg(unix)]
+#[test]
+fn a_pi_tool_of_an_older_daemons_host_ran_when_its_message_went_out() {
+    let (ended, sent, wrote) = times_of_a_tool_no_daemon_saw(|host| {
+        let mut meta: Value = serde_json::from_slice(&std::fs::read(host.join("meta.json")).unwrap()).unwrap();
+        meta.as_object_mut().unwrap().remove("keeps_times").expect("a host of this build says that its daemons keep times");
+        std::fs::write(host.join("meta.json"), meta.to_string()).unwrap();
+    });
+    assert_eq!(ended, [("call_1".to_owned(), sent, sent)], "last wrote at {wrote:?}");
+}
+
+/// A claude that answers when the file `$0.go` exists: its stream events have no `timestamp`, and the record that ends the answer does.
+#[cfg(unix)]
+const LATE_CLAUDE: &str = r#"#!/bin/bash
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      while [ ! -e "$0.go" ]; do sleep 0.05; done
+      printf '%s\n' '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}' '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}}}' '{"type":"assistant","timestamp":"2026-01-01T00:00:00.000Z","message":{"id":"m1","content":[{"type":"text","text":"Hello"}]}}' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+/// claude's own times and its last write do not mix: an answer that took its start from one and its end from the other would end
+/// before it started.
+#[cfg(unix)]
+#[test]
+fn a_claude_answer_no_daemon_saw_does_not_end_before_it_started() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let claude = executable(&h.dir.path().join("bin/claude"), LATE_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "claude-late", "path": h.folder("claude-late"), "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "hi"})).unwrap();
+    let sent = conversation_until(&mut conn, &id, |v| v["status"] == "working" && texts(v) == ["user: hi"])["items"][0]["started_at"].as_u64().unwrap();
+    let log = conversation_hosts(&h, bare(&id))[0].0.join("out");
+    h.restart_after(|_| {
+        clock_past(sent);
+        std::fs::write(format!("{}.go", claude.display()), "").unwrap();
+        wait_until("the end of the turn", || std::fs::read_to_string(&log).unwrap().contains("\"result\""));
+    });
+    let after = conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && texts(v) == ["user: hi", "assistant: Hello"]);
+    let answer = &after["items"][1];
+    assert_eq!((answer["started_at"].as_u64(), answer["ended_at"].as_u64()), (Some(sent), Some(sent)), "{after}");
 }
 
 /// A long conversation's replay starts late, and what came before is read from pi's own session file, which has no such times.
